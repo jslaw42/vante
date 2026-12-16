@@ -289,9 +289,13 @@ def normalize_account(value: str) -> str:
     but no whitespace.
     """
     platform, colon, account_id = value.strip().partition(":")
+    # Check ASCII before lowercasing: some non-ASCII letters lowercase to ASCII
+    # (KELVIN SIGN to "k"), which would make two platforms share a key.
+    is_ascii = platform.isascii()
     platform = platform.lower()
     if (
         not colon
+        or not is_ascii
         or not _PLATFORM.fullmatch(platform)
         or not account_id
         or any(char.isspace() or not char.isprintable() for char in account_id)

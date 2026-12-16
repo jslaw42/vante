@@ -82,3 +82,33 @@ def test_same_as_never_links_hard_identifier_entities(entity_type: EntityType) -
 
 def test_same_as_never_links_different_types() -> None:
     assert not is_allowed_relation(R.SAME_AS, E.PERSON, E.ORGANIZATION, in_claim=True)
+
+
+_OWNERS = ("person", "organization")
+_OWNED = ("organization", "domain", "netblock", "email", "phone", "account")
+_REGISTRANTS = ("person", "organization", "email", "phone")
+
+# The agreed fact pairs, written out independently of the implementation.
+EXPECTED_FACT_PAIRS: dict[str, set[tuple[str, str]]] = {
+    "resolves_to": {("domain", "ip")},
+    "mail_handled_by": {("domain", "domain")},
+    "name_server": {("domain", "domain")},
+    "alias_of": {("domain", "domain")},
+    "owns": {(source, target) for source in _OWNERS for target in _OWNED},
+    "registered": {(source, target) for source in _REGISTRANTS for target in ("domain", "account")},
+    "uses_alias": {("person", "username"), ("organization", "username"), ("account", "username")},
+    "employed_by": {("person", "organization")},
+    "same_as": set(),
+}
+
+
+@pytest.mark.parametrize("relation", list(RelationType))
+def test_fact_pairs_are_exactly_the_agreed_ones(relation: RelationType) -> None:
+    allowed = {
+        (source.value, target.value)
+        for source in EntityType
+        for target in EntityType
+        if is_allowed_relation(relation, source, target)
+    }
+
+    assert allowed == EXPECTED_FACT_PAIRS[relation.value]

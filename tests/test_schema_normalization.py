@@ -297,7 +297,17 @@ def test_account_key_is_lowercased_platform_and_account_id(value: str, key: str)
 
 
 @pytest.mark.parametrize(
-    "value", ["", "github", "github:", ":12345", "git hub:12345", "github:123 45", "-github:1"]
+    "value",
+    [
+        "",
+        "github",
+        "github:",
+        ":12345",
+        "git hub:12345",
+        "github:123 45",
+        "-github:1",
+        "\u212aey:123",  # KELVIN SIGN lowercases to ASCII "k"; must not collide with key:123
+    ],
 )
 def test_account_rejects_values_without_platform_and_account_id(value: str) -> None:
     with pytest.raises(InvalidIdentifierError):
