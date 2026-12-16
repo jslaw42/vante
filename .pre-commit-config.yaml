@@ -1,0 +1,41 @@
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: ty
+        name: ty check
+        entry: uv run ty check
+        language: system
+        types_or: [python, pyi]
+        pass_filenames: false
+
+      - id: commitlint
+        name: commitlint
+        entry: commitlint --edit
+        language: node
+        # Use the Node.js on PATH; pre-commit otherwise ignores Node installed
+        # under $HOME (nvm, fnm, ...) and downloads its own copy.
+        language_version: system
+        stages: [commit-msg]
+        additional_dependencies:
+          - "@commitlint/cli@21.3.0"
+          - "@commitlint/config-conventional@21.3.0"
