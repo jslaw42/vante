@@ -21,7 +21,10 @@ classifiers = [
     "Programming Language :: Python :: 3.15",
     "Topic :: Security",
 ]
-dependencies = ["typer>=0.29"]
+dependencies = [
+    "pydantic>=2.14.4",
+    "typer>=0.29",
+]
 
 [project.urls]
 Repository = "https://github.com/jslaw42/vante"

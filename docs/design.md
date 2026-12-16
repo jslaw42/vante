@@ -183,7 +183,9 @@ built-in defaults < global ~/.config/vante/config.toml < project vante.toml
 - **Project:** enabled specialists, proxy overrides, auto-approve policy, budgets.
 - **Investigation:** description, seeds, model overrides, its own auto-approve policy.
 
-vante **refuses to load secrets** from project or investigation configs, so a project directory can be zipped and handed over safely.
+vante **refuses to load secrets** from project or investigation configs, so a project directory can be zipped and handed over safely. The refusal is structural: each config file has its own model listing exactly the keys allowed at that layer, secret fields exist only in the global model, and unknown keys are errors. A secret or other disallowed key in a `vante.toml` stops vante with an error that names the file and the key.
+
+The global config lives at `$XDG_CONFIG_HOME/vante/config.toml`, which is `~/.config/vante/config.toml` when `XDG_CONFIG_HOME` is unset. Environment variables are spelled `VANTE_<SECTION>__<KEY>`, with `__` between nesting levels: `dns.resolver` is `VANTE_DNS__RESOLVER`. Any key of the effective config, secrets included, may come from the environment, and an unknown `VANTE_*` variable is an error. `vante.config` is the only module that reads config files or `VANTE_*` variables.
 
 ## 7. Outputs
 
