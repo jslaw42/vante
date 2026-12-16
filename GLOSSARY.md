@@ -62,6 +62,10 @@ _Avoid_: Handle, UUID, key
 Folding two entities that are the same thing into one. It happens automatically only on identical normalized hard identifiers; any other identity match is a claim.
 _Avoid_: Dedupe, link, resolve
 
+**Redirect**:
+What a merge leaves behind: the merged-away entity's vante ID keeps resolving to the surviving entity, so earlier citations of it still work.
+_Avoid_: Alias, tombstone, forward
+
 **Hard identifier**:
 A value that identifies exactly one thing of its type once normalized, such as an email address, a domain, an IP, a bare username handle, or a platform plus its account ID. Entities with the same hard identifier are the same entity.
 _Avoid_: Unique key, selector, strong identifier

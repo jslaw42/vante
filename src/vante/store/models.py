@@ -1,0 +1,166 @@
+"""The values the store takes and returns. None of them knows about SQL."""
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from enum import StrEnum
+from typing import Literal
+
+from pydantic import JsonValue
+
+from vante.schema import Entity, EntityType, RelationType, VanteId
+
+
+class StoreError(Exception):
+    """A write would break a rule of the knowledge base, or the database can't be used."""
+
+
+class UnknownIdError(StoreError, LookupError):
+    """No entity, evidence, claim or investigation exists under the given ID or name."""
+
+
+@dataclass(frozen=True, slots=True)
+class Investigation:
+    """An investigation registered in the store, which evidence can name."""
+
+    name: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class AnalystInput:
+    """Evidence that the analyst stated something, such as a seed or a confirmation."""
+
+    investigation: str
+    description: str
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactRef:
+    """An artifact an adapter run captured: its SHA-256 and media type."""
+
+    sha256: str
+    media_type: str
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AdapterRun:
+    """Evidence that one adapter run returned what rests on it (ADR-0016).
+
+    vante, not the adapter, fills this in. `command` describes what ran: the
+    `docker run` command line of a container adapter, or the request a native
+    adapter made. `egress` names the route its traffic took, such as `direct`
+    or a proxy, and must not contain credentials. `endpoint` is the API a
+    native adapter queried, if any. Times must carry a time zone.
+    """
+
+    investigation: str
+    adapter: str
+    adapter_version: str
+    contract_version: str
+    image_digest: str | None
+    command: str
+    started_at: datetime
+    ended_at: datetime
+    egress: str
+    endpoint: str | None
+    exit_status: int
+    artifacts: tuple[ArtifactRef, ...] = ()
+
+
+type EvidenceRecord = AdapterRun | AnalystInput
+"""What a piece of evidence records. A third kind, the note, comes later."""
+
+EvidenceKind = Literal["adapter_run", "analyst_input"]
+
+
+@dataclass(frozen=True, slots=True)
+class Evidence:
+    """A stored evidence record and the vante ID it is cited by."""
+
+    id: VanteId
+    recorded_at: datetime
+    record: EvidenceRecord
+
+    @property
+    def kind(self) -> EvidenceKind:
+        """`adapter_run` or `analyst_input`."""
+        return "adapter_run" if isinstance(self.record, AdapterRun) else "analyst_input"
+
+
+@dataclass(frozen=True, slots=True)
+class StoredEntity:
+    """An entity in the knowledge base, with the evidence it rests on."""
+
+    id: VanteId
+    type: EntityType
+    value: str
+    normalized_key: str | None
+    attributes: dict[str, JsonValue] = field(hash=False)
+    evidence: tuple[VanteId, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Relation:
+    """A relation to store or to claim: `source -[type]-> target`.
+
+    A relation is identified by its type, source and target; storing the
+    same three again adds evidence to the stored one.
+    """
+
+    type: RelationType
+    source: VanteId
+    target: VanteId
+    attributes: dict[str, JsonValue] = field(default_factory=dict, hash=False)
+
+
+@dataclass(frozen=True, slots=True)
+class StoredRelation:
+    """A relation in the knowledge base, with the evidence it rests on."""
+
+    type: RelationType
+    source: VanteId
+    target: VanteId
+    attributes: dict[str, JsonValue] = field(hash=False)
+    evidence: tuple[VanteId, ...]
+
+
+class ClaimStatus(StrEnum):
+    """Where a claim is in its life: proposed, then confirmed or rejected by the analyst."""
+
+    PROPOSED = "proposed"
+    CONFIRMED = "confirmed"
+    REJECTED = "rejected"
+
+
+@dataclass(frozen=True, slots=True)
+class Claim:
+    """An entity or relation inferred rather than read, which is a fact only once confirmed.
+
+    A claimed relation's endpoints are entity IDs or the IDs of entity claims.
+    `fact` is what confirming the claim made: the entity's ID (for `same_as`,
+    the surviving entity's), or the stored relation. It is `None` until then.
+    """
+
+    id: VanteId
+    asserts: Entity | Relation
+    confidence: float
+    rationale: str
+    evidence: tuple[VanteId, ...]
+    status: ClaimStatus
+    fact: VanteId | StoredRelation | None
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    """Everything in the knowledge base at one moment, for export.
+
+    `entities` holds only current entities; `redirects` maps each merged-away
+    entity ID to the entity it was merged into. Every list is oldest first.
+    """
+
+    investigations: list[Investigation]
+    entities: list[StoredEntity]
+    redirects: dict[VanteId, VanteId]
+    relations: list[StoredRelation]
+    evidence: list[Evidence]
+    claims: list[Claim]

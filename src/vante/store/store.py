@@ -1,0 +1,288 @@
+"""The `Store`: a project's knowledge base behind an asyncio API (ADR-0004, ADR-0018)."""
+
+import asyncio
+import sqlite3
+from collections.abc import AsyncGenerator, Callable, Sequence
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from pathlib import Path
+from types import TracebackType
+from typing import Self
+
+from vante.schema import Entity, EntityType, IdKind, VanteId
+from vante.store import _rows, _writes
+from vante.store._db import Worker
+from vante.store.artifacts import ArtifactDirectory
+from vante.store.models import (
+    Claim,
+    ClaimStatus,
+    Evidence,
+    EvidenceRecord,
+    Investigation,
+    Relation,
+    Snapshot,
+    StoredEntity,
+    StoredRelation,
+    StoreError,
+)
+
+DATABASE_NAME = "vante.db"
+
+_writing: ContextVar["Store | None"] = ContextVar("vante_store_writing", default=None)
+
+
+class Transaction:
+    """A unit of work: every write made through it commits together or not at all.
+
+    Get one from `Store.write()`. It is only usable inside its `async with` block.
+    """
+
+    def __init__(self, writer: Worker, artifacts: ArtifactDirectory) -> None:
+        self._writer = writer
+        self._artifacts = artifacts
+        self._open = True
+
+    async def add_investigation(self, name: str) -> Investigation:
+        """Register an investigation, so evidence can name it. Names are unique."""
+        return await self._run(lambda conn: _writes.add_investigation(conn, name))
+
+    async def record_evidence(self, record: EvidenceRecord) -> VanteId:
+        """Store an evidence record and return its ID, e.g. `v103`.
+
+        An adapter run's artifacts must already be stored with `Store.put_artifact`.
+        """
+        return await self._run(lambda conn: _writes.record_evidence(conn, self._artifacts, record))
+
+    async def upsert_entity(self, entity: Entity, *, evidence: VanteId) -> StoredEntity:
+        """Store an entity resting on `evidence` and return it as stored."""
+        return await self._run(lambda conn: _writes.upsert_entity(conn, entity, [evidence]))
+
+    async def upsert_relation(self, relation: Relation, *, evidence: VanteId) -> StoredRelation:
+        """Store a relation resting on `evidence` and return it as stored.
+
+        Storing a relation that already exists (same type, source and target)
+        attaches the evidence to it and adds attributes it doesn't have yet.
+        Raises `StoreError` if its entity types aren't allowed for its type.
+        """
+        return await self._run(lambda conn: _writes.upsert_relation(conn, relation, [evidence]))
+
+    async def propose_claim(
+        self,
+        asserts: Entity | Relation,
+        *,
+        confidence: float,
+        rationale: str,
+        evidence: Sequence[VanteId],
+    ) -> Claim:
+        """Store a claim that `asserts` is true, resting on at least one piece of evidence.
+
+        A claimed relation's endpoints are entity IDs or IDs of entity claims,
+        and its types must be allowed in a claim: `same_as` is, between two
+        soft entities of the same type.
+        """
+        return await self._run(
+            lambda conn: _writes.propose_claim(conn, asserts, confidence, rationale, evidence)
+        )
+
+    async def confirm_claim(
+        self, claim: VanteId, *, investigation: str, note: str | None = None
+    ) -> Claim:
+        """Confirm a proposed claim, making what it asserts a fact. Returns the confirmed claim.
+
+        The fact rests on the claim's evidence plus a new analyst input for the
+        confirmation, recorded in `investigation` with the optional `note`. A
+        claimed hard identifier that is already known merges into the known
+        entity. A claimed relation needs any claimed endpoints confirmed first.
+        Confirming `same_as` merges the two entities; the older one survives
+        and the other's ID redirects to it.
+        """
+        return await self._run(
+            lambda conn: _writes.confirm_claim(conn, self._artifacts, claim, investigation, note)
+        )
+
+    async def reject_claim(self, claim: VanteId) -> Claim:
+        """Reject a proposed claim. Only its status changes."""
+        return await self._run(lambda conn: _writes.reject_claim(conn, claim))
+
+    async def _run[T](self, work: Callable[[sqlite3.Connection], T]) -> T:
+        if not self._open:
+            raise StoreError("the transaction has ended; start a new one with Store.write()")
+        return await self._writer.run(lambda conn: _atomically(conn, work))
+
+    def _close(self) -> None:
+        self._open = False
+
+
+class Store:
+    """A project's knowledge base: `<project>/vante.db` plus `artifacts/`.
+
+    Open it with `Store.open(project_dir)`, which creates and migrates the
+    database. All writes go through `write()`, one transaction at a time;
+    reads run on their own connection and see only committed writes.
+    """
+
+    def __init__(self, project_dir: Path, writer: Worker, reader: Worker) -> None:
+        self._artifacts = ArtifactDirectory(project_dir)
+        self._writer = writer
+        self._reader = reader
+        self._write_lock = asyncio.Lock()
+
+    @classmethod
+    async def open(cls, project_dir: Path) -> Self:
+        """Open the store of the project in `project_dir`, creating or migrating its database."""
+        if not project_dir.is_dir():
+            raise StoreError(f"not a project directory: {project_dir}")
+        path = project_dir / DATABASE_NAME
+        writer = Worker(path, "vante-store-writer")
+        reader = Worker(path, "vante-store-reader")
+        try:
+            await writer.start(migrate_schema=True)
+            await reader.start(migrate_schema=False)
+        except BaseException:
+            await writer.stop()
+            await reader.stop()
+            raise
+        return cls(project_dir, writer, reader)
+
+    async def close(self) -> None:
+        """Close both connections. Waits for a running write to finish first."""
+        async with self._write_lock:
+            await self._writer.stop()
+        await self._reader.stop()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        await self.close()
+
+    @asynccontextmanager
+    async def write(self) -> AsyncGenerator[Transaction]:
+        """Start a unit of work. It commits when the block ends and rolls back if it raises.
+
+        Writes are serialized: a second `write()` waits until the first has ended.
+        Starting one inside another on the same store is an error, not a deadlock.
+        """
+        if _writing.get() is self:
+            raise StoreError("a write is already in progress in this task; use its transaction")
+        async with self._write_lock:
+            try:
+                await self._writer.run(_begin)
+            except BaseException:
+                # A cancelled BEGIN may still run on the writer's thread; undo it there.
+                await asyncio.shield(self._writer.run(_rollback))
+                raise
+            transaction = Transaction(self._writer, self._artifacts)
+            token = _writing.set(self)
+            try:
+                yield transaction
+            except BaseException:
+                transaction._close()
+                await asyncio.shield(self._writer.run(_rollback))
+                raise
+            else:
+                transaction._close()
+                await asyncio.shield(self._writer.run(_commit))
+            finally:
+                _writing.reset(token)
+
+    async def put_artifact(self, data: bytes) -> str:
+        """Store bytes as an artifact and return their SHA-256. Storing them again is a no-op."""
+        return await asyncio.to_thread(self._artifacts.put_bytes, data)
+
+    async def put_artifact_file(self, path: Path) -> str:
+        """Store a copy of a file as an artifact and return its SHA-256."""
+        return await asyncio.to_thread(self._artifacts.put_file, path)
+
+    def artifact_path(self, sha256: str) -> Path:
+        """The stored artifact with this SHA-256. Raises `UnknownIdError` if it isn't stored."""
+        return self._artifacts.path(sha256)
+
+    async def get_entity(self, entity: VanteId) -> StoredEntity:
+        """The entity with this ID. Raises `UnknownIdError` if there is none."""
+        row_number = _rows.number(entity, IdKind.ENTITY)
+        return await self._read(lambda conn: _rows.entity(conn, row_number))
+
+    async def get_evidence(self, evidence: VanteId) -> Evidence:
+        """The evidence record with this ID. Raises `UnknownIdError` if there is none."""
+        row_number = _rows.number(evidence, IdKind.EVIDENCE)
+        return await self._read(lambda conn: _rows.evidence(conn, row_number))
+
+    async def evidence_for(self, item: VanteId | Relation | StoredRelation) -> list[Evidence]:
+        """The evidence an entity (by ID) or a relation rests on, oldest first."""
+        return await self._read(lambda conn: _rows.evidence_for(conn, item))
+
+    async def find_entities(self, entity_type: EntityType, value: str) -> list[StoredEntity]:
+        """The entities of a type with this value.
+
+        A hard identifier is matched by its normalized key, so any spelling finds
+        it, and there is at most one; an invalid one raises
+        `InvalidIdentifierError`. A soft type is matched by its exact value and
+        may have several entities.
+        """
+        return await self._read(lambda conn: _rows.find_entities(conn, entity_type, value))
+
+    async def relations_of(self, entity: VanteId) -> list[StoredRelation]:
+        """The relations from or to the entity, oldest first."""
+        row_number = _rows.number(entity, IdKind.ENTITY)
+        return await self._read(lambda conn: _rows.relations_of(conn, row_number))
+
+    async def get_claim(self, claim: VanteId) -> Claim:
+        """The claim with this ID. Raises `UnknownIdError` if there is none."""
+        row_number = _rows.number(claim, IdKind.CLAIM)
+        return await self._read(lambda conn: _rows.claim(conn, row_number))
+
+    async def claims(self, status: ClaimStatus | None = None) -> list[Claim]:
+        """The claims with this status, or all of them, oldest first."""
+        return await self._read(lambda conn: _rows.claims(conn, status))
+
+    async def snapshot(self) -> Snapshot:
+        """Everything in the knowledge base, read in one consistent snapshot, for export."""
+        return await self._read(_rows.snapshot)
+
+    async def _read[T](self, work: Callable[[sqlite3.Connection], T]) -> T:
+        """Run `work` in a read transaction, so it sees one consistent snapshot."""
+
+        def in_snapshot(conn: sqlite3.Connection) -> T:
+            conn.execute("BEGIN")
+            try:
+                return work(conn)
+            finally:
+                conn.execute("COMMIT")
+
+        return await self._reader.run(in_snapshot)
+
+
+def _atomically[T](conn: sqlite3.Connection, work: Callable[[sqlite3.Connection], T]) -> T:
+    """Run one operation so that, if it fails, none of its writes stay in the transaction."""
+    conn.execute("SAVEPOINT operation")
+    try:
+        result = work(conn)
+    except BaseException:
+        conn.execute("ROLLBACK TO operation")
+        conn.execute("RELEASE operation")
+        raise
+    conn.execute("RELEASE operation")
+    return result
+
+
+def _begin(conn: sqlite3.Connection) -> None:
+    conn.execute("BEGIN IMMEDIATE")
+
+
+def _commit(conn: sqlite3.Connection) -> None:
+    try:
+        conn.execute("COMMIT")
+    except BaseException:
+        _rollback(conn)
+        raise
+
+
+def _rollback(conn: sqlite3.Connection) -> None:
+    if conn.in_transaction:
+        conn.execute("ROLLBACK")
