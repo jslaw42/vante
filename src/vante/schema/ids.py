@@ -30,6 +30,9 @@ class VanteId:
     number: int
 
     def __post_init__(self) -> None:
+        # bool is an int subclass, and a float would render as e.g. `e1.5`.
+        if isinstance(self.number, bool) or not isinstance(self.number, int):
+            raise TypeError(f"a vante ID number must be an int, got {self.number!r}")
         if self.number < 1:
             raise ValueError(f"a vante ID number must be positive, got {self.number}")
 

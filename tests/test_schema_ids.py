@@ -29,3 +29,9 @@ def test_vante_id_rejects_malformed_text(text: str) -> None:
 def test_vante_id_number_must_be_positive() -> None:
     with pytest.raises(ValueError, match="positive"):
         VanteId(IdKind.ENTITY, 0)
+
+
+@pytest.mark.parametrize("number", [1.5, 2.0, True])
+def test_vante_id_number_must_be_an_integer(number: object) -> None:
+    with pytest.raises(TypeError):
+        VanteId(IdKind.ENTITY, number)  # ty: ignore[invalid-argument-type]

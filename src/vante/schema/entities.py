@@ -205,8 +205,9 @@ def normalize_url(value: str) -> str:
     dropped (80 for http and ws, 443 for https and wss, 21 for ftp), as is the
     fragment, which never reaches the server. An empty http(s) path becomes
     `/`, which RFC 9110 defines as the same resource. Userinfo, path and query
-    are kept exactly as given, including percent-encoding and dot segments,
-    because servers may treat any rewrite of them as a different resource.
+    (even an empty one, a bare `?`) are kept exactly as given, including
+    percent-encoding and dot segments, because servers may treat any rewrite
+    of them as a different resource.
     Whitespace and control characters anywhere in the URL are rejected.
     """
     text = value.strip()
@@ -228,7 +229,9 @@ def normalize_url(value: str) -> str:
     path = parts.path
     if not path and scheme in {"http", "https"}:
         path = "/"
-    query = f"?{parts.query}" if parts.query else ""
+    # urlsplit can't tell `/a?` from `/a`, but RFC 3986 §6.2.3 keeps an empty query.
+    has_query = "?" in text.partition("#")[0]
+    query = f"?{parts.query}" if has_query else ""
     return f"{scheme}://{netloc}{path}{query}"
 
 

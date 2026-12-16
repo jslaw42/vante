@@ -1,4 +1,5 @@
 import json
+import re
 from importlib.resources import files
 from pathlib import Path
 
@@ -38,3 +39,18 @@ def test_module_entry_point_writes_the_schema_to_the_given_path(tmp_path: Path) 
     main([str(output)])
 
     assert output.read_text(encoding="utf-8") == contract_json_schema()
+
+
+def test_contract_schema_rejects_a_blank_claim_rationale() -> None:
+    schema = json.loads(contract_json_schema())
+    rationale = schema["$defs"]["ClaimRecord"]["properties"]["rationale"]
+
+    assert re.search(rationale["pattern"], "Same name and city.")
+    assert not re.search(rationale["pattern"], " \t\n")
+
+
+def test_contract_schema_says_ingest_also_checks_entity_values() -> None:
+    description = json.loads(contract_json_schema())["description"]
+
+    assert "structure" in description
+    assert "normaliz" in description

@@ -184,7 +184,9 @@ class ClaimRecord(_Model):
     confidence: float = Field(
         ge=0, le=1, description="How likely the claim is to be true, from 0 to 1."
     )
-    rationale: str = Field(min_length=1, description="Why the adapter makes this claim.")
+    rationale: str = Field(
+        min_length=1, pattern=r"\S", description="Why the adapter makes this claim."
+    )
 
     @field_validator("rationale")
     @classmethod
@@ -258,7 +260,9 @@ def contract_json_schema() -> str:
         "title": "vante adapter contract record",
         "description": (
             f"One line of an adapter run's JSONL output, adapter contract version "
-            f"{CONTRACT_VERSION}. The first line is a header record. Generated from "
+            f"{CONTRACT_VERSION}. The first line is a header record. This schema checks "
+            "structure only: at ingest vante also normalizes each entity value by its type's "
+            "rules, so a record can pass this schema and still be rejected. Generated from "
             "src/vante/schema/contract.py by `python -m vante.schema`; don't edit by hand."
         ),
         **_RECORD.json_schema(),

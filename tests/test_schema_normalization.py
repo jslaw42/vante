@@ -192,6 +192,8 @@ def test_certificate_rejects_anything_but_a_sha256_fingerprint(value: str) -> No
         ("http://192.0.2.1/", "http://192.0.2.1/"),
         ("https://user:Pass@Example.com/", "https://user:Pass@example.com/"),
         ("ftp://files.example.com:21/pub", "ftp://files.example.com/pub"),
+        ("https://example.com/a?", "https://example.com/a?"),  # empty query is kept
+        ("https://example.com/a?#frag", "https://example.com/a?"),
     ],
 )
 def test_url_key_normalizes_scheme_and_host_and_keeps_path_and_query(value: str, key: str) -> None:

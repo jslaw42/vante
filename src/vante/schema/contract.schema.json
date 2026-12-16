@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "vante adapter contract record",
-  "description": "One line of an adapter run's JSONL output, adapter contract version 1.0. The first line is a header record. Generated from src/vante/schema/contract.py by `python -m vante.schema`; don't edit by hand.",
+  "description": "One line of an adapter run's JSONL output, adapter contract version 1.0. The first line is a header record. This schema checks structure only: at ingest vante also normalizes each entity value by its type's rules, so a record can pass this schema and still be rejected. Generated from src/vante/schema/contract.py by `python -m vante.schema`; don't edit by hand.",
   "$defs": {
     "AdapterInfo": {
       "additionalProperties": false,
@@ -106,6 +106,7 @@
         "rationale": {
           "description": "Why the adapter makes this claim.",
           "minLength": 1,
+          "pattern": "\\S",
           "title": "Rationale",
           "type": "string"
         }
