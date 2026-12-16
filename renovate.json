@@ -12,7 +12,22 @@
   "lockFileMaintenance": {
     "enabled": true
   },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Wrapped tool version in adapter Dockerfiles (see adapters/AGENTS.md)",
+      "managerFilePatterns": ["/^adapters/[^/]+/Dockerfile$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>[a-z-]+) depName=(?<depName>\\S+)(?: versioning=(?<versioning>\\S+))?\\s+ARG TOOL_VERSION=(?<currentValue>\\S+)"
+      ]
+    }
+  ],
   "packageRules": [
+    {
+      "description": "Let releases age before proposing them, so a compromised release has time to be caught and yanked",
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "minimumReleaseAge": "3 days"
+    },
     {
       "description": "Automerge minor, patch and digest updates once CI passes",
       "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest", "lockFileMaintenance"],
@@ -20,7 +35,7 @@
     },
     {
       "description": "One PR for the astral toolchain so ruff and ty move together",
-      "matchPackageNames": ["ruff", "ty", "uv", "uv_build", "astral-sh/ruff-pre-commit", "astral-sh/setup-uv"],
+      "matchPackageNames": ["ruff", "ty", "uv", "uv_build", "astral-sh/setup-uv"],
       "groupName": "astral toolchain"
     }
   ]
