@@ -9,7 +9,7 @@ depend on it, and every relation type allows only the pairs listed on it.
 from enum import StrEnum
 from itertools import product
 
-from vante.schema.entities import EntityType
+from vante.schema.entities import HARD_IDENTIFIER_TYPES, EntityType
 
 _E = EntityType
 
@@ -31,9 +31,12 @@ class RelationType(StrEnum):
       Account → Username.
     - `employed_by`: the person works or worked for the organization. Person →
       Organization.
-    - `same_as`: both entities are the same thing. Any type → the same type, and
-      only inside a claim, never as a fact: confirming the claim is what merges
-      the two entities (ADR-0008, ADR-0017).
+    - `same_as`: both entities are the same thing. A soft type (Person,
+      Organization, Location, Document) → the same type, and only inside a
+      claim, never as a fact: confirming the claim is what merges the two
+      entities (ADR-0008, ADR-0017). Hard-identifier entities are never merged
+      by a claim: two Accounts run by one human stay two Accounts, and the claim
+      is that one Person `owns` both.
     """
 
     RESOLVES_TO = "resolves_to"
@@ -75,9 +78,9 @@ def is_allowed_relation(
     """Whether `source_type -[relation]-> target_type` is allowed.
 
     Pass `in_claim=True` for a relation a claim asserts. Every pair allowed
-    as a fact is allowed in a claim too; `same_as` between two entities of
-    the same type is allowed only in a claim.
+    as a fact is allowed in a claim too; `same_as` between two soft entities
+    of the same type is allowed only in a claim.
     """
     if relation is RelationType.SAME_AS:
-        return in_claim and source_type is target_type
+        return in_claim and source_type is target_type and source_type not in HARD_IDENTIFIER_TYPES
     return (source_type, target_type) in _FACT_PAIRS[relation]

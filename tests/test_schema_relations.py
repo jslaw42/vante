@@ -1,6 +1,6 @@
 import pytest
 
-from vante.schema import EntityType, RelationType, is_allowed_relation
+from vante.schema import HARD_IDENTIFIER_TYPES, EntityType, RelationType, is_allowed_relation
 
 E = EntityType
 R = RelationType
@@ -66,12 +66,18 @@ def test_other_pairs_are_not_allowed(
     assert not is_allowed_relation(relation, source, target, in_claim=True)
 
 
-@pytest.mark.parametrize("entity_type", list(EntityType))
-def test_same_as_links_two_entities_of_one_type_only_inside_a_claim(
+@pytest.mark.parametrize("entity_type", [E.PERSON, E.ORGANIZATION, E.LOCATION, E.DOCUMENT])
+def test_same_as_links_two_soft_entities_of_one_type_only_inside_a_claim(
     entity_type: EntityType,
 ) -> None:
     assert is_allowed_relation(R.SAME_AS, entity_type, entity_type, in_claim=True)
     assert not is_allowed_relation(R.SAME_AS, entity_type, entity_type)
+
+
+@pytest.mark.parametrize("entity_type", sorted(HARD_IDENTIFIER_TYPES))
+def test_same_as_never_links_hard_identifier_entities(entity_type: EntityType) -> None:
+    # Two Accounts run by one human stay two Accounts; that claim is Person owns Account.
+    assert not is_allowed_relation(R.SAME_AS, entity_type, entity_type, in_claim=True)
 
 
 def test_same_as_never_links_different_types() -> None:
