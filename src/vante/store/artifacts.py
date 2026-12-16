@@ -48,7 +48,12 @@ class ArtifactDirectory:
         return path
 
     def _put(self, write: Callable[["_HashingWriter"], object]) -> str:
-        self._dir.mkdir(exist_ok=True)
+        try:
+            self._dir.mkdir()
+        except FileExistsError:
+            pass
+        else:
+            _fsync_directory(self._dir.parent)  # persist the new artifacts/ entry itself
         with tempfile.NamedTemporaryFile(dir=self._dir, prefix=".incoming-", delete=False) as tmp:
             temporary = Path(tmp.name)
             try:
