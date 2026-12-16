@@ -1,0 +1,28 @@
+name: Bug report
+description: Something in vante doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Don't include real investigation subjects or other personal data.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: "`vante --version` and `vante doctor` output"
+      render: text
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      placeholder: macOS 15 / Docker Desktop, Ubuntu 24.04 / Podman, ...
