@@ -35,8 +35,10 @@ vante = "vante.cli:app"
 dev = [
     "pre-commit>=4.7",
     "pytest>=9.2",
+    "pytest-socket>=0.8.1",
     "ruff>=0.17.7",
     "ty>=1.4",
+    "zizmor>=1.33.1",
 ]
 
 [build-system]
@@ -68,6 +70,7 @@ select = [
 all = "error"
 
 [tool.pytest.ini_options]
-addopts = ["--strict-markers", "--strict-config", "-ra"]
+# Tests never touch the network (pytest-socket). Unix sockets stay allowed for asyncio.
+addopts = ["--strict-markers", "--strict-config", "-ra", "--disable-socket", "--allow-unix-socket"]
 testpaths = ["tests"]
 xfail_strict = true

@@ -9,19 +9,18 @@ uv sync
 uv run pre-commit install
 ```
 
-`pre-commit install` sets up both the pre-commit hooks (ruff, ty) and the `commit-msg` hook (commitlint). The commitlint hook needs Node.js 22.12 or newer on your `PATH`.
+`pre-commit install` sets up both the pre-commit hooks (lockfile check, ruff, ty, actionlint, zizmor) and the `commit-msg` hook (commitlint). The commitlint hook needs Node.js 22.12 or newer on your `PATH`.
 
 ## Checks
 
-CI runs the same commands; run them before you push:
+CI runs the same two commands; run them before you push:
 
 ```sh
-uv lock --check
-uv run ruff format --check .
-uv run ruff check .
-uv run ty check
+uv run pre-commit run --all-files
 uv run pytest
 ```
+
+Tests must not touch the network; pytest-socket blocks it.
 
 ## Workflow
 

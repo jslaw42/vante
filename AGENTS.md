@@ -5,14 +5,13 @@ An OSINT agent harness: a Python CLI in `src/vante/` and adapter container image
 ## Done means green
 
 ```sh
-uv lock --check
-uv run ruff format .
-uv run ruff check --fix .
-uv run ty check
+uv run pre-commit run --all-files   # lockfile, ruff (fixes in place), ty, workflow linters
 uv run pytest
 ```
 
-All five pass before you push. CI runs the same checks.
+Both pass before you push. CI runs the same two commands.
+
+Tests never touch the network: pytest-socket blocks it. Fake the LLM, adapters and container runs instead of calling them.
 
 ## Workflow
 
