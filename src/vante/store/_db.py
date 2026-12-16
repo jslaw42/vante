@@ -47,7 +47,14 @@ def migrate(conn: sqlite3.Connection) -> None:
     WAL mode lets readers, vante's writer and LangGraph's checkpointer share the
     file. A database whose version is newer than this code knows is refused.
     """
-    conn.execute("PRAGMA journal_mode = WAL")
+    # SQLite answers with the mode it ended up in; it stays in its old mode when
+    # WAL isn't possible, for example on some network filesystems.
+    mode = conn.execute("PRAGMA journal_mode = WAL").fetchone()[0]
+    if str(mode).lower() != "wal":
+        raise StoreError(
+            f"vante.db can't use WAL journaling (SQLite stayed in {mode!r} mode); "
+            "keep the project on a local filesystem"
+        )
     migrations = _migrations()
     conn.execute("BEGIN IMMEDIATE")
     try:

@@ -28,7 +28,20 @@ from vante.store.models import (
 
 DATABASE_NAME = "vante.db"
 
-_writing: ContextVar["Store | None"] = ContextVar("vante_store_writing", default=None)
+
+class _WriteScope:
+    """Marks the tasks inside one `Store.write()` block.
+
+    Tasks started inside the block inherit it with the rest of the context, so it
+    is switched off when the block ends: such a task may then start its own write.
+    """
+
+    def __init__(self, store: "Store") -> None:
+        self.store = store
+        self.active = True
+
+
+_writing: ContextVar[_WriteScope | None] = ContextVar("vante_store_writing", default=None)
 
 
 class Transaction:
@@ -168,7 +181,8 @@ class Store:
         Writes are serialized: a second `write()` waits until the first has ended.
         Starting one inside another on the same store is an error, not a deadlock.
         """
-        if _writing.get() is self:
+        scope = _writing.get()
+        if scope is not None and scope.active and scope.store is self:
             raise StoreError("a write is already in progress in this task; use its transaction")
         async with self._write_lock:
             try:
@@ -178,7 +192,8 @@ class Store:
                 await asyncio.shield(self._writer.run(_rollback))
                 raise
             transaction = Transaction(self._writer, self._artifacts)
-            token = _writing.set(self)
+            scope = _WriteScope(self)
+            token = _writing.set(scope)
             try:
                 yield transaction
             except BaseException:
@@ -189,6 +204,7 @@ class Store:
                 transaction._close()
                 await asyncio.shield(self._writer.run(_commit))
             finally:
+                scope.active = False
                 _writing.reset(token)
 
     async def put_artifact(self, data: bytes) -> str:

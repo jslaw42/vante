@@ -66,7 +66,16 @@ class ArtifactDirectory:
         else:
             temporary.chmod(0o444)
             temporary.replace(final)
+            _fsync_directory(self._dir)  # persist the rename, not just the file's bytes
         return sha256
+
+
+def _fsync_directory(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 class _HashingWriter:

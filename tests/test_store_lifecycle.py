@@ -79,6 +79,23 @@ async def test_a_write_inside_a_write_is_refused_instead_of_deadlocking(tmp_path
                 pass
 
 
+async def test_a_task_started_inside_a_write_may_write_once_that_write_has_ended(
+    tmp_path: Path,
+) -> None:
+    async with await open_project(tmp_path) as store:
+        outer_done = asyncio.Event()
+
+        async def write_later() -> None:
+            await outer_done.wait()
+            async with store.write() as tx:
+                await tx.add_investigation("later")
+
+        async with store.write():
+            task = asyncio.create_task(write_later())
+        outer_done.set()
+        await task
+
+
 async def test_a_transaction_is_unusable_after_its_block(tmp_path: Path) -> None:
     async with await open_project(tmp_path) as store:
         async with store.write() as tx:
