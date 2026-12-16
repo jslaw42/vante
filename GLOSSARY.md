@@ -120,6 +120,14 @@ _Avoid_: Output format, protocol, API
 One execution of an adapter against a batch of input entities. It is the evidence every entity and relation it returned points to.
 _Avoid_: Job, scan, execution
 
+**Adapter manifest**:
+An adapter's description of itself: its name and version, the entity types it accepts and produces, its scope, whether it takes a batch, and its timeout.
+_Avoid_: Descriptor, metadata, spec
+
+**Run context**:
+What the runner hands one adapter run: the input entities with their vante IDs, the artifact directory, the HTTP client set up with the egress, and the adapter's settings.
+_Avoid_: Job, request, environment
+
 **Native adapter**:
 An adapter that queries a plain HTTP API (for example RDAP or crt.sh) inside vante itself.
 _Avoid_: Built-in tool, API plugin

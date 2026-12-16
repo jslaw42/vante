@@ -1,0 +1,98 @@
+"""The adapter protocol: how vante runs an adapter and what it gets back (ADR-0002, ADR-0016).
+
+An adapter is called with a `RunContext` for one adapter run and returns an async iterator of
+contract records, header record first: the same records a container adapter prints as JSONL.
+Native adapters implement `Adapter` directly as an async generator; the container runner will
+implement the same shape around an image. Either way the records go through one ingest path.
+
+The runner, not the adapter, builds the run context. In particular it builds the HTTP client,
+so egress and proxy settings stay out of adapters and tests can inject a mock transport.
+"""
+
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass
+from datetime import timedelta
+from enum import StrEnum
+from pathlib import Path
+from typing import Protocol
+
+import httpx
+
+from vante.schema import CONTRACT_VERSION, AdapterInfo, ContractRecord, EntityType, HeaderRecord
+from vante.schema.ids import VanteId
+
+
+class Scope(StrEnum):
+    """Whether an adapter only queries third-party sources or touches the subject's systems."""
+
+    PASSIVE = "passive"
+    ACTIVE = "active"
+
+
+@dataclass(frozen=True, kw_only=True)
+class AdapterManifest:
+    """What an adapter is and what it does, so leads can be planned and checked before a run."""
+
+    name: str
+    version: str
+    accepts: frozenset[EntityType]
+    """The entity types it takes as input."""
+    produces: frozenset[EntityType]
+    """The entity types it may return."""
+    scope: Scope
+    batch: bool
+    """Whether one adapter run takes many input entities."""
+    timeout: timedelta
+    """How long one adapter run may take before the runner stops it."""
+
+    def header(self) -> HeaderRecord:
+        """The header record that starts every adapter run's output."""
+        return HeaderRecord(
+            contract_version=CONTRACT_VERSION,
+            adapter=AdapterInfo(name=self.name, version=self.version),
+        )
+
+
+@dataclass(frozen=True, kw_only=True)
+class InputEntity:
+    """An entity an adapter run is asked about. Records point to it as `{"id": ...}`."""
+
+    id: VanteId
+    type: EntityType
+    value: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunContext[S]:
+    """Everything one adapter run gets from the runner.
+
+    `S` is the adapter's own settings type, taken from the effective config.
+    """
+
+    inputs: Sequence[InputEntity]
+    artifact_dir: Path
+    """Where the run writes raw captures. It declares each one with an artifact record."""
+    http: httpx.AsyncClient
+    """The client for all of the run's HTTP traffic, set up with the egress by the runner."""
+    settings: S
+
+
+class Adapter[S](Protocol):
+    """An adapter: a manifest plus a run that yields contract records, header first."""
+
+    @property
+    def manifest(self) -> AdapterManifest: ...
+
+    def run(self, context: RunContext[S]) -> AsyncIterator[ContractRecord]:
+        """Run once over `context.inputs`, yielding the header record and then the results.
+
+        Raises `AdapterRunError` when the run as a whole fails.
+        """
+        ...
+
+
+class AdapterRunError(Exception):
+    """An adapter run failed as a whole, for example because its source couldn't be reached.
+
+    The run's records must not be ingested: they would be an incomplete picture.
+    """
