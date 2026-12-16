@@ -33,7 +33,11 @@ type Handler = (
 def replay_fixtures(request: httpx.Request) -> httpx.Response:
     """Answer a DoH POST with the recorded response for its query name and type."""
     assert request.method == "POST"
-    assert (request.url.host, request.url.path) == ("doh.example", "/dns-query")
+    assert (request.url.scheme, request.url.host, request.url.path) == (
+        "https",
+        "doh.example",
+        "/dns-query",
+    )
     assert request.headers["content-type"] == "application/dns-message"
     question = dns.message.from_wire(request.content).question[0]
     name = question.name.to_text(omit_final_dot=True)
@@ -468,3 +472,11 @@ async def test_resolver_credentials_never_reach_a_run_error(
     message = str(excinfo.value)
     assert "s3cret" not in message
     assert "analyst" not in message
+
+
+async def test_a_resolver_query_string_never_reaches_the_artifact(tmp_path: Path) -> None:
+    await run_dns(tmp_path, "example.com", resolver=f"{RESOLVER}?key=s3cret")
+
+    raw = (tmp_path / "dns.json").read_text()
+    assert "s3cret" not in raw
+    assert json.loads(raw)["resolver"] == f"{RESOLVER}?***"

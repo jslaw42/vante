@@ -93,17 +93,20 @@ class Adapter[S](Protocol):
 
 
 def redact_url(url: str) -> str:
-    """Return `url` with any userinfo replaced by `***`.
+    """Return `url` with any userinfo and query string replaced by `***`.
 
     Use it wherever an endpoint URL is written down (artifacts, evidence, error
     messages): a URL from the global config or a `VANTE_*` variable may carry
-    credentials, and those must never end up in a project (ADR-0014).
+    credentials, as userinfo or as a query parameter such as `?key=…`, and
+    those must never end up in a project (ADR-0014). Scheme, host and path stay,
+    because they are what provenance needs.
     """
     parts = urlsplit(url)
-    if "@" not in parts.netloc:
-        return url
-    host = parts.netloc.rpartition("@")[2]
-    return urlunsplit(parts._replace(netloc=f"***@{host}"))
+    if "@" in parts.netloc:
+        parts = parts._replace(netloc=f"***@{parts.netloc.rpartition('@')[2]}")
+    if parts.query:
+        parts = parts._replace(query="***")
+    return urlunsplit(parts)
 
 
 class AdapterRunError(Exception):
