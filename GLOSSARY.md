@@ -54,6 +54,10 @@ _Avoid_: Hypothesis, guess, finding
 Folding two entities that are the same thing into one. It happens automatically only on identical normalized hard identifiers; any other identity match is a claim.
 _Avoid_: Dedupe, link, resolve
 
+**Hard identifier**:
+A value that identifies exactly one thing of its type once normalized, such as an email address, a domain, an IP, a bare username handle, or a platform plus its account ID. Entities with the same hard identifier are the same entity.
+_Avoid_: Unique key, selector, strong identifier
+
 ## Work
 
 **Lead**:
@@ -99,6 +103,14 @@ _Avoid_: Plugin, module, integration, connector
 **Container adapter**:
 An adapter that runs an external tool (for example holehe or maigret) inside a vante-maintained container image.
 _Avoid_: Docker tool, tool image
+
+**Adapter contract**:
+The versioned record format every adapter returns: entities, relations, claims and artifacts in vante's schema, preceded by a header naming the contract version and the adapter.
+_Avoid_: Output format, protocol, API
+
+**Adapter run**:
+One execution of an adapter against a batch of input entities. It is the evidence every entity and relation it returned points to.
+_Avoid_: Job, scan, execution
 
 **Native adapter**:
 An adapter that queries a plain HTTP API (for example RDAP or crt.sh) inside vante itself.

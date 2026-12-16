@@ -57,7 +57,7 @@ Stack: Typer (subcommands), prompt_toolkit (REPL input, history, completion of c
 - **Free text** in the session is turned by the lead agent into **proposed entities**. They only count once the analyst confirms them.
 - File import is not part of v1.
 
-## 3. Projects, investigations and storage (ADR-0004)
+## 3. Projects, investigations and storage (ADR-0004, ADR-0018)
 
 A **project** is a case workspace holding several **investigations** that share one knowledge base.
 
@@ -79,9 +79,11 @@ A **project** is a case workspace holding several **investigations** that share 
 ### Data model
 
 - **Entities:** a fixed set of core types: Person, Organization, Username, Account, Email, Phone, Domain, IP, Netblock/ASN, Certificate, URL, Location, Document. Aligned with STIX 2.1 cyber-observables where it fits.
-- **Relations:** typed and directed (`owns`, `registered`, `resolves_to`, `uses_alias`, `employed_by`, …).
+- **Relations:** typed and directed, from a closed vocabulary with allowed source and target types (`owns`, `registered`, `resolves_to`, `uses_alias`, `employed_by`, …). `same_as` is only valid inside a claim (ADR-0017).
 - **Provenance rule (ADR-0003):** every entity and relation must point to evidence: an adapter run with its artifact, an analyst input, or a note. LLM inferences and anything an LLM extracts from page text are **claims** with a confidence score and the evidence they rest on. Claims become facts only when the analyst confirms them.
-- **Merging (ADR-0008):** automatic only on normalized hard identifiers (lowercased email, punycode/lowercased domain, canonical IP, platform plus account ID). Soft identity matches (person ↔ person, "same human behind these two accounts") are claims.
+- **Merging (ADR-0008, ADR-0017):** automatic only on normalized hard identifiers (lowercased email, punycode/lowercased domain, canonical IP, bare username handle, platform plus account ID). The store keeps one entity per hard identifier, so ingesting a known one adds evidence to it. Soft identity matches (person ↔ person, "same human behind these two accounts") are `same_as` claims; confirming one merges the entities and leaves a redirect from the merged-away ID.
+- **IDs:** per-project integers with a kind prefix (`e42` entity, `v103` evidence, `c7` claim, `l12` lead), short enough to type in the session and cite in reports (ADR-0017).
+- **Store access:** stdlib `sqlite3` behind one store module, with a single serialized writer for vante's asyncio code (ADR-0018).
 
 ## 4. Agents
 
@@ -133,12 +135,14 @@ LangSmith/LangChain tracing is forced off unless it is explicitly enabled in van
 
 ## 5. Adapters and tool execution
 
-### One contract, two kinds (ADR-0002)
+### One contract, two kinds (ADR-0002, ADR-0016)
 
 Every adapter returns **JSONL in vante's entity/relation/evidence schema**. vante validates it, enforces the provenance rule, merges and stores it. Agents never read raw tool output; they get a summary and query the store.
 
+The stream starts with a header carrying the `contract_version`, and vante rejects a major version it doesn't support. New entities are referenced by batch-local refs, input entities by their vante IDs. vante, not the adapter, writes the adapter run's evidence record (ADR-0016).
+
 - **Container adapters** run external tools (holehe, maigret, subfinder, …) in vante-maintained images. The image contains the tool plus a small wrapper. It receives input entities as JSON on stdin, writes JSONL to stdout, and writes raw output to a mounted artifact directory. Parsing is deterministic and happens inside the image, so no host-side code is needed per tool.
-- **Native adapters** query plain HTTP APIs (RDAP/WHOIS, DNS, crt.sh, Shodan, HIBP, Wayback, web search, page fetch) inside vante, under the same contract, proxy and scope rules.
+- **Native adapters** query plain HTTP APIs (RDAP/WHOIS, DNS, crt.sh, Shodan, HIBP, Wayback, web search, page fetch) inside vante, under the same contract, proxy and scope rules. They yield the same records in-process and go through the same ingest path. DNS uses DNS over HTTPS so it follows the egress (ADR-0019).
 
 Each adapter has a **manifest**: accepted and produced entity types, passive/active, required API keys, batch support, timeout, resource limits and (for container adapters) the image digest.
 
@@ -183,7 +187,7 @@ built-in defaults < global ~/.config/vante/config.toml < project vante.toml
 - **Project:** enabled specialists, proxy overrides, auto-approve policy, budgets.
 - **Investigation:** description, seeds, model overrides, its own auto-approve policy.
 
-vante **refuses to load secrets** from project or investigation configs, so a project directory can be zipped and handed over safely.
+vante **refuses to load secrets** from project or investigation configs, so a project directory can be zipped and handed over safely. The refusal is structural: secret settings exist only in the global config, and unknown keys are an error at every layer.
 
 ## 7. Outputs
 
