@@ -147,3 +147,7 @@ _Avoid_: Message, event, row
 **Ref**:
 A batch-local name an adapter gives a new entity in its output, so that relations and claims in the same output can point to it before it has a vante ID.
 _Avoid_: Temp ID, local ID
+
+**Ingest**:
+Checking one adapter run's contract records and storing them with the run's evidence, all or nothing. It is the one path every adapter's output takes into the knowledge base, so the provenance rule is enforced there.
+_Avoid_: Import, load, parse
