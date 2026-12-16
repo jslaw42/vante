@@ -1,0 +1,27 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    ":semanticCommits",
+    "helpers:pinGitHubActionDigests",
+    "docker:pinDigests"
+  ],
+  "pre-commit": {
+    "enabled": true
+  },
+  "lockFileMaintenance": {
+    "enabled": true
+  },
+  "packageRules": [
+    {
+      "description": "Automerge minor, patch and digest updates once CI passes",
+      "matchUpdateTypes": ["minor", "patch", "digest", "pinDigest", "lockFileMaintenance"],
+      "automerge": true
+    },
+    {
+      "description": "One PR for the astral toolchain so ruff and ty move together",
+      "matchPackageNames": ["ruff", "ty", "uv", "uv_build", "astral-sh/ruff-pre-commit", "astral-sh/setup-uv"],
+      "groupName": "astral toolchain"
+    }
+  ]
+}
