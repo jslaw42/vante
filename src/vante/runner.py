@@ -8,12 +8,16 @@ metadata only vante knows (ADR-0016).
 
 The egress is `direct`. The HTTP client ignores proxy variables in the
 environment (`trust_env=False`), because a proxy taken from there would make
-the egress recorded in the evidence untrue (design §5, "Egress"). It speaks
+the egress recorded in the evidence untrue (design §5, "Egress"). And because
+vante has no egress setting yet, a run refuses to start while a proxy variable
+is set: going direct behind an analyst who relies on that proxy would expose
+their address. It speaks
 HTTP/2, the minimum RFC 8484 recommends for DoH; Quad9, the default resolver,
 answers HTTP/1.1 requests with 505.
 """
 
 import asyncio
+import os
 import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -51,6 +55,18 @@ class NativeRunResult:
     """The known entities the run merged a hard identifier into, as stored."""
 
 
+_PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+
+
+def _refuse_environment_proxy() -> None:
+    for name in (*_PROXY_VARIABLES, *(v.lower() for v in _PROXY_VARIABLES)):
+        if os.environ.get(name, ""):  # an empty variable means no proxy
+            raise RunnerError(
+                f"{name} is set, but vante can't send adapter traffic through a proxy yet; "
+                "the run would go direct and expose your address. Unset it to run direct."
+            )
+
+
 async def run_native_adapter(
     project: Path,
     adapter: str,
@@ -63,6 +79,7 @@ async def run_native_adapter(
 
     `transport` replaces the HTTP client's network transport; `None` is the real network.
     """
+    _refuse_environment_proxy()
     native = NATIVE_ADAPTERS.get(adapter)
     if native is None:
         known = ", ".join(sorted(NATIVE_ADAPTERS))

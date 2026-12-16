@@ -1,3 +1,4 @@
+import math
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -656,4 +657,17 @@ async def test_same_as_between_ids_of_one_entity_is_refused(store: Store) -> Non
                 confidence=0.5,
                 rationale="r",
                 evidence=[page],
+            )
+
+
+@pytest.mark.parametrize("number", [math.nan, math.inf, -math.inf])
+async def test_non_finite_numbers_in_attributes_are_refused(store: Store, number: float) -> None:
+    async with store.write() as tx:
+        evidence = await tx.record_evidence(
+            AnalystInput(investigation=INVESTIGATION, description="the analyst typed it")
+        )
+        with pytest.raises(StoreError, match="finite"):
+            await tx.upsert_entity(
+                Entity(type=EntityType.PERSON, value="Jane Doe", attributes={"score": number}),
+                evidence=evidence,
             )

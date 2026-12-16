@@ -57,7 +57,7 @@ async def export_json(project: Path) -> str:
     """The project's knowledge base as JSON text, ending in a newline."""
     async with await Store.open(project) as store:
         snapshot = await store.snapshot()
-    return json.dumps(_document(snapshot), indent=2, ensure_ascii=False) + "\n"
+    return json.dumps(_document(snapshot), indent=2, ensure_ascii=False, allow_nan=False) + "\n"
 
 
 def _document(snapshot: Snapshot) -> dict[str, object]:

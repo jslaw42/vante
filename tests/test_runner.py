@@ -216,3 +216,17 @@ async def test_an_adapter_that_raises_unexpectedly_is_reported_as_a_failed_run(
     with pytest.raises(AdapterRunError, match=r"^the stalls adapter run failed: bad answer$"):
         await run_native_adapter(project, "stalls", E1, "acme", transport=replay())
     assert await snapshot(project) == before
+
+
+@pytest.mark.parametrize("name", ["HTTPS_PROXY", "http_proxy", "ALL_PROXY"])
+async def test_a_proxy_in_the_environment_is_refused_rather_than_bypassed(
+    project: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    # vante has no egress setting yet; going direct behind the analyst's back would
+    # expose their address, so the run refuses instead.
+    monkeypatch.setenv(name, "http://proxy.example:3128")
+
+    message = await refused(project, "dns", E1, "acme")
+
+    assert name in message
+    assert "direct" in message
