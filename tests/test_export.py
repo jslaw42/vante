@@ -16,7 +16,7 @@ from vante.export import export_json
 from vante.project import init_project, new_investigation
 from vante.runner import run_native_adapter
 from vante.schema import Entity, EntityType, RelationType, VanteId
-from vante.store import AnalystInput, Relation, Store
+from vante.store import AdapterRun, AnalystInput, Relation, Store
 
 
 @pytest.fixture(autouse=True)
@@ -317,3 +317,33 @@ async def test_attribute_keys_are_exported_sorted_at_every_level(project: Path) 
     assert list(attributes) == ["alpha", "zeta"]
     assert list(attributes["alpha"]) == ["b", "y"]
     assert list(attributes["alpha"]["b"][0]) == ["c", "d"]
+
+
+async def test_an_endpoint_stored_without_ingest_is_still_exported_redacted(
+    project: Path,
+) -> None:
+    # Ingest redacts endpoints, but the store accepts evidence written directly too.
+    await new_investigation(project, "acme", [])
+    async with await Store.open(project) as store, store.write() as tx:
+        await tx.record_evidence(
+            AdapterRun(
+                investigation="acme",
+                adapter="dns",
+                adapter_version="1",
+                contract_version="1.0",
+                image_digest=None,
+                command="dns 1 on e1",
+                started_at=datetime(2026, 12, 16, tzinfo=UTC),
+                ended_at=datetime(2026, 12, 16, tzinfo=UTC),
+                egress="direct",
+                endpoint="https://analyst:hunter2@doh.example/dns-query?key=s3cret",
+                exit_status=0,
+            )
+        )
+
+    text = await export_json(project)
+
+    assert "hunter2" not in text
+    assert "s3cret" not in text
+    [run] = json.loads(text)["evidence"]
+    assert run["endpoint"] == "https://***@doh.example/dns-query?***"

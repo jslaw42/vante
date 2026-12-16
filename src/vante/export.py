@@ -2,7 +2,8 @@
 
 The document is deterministic: the same knowledge base always exports to the
 same text. Keys come in the order shown below and keys inside `attributes` are
-sorted, every list is oldest first (in vante ID order), vante IDs are strings
+sorted, every list is oldest first (in vante ID order) except an investigation's
+`seeds`, which keep the order they were added in, vante IDs are strings
 such as `e1`, `v2` or `c3`, and times are ISO 8601 in UTC with a `Z`.
 `export_version` changes whenever the shape below changes in a way a reader
 could notice; this is version 1:
@@ -35,8 +36,8 @@ could notice; this is version 1:
 `redirects` and wherever it was cited before the merge. A claimed relation's
 endpoints may be claim IDs. Artifacts are referred to by their SHA-256 only:
 their bytes stay in the project's `artifacts/` directory. The export holds no
-config values, and endpoints were redacted when they were ingested, so it
-holds no secrets (ADR-0014).
+config values, and endpoints are redacted (again, after ingest did) on the way
+out, so it holds no secrets (ADR-0014).
 """
 
 import json
@@ -45,6 +46,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from vante import __version__
+from vante.adapters.base import redact_url
 from vante.schema import Entity, VanteId
 from vante.store import AnalystInput, Claim, Evidence, Snapshot, Store, StoredEntity, StoredRelation
 
@@ -117,7 +119,8 @@ def _evidence(evidence: Evidence) -> dict[str, object]:
         "started_at": _time(record.started_at),
         "ended_at": _time(record.ended_at),
         "egress": record.egress,
-        "endpoint": record.endpoint,
+        # Ingest already redacts, but evidence can reach the store another way.
+        "endpoint": None if record.endpoint is None else redact_url(record.endpoint),
         "exit_status": record.exit_status,
         "artifacts": [
             {"sha256": artifact.sha256, "media_type": artifact.media_type}
