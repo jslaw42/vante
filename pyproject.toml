@@ -1,0 +1,73 @@
+[project]
+name = "vante"
+version = "0.0.0"
+description = "Agent harness for OSINT investigations"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [{ name = "jslaw42" }]
+requires-python = ">=3.12"
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Information Technology",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
+    "Topic :: Security",
+]
+dependencies = ["typer>=0.29"]
+
+[project.urls]
+Repository = "https://github.com/jslaw42/vante"
+Issues = "https://github.com/jslaw42/vante/issues"
+Changelog = "https://github.com/jslaw42/vante/blob/main/CHANGELOG.md"
+
+[project.scripts]
+vante = "vante.cli:app"
+
+[dependency-groups]
+dev = [
+    "pre-commit>=4.7",
+    "pytest>=9.2",
+    "ruff>=0.17.7",
+    "ty>=1.4",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.16,<0.14"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "E", "W",  # pycodestyle
+    "F",       # pyflakes
+    "I",       # isort
+    "B",       # bugbear
+    "UP",      # pyupgrade
+    "SIM",     # simplify
+    "RUF",     # ruff-specific
+    "PT",      # pytest style
+    "S",       # bandit (security)
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]  # asserts are how pytest works
+
+[tool.ty.rules]
+# Treat every diagnostic as an error so warnings can't pile up unnoticed.
+all = "error"
+
+[tool.pytest.ini_options]
+addopts = ["--strict-markers", "--strict-config", "-ra"]
+testpaths = ["tests"]
+xfail_strict = true

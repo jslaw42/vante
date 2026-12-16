@@ -1,0 +1,7 @@
+# Adapter images pinned by digest (ADR-0009). Each vante release ships the
+# digests listed here. Maintained by .github/workflows/images.yml; edit by hand
+# only to remove an adapter.
+#
+# <adapter> = "ghcr.io/jslaw42/vante-adapter-<adapter>:<tool-version>-r<rev>@sha256:<digest>"
+
+[images]
