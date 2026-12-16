@@ -30,7 +30,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, HttpUrl, UrlConstraints, ValidationError
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    HttpUrl,
+    UrlConstraints,
+    ValidationError,
+    field_validator,
+)
 from pydantic_core import ErrorDetails
 
 ENV_PREFIX = "VANTE_"
@@ -70,8 +77,18 @@ class _GlobalLayer(_Section):
     tracing: TracingSettings = TracingSettings()
 
 
+class _ProjectDnsSettings(DnsSettings):
+    @field_validator("resolver")
+    @classmethod
+    def _refuse_credentials(cls, url: HttpUrl) -> HttpUrl:
+        # A URL is the one place a secret could hide inside an allowed key (ADR-0014).
+        if url.username is not None or url.password is not None:
+            raise ValueError("a URL outside the global config can't carry credentials")
+        return url
+
+
 class _ProjectLayer(_Section):
-    dns: DnsSettings = DnsSettings()
+    dns: _ProjectDnsSettings = _ProjectDnsSettings()
 
 
 class _InvestigationLayer(_Section):
@@ -171,6 +188,15 @@ def _env_layer(env: Mapping[str, str]) -> _Layer:
             key = tuple(name.removeprefix(ENV_PREFIX).lower().split("__"))
             data = _deep_merge([data, _nest(key, value)])
             spellings[key] = name
+    # A variable nested under another one's setting would be lost in the merge, not refused.
+    nested = sorted(
+        name
+        for key, name in spellings.items()
+        if any(key[: len(other)] == other for other in spellings if len(other) < len(key))
+    )
+    if nested:
+        lines = "\n".join(f"  - {name} is not a known setting" for name in nested)
+        raise ConfigError(f"environment:\n{lines}")
     return _Layer(source="environment", model=Config, data=data, spellings=spellings)
 
 

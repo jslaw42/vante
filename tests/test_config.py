@@ -179,3 +179,28 @@ def test_effective_config_is_immutable(env: dict[str, str]) -> None:
 
     with pytest.raises(ValidationError):
         config.tracing.langsmith = True  # ty: ignore[invalid-assignment]
+
+
+def test_project_config_refuses_credentials_in_the_resolver_url(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    project_toml = write(
+        tmp_path / "project" / "vante.toml",
+        '[dns]\nresolver = "https://analyst:hunter2@dns.example/dns-query"\n',
+    )
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(project_dir=project_toml.parent, env=env)
+
+    message = str(excinfo.value)
+    assert str(project_toml) in message
+    assert "dns.resolver" in message
+    assert "hunter2" not in message
+
+
+def test_environment_variable_nested_under_a_setting_is_an_error(env: dict[str, str]) -> None:
+    # The nested variable comes first, so a later merge must not overwrite it silently.
+    env |= {"VANTE_DNS__RESOLVER__EXTRA": "x", "VANTE_DNS__RESOLVER": QUAD9}
+
+    with pytest.raises(ConfigError, match="VANTE_DNS__RESOLVER__EXTRA"):
+        load_config(env=env)
