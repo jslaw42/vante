@@ -51,7 +51,7 @@ def init(
     """Create a project: its config, knowledge base and artifact store."""
     try:
         project = asyncio.run(init_project(directory))
-    except (ProjectError, StoreError) as error:
+    except (ProjectError, StoreError, OSError) as error:
         _fail(str(error))
     typer.echo(f"Created a project in {project}")
     typer.echo("Next: vante inv new <name> --seed type:value")
@@ -73,7 +73,7 @@ def inv_new(
     try:
         project = find_project(Path.cwd())
         created = asyncio.run(new_investigation(project, name, seeds or []))
-    except (ProjectError, StoreError) as error:
+    except (ProjectError, StoreError, OSError) as error:
         _fail(str(error))
     typer.echo(f"Created investigation {name} in {created.path}")
     if created.seeds:

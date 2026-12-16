@@ -33,7 +33,7 @@ REPORTS_DIR = "reports"
 NOTES_DIR = "notes"
 
 MAX_NAME_LENGTH = 64
-_SLUG = re.compile(r"[a-z0-9][a-z0-9-]*")
+_SLUG = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
 
 _PROJECT_CONFIG = f"""\
 # vante project config: settings for every investigation in this project.
@@ -91,10 +91,14 @@ async def init_project(directory: Path) -> Path:
 
 
 def find_project(start: Path) -> Path:
-    """The project `start` is in: the nearest directory, from `start` upwards, with a vante.toml."""
+    """The project `start` is in: the nearest directory, from `start` upwards, that is a project.
+
+    A project directory holds both a vante.toml and a vante.db. An investigation
+    directory has a vante.toml of its own but no database, so it is skipped.
+    """
     start = start.resolve()
     for directory in (start, *start.parents):
-        if (directory / CONFIG_NAME).is_file():
+        if (directory / CONFIG_NAME).is_file() and (directory / DATABASE_NAME).is_file():
             return directory
     raise ProjectError(
         f"no vante project in {start} or any parent directory; create one with `vante init`"

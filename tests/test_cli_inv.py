@@ -250,3 +250,37 @@ def test_a_store_from_a_newer_vante_is_reported_and_nothing_is_created(project: 
     assert result.exit_code == 1
     assert "upgrade vante" in result.stderr
     assert not (project / "investigations" / "acme").exists()
+
+
+def test_inv_new_from_inside_an_investigation_uses_the_project(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert runner.invoke(app, ["inv", "new", "acme"]).exit_code == 0
+    monkeypatch.chdir(project / "investigations" / "acme" / "notes")
+
+    result = runner.invoke(app, ["inv", "new", "beta"])
+
+    assert result.exit_code == 0, result.output
+    assert (project / "investigations" / "beta").is_dir()
+    assert not (project / "investigations" / "acme" / "vante.db").exists()
+
+
+def test_a_name_ending_in_a_hyphen_is_refused(project: Path) -> None:
+    result = runner.invoke(app, ["inv", "new", "acme-"])
+
+    assert result.exit_code == 1
+    assert not (project / "investigations" / "acme-").exists()
+
+
+def test_a_filesystem_error_is_reported_without_a_traceback(project: Path) -> None:
+    investigations = project / "investigations"
+    investigations.mkdir()
+    investigations.chmod(0o500)
+    try:
+        result = runner.invoke(app, ["inv", "new", "acme"])
+    finally:
+        investigations.chmod(0o700)
+
+    assert result.exit_code == 1
+    assert result.stderr.startswith("error: ")
+    assert not isinstance(result.exception, OSError)
