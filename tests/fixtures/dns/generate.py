@@ -13,7 +13,6 @@ from pathlib import Path
 import dns.flags
 import dns.message
 import dns.rcode
-import dns.rdatatype
 import dns.rrset
 
 FIXTURES = Path(__file__).parent

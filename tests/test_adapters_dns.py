@@ -33,7 +33,7 @@ type Handler = (
 def replay_fixtures(request: httpx.Request) -> httpx.Response:
     """Answer a DoH POST with the recorded response for its query name and type."""
     assert request.method == "POST"
-    assert str(request.url) == RESOLVER
+    assert (request.url.host, request.url.path) == ("doh.example", "/dns-query")
     assert request.headers["content-type"] == "application/dns-message"
     question = dns.message.from_wire(request.content).question[0]
     name = question.name.to_text(omit_final_dot=True)
@@ -49,13 +49,14 @@ async def run_dns(
     tmp_path: Path,
     *domains: str,
     handler: Handler = replay_fixtures,
+    resolver: str = RESOLVER,
 ) -> list[dict[str, object]]:
     """Run the adapter on input domains e1, e2, ... and return its records as parsed JSONL."""
     inputs = [
         InputEntity(id=VanteId.parse(f"e{n}"), type=EntityType.DOMAIN, value=domain)
         for n, domain in enumerate(domains, start=1)
     ]
-    settings = DnsSettings.model_validate({"resolver": RESOLVER})
+    settings = DnsSettings.model_validate({"resolver": resolver})
     tmp_path.mkdir(exist_ok=True)
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         context = RunContext(inputs=inputs, artifact_dir=tmp_path, http=http, settings=settings)
@@ -443,3 +444,27 @@ def test_the_manifest_describes_a_passive_batched_domain_lookup() -> None:
     assert manifest.batch
     assert manifest.accepts == {EntityType.DOMAIN}
     assert manifest.produces == {EntityType.DOMAIN, EntityType.IP}
+
+
+RESOLVER_WITH_CREDENTIALS = "https://analyst:s3cret@doh.example/dns-query"
+
+
+async def test_resolver_credentials_never_reach_the_artifact(tmp_path: Path) -> None:
+    await run_dns(tmp_path, "example.com", resolver=RESOLVER_WITH_CREDENTIALS)
+
+    raw = (tmp_path / "dns.json").read_text()
+    assert "s3cret" not in raw
+    assert "analyst" not in raw
+    assert json.loads(raw)["resolver"] == "https://***@doh.example/dns-query"
+
+
+@pytest.mark.parametrize("handler", [http_503, timeout, not_dns, wrong_question])
+async def test_resolver_credentials_never_reach_a_run_error(
+    tmp_path: Path, handler: Callable[[httpx.Request], httpx.Response]
+) -> None:
+    with pytest.raises(AdapterRunError) as excinfo:
+        await run_dns(tmp_path, "a.test", handler=handler, resolver=RESOLVER_WITH_CREDENTIALS)
+
+    message = str(excinfo.value)
+    assert "s3cret" not in message
+    assert "analyst" not in message

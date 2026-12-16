@@ -30,6 +30,7 @@ from vante.adapters.base import (
     InputEntity,
     RunContext,
     Scope,
+    redact_url,
 )
 from vante.config import DnsSettings
 from vante.schema import (
@@ -107,7 +108,8 @@ class DnsAdapter:
                 batch.add_answer(query, response)
         for record in batch.records():
             yield record
-        yield _write_artifact(context.artifact_dir, {"resolver": resolver, "queries": captured})
+        capture: dict[str, object] = {"resolver": redact_url(resolver), "queries": captured}
+        yield _write_artifact(context.artifact_dir, capture)
 
 
 def _input_ids(inputs: Sequence[InputEntity]) -> dict[str, VanteId]:
@@ -151,8 +153,13 @@ async def _ask_all(
 async def _ask(
     http: httpx.AsyncClient, resolver: str, query: dns.message.Message
 ) -> dns.message.Message:
-    """Send one RFC 8484 POST query and return the resolver's answer."""
+    """Send one RFC 8484 POST query and return the resolver's answer.
+
+    Errors name the resolver without its credentials, and they don't chain the
+    httpx error, whose text and traceback would show the full URL.
+    """
     question = query.question[0].to_text()
+    shown = redact_url(resolver)
     try:
         reply = await http.post(
             resolver,
@@ -161,16 +168,17 @@ async def _ask(
         )
         reply.raise_for_status()
     except httpx.HTTPError as error:
-        raise AdapterRunError(f"DoH query {question!r} to {resolver} failed: {error}") from error
+        reason = str(error).replace(resolver, shown)
+        raise AdapterRunError(f"DoH query {question!r} to {shown} failed: {reason}") from None
     try:
         response = dns.message.from_wire(reply.content)
     except dns.exception.DNSException as error:
         raise AdapterRunError(
-            f"DoH query {question!r} to {resolver} got no DNS message back: {error}"
+            f"DoH query {question!r} to {shown} got no DNS message back: {error}"
         ) from error
     if not query.is_response(response):
         raise AdapterRunError(
-            f"DoH query {question!r} to {resolver} got an answer to another question"
+            f"DoH query {question!r} to {shown} got an answer to another question"
         )
     return response
 

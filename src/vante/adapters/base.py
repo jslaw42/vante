@@ -15,6 +15,7 @@ from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -89,6 +90,20 @@ class Adapter[S](Protocol):
         Raises `AdapterRunError` when the run as a whole fails.
         """
         ...
+
+
+def redact_url(url: str) -> str:
+    """Return `url` with any userinfo replaced by `***`.
+
+    Use it wherever an endpoint URL is written down (artifacts, evidence, error
+    messages): a URL from the global config or a `VANTE_*` variable may carry
+    credentials, and those must never end up in a project (ADR-0014).
+    """
+    parts = urlsplit(url)
+    if "@" not in parts.netloc:
+        return url
+    host = parts.netloc.rpartition("@")[2]
+    return urlunsplit(parts._replace(netloc=f"***@{host}"))
 
 
 class AdapterRunError(Exception):
