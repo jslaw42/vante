@@ -187,7 +187,7 @@ built-in defaults < global ~/.config/vante/config.toml < project vante.toml
 - **Project:** enabled specialists, proxy overrides, auto-approve policy, budgets.
 - **Investigation:** description, seeds, model overrides, its own auto-approve policy.
 
-vante **refuses to load secrets** from project or investigation configs, so a project directory can be zipped and handed over safely. The refusal is structural: secret settings exist only in the global config, and unknown keys are an error at every layer.
+vante **refuses to load secrets** from project or investigation configs, so a project directory can be zipped and handed over safely.
 
 ## 7. Outputs
 
