@@ -1,3 +1,4 @@
 from vante.cli import app
 
-app(prog_name="vante")
+if __name__ == "__main__":
+    app(prog_name="vante")
