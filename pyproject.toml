@@ -42,6 +42,7 @@ dev = [
     "anyio>=4.16.0",
     "pre-commit>=4.7",
     "pytest>=9.2",
+    "pytest-asyncio>=1.5.0",
     "pytest-socket>=0.8.1",
     "ruff>=0.17.7",
     "ty>=1.4",
@@ -80,4 +81,6 @@ all = "error"
 # Tests never touch the network (pytest-socket). Unix sockets stay allowed for asyncio.
 addopts = ["--strict-markers", "--strict-config", "-ra", "--disable-socket", "--allow-unix-socket"]
 testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 xfail_strict = true
