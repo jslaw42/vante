@@ -102,11 +102,17 @@ def redact_url(url: str) -> str:
     because they are what provenance needs.
     """
     parts = urlsplit(url)
-    if "@" in parts.netloc:
-        parts = parts._replace(netloc=f"***@{parts.netloc.rpartition('@')[2]}")
-    if parts.query:
-        parts = parts._replace(query="***")
-    return urlunsplit(parts)
+    netloc = parts.netloc
+    if "@" in netloc:
+        netloc = f"***@{netloc.rpartition('@')[2]}"
+    redacted = urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+    # Built by hand because urlunsplit drops an empty query's `?`, which would
+    # record a different endpoint.
+    if "?" in url.partition("#")[0]:
+        redacted += "?***" if parts.query else "?"
+    if parts.fragment:
+        redacted += f"#{parts.fragment}"
+    return redacted
 
 
 class AdapterRunError(Exception):

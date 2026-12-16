@@ -480,3 +480,9 @@ async def test_a_resolver_query_string_never_reaches_the_artifact(tmp_path: Path
     raw = (tmp_path / "dns.json").read_text()
     assert "s3cret" not in raw
     assert json.loads(raw)["resolver"] == f"{RESOLVER}?***"
+
+
+async def test_a_resolver_with_an_empty_query_is_recorded_unchanged(tmp_path: Path) -> None:
+    await run_dns(tmp_path, "example.com", resolver=f"{RESOLVER}?")
+
+    assert json.loads((tmp_path / "dns.json").read_text())["resolver"] == f"{RESOLVER}?"
