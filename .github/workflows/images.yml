@@ -12,9 +12,14 @@ on:
 
 permissions: {}
 
+# PRs: a new push supersedes the previous run. main: every push gets its own run
+# (grouping would let GitHub drop pending runs, and their adapters would never be built).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
 
 jobs:
   changes:
@@ -29,8 +34,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - id: find
-        env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: |
           # Adapters with a Dockerfile whose directory changed. Names are validated
           # because they flow into image names and shell commands later on.
@@ -67,12 +70,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - id: meta
         run: |
           tag=$(tr -d '[:space:]' < "adapters/$ADAPTER/VERSION")
-          if [[ ! "$tag" =~ ^[A-Za-z0-9._]+-r[0-9]+$ ]]; then
+          if [[ ! "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*-r[0-9]+$ ]]; then
             echo "::error file=adapters/$ADAPTER/VERSION::expected <tool-version>-r<rev>, got '$tag'"
+            exit 1
+          fi
+          # Tags are immutable: a changed adapter needs a new VERSION.
+          base_tag=$(git show "$BASE:adapters/$ADAPTER/VERSION" 2>/dev/null | tr -d '[:space:]' || true)
+          if [[ "$base_tag" == "$tag" ]]; then
+            echo "::error file=adapters/$ADAPTER/VERSION::adapters/$ADAPTER changed but VERSION is still '$tag'; bump it"
             exit 1
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
@@ -84,6 +94,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
+      - if: env.PUSH == 'true'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if docker buildx imagetools inspect "$IMAGE:$TAG" >/dev/null 2>&1; then
+            echo "::error::$IMAGE:$TAG already exists; tags are immutable, bump adapters/$ADAPTER/VERSION"
+            exit 1
+          fi
       - id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -98,45 +116,52 @@ jobs:
       - if: env.PUSH == 'true'
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
-          TAG: ${{ steps.meta.outputs.tag }}
-        run: |
-          cosign sign --yes "$IMAGE@$DIGEST"
-          mkdir -p digests
-          echo "$ADAPTER = \"$IMAGE:$TAG@$DIGEST\"" > "digests/$ADAPTER.txt"
-      - if: env.PUSH == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: digest-${{ matrix.adapter }}
-          path: digests/
-          if-no-files-found: error
+        run: cosign sign --yes "$IMAGE@$DIGEST"
 
   update-lock:
     needs: build
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    # One lock update at a time. A newer pending run may replace an older one,
+    # which is fine: the lock is regenerated from the latest main and the registry.
+    concurrency:
+      group: images-lock
+      cancel-in-progress: false
     permissions:
       contents: read
+      packages: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          pattern: digest-*
-          merge-multiple: true
-          path: digests/
-      - run: |
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          # Pin every adapter's current VERSION tag to its registry digest.
           lock=src/vante/images.lock
-          for f in digests/*.txt; do
-            line=$(cat "$f")
-            name=${line%% =*}
-            if grep -q "^$name = " "$lock"; then
-              sed -i "s|^$name = .*|$line|" "$lock"
+          new=$(mktemp)
+          sed '/^\[images\]$/q' "$lock" > "$new"
+          for dir in adapters/*/; do
+            name=$(basename "$dir")
+            [[ -f "$dir/Dockerfile" && -f "$dir/VERSION" ]] || continue
+            tag=$(tr -d '[:space:]' < "$dir/VERSION")
+            image="ghcr.io/$OWNER/vante-adapter-$name"
+            if digest=$(docker buildx imagetools inspect "$image:$tag" --format '{{json .Manifest}}' | jq -er .digest); then
+              echo "$name = \"$image:$tag@$digest\"" >> "$new"
+            elif grep "^$name = " "$lock" >> "$new"; then
+              echo "::warning::$image:$tag not found; keeping the previous pin for $name"
             else
-              echo "$line" >> "$lock"
+              echo "::warning::$image:$tag not found; $name stays unpinned"
             fi
           done
-          rm -rf digests/
+          mv "$new" "$lock"
+          git diff -- "$lock"
       # RELEASE_TOKEN so the PR triggers CI (see release.yml).
       - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
@@ -144,9 +169,10 @@ jobs:
           branch: bot/images-lock
           delete-branch: true
           sign-commits: true
+          add-paths: src/vante/images.lock
           commit-message: "chore(images): pin updated adapter image digests"
           title: "chore(images): pin updated adapter image digests"
           body: |
-            Pins the adapter images built from `${{ github.sha }}` in `src/vante/images.lock`.
+            Regenerates `src/vante/images.lock` from the adapter `VERSION` files on `main` and their digests in GHCR.
 
             Opened by the `images` workflow.

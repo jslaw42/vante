@@ -5,13 +5,14 @@ An OSINT agent harness: a Python CLI in `src/vante/` and adapter container image
 ## Done means green
 
 ```sh
+uv lock --check
 uv run ruff format .
 uv run ruff check --fix .
 uv run ty check
 uv run pytest
 ```
 
-All four pass before you push. CI runs the same checks.
+All five pass before you push. CI runs the same checks.
 
 ## Workflow
 

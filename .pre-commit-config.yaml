@@ -33,7 +33,7 @@ repos:
         entry: commitlint --edit
         language: node
         # Use the Node.js on PATH; pre-commit otherwise ignores Node installed
-        # under $HOME (nvm, fnm, ...) and downloads its own copy.
+        # under $HOME (nvm, fnm, ...) and downloads its own copy. Needs Node >= 22.12.
         language_version: system
         stages: [commit-msg]
         additional_dependencies:
