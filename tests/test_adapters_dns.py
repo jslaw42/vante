@@ -22,7 +22,6 @@ from vante.schema import EntityType, VanteId, parse_record, serialize_record
 FIXTURES = Path(__file__).parent / "fixtures" / "dns"
 RESOLVER = "https://doh.example/dns-query"
 
-pytestmark = pytest.mark.anyio
 
 type Handler = (
     Callable[[httpx.Request], httpx.Response]
