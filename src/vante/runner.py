@@ -8,7 +8,9 @@ metadata only vante knows (ADR-0016).
 
 The egress is `direct`. The HTTP client ignores proxy variables in the
 environment (`trust_env=False`), because a proxy taken from there would make
-the egress recorded in the evidence untrue (design §5, "Egress").
+the egress recorded in the evidence untrue (design §5, "Egress"). It speaks
+HTTP/2, the minimum RFC 8484 recommends for DoH; Quad9, the default resolver,
+answers HTTP/1.1 requests with 505.
 """
 
 import asyncio
@@ -107,6 +109,7 @@ async def _run[S](
         artifact_dir = Path(directory)
         async with httpx.AsyncClient(
             transport=transport,
+            http2=True,
             trust_env=False,
             follow_redirects=False,
             timeout=manifest.timeout.total_seconds(),
