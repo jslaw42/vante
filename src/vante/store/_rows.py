@@ -172,6 +172,16 @@ def find_entities(
     return [entity(conn, row["id"]) for row in rows]
 
 
+def seeds(conn: sqlite3.Connection, investigation: str) -> list[StoredEntity]:
+    """An investigation's seeds in the order they were added, each once, following redirects."""
+    rows = conn.execute(
+        "SELECT entity_id FROM seeds WHERE investigation_id = ? ORDER BY id",
+        (investigation_number(conn, investigation),),
+    ).fetchall()
+    current = dict.fromkeys(resolve(conn, row_id(row, "entity_id")) for row in rows)
+    return [entity(conn, n) for n in current]
+
+
 def relation(conn: sqlite3.Connection, row_number: int) -> StoredRelation:
     row = conn.execute(
         "SELECT type, source_id, target_id, attributes FROM relations WHERE id = ?",

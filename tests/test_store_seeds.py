@@ -1,0 +1,103 @@
+from collections.abc import AsyncIterator
+from pathlib import Path
+
+import pytest
+
+from vante.schema import Entity, EntityType, IdKind, RelationType, VanteId
+from vante.store import AnalystInput, Relation, Store, StoredEntity, UnknownIdError
+
+INVESTIGATION = "acme"
+
+
+@pytest.fixture
+async def store(tmp_path: Path) -> AsyncIterator[Store]:
+    async with await Store.open(tmp_path) as store:
+        async with store.write() as tx:
+            await tx.add_investigation(INVESTIGATION)
+        yield store
+
+
+async def seed(store: Store, entity: Entity, investigation: str = INVESTIGATION) -> StoredEntity:
+    async with store.write() as tx:
+        evidence = await tx.record_evidence(AnalystInput(investigation, "the analyst seeded it"))
+        stored = await tx.upsert_entity(entity, evidence=evidence)
+        await tx.add_seed(investigation, stored.id)
+    return stored
+
+
+async def test_an_investigations_seeds_are_listed_in_the_order_they_were_added(
+    store: Store,
+) -> None:
+    domain = await seed(store, Entity(type=EntityType.DOMAIN, value="Example.com"))
+    email = await seed(store, Entity(type=EntityType.EMAIL, value="jane@example.com"))
+
+    assert await store.seeds(INVESTIGATION) == [domain, email]
+
+
+async def test_an_investigation_without_seeds_has_none(store: Store) -> None:
+    assert await store.seeds(INVESTIGATION) == []
+
+
+async def test_seeds_belong_to_their_own_investigation(store: Store) -> None:
+    async with store.write() as tx:
+        await tx.add_investigation("other")
+    domain = await seed(store, Entity(type=EntityType.DOMAIN, value="example.com"))
+
+    assert await store.seeds("other") == []
+    assert await store.seeds(INVESTIGATION) == [domain]
+
+
+async def test_one_entity_can_seed_several_investigations(store: Store) -> None:
+    async with store.write() as tx:
+        await tx.add_investigation("other")
+    first = await seed(store, Entity(type=EntityType.DOMAIN, value="example.com"))
+    second = await seed(store, Entity(type=EntityType.DOMAIN, value="EXAMPLE.com"), "other")
+
+    assert second.id == first.id
+    assert await store.seeds("other") == [second]
+    assert second.evidence == (*first.evidence, second.evidence[-1])
+
+
+async def test_seeding_the_same_entity_twice_lists_it_once(store: Store) -> None:
+    first = await seed(store, Entity(type=EntityType.DOMAIN, value="example.com"))
+    again = await seed(store, Entity(type=EntityType.DOMAIN, value="Example.COM"))
+
+    assert await store.seeds(INVESTIGATION) == [again]
+    assert again.id == first.id
+
+
+async def test_seeding_an_unknown_investigation_is_refused(store: Store) -> None:
+    with pytest.raises(UnknownIdError, match="no investigation named 'nope'"):
+        async with store.write() as tx:
+            await tx.add_seed("nope", VanteId(IdKind.ENTITY, 1))
+
+
+async def test_seeding_an_unknown_entity_is_refused(store: Store) -> None:
+    with pytest.raises(UnknownIdError, match="no entity e99"):
+        async with store.write() as tx:
+            await tx.add_seed(INVESTIGATION, VanteId(IdKind.ENTITY, 99))
+
+
+async def test_listing_the_seeds_of_an_unknown_investigation_is_refused(store: Store) -> None:
+    with pytest.raises(UnknownIdError, match="no investigation named 'nope'"):
+        await store.seeds("nope")
+
+
+async def test_a_seed_merged_into_another_entity_is_listed_as_the_surviving_entity(
+    store: Store,
+) -> None:
+    older = await seed(store, Entity(type=EntityType.PERSON, value="Jane Doe"))
+    newer = await seed(store, Entity(type=EntityType.PERSON, value="J. Doe"))
+    async with store.write() as tx:
+        evidence = await tx.record_evidence(AnalystInput(INVESTIGATION, "same face"))
+        claim = await tx.propose_claim(
+            Relation(type=RelationType.SAME_AS, source=older.id, target=newer.id),
+            confidence=0.9,
+            rationale="same photo",
+            evidence=[evidence],
+        )
+        await tx.confirm_claim(claim.id, investigation=INVESTIGATION)
+
+    seeds = await store.seeds(INVESTIGATION)
+
+    assert [s.id for s in seeds] == [older.id]

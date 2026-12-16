@@ -36,6 +36,16 @@ def add_investigation(conn: sqlite3.Connection, name: str) -> Investigation:
     return Investigation(name, created_at)
 
 
+def add_seed(conn: sqlite3.Connection, investigation: str, entity: VanteId) -> None:
+    """Link an entity to the investigation it seeds. Linking it again is a no-op."""
+    investigation_number = _rows.investigation_number(conn, investigation)
+    entity_number = _rows.resolve(conn, _rows.number(entity, IdKind.ENTITY))
+    conn.execute(
+        "INSERT OR IGNORE INTO seeds (investigation_id, entity_id) VALUES (?, ?)",
+        (investigation_number, entity_number),
+    )
+
+
 def record_evidence(
     conn: sqlite3.Connection, artifacts: ArtifactDirectory, record: EvidenceRecord
 ) -> VanteId:

@@ -59,6 +59,13 @@ class Transaction:
         """Register an investigation, so evidence can name it. Names are unique."""
         return await self._run(lambda conn: _writes.add_investigation(conn, name))
 
+    async def add_seed(self, investigation: str, entity: VanteId) -> None:
+        """Make a stored entity a seed of `investigation`. Adding it again is a no-op.
+
+        The entity should rest on the analyst input that gave it as a seed.
+        """
+        return await self._run(lambda conn: _writes.add_seed(conn, investigation, entity))
+
     async def record_evidence(self, record: EvidenceRecord) -> VanteId:
         """Store an evidence record and return its ID, e.g. `v103`.
 
@@ -242,6 +249,13 @@ class Store:
         may have several entities.
         """
         return await self._read(lambda conn: _rows.find_entities(conn, entity_type, value))
+
+    async def seeds(self, investigation: str) -> list[StoredEntity]:
+        """The investigation's seeds, in the order they were added.
+
+        Raises `UnknownIdError` if there is no investigation of that name.
+        """
+        return await self._read(lambda conn: _rows.seeds(conn, investigation))
 
     async def relations_of(self, entity: VanteId) -> list[StoredRelation]:
         """The relations from or to the entity, oldest first."""

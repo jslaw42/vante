@@ -1,0 +1,252 @@
+import asyncio
+import shutil
+import sqlite3
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from vante.cli import app
+from vante.config import Config, load_config
+from vante.schema import EntityType
+from vante.store import AnalystInput, Evidence, Investigation, Store, StoredEntity
+
+runner = CliRunner()
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    directory = tmp_path / "case"
+    directory.mkdir()
+    monkeypatch.chdir(directory)
+    assert runner.invoke(app, ["init"]).exit_code == 0
+    return directory
+
+
+def read_store[T](project: Path, read: Callable[[Store], Awaitable[T]]) -> T:
+    async def run() -> T:
+        async with await Store.open(project) as store:
+            return await read(store)
+
+    return asyncio.run(run())
+
+
+def seeds(project: Path, investigation: str) -> list[StoredEntity]:
+    return read_store(project, lambda store: store.seeds(investigation))
+
+
+def test_inv_new_creates_the_investigation_directory(project: Path, tmp_path: Path) -> None:
+    result = runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"])
+
+    assert result.exit_code == 0, result.output
+    investigation = project / "investigations" / "acme"
+    assert (investigation / "reports").is_dir()
+    assert (investigation / "notes").is_dir()
+    config = load_config(
+        project_dir=project,
+        investigation_dir=investigation,
+        env={"XDG_CONFIG_HOME": str(tmp_path / "xdg")},
+    )
+    assert config == Config()
+    assert str(investigation) in result.output
+
+
+def test_inv_new_registers_the_investigation_in_the_store(project: Path) -> None:
+    runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"])
+
+    snapshot = read_store(project, Store.snapshot)
+
+    assert [i.name for i in snapshot.investigations] == ["acme"]
+    assert all(isinstance(i, Investigation) for i in snapshot.investigations)
+
+
+def test_each_seed_is_stored_normalized_with_analyst_input_evidence(project: Path) -> None:
+    result = runner.invoke(
+        app,
+        ["inv", "new", "acme", "--seed", "domain:Example.COM.", "--seed", "email:Jane@ACME.com"],
+    )
+
+    assert result.exit_code == 0, result.output
+    stored = seeds(project, "acme")
+    assert [(s.type, s.normalized_key) for s in stored] == [
+        (EntityType.DOMAIN, "example.com"),
+        (EntityType.EMAIL, "jane@acme.com"),
+    ]
+    for entity in stored:
+        (evidence_id,) = entity.evidence
+        evidence: Evidence = read_store(project, lambda s, e=evidence_id: s.get_evidence(e))
+        assert evidence.kind == "analyst_input"
+        assert isinstance(evidence.record, AnalystInput)
+        assert evidence.record.investigation == "acme"
+
+
+def test_inv_new_prints_each_seed_with_its_id_type_and_normalized_value(project: Path) -> None:
+    result = runner.invoke(
+        app,
+        ["inv", "new", "acme", "--seed", "domain:Example.COM", "--seed", "person:Jane Doe"],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert "e1  domain  example.com\n" in result.output
+    assert "e2  person  Jane Doe\n" in result.output
+
+
+def test_inv_new_finds_the_project_from_a_subdirectory(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deeper = project / "scratch" / "deeper"
+    deeper.mkdir(parents=True)
+    monkeypatch.chdir(deeper)
+
+    result = runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"])
+
+    assert result.exit_code == 0, result.output
+    assert (project / "investigations" / "acme" / "vante.toml").is_file()
+    assert not (deeper / "investigations").exists()
+
+
+def test_inv_new_outside_a_project_says_to_run_init(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"])
+
+    assert result.exit_code == 1
+    assert "vante init" in result.stderr
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_seed_splits_at_the_first_colon(project: Path) -> None:
+    result = runner.invoke(app, ["inv", "new", "acme", "--seed", "account:GitHub:12345"])
+
+    assert result.exit_code == 0, result.output
+    (account,) = seeds(project, "acme")
+    assert account.type is EntityType.ACCOUNT
+    assert account.normalized_key == "github:12345"
+    assert "e1  account  github:12345\n" in result.output
+
+
+def assert_nothing_created(project: Path) -> None:
+    snapshot = read_store(project, Store.snapshot)
+    assert snapshot.investigations == []
+    assert snapshot.entities == []
+    assert snapshot.evidence == []
+    investigations = project / "investigations"
+    assert not investigations.exists() or list(investigations.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("seed", "message"),
+    [
+        ("example.com", "write it as type:value"),
+        ("domain:", "write it as type:value"),
+        ("dom:example.com", "unknown entity type 'dom'"),
+        ("email:not-an-email", "invalid seed 'email:not-an-email'"),
+        ("ip:999.1.1.1", "invalid seed 'ip:999.1.1.1'"),
+    ],
+)
+def test_a_bad_seed_is_refused_and_nothing_is_created(
+    project: Path, seed: str, message: str
+) -> None:
+    result = runner.invoke(
+        app, ["inv", "new", "acme", "--seed", "domain:example.com", "--seed", seed]
+    )
+
+    assert result.exit_code == 1
+    assert message in result.stderr
+    assert_nothing_created(project)
+
+
+def test_every_bad_seed_is_reported_at_once(project: Path) -> None:
+    result = runner.invoke(
+        app, ["inv", "new", "acme", "--seed", "dom:a.com", "--seed", "email:nope"]
+    )
+
+    assert result.exit_code == 1
+    assert "'dom:a.com'" in result.stderr
+    assert "'email:nope'" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "name", ["Acme", "-acme", "acme_breach", "acme breach", "../acme", "", "a" * 65]
+)
+def test_a_name_that_is_not_a_slug_is_refused_and_nothing_is_created(
+    project: Path, name: str
+) -> None:
+    result = runner.invoke(app, ["inv", "new", "--seed", "domain:example.com", "--", name])
+
+    assert result.exit_code == 1
+    assert "invalid investigation name" in result.stderr
+    assert_nothing_created(project)
+
+
+def test_a_slug_of_the_maximum_length_is_accepted(project: Path) -> None:
+    result = runner.invoke(app, ["inv", "new", "a" * 64])
+
+    assert result.exit_code == 0, result.output
+
+
+def test_a_duplicate_name_is_refused(project: Path) -> None:
+    runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"])
+
+    result = runner.invoke(app, ["inv", "new", "acme", "--seed", "email:jane@example.com"])
+
+    assert result.exit_code == 1
+    assert "already exists" in result.stderr
+    assert [s.type for s in seeds(project, "acme")] == [EntityType.DOMAIN]
+
+
+def test_a_name_already_registered_in_the_store_is_refused_without_a_directory(
+    project: Path,
+) -> None:
+    runner.invoke(app, ["inv", "new", "acme"])
+    shutil.rmtree(project / "investigations" / "acme")
+
+    result = runner.invoke(app, ["inv", "new", "acme"])
+
+    assert result.exit_code == 1
+    assert "already exists" in result.stderr
+    assert not (project / "investigations" / "acme").exists()
+
+
+def test_a_seed_already_in_the_project_gets_new_evidence_and_seeds_the_new_investigation(
+    project: Path,
+) -> None:
+    runner.invoke(app, ["inv", "new", "first", "--seed", "domain:example.com"])
+    (known,) = seeds(project, "first")
+
+    result = runner.invoke(app, ["inv", "new", "second", "--seed", "domain:EXAMPLE.com"])
+
+    assert result.exit_code == 0, result.output
+    (seed,) = seeds(project, "second")
+    assert seed.id == known.id
+    assert len(seed.evidence) == 2
+    newest = read_store(project, lambda s: s.get_evidence(seed.evidence[-1]))
+    assert isinstance(newest.record, AnalystInput)
+    assert newest.record.investigation == "second"
+    assert seeds(project, "first") == [seed]
+
+
+def test_the_same_seed_given_twice_is_listed_once(project: Path) -> None:
+    result = runner.invoke(
+        app, ["inv", "new", "acme", "--seed", "domain:example.com", "--seed", "domain:Example.com"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert len(seeds(project, "acme")) == 1
+    assert result.output.count("example.com\n") == 1
+
+
+def test_a_store_from_a_newer_vante_is_reported_and_nothing_is_created(project: Path) -> None:
+    # Stand-in for a database a newer vante migrated further than this one knows.
+    with sqlite3.connect(project / "vante.db") as conn:
+        conn.execute("PRAGMA user_version = 9999")
+    conn.close()
+
+    result = runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"])
+
+    assert result.exit_code == 1
+    assert "upgrade vante" in result.stderr
+    assert not (project / "investigations" / "acme").exists()
