@@ -1,0 +1,143 @@
+"""`vante export --format json`, and the walking skeleton from `init` to `export`."""
+
+import asyncio
+import hashlib
+import json
+import os
+from pathlib import Path
+
+import httpx
+import pytest
+from test_adapters_dns import RESOLVER, replay_fixtures
+from typer.testing import CliRunner
+
+import vante
+from vante import cli
+from vante.cli import app
+from vante.store import Store
+
+runner = CliRunner()
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    directory = tmp_path / "case"
+    directory.mkdir()
+    monkeypatch.chdir(directory)
+    assert runner.invoke(app, ["init"]).exit_code == 0
+    return directory
+
+
+@pytest.mark.usefixtures("project")
+def test_export_prints_the_json_document_to_stdout() -> None:
+    result = runner.invoke(app, ["export", "--format", "json"])
+
+    assert result.exit_code == 0, result.output
+    document = json.loads(result.stdout)
+    assert document["export_version"] == "1"
+    assert document["vante_version"] == vante.__version__
+
+
+def test_output_writes_the_document_to_a_file_instead(project: Path) -> None:
+    stdout_export = runner.invoke(app, ["export", "--format", "json"]).stdout
+
+    result = runner.invoke(app, ["export", "--format", "json", "--output", "graph.json"])
+
+    assert result.exit_code == 0, result.output
+    assert (project / "graph.json").read_text(encoding="utf-8") == stdout_export
+    assert result.stdout == "Exported the knowledge base to graph.json\n"
+
+
+@pytest.mark.usefixtures("project")
+def test_output_into_a_missing_directory_is_an_error() -> None:
+    result = runner.invoke(app, ["export", "--format", "json", "--output", "nope/graph.json"])
+
+    assert result.exit_code == 1
+    assert result.stderr.startswith("error: ")
+    assert "nope/graph.json" in result.stderr
+
+
+def test_export_outside_a_project_is_an_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(app, ["export", "--format", "json"])
+
+    assert result.exit_code == 1
+    assert result.stderr.startswith("error: no vante project in ")
+    assert not (tmp_path / "vante.db").exists()
+
+
+@pytest.mark.usefixtures("project")
+def test_formats_other_than_json_are_refused() -> None:
+    result = runner.invoke(app, ["export", "--format", "graphml"])
+
+    assert result.exit_code == 2
+    assert "'graphml' is not one of 'json'" in result.stderr
+
+
+def artifact(project: Path, sha256: str) -> bytes:
+    async def read() -> bytes:
+        async with await Store.open(project) as store:
+            return store.artifact_path(sha256).read_bytes()
+
+    return asyncio.run(read())
+
+
+def test_the_walking_skeleton_from_init_to_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in os.environ:
+        if name.startswith("VANTE_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("VANTE_DNS__RESOLVER", f"{RESOLVER}?key=s3cret")
+    monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx.MockTransport(replay_fixtures))
+    project = tmp_path / "case"
+    project.mkdir()
+    monkeypatch.chdir(project)
+
+    for args in (
+        ["init"],
+        ["inv", "new", "acme", "--seed", "domain:example.com"],
+        ["dev", "run", "dns", "e1"],
+    ):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, result.output
+    result = runner.invoke(app, ["export", "--format", "json"])
+
+    assert result.exit_code == 0, result.output
+    assert "s3cret" not in result.stdout
+    document = json.loads(result.stdout)
+    values = {entity["id"]: entity["value"] for entity in document["entities"]}
+    assert [
+        (relation["type"], values[relation["source"]], values[relation["target"]])
+        for relation in document["relations"]
+    ] == [
+        ("resolves_to", "example.com", "192.0.2.1"),
+        ("resolves_to", "example.com", "2001:db8::1"),
+        ("mail_handled_by", "example.com", "mail.example.com"),
+        ("name_server", "example.com", "ns1.example.com"),
+        ("name_server", "example.com", "ns2.example.com"),
+    ]
+    seed_input, run = document["evidence"]
+    assert document["investigations"][0]["seeds"] == ["e1"]
+    assert seed_input["kind"] == "analyst_input"
+    assert seed_input["description"] == "the analyst gave domain:example.com as a seed"
+    assert run["kind"] == "adapter_run"
+    assert run["adapter"] == "dns"
+    assert run["egress"] == "direct"
+    assert run["endpoint"] == f"{RESOLVER}?***"
+    assert run["image_digest"] is None
+    [dns_json] = run["artifacts"]
+    capture = artifact(project, dns_json["sha256"])
+    assert hashlib.sha256(capture).hexdigest() == dns_json["sha256"]
+    assert json.loads(capture)["resolver"] == f"{RESOLVER}?***"
+    evidence_ids = {evidence["id"] for evidence in document["evidence"]}
+    cited = [*document["entities"], *document["relations"]]
+    assert all(item["evidence"] and set(item["evidence"]) <= evidence_ids for item in cited)
+    assert {tuple(e["evidence"]) for e in document["entities"]} == {
+        (seed_input["id"],),
+        (run["id"],),
+    }

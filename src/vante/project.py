@@ -105,6 +105,47 @@ def find_project(start: Path) -> Path:
     )
 
 
+async def choose_investigation(project: Path, cwd: Path, name: str | None) -> str:
+    """The investigation a command run in `cwd` is about.
+
+    It is `name` if given, else the investigation whose directory `cwd` is in,
+    else the project's only investigation. Raises `ProjectError` if that
+    investigation doesn't exist or there is no single one to choose.
+    """
+    async with await Store.open(project) as store:
+        names = [investigation.name for investigation in await store.investigations()]
+    if name is not None:
+        if name not in names:
+            raise ProjectError(
+                f"no investigation named {name!r} in this project; "
+                f"create it with `vante inv new {name}`"
+            )
+        return name
+    inside = _investigation_containing(project, cwd)
+    if inside in names:
+        return inside
+    if len(names) == 1:
+        return names[0]
+    if not names:
+        raise ProjectError(
+            "this project has no investigations; create one with "
+            "`vante inv new <name> --seed type:value`"
+        )
+    raise ProjectError(
+        f"this project has several investigations ({', '.join(names)}); "
+        "choose one with --inv or run the command inside its directory"
+    )
+
+
+def _investigation_containing(project: Path, cwd: Path) -> str | None:
+    """The name of the investigation directory `cwd` is in or under, if any."""
+    try:
+        parts = cwd.resolve().relative_to(project / INVESTIGATIONS_DIR).parts
+    except ValueError:
+        return None
+    return parts[0] if parts else None
+
+
 @dataclass(frozen=True, slots=True)
 class NewInvestigation:
     """An investigation `new_investigation` created: its directory and its seeds as stored."""

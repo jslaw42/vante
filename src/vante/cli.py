@@ -1,18 +1,39 @@
-"""Command-line entry point. It parses arguments and prints; `vante.project` does the work."""
+"""Command-line entry point. It parses arguments and prints; other modules do the work.
+
+`vante.project` creates and finds projects and investigations, `vante.runner`
+runs adapters and `vante.export` writes the knowledge base out.
+"""
 
 import asyncio
+from collections.abc import Callable, Coroutine, Sequence
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, NoReturn
 
+import httpx
 import typer
 
 from vante import __version__
-from vante.project import ProjectError, find_project, init_project, new_investigation
-from vante.store import StoreError
+from vante.adapters.base import AdapterRunError
+from vante.config import ConfigError
+from vante.export import export_json
+from vante.ingest import IngestError
+from vante.project import (
+    ProjectError,
+    choose_investigation,
+    find_project,
+    init_project,
+    new_investigation,
+)
+from vante.runner import RunnerError, run_native_adapter
+from vante.schema import IdKind, VanteId
+from vante.store import StoredEntity, StoreError
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 inv = typer.Typer(no_args_is_help=True, help="Create and manage investigations.")
 app.add_typer(inv, name="inv")
+dev = typer.Typer(no_args_is_help=True, help="Commands for developing vante.")
+app.add_typer(dev, name="dev", hidden=True)
 
 
 def _print_version(value: bool) -> None:
@@ -77,9 +98,120 @@ def inv_new(
         _fail(str(error))
     typer.echo(f"Created investigation {name} in {created.path}")
     if created.seeds:
-        rows = [(str(s.id), s.type.value, s.normalized_key or s.value) for s in created.seeds]
-        id_width = max(len(row[0]) for row in rows)
-        type_width = max(len(row[1]) for row in rows)
         typer.echo("Seeds:")
-        for entity_id, entity_type, value in rows:
-            typer.echo(f"{entity_id:<{id_width}}  {entity_type:<{type_width}}  {value}")
+        _echo_entities(created.seeds, normalized=True)
+
+
+class ExportFormat(StrEnum):
+    """The formats `vante export` writes. GraphML comes later."""
+
+    JSON = "json"
+
+
+_EXPORTERS: dict[ExportFormat, Callable[[Path], Coroutine[object, object, str]]] = {
+    ExportFormat.JSON: export_json,
+}
+
+
+@app.command()
+def export(
+    export_format: Annotated[
+        ExportFormat, typer.Option("--format", help="The format to write.")
+    ] = ExportFormat.JSON,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Write to this file instead of standard output."),
+    ] = None,
+) -> None:
+    """Export the project's knowledge base: entities, relations, evidence and claims."""
+    try:
+        project = find_project(Path.cwd())
+        text = asyncio.run(_EXPORTERS[export_format](project))
+    except (ProjectError, StoreError, OSError) as error:
+        _fail(str(error))
+    if output is None:
+        typer.echo(text, nl=False)
+        return
+    try:
+        output.write_text(text, encoding="utf-8")
+    except OSError as error:
+        _fail(f"can't write {output}: {error.strerror}")
+    typer.echo(f"Exported the knowledge base to {output}")
+
+
+def dev_run_transport() -> httpx.AsyncBaseTransport | None:
+    """The HTTP transport `vante dev run` gives the runner: `None`, the real network.
+
+    This is the one seam for tests, which replace it with a fake transport.
+    """
+    return None
+
+
+@dev.command("run")
+def dev_run(
+    adapter: Annotated[str, typer.Argument(help="The native adapter to run, e.g. dns.")],
+    entity: Annotated[
+        str, typer.Argument(help="The vante ID of the entity to run it on, e.g. e1.")
+    ],
+    investigation: Annotated[
+        str | None,
+        typer.Option(
+            "--inv",
+            help="The investigation to record the run in. Defaults to the one you are in, "
+            "or the project's only one.",
+        ),
+    ] = None,
+) -> None:
+    """Run a native adapter against an entity and store what it returns."""
+    entity_id = _entity_id(entity)
+    try:
+        project = find_project(Path.cwd())
+        name = asyncio.run(choose_investigation(project, Path.cwd(), investigation))
+        result = asyncio.run(
+            run_native_adapter(project, adapter, entity_id, name, transport=dev_run_transport())
+        )
+    except (
+        ProjectError,
+        RunnerError,
+        AdapterRunError,
+        IngestError,
+        ConfigError,
+        StoreError,
+        OSError,
+    ) as error:
+        _fail(str(error))
+    target = result.input
+    typer.echo(
+        f"Ran {adapter} on {target.id} ({target.type} {target.value}) in investigation {name}: "
+        f"evidence {result.summary.evidence}"
+    )
+    if result.new_entities:
+        typer.echo("New entities:")
+        _echo_entities(result.new_entities)
+    if result.merged_entities:
+        typer.echo("Merged into known entities:")
+        _echo_entities(result.merged_entities)
+    if not result.new_entities and not result.merged_entities:
+        typer.echo("It found no entities.")
+
+
+def _entity_id(text: str) -> VanteId:
+    try:
+        entity_id = VanteId.parse(text)
+    except ValueError:
+        entity_id = None
+    if entity_id is None or entity_id.kind is not IdKind.ENTITY:
+        _fail(f"{text!r} is not an entity ID; entity IDs look like e42")
+    return entity_id
+
+
+def _echo_entities(entities: Sequence[StoredEntity], *, normalized: bool = False) -> None:
+    """Print entities as aligned columns: ID, type and value (or normalized key)."""
+    rows = [
+        (str(e.id), e.type.value, (e.normalized_key or e.value) if normalized else e.value)
+        for e in entities
+    ]
+    id_width = max(len(row[0]) for row in rows)
+    type_width = max(len(row[1]) for row in rows)
+    for entity_id, entity_type, value in rows:
+        typer.echo(f"{entity_id:<{id_width}}  {entity_type:<{type_width}}  {value}")

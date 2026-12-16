@@ -1,0 +1,215 @@
+"""The hidden `vante dev run` command: a native adapter run from the command line."""
+
+import asyncio
+import os
+from pathlib import Path
+
+import httpx
+import pytest
+from test_adapters_dns import RESOLVER, replay_fixtures
+from typer.testing import CliRunner
+
+from vante import cli
+from vante.cli import app
+from vante.store import Snapshot, Store
+
+runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No real global config or network: the resolver is fake and answers from fixtures."""
+    for name in os.environ:
+        if name.startswith("VANTE_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
+    monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx.MockTransport(replay_fixtures))
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    directory = tmp_path / "case"
+    directory.mkdir()
+    monkeypatch.chdir(directory)
+    assert runner.invoke(app, ["init"]).exit_code == 0
+    return directory
+
+
+def new_investigation(name: str, *seeds: str) -> None:
+    args = ["inv", "new", name]
+    for seed in seeds:
+        args += ["--seed", seed]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+
+
+def snapshot(project: Path) -> Snapshot:
+    async def read() -> Snapshot:
+        async with await Store.open(project) as store:
+            return await store.snapshot()
+
+    return asyncio.run(read())
+
+
+def test_dev_run_prints_the_evidence_and_the_new_entities(project: Path) -> None:
+    new_investigation("acme", "domain:example.com")
+
+    result = runner.invoke(app, ["dev", "run", "dns", "e1"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        "Ran dns on e1 (domain example.com) in investigation acme: evidence v2\n"
+        "New entities:\n"
+        "e2  ip      192.0.2.1\n"
+        "e3  ip      2001:db8::1\n"
+        "e4  domain  mail.example.com\n"
+        "e5  domain  ns1.example.com\n"
+        "e6  domain  ns2.example.com\n"
+    )
+
+
+def investigations_of_evidence(project: Path) -> list[str]:
+    """The investigation each piece of evidence was recorded in, oldest first."""
+    return [e.record.investigation for e in snapshot(project).evidence]
+
+
+def test_inv_chooses_the_investigation_the_run_is_recorded_in(project: Path) -> None:
+    new_investigation("acme", "domain:example.com")
+    new_investigation("other")
+
+    result = runner.invoke(app, ["dev", "run", "dns", "e1", "--inv", "other"])
+
+    assert result.exit_code == 0, result.output
+    assert "in investigation other:" in result.output
+    assert investigations_of_evidence(project) == ["acme", "other"]
+
+
+def test_an_unknown_inv_is_an_error_and_stores_nothing(project: Path) -> None:
+    new_investigation("acme", "domain:example.com")
+    before = snapshot(project)
+
+    result = runner.invoke(app, ["dev", "run", "dns", "e1", "--inv", "nope"])
+
+    assert result.exit_code == 1
+    assert result.stderr == (
+        "error: no investigation named 'nope' in this project; "
+        "create it with `vante inv new nope`\n"
+    )
+    assert snapshot(project) == before
+
+
+@pytest.mark.parametrize("subdirectory", [".", "notes"])
+def test_inside_an_investigation_directory_that_investigation_is_chosen(
+    project: Path, monkeypatch: pytest.MonkeyPatch, subdirectory: str
+) -> None:
+    new_investigation("acme", "domain:example.com")
+    new_investigation("other")
+    monkeypatch.chdir(project / "investigations" / "other" / subdirectory)
+
+    result = runner.invoke(app, ["dev", "run", "dns", "e1"])
+
+    assert result.exit_code == 0, result.output
+    assert investigations_of_evidence(project) == ["acme", "other"]
+
+
+def test_with_several_investigations_and_none_chosen_it_asks_for_inv(project: Path) -> None:
+    new_investigation("acme", "domain:example.com")
+    new_investigation("other")
+    before = snapshot(project)
+
+    result = runner.invoke(app, ["dev", "run", "dns", "e1"])
+
+    assert result.exit_code == 1
+    assert result.stderr == (
+        "error: this project has several investigations (acme, other); "
+        "choose one with --inv or run the command inside its directory\n"
+    )
+    assert snapshot(project) == before
+
+
+def test_without_investigations_it_says_how_to_create_one(project: Path) -> None:
+    result = runner.invoke(app, ["dev", "run", "dns", "e1"])
+
+    assert result.exit_code == 1
+    assert result.stderr == (
+        "error: this project has no investigations; create one with "
+        "`vante inv new <name> --seed type:value`\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (["whois", "e1"], "no native adapter named 'whois'; known adapters: dns"),
+        (["dns", "e99"], "no entity e99"),
+        (["dns", "e2"], "the dns adapter accepts domain entities, not email (e2)"),
+        (["dns", "v1"], "'v1' is not an entity ID; entity IDs look like e42"),
+        (["dns", "example.com"], "'example.com' is not an entity ID; entity IDs look like e42"),
+    ],
+)
+def test_a_run_that_cant_start_is_an_error_and_stores_nothing(
+    project: Path, args: list[str], message: str
+) -> None:
+    new_investigation("acme", "domain:example.com", "email:jane@example.com")
+    before = snapshot(project)
+
+    result = runner.invoke(app, ["dev", "run", *args])
+
+    assert result.exit_code == 1
+    assert result.stderr == f"error: {message}\n"
+    assert snapshot(project) == before
+
+
+def test_a_failed_adapter_run_is_an_error_and_stores_nothing(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    new_investigation("acme", "domain:example.com")
+    unavailable = httpx.MockTransport(lambda request: httpx.Response(503))
+    monkeypatch.setattr(cli, "dev_run_transport", lambda: unavailable)
+    before = snapshot(project)
+
+    result = runner.invoke(app, ["dev", "run", "dns", "e1"])
+
+    assert result.exit_code == 1
+    assert result.stderr.startswith("error: ")
+    assert "503" in result.stderr
+    assert snapshot(project) == before
+
+
+def test_a_second_run_lists_the_known_entities_it_merged_into(project: Path) -> None:
+    new_investigation("acme", "domain:example.com")
+    runner.invoke(app, ["dev", "run", "dns", "e1"])
+
+    result = runner.invoke(app, ["dev", "run", "dns", "e1"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        "Ran dns on e1 (domain example.com) in investigation acme: evidence v3\n"
+        "Merged into known entities:\n"
+        "e2  ip      192.0.2.1\n"
+        "e3  ip      2001:db8::1\n"
+        "e4  domain  mail.example.com\n"
+        "e5  domain  ns1.example.com\n"
+        "e6  domain  ns2.example.com\n"
+    )
+
+
+def test_dev_is_hidden_from_help() -> None:
+    result = runner.invoke(app, ["--help"])
+
+    assert result.exit_code == 0
+    assert "dev" not in result.output.split()
+    assert "│ dev " not in result.output
+
+
+def test_a_run_that_finds_nothing_says_so(project: Path) -> None:
+    new_investigation("acme", "domain:missing.test")
+
+    result = runner.invoke(app, ["dev", "run", "dns", "e1"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        "Ran dns on e1 (domain missing.test) in investigation acme: evidence v2\n"
+        "It found no entities.\n"
+    )

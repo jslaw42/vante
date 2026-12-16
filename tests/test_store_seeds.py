@@ -101,3 +101,24 @@ async def test_a_seed_merged_into_another_entity_is_listed_as_the_surviving_enti
     seeds = await store.seeds(INVESTIGATION)
 
     assert [s.id for s in seeds] == [older.id]
+
+
+async def test_the_investigations_are_listed_oldest_first(store: Store) -> None:
+    async with store.write() as tx:
+        other = await tx.add_investigation("other")
+
+    investigations = await store.investigations()
+
+    assert [i.name for i in investigations] == [INVESTIGATION, "other"]
+    assert investigations[1] == other
+
+
+async def test_the_snapshot_holds_each_investigations_seeds(store: Store) -> None:
+    async with store.write() as tx:
+        await tx.add_investigation("other")
+    domain = await seed(store, Entity(type=EntityType.DOMAIN, value="example.com"))
+    email = await seed(store, Entity(type=EntityType.EMAIL, value="jane@example.com"))
+
+    snapshot = await store.snapshot()
+
+    assert snapshot.seeds == {INVESTIGATION: [domain.id, email.id], "other": []}

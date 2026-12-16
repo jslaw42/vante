@@ -250,6 +250,10 @@ class Store:
         """
         return await self._read(lambda conn: _rows.find_entities(conn, entity_type, value))
 
+    async def investigations(self) -> list[Investigation]:
+        """Every investigation in the project, oldest first."""
+        return await self._read(_rows.investigations)
+
     async def seeds(self, investigation: str) -> list[StoredEntity]:
         """The investigation's seeds, in the order they were added.
 

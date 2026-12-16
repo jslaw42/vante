@@ -172,6 +172,13 @@ def find_entities(
     return [entity(conn, row["id"]) for row in rows]
 
 
+def investigations(conn: sqlite3.Connection) -> list[Investigation]:
+    return [
+        Investigation(row["name"], from_text(row["created_at"]))
+        for row in conn.execute("SELECT name, created_at FROM investigations ORDER BY id")
+    ]
+
+
 def seeds(conn: sqlite3.Connection, investigation: str) -> list[StoredEntity]:
     """An investigation's seeds in the order they were added, each once, following redirects."""
     rows = conn.execute(
@@ -295,11 +302,10 @@ def snapshot(conn: sqlite3.Connection) -> Snapshot:
     def ids(sql: str) -> list[int]:
         return [row[0] for row in conn.execute(sql).fetchall()]
 
+    names = [investigation.name for investigation in investigations(conn)]
     return Snapshot(
-        investigations=[
-            Investigation(row["name"], from_text(row["created_at"]))
-            for row in conn.execute("SELECT name, created_at FROM investigations ORDER BY id")
-        ],
+        investigations=investigations(conn),
+        seeds={name: [seed.id for seed in seeds(conn, name)] for name in names},
         entities=[
             entity(conn, n)
             for n in ids("SELECT id FROM entities WHERE merged_into IS NULL ORDER BY id")

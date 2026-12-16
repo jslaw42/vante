@@ -154,11 +154,14 @@ class Claim:
 class Snapshot:
     """Everything in the knowledge base at one moment, for export.
 
-    `entities` holds only current entities; `redirects` maps each merged-away
-    entity ID to the entity it was merged into. Every list is oldest first.
+    `seeds` maps each investigation's name to its seeds' entity IDs in the
+    order they were added, following redirects. `entities` holds only current
+    entities; `redirects` maps each merged-away entity ID to the entity it was
+    merged into. Every list is oldest first.
     """
 
     investigations: list[Investigation]
+    seeds: dict[str, list[VanteId]]
     entities: list[StoredEntity]
     redirects: dict[VanteId, VanteId]
     relations: list[StoredRelation]
