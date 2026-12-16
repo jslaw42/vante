@@ -1,0 +1,389 @@
+"""Entity types and the normalization of hard identifiers (ADR-0008, ADR-0017).
+
+Each hard-identifier type has a pure function that turns a raw value into its
+`normalized_key`. Two entities of the same type with the same key are the same
+entity, so the store merges them automatically. The rules are deliberately
+conservative: a missed merge can be fixed with a claim, a wrong merge silently
+spreads through every later pivot.
+
+Every function raises `InvalidIdentifierError` (a `ValueError`) for a value
+that isn't a valid identifier of its type, so inside a Pydantic model it surfaces
+as a validation error.
+"""
+
+import ipaddress
+import re
+from collections.abc import Callable
+from enum import StrEnum
+from typing import Self
+from urllib.parse import urlsplit
+
+import idna
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
+
+
+class EntityType(StrEnum):
+    """The core entity types (design §3), named after STIX 2.1 where it has a match.
+
+    The value format of each type:
+
+    - `person`: a human's name. Soft.
+    - `organization`: a company, agency or group's name. Soft.
+    - `username`: a bare handle without a platform, e.g. `jdoe`.
+    - `account`: one platform's account as `<platform>:<account ID>`, e.g. `github:12345`.
+    - `email`: an email address.
+    - `phone`: a phone number in E.164 form, e.g. `+14155550123`.
+    - `domain`: a DNS name, e.g. `acme.com`.
+    - `ip`: an IPv4 or IPv6 address.
+    - `netblock`: a CIDR block, e.g. `192.0.2.0/24`, or an ASN, e.g. `AS13335`.
+    - `certificate`: an X.509 certificate's SHA-256 fingerprint in hex.
+    - `url`: an absolute URL with a host.
+    - `location`: a place, such as a postal address or a city. Soft.
+    - `document`: a document or captured page, by its title or name. Soft.
+
+    Every type but the soft ones is a hard identifier with a `normalized_key`.
+    Soft entities are merged only when the analyst confirms a `same_as` claim.
+    """
+
+    PERSON = "person"
+    ORGANIZATION = "organization"
+    USERNAME = "username"
+    ACCOUNT = "account"
+    EMAIL = "email"
+    PHONE = "phone"
+    DOMAIN = "domain"
+    IP = "ip"
+    NETBLOCK = "netblock"
+    CERTIFICATE = "certificate"
+    URL = "url"
+    LOCATION = "location"
+    DOCUMENT = "document"
+
+
+class InvalidIdentifierError(ValueError):
+    """A value is not a valid hard identifier of the type it was given as."""
+
+
+_DNS_LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
+_MAX_DOMAIN_LENGTH = 253
+_MAX_LOCAL_PART_LENGTH = 64
+_ASN = re.compile(r"[Aa][Ss](0|[1-9][0-9]*)")
+_MAX_ASN = 2**32 - 1
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+_URL_SCHEME = re.compile(r"[a-z][a-z0-9+.-]*")
+_PHONE_SEPARATORS = re.compile(r"[\s().-]")
+_E164 = re.compile(r"\+[1-9][0-9]{1,14}")
+_NOT_IN_HANDLE = frozenset("@:/")
+_PLATFORM = re.compile(r"[a-z0-9][a-z0-9._-]*")
+_DEFAULT_PORTS = {"http": 80, "https": 443, "ws": 80, "wss": 443, "ftp": 21}
+
+
+def normalize_domain(value: str) -> str:
+    """Normalize a domain name to lowercase ASCII without the trailing dot.
+
+    The name is mapped with UTS #46 (non-transitional, so `faß.de` keeps its
+    `ß`) and every non-ASCII label is encoded to punycode with IDNA 2008.
+    ASCII labels may contain letters, digits, hyphens and underscores, because
+    service names such as `_dmarc.example.com` are real DNS names; a label may
+    not start or end with a hyphen. `xn--` labels must be valid A-labels.
+    IP addresses are rejected: they are IP entities, not domains.
+    """
+    text = value.strip()
+    if not text or any(char.isspace() for char in text):
+        raise InvalidIdentifierError(f"not a domain name: {value!r}")
+    try:
+        mapped = idna.uts46_remap(text, std3_rules=False, transitional=False)
+    except idna.IDNAError as error:
+        raise InvalidIdentifierError(f"not a domain name: {value!r}: {error}") from error
+    mapped = mapped.removesuffix(".")
+    labels = [_normalize_label(label, value) for label in mapped.split(".")]
+    key = ".".join(labels)
+    if len(key) > _MAX_DOMAIN_LENGTH:
+        raise InvalidIdentifierError(f"domain name longer than 253 characters: {value!r}")
+    if _is_ip_address(key):
+        raise InvalidIdentifierError(f"an IP address, not a domain name: {value!r}")
+    return key
+
+
+def normalize_email(value: str) -> str:
+    """Normalize an email address: lowercase it and punycode the domain.
+
+    The whole address is lowercased, local part included. RFC 5321 lets a server
+    treat the local part case-sensitively, but in practice mail providers don't,
+    and keeping `Jane@` and `jane@` apart would miss far more merges than it
+    prevents wrong ones. Provider-specific rewrites (dots or `+tags` at Gmail) are
+    not applied: they would merge addresses that other providers keep apart.
+    The domain part is normalized like a Domain. Addresses must contain exactly
+    one `@`, so quoted local parts with an `@` in them are rejected.
+    """
+    text = value.strip()
+    local, at, domain = text.partition("@")
+    if not at or not local or "@" in domain or any(char.isspace() for char in local):
+        raise InvalidIdentifierError(f"not an email address: {value!r}")
+    if len(local) > _MAX_LOCAL_PART_LENGTH:
+        raise InvalidIdentifierError(f"email local part longer than 64 characters: {value!r}")
+    try:
+        domain_key = normalize_domain(domain)
+    except InvalidIdentifierError as error:
+        raise InvalidIdentifierError(f"not an email address: {value!r}: {error}") from error
+    return f"{local.lower()}@{domain_key}"
+
+
+def normalize_ip(value: str) -> str:
+    """Normalize an IPv4 or IPv6 address to its canonical text form.
+
+    IPv4 is dotted decimal without leading zeros (which are rejected, since some
+    tools read them as octal). IPv6 is the RFC 5952 compressed lowercase form. An
+    IPv4-mapped IPv6 address stays IPv6 and is written `::ffff:192.0.2.1` as
+    RFC 5952 section 5 recommends; the stdlib's `str()` changed this form in
+    Python 3.13, so it is pinned here to keep keys stable across Python versions.
+    Zone IDs (`fe80::1%eth0`) are rejected: they only mean something on one host.
+    """
+    try:
+        address = ipaddress.ip_address(value.strip())
+    except ValueError as error:
+        raise InvalidIdentifierError(f"not an IP address: {value!r}") from error
+    if isinstance(address, ipaddress.IPv6Address) and address.scope_id is not None:
+        raise InvalidIdentifierError(f"IP address with a zone ID: {value!r}")
+    return _format_ip(address)
+
+
+def normalize_netblock(value: str) -> str:
+    """Normalize a Netblock/ASN: a canonical CIDR block or an ASN as `AS<number>`.
+
+    A CIDR must carry a prefix length and must not have host bits set:
+    `192.0.2.1/24` is an address plus a mask, and silently turning it into
+    `192.0.2.0/24` would assert a netblock no source named. Addresses are
+    written as for IP entities. An ASN is `AS` (any case) plus the asplain
+    number from 0 to 4294967295 without leading zeros; bare numbers and asdot
+    notation are rejected.
+    """
+    text = value.strip()
+    asn = _ASN.fullmatch(text)
+    if asn is not None:
+        number = int(asn[1])
+        if number > _MAX_ASN:
+            raise InvalidIdentifierError(f"ASN out of range: {value!r}")
+        return f"AS{number}"
+    if "/" not in text:
+        raise InvalidIdentifierError(f"not a CIDR block or ASN: {value!r}")
+    try:
+        network = ipaddress.ip_network(text, strict=True)
+    except ValueError as error:
+        raise InvalidIdentifierError(f"not a CIDR block or ASN: {value!r}: {error}") from error
+    return f"{_format_ip(network.network_address)}/{network.prefixlen}"
+
+
+def normalize_certificate(value: str) -> str:
+    """Normalize a Certificate to its SHA-256 fingerprint: 64 lowercase hex digits.
+
+    The fingerprint is the SHA-256 of the DER-encoded certificate, as crt.sh and
+    most tools print it. Colons between byte pairs and any letter case are
+    accepted. Other hash algorithms (SHA-1, MD5) are rejected, because the same
+    certificate would get two keys.
+    """
+    text = value.strip().replace(":", "").lower()
+    if not _SHA256_HEX.fullmatch(text):
+        raise InvalidIdentifierError(f"not a SHA-256 certificate fingerprint: {value!r}")
+    return text
+
+
+def normalize_url(value: str) -> str:
+    """Normalize a URL: lowercase scheme and host, punycode host, no default port or fragment.
+
+    The URL must be absolute with a host (`mailto:` and `javascript:` URLs are
+    rejected). The host is normalized like a Domain, or like an IP when it is an
+    address literal (IPv6 stays in brackets). The scheme's default port is
+    dropped (80 for http and ws, 443 for https and wss, 21 for ftp), as is the
+    fragment, which never reaches the server. An empty http(s) path becomes
+    `/`, which RFC 9110 defines as the same resource. Userinfo, path and query
+    are kept exactly as given, including percent-encoding and dot segments,
+    because servers may treat any rewrite of them as a different resource.
+    Whitespace and control characters anywhere in the URL are rejected.
+    """
+    text = value.strip()
+    if not text or any(char.isspace() or not char.isprintable() for char in text):
+        raise InvalidIdentifierError(f"not a URL: {value!r}")
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+    except ValueError as error:  # a malformed IPv6 literal or port
+        raise InvalidIdentifierError(f"not a URL: {value!r}: {error}") from error
+    scheme = parts.scheme.lower()
+    host = parts.hostname
+    if not _URL_SCHEME.fullmatch(scheme) or not parts.netloc or host is None or host == "":
+        raise InvalidIdentifierError(f"not an absolute URL with a host: {value!r}")
+    userinfo, at, _ = parts.netloc.rpartition("@")
+    netloc = f"{userinfo}{at}{_normalize_url_host(host, value)}"
+    if port is not None and port != _DEFAULT_PORTS.get(scheme):
+        netloc += f":{port}"
+    path = parts.path
+    if not path and scheme in {"http", "https"}:
+        path = "/"
+    query = f"?{parts.query}" if parts.query else ""
+    return f"{scheme}://{netloc}{path}{query}"
+
+
+def _normalize_url_host(host: str, value: str) -> str:
+    try:
+        if ":" in host:
+            return f"[{normalize_ip(host)}]"
+        if _is_ip_address(host):
+            return normalize_ip(host)
+        return normalize_domain(host)
+    except InvalidIdentifierError as error:
+        raise InvalidIdentifierError(f"not a URL: {value!r}: {error}") from error
+
+
+def normalize_phone(value: str) -> str:
+    """Normalize a phone number to E.164: `+`, a country code and at most 15 digits.
+
+    Spaces, hyphens, dots and parentheses are stripped; anything else is
+    rejected, including numbers without a `+` country code, the `00` dialling
+    prefix and extensions. M1 does no region inference, so a national number is
+    invalid rather than guessed into a country.
+    """
+    text = _PHONE_SEPARATORS.sub("", value)
+    if not _E164.fullmatch(text):
+        raise InvalidIdentifierError(f"not an E.164 phone number: {value!r}")
+    return text
+
+
+def normalize_username(value: str) -> str:
+    """Normalize a Username: the bare handle, casefolded.
+
+    A Username has no platform, because the same handle is enumerated across
+    platforms; the handle on one platform is an Account. One leading `@` is
+    dropped (`@jdoe` is `jdoe`). The handle is casefolded rather than
+    lowercased, so `Straße` and `STRASSE` share a key. Whitespace, control
+    characters, `@`, `:` and `/` are rejected: a value with them is an
+    email address, an account or a URL, not a bare handle.
+    """
+    handle = value.strip().removeprefix("@")
+    if not handle or any(
+        char.isspace() or not char.isprintable() or char in _NOT_IN_HANDLE for char in handle
+    ):
+        raise InvalidIdentifierError(f"not a bare username handle: {value!r}")
+    return handle.casefold()
+
+
+def normalize_account(value: str) -> str:
+    """Normalize an Account: `<platform>:<account ID>`, e.g. `github:12345`.
+
+    The platform is lowercased and made of ASCII letters, digits, `.`, `_`
+    and `-`, starting with a letter or digit; a federated platform is named by
+    its instance (`mastodon.social`). The account ID is the platform's stable
+    ID for the account, not its changeable handle, and it is kept exactly as
+    given because some platforms' IDs are case-sensitive. It may contain `:`
+    but no whitespace.
+    """
+    platform, colon, account_id = value.strip().partition(":")
+    platform = platform.lower()
+    if (
+        not colon
+        or not _PLATFORM.fullmatch(platform)
+        or not account_id
+        or any(char.isspace() or not char.isprintable() for char in account_id)
+    ):
+        raise InvalidIdentifierError(f"not a platform:account-ID pair: {value!r}")
+    return f"{platform}:{account_id}"
+
+
+def _format_ip(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str:
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return f"::ffff:{address.ipv4_mapped}"
+    return str(address)
+
+
+def _normalize_label(label: str, value: str) -> str:
+    try:
+        if not label.isascii() or label.startswith("xn--"):
+            label = idna.alabel(label).decode("ascii")
+    except idna.IDNAError as error:
+        raise InvalidIdentifierError(f"not a domain name: {value!r}: {error}") from error
+    if not _DNS_LABEL.fullmatch(label):
+        raise InvalidIdentifierError(f"not a domain name: {value!r}: bad label {label!r}")
+    return label
+
+
+def _is_ip_address(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
+
+
+_NORMALIZERS: dict[EntityType, Callable[[str], str]] = {
+    EntityType.USERNAME: normalize_username,
+    EntityType.ACCOUNT: normalize_account,
+    EntityType.EMAIL: normalize_email,
+    EntityType.PHONE: normalize_phone,
+    EntityType.DOMAIN: normalize_domain,
+    EntityType.IP: normalize_ip,
+    EntityType.NETBLOCK: normalize_netblock,
+    EntityType.CERTIFICATE: normalize_certificate,
+    EntityType.URL: normalize_url,
+}
+
+HARD_IDENTIFIER_TYPES: frozenset[EntityType] = frozenset(_NORMALIZERS)
+"""Entity types whose value is a hard identifier, so they have a `normalized_key`."""
+
+
+def normalized_key(entity_type: EntityType, value: str) -> str | None:
+    """Return the `normalized_key` of a value of the given type.
+
+    Hard-identifier types return their normalized value and raise
+    `InvalidIdentifierError` for an invalid one. Soft types return `None`:
+    they have no key, so they are never merged automatically.
+    """
+    normalize = _NORMALIZERS.get(entity_type)
+    return None if normalize is None else normalize(value)
+
+
+class Entity(BaseModel):
+    """A typed entity value with optional attributes.
+
+    `value` is kept exactly as the source gave it, for display. A
+    hard-identifier value must be valid for its type, and its
+    `normalized_key` is what the store merges on (ADR-0017).
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    type: EntityType
+    value: str = Field(
+        min_length=1,
+        description="The value as the source gave it, in the format its type describes.",
+    )
+    attributes: dict[str, JsonValue] = Field(
+        default_factory=dict,
+        description="Type-specific details the source reported, such as a display name.",
+    )
+
+    _normalized_key: str | None = PrivateAttr(default=None)
+
+    @field_validator("value")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("an entity value must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def _normalize(self) -> Self:
+        self._normalized_key = normalized_key(self.type, self.value)
+        return self
+
+    @property
+    def normalized_key(self) -> str | None:
+        """The merge key of a hard identifier, or `None` for a soft type."""
+        return self._normalized_key

@@ -1,0 +1,266 @@
+"""Adapter contract records: the JSONL every adapter run returns (ADR-0002, ADR-0016).
+
+An adapter writes one JSON object per line, discriminated by `kind`:
+
+- `header`: the contract version and the adapter's name and version. It must
+  be the first record; ingest rejects a stream that doesn't start with one.
+- `entity`: an entity the adapter found, named by a batch-local `ref`.
+- `relation`: a relation between two entities, each given as `{"ref": ...}`
+  for an entity in the same output or `{"id": "e42"}` for an input entity.
+  Ingest checks that the pair of entity types is allowed for the relation.
+- `claim`: an entity or relation the adapter inferred rather than read from a
+  structured source, such as an entity extracted from page text, with a
+  confidence and a rationale. It becomes a fact only when the analyst confirms
+  it (ADR-0003). `same_as` is valid only here.
+- `artifact`: a raw capture the adapter wrote to the run's artifact directory,
+  such as the tool's raw output, by its SHA-256 and relative path.
+
+Adapters don't write the adapter run's evidence record: vante builds it at
+ingest, because only vante knows the egress, the image digest and the command.
+
+`contract.schema.json` next to this module is generated from these models by
+`python -m vante.schema`, so wrappers in any language can check their output.
+"""
+
+import json
+import re
+from typing import Annotated, Any, Literal
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    PlainSerializer,
+    PlainValidator,
+    TypeAdapter,
+    WithJsonSchema,
+    field_validator,
+)
+
+from vante.schema.entities import Entity
+from vante.schema.ids import IdKind, VanteId
+from vante.schema.relations import RelationType
+
+CONTRACT_VERSION = "1.0"
+"""The contract version this vante writes and reads, as `MAJOR.MINOR`."""
+
+
+def _require_kind(schema: dict[str, Any]) -> None:
+    # `kind` has a default for Python callers, but on the wire it is required.
+    if "kind" in schema.get("properties", {}):
+        required = schema.setdefault("required", [])
+        if "kind" not in required:
+            required.insert(0, "kind")
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", json_schema_extra=_require_kind)
+
+
+class AdapterInfo(_Model):
+    """The adapter that produced a stream of contract records."""
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$", description="The adapter's name.")
+    version: str = Field(min_length=1, description="The adapter's version, e.g. its image tag.")
+
+
+class HeaderRecord(_Model):
+    """The first record of every adapter run's output."""
+
+    kind: Literal["header"] = "header"
+    contract_version: str = Field(
+        pattern=r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$",
+        description="The adapter contract version the records follow, as MAJOR.MINOR.",
+    )
+    adapter: AdapterInfo
+
+
+Ref = Annotated[
+    str,
+    Field(
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+        description="A batch-local name for an entity, unique within one adapter run's output.",
+    ),
+]
+
+
+class _EntityRecordHead(_Model):
+    kind: Literal["entity"] = "entity"
+    ref: Ref
+
+
+# _EntityRecordHead comes last among the bases so that its fields come first.
+class EntityRecord(Entity, _EntityRecordHead):
+    """An entity the adapter found.
+
+    Relations and claims in the same output point to it by its `ref`. The
+    `value` of a hard-identifier type must be valid for the type; vante
+    computes the `normalized_key`, adapters don't send it.
+    """
+
+
+def _parse_entity_id(value: object) -> VanteId:
+    if isinstance(value, VanteId):
+        vante_id = value
+    elif isinstance(value, str):
+        vante_id = VanteId.parse(value)
+    else:
+        raise ValueError(f"an entity ID is a string such as 'e42', got {value!r}")
+    if vante_id.kind is not IdKind.ENTITY:
+        raise ValueError(f"not an entity ID: {value!r}")
+    return vante_id
+
+
+EntityId = Annotated[
+    VanteId,
+    PlainValidator(_parse_entity_id),
+    PlainSerializer(str, return_type=str),
+    WithJsonSchema(
+        {
+            "type": "string",
+            "pattern": "^e[1-9][0-9]*$",
+            "description": "The vante ID of an input entity, e.g. e42.",
+        }
+    ),
+]
+
+
+class RefEndpoint(_Model):
+    """A relation endpoint that is an entity record in the same output."""
+
+    ref: Ref
+
+
+class IdEndpoint(_Model):
+    """A relation endpoint that is an input entity, by its vante ID."""
+
+    id: EntityId
+
+
+Endpoint = RefEndpoint | IdEndpoint
+
+
+class _RelationRecordBase(_Model):
+    kind: Literal["relation"] = "relation"
+    type: RelationType
+    source: Endpoint
+    target: Endpoint
+    attributes: dict[str, JsonValue] = Field(
+        default_factory=dict,
+        description="Details the source reported about the relation, such as a DNS TTL.",
+    )
+
+
+class RelationRecord(_RelationRecordBase):
+    """A relation the adapter found: `source -[type]-> target`.
+
+    `same_as` is not allowed here: it is only ever asserted by a claim.
+    """
+
+    type: RelationType = Field(json_schema_extra={"not": {"const": "same_as"}})
+
+    @field_validator("type")
+    @classmethod
+    def _not_same_as(cls, value: RelationType) -> RelationType:
+        if value is RelationType.SAME_AS:
+            raise ValueError("same_as is allowed only inside a claim, never as a relation record")
+        return value
+
+
+class ClaimedRelationRecord(_RelationRecordBase):
+    """A relation asserted by a claim. Unlike a relation record it may be `same_as`."""
+
+
+class ClaimRecord(_Model):
+    """An inference: an entity or relation that is a claim until the analyst confirms it.
+
+    A claimed entity has a `ref` like any entity record, so a claimed
+    relation in the same output can point to it.
+    """
+
+    kind: Literal["claim"] = "claim"
+    asserts: Annotated[EntityRecord | ClaimedRelationRecord, Field(discriminator="kind")]
+    confidence: float = Field(
+        ge=0, le=1, description="How likely the claim is to be true, from 0 to 1."
+    )
+    rationale: str = Field(min_length=1, description="Why the adapter makes this claim.")
+
+    @field_validator("rationale")
+    @classmethod
+    def _not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("a claim's rationale must not be blank")
+        return value
+
+
+# Empty, "." and ".." segments, which includes absolute paths and a trailing "/".
+_BAD_PATH_SEGMENT = r"(^|/)(\.{1,2})?(/|$)"
+
+
+class ArtifactRecord(_Model):
+    """A raw capture the adapter wrote to the adapter run's artifact directory.
+
+    vante checks the file against `sha256` and stores it content-addressed;
+    the adapter run's evidence record lists it.
+    """
+
+    kind: Literal["artifact"] = "artifact"
+    sha256: str = Field(
+        pattern=r"^[0-9a-f]{64}$", description="SHA-256 of the file, lowercase hex."
+    )
+    path: str = Field(
+        pattern=r"^[^\\\x00]+$",
+        json_schema_extra={"not": {"pattern": _BAD_PATH_SEGMENT}},
+        description=(
+            "Path of the file relative to the artifact directory, with / as separator "
+            "and no empty, '.' or '..' segments."
+        ),
+    )
+    media_type: str = Field(
+        pattern=r"^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$",
+        description="The file's media type without parameters, e.g. application/json.",
+    )
+
+    @field_validator("path")
+    @classmethod
+    def _relative_without_dot_segments(cls, value: str) -> str:
+        if re.search(_BAD_PATH_SEGMENT, value):
+            raise ValueError(f"not a plain relative path: {value!r}")
+        return value
+
+
+type ContractRecord = Annotated[
+    HeaderRecord | EntityRecord | RelationRecord | ClaimRecord | ArtifactRecord,
+    Field(discriminator="kind"),
+]
+
+_RECORD: TypeAdapter[ContractRecord] = TypeAdapter(ContractRecord)
+
+
+def parse_record(line: str) -> ContractRecord:
+    """Parse one JSONL line into a contract record.
+
+    Raises `pydantic.ValidationError` for malformed JSON or an invalid record.
+    """
+    return _RECORD.validate_json(line)
+
+
+def serialize_record(record: ContractRecord) -> str:
+    """Serialize a contract record to one JSONL line, without the newline."""
+    return _RECORD.dump_json(record).decode()
+
+
+def contract_json_schema() -> str:
+    """Render the JSON Schema of one contract record, as written to `contract.schema.json`."""
+    schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "vante adapter contract record",
+        "description": (
+            f"One line of an adapter run's JSONL output, adapter contract version "
+            f"{CONTRACT_VERSION}. The first line is a header record. Generated from "
+            "src/vante/schema/contract.py by `python -m vante.schema`; don't edit by hand."
+        ),
+        **_RECORD.json_schema(),
+    }
+    return json.dumps(schema, indent=2) + "\n"

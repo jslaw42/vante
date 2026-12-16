@@ -1,0 +1,401 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "vante adapter contract record",
+  "description": "One line of an adapter run's JSONL output, adapter contract version 1.0. The first line is a header record. Generated from src/vante/schema/contract.py by `python -m vante.schema`; don't edit by hand.",
+  "$defs": {
+    "AdapterInfo": {
+      "additionalProperties": false,
+      "description": "The adapter that produced a stream of contract records.",
+      "properties": {
+        "name": {
+          "description": "The adapter's name.",
+          "pattern": "^[a-z0-9][a-z0-9-]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "description": "The adapter's version, e.g. its image tag.",
+          "minLength": 1,
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "title": "AdapterInfo",
+      "type": "object"
+    },
+    "ArtifactRecord": {
+      "additionalProperties": false,
+      "description": "A raw capture the adapter wrote to the adapter run's artifact directory.\n\nvante checks the file against `sha256` and stores it content-addressed;\nthe adapter run's evidence record lists it.",
+      "properties": {
+        "kind": {
+          "const": "artifact",
+          "default": "artifact",
+          "title": "Kind",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "SHA-256 of the file, lowercase hex.",
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "path": {
+          "description": "Path of the file relative to the artifact directory, with / as separator and no empty, '.' or '..' segments.",
+          "not": {
+            "pattern": "(^|/)(\\.{1,2})?(/|$)"
+          },
+          "pattern": "^[^\\\\\\x00]+$",
+          "title": "Path",
+          "type": "string"
+        },
+        "media_type": {
+          "description": "The file's media type without parameters, e.g. application/json.",
+          "pattern": "^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$",
+          "title": "Media Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "sha256",
+        "path",
+        "media_type"
+      ],
+      "title": "ArtifactRecord",
+      "type": "object"
+    },
+    "ClaimRecord": {
+      "additionalProperties": false,
+      "description": "An inference: an entity or relation that is a claim until the analyst confirms it.\n\nA claimed entity has a `ref` like any entity record, so a claimed\nrelation in the same output can point to it.",
+      "properties": {
+        "kind": {
+          "const": "claim",
+          "default": "claim",
+          "title": "Kind",
+          "type": "string"
+        },
+        "asserts": {
+          "discriminator": {
+            "mapping": {
+              "entity": "#/$defs/EntityRecord",
+              "relation": "#/$defs/ClaimedRelationRecord"
+            },
+            "propertyName": "kind"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/EntityRecord"
+            },
+            {
+              "$ref": "#/$defs/ClaimedRelationRecord"
+            }
+          ],
+          "title": "Asserts"
+        },
+        "confidence": {
+          "description": "How likely the claim is to be true, from 0 to 1.",
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Confidence",
+          "type": "number"
+        },
+        "rationale": {
+          "description": "Why the adapter makes this claim.",
+          "minLength": 1,
+          "title": "Rationale",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "asserts",
+        "confidence",
+        "rationale"
+      ],
+      "title": "ClaimRecord",
+      "type": "object"
+    },
+    "ClaimedRelationRecord": {
+      "additionalProperties": false,
+      "description": "A relation asserted by a claim. Unlike a relation record it may be `same_as`.",
+      "properties": {
+        "kind": {
+          "const": "relation",
+          "default": "relation",
+          "title": "Kind",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/RelationType"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RefEndpoint"
+            },
+            {
+              "$ref": "#/$defs/IdEndpoint"
+            }
+          ],
+          "title": "Source"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RefEndpoint"
+            },
+            {
+              "$ref": "#/$defs/IdEndpoint"
+            }
+          ],
+          "title": "Target"
+        },
+        "attributes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Details the source reported about the relation, such as a DNS TTL.",
+          "title": "Attributes",
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "type",
+        "source",
+        "target"
+      ],
+      "title": "ClaimedRelationRecord",
+      "type": "object"
+    },
+    "EntityRecord": {
+      "additionalProperties": false,
+      "description": "An entity the adapter found.\n\nRelations and claims in the same output point to it by its `ref`. The\n`value` of a hard-identifier type must be valid for the type; vante\ncomputes the `normalized_key`, adapters don't send it.",
+      "properties": {
+        "kind": {
+          "const": "entity",
+          "default": "entity",
+          "title": "Kind",
+          "type": "string"
+        },
+        "ref": {
+          "description": "A batch-local name for an entity, unique within one adapter run's output.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Ref",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/EntityType"
+        },
+        "value": {
+          "description": "The value as the source gave it, in the format its type describes.",
+          "minLength": 1,
+          "title": "Value",
+          "type": "string"
+        },
+        "attributes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Type-specific details the source reported, such as a display name.",
+          "title": "Attributes",
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "ref",
+        "type",
+        "value"
+      ],
+      "title": "EntityRecord",
+      "type": "object"
+    },
+    "EntityType": {
+      "description": "The core entity types (design \u00a73), named after STIX 2.1 where it has a match.\n\nThe value format of each type:\n\n- `person`: a human's name. Soft.\n- `organization`: a company, agency or group's name. Soft.\n- `username`: a bare handle without a platform, e.g. `jdoe`.\n- `account`: one platform's account as `<platform>:<account ID>`, e.g. `github:12345`.\n- `email`: an email address.\n- `phone`: a phone number in E.164 form, e.g. `+14155550123`.\n- `domain`: a DNS name, e.g. `acme.com`.\n- `ip`: an IPv4 or IPv6 address.\n- `netblock`: a CIDR block, e.g. `192.0.2.0/24`, or an ASN, e.g. `AS13335`.\n- `certificate`: an X.509 certificate's SHA-256 fingerprint in hex.\n- `url`: an absolute URL with a host.\n- `location`: a place, such as a postal address or a city. Soft.\n- `document`: a document or captured page, by its title or name. Soft.\n\nEvery type but the soft ones is a hard identifier with a `normalized_key`.\nSoft entities are merged only when the analyst confirms a `same_as` claim.",
+      "enum": [
+        "person",
+        "organization",
+        "username",
+        "account",
+        "email",
+        "phone",
+        "domain",
+        "ip",
+        "netblock",
+        "certificate",
+        "url",
+        "location",
+        "document"
+      ],
+      "title": "EntityType",
+      "type": "string"
+    },
+    "HeaderRecord": {
+      "additionalProperties": false,
+      "description": "The first record of every adapter run's output.",
+      "properties": {
+        "kind": {
+          "const": "header",
+          "default": "header",
+          "title": "Kind",
+          "type": "string"
+        },
+        "contract_version": {
+          "description": "The adapter contract version the records follow, as MAJOR.MINOR.",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+          "title": "Contract Version",
+          "type": "string"
+        },
+        "adapter": {
+          "$ref": "#/$defs/AdapterInfo"
+        }
+      },
+      "required": [
+        "kind",
+        "contract_version",
+        "adapter"
+      ],
+      "title": "HeaderRecord",
+      "type": "object"
+    },
+    "IdEndpoint": {
+      "additionalProperties": false,
+      "description": "A relation endpoint that is an input entity, by its vante ID.",
+      "properties": {
+        "id": {
+          "description": "The vante ID of an input entity, e.g. e42.",
+          "pattern": "^e[1-9][0-9]*$",
+          "title": "Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "IdEndpoint",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "RefEndpoint": {
+      "additionalProperties": false,
+      "description": "A relation endpoint that is an entity record in the same output.",
+      "properties": {
+        "ref": {
+          "description": "A batch-local name for an entity, unique within one adapter run's output.",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$",
+          "title": "Ref",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "title": "RefEndpoint",
+      "type": "object"
+    },
+    "RelationRecord": {
+      "additionalProperties": false,
+      "description": "A relation the adapter found: `source -[type]-> target`.\n\n`same_as` is not allowed here: it is only ever asserted by a claim.",
+      "properties": {
+        "kind": {
+          "const": "relation",
+          "default": "relation",
+          "title": "Kind",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/RelationType",
+          "not": {
+            "const": "same_as"
+          }
+        },
+        "source": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RefEndpoint"
+            },
+            {
+              "$ref": "#/$defs/IdEndpoint"
+            }
+          ],
+          "title": "Source"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RefEndpoint"
+            },
+            {
+              "$ref": "#/$defs/IdEndpoint"
+            }
+          ],
+          "title": "Target"
+        },
+        "attributes": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "Details the source reported about the relation, such as a DNS TTL.",
+          "title": "Attributes",
+          "type": "object"
+        }
+      },
+      "required": [
+        "kind",
+        "type",
+        "source",
+        "target"
+      ],
+      "title": "RelationRecord",
+      "type": "object"
+    },
+    "RelationType": {
+      "description": "A relation type, read as `source -[type]-> target`, with its allowed pairs.\n\n- `resolves_to`: the domain has an A or AAAA record for the IP. Domain \u2192 IP.\n- `mail_handled_by`: the target is one of the domain's MX hosts. Domain \u2192 Domain.\n- `name_server`: the target is one of the domain's NS hosts. Domain \u2192 Domain.\n- `alias_of`: the domain is a CNAME for the target. Domain \u2192 Domain.\n- `owns`: the source owns or controls the target. Person or Organization \u2192\n  Organization, Domain, Netblock, Email, Phone or Account; Organization \u2192\n  Organization is a parent and its subsidiary.\n- `registered`: the source is a domain's registrant (WHOIS/RDAP) or the\n  identity an account was signed up with. Person, Organization, Email or\n  Phone \u2192 Domain or Account.\n- `uses_alias`: the source goes by the handle. Person, Organization or\n  Account \u2192 Username.\n- `employed_by`: the person works or worked for the organization. Person \u2192\n  Organization.\n- `same_as`: both entities are the same thing. Any type \u2192 the same type, and\n  only inside a claim, never as a fact: confirming the claim is what merges\n  the two entities (ADR-0008, ADR-0017).",
+      "enum": [
+        "resolves_to",
+        "mail_handled_by",
+        "name_server",
+        "alias_of",
+        "owns",
+        "registered",
+        "uses_alias",
+        "employed_by",
+        "same_as"
+      ],
+      "title": "RelationType",
+      "type": "string"
+    }
+  },
+  "discriminator": {
+    "mapping": {
+      "artifact": "#/$defs/ArtifactRecord",
+      "claim": "#/$defs/ClaimRecord",
+      "entity": "#/$defs/EntityRecord",
+      "header": "#/$defs/HeaderRecord",
+      "relation": "#/$defs/RelationRecord"
+    },
+    "propertyName": "kind"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/HeaderRecord"
+    },
+    {
+      "$ref": "#/$defs/EntityRecord"
+    },
+    {
+      "$ref": "#/$defs/RelationRecord"
+    },
+    {
+      "$ref": "#/$defs/ClaimRecord"
+    },
+    {
+      "$ref": "#/$defs/ArtifactRecord"
+    }
+  ]
+}

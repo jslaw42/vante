@@ -22,6 +22,7 @@ classifiers = [
     "Topic :: Security",
 ]
 dependencies = [
+    "idna>=3.22",
     "pydantic>=2.14.4",
     "typer>=0.29",
 ]

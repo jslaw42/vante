@@ -30,6 +30,10 @@ _Avoid_: User (when the investigative role is meant), operator
 A typed thing in the knowledge base, for example a Person, Organization, Username, Account, Email, Domain, IP, Certificate, URL or Document.
 _Avoid_: Node, object, artifact (for this meaning)
 
+**Normalized key**:
+The canonical form of an entity's hard identifier, for example `jane@acme.com` for `Jane@ACME.com`. Entities of one type with the same normalized key are the same entity. Soft types (Person, Organization, Location, Document) have none.
+_Avoid_: Canonical value, dedupe key, fingerprint
+
 **Relation**:
 A typed, directed link between two entities, for example `resolves_to`, `registered`, `employed_by` or `uses_alias`.
 _Avoid_: Edge, link, connection
@@ -49,6 +53,10 @@ _Avoid_: Finding (when the epistemic status matters)
 **Claim**:
 An inference or LLM extraction, with a confidence score and the evidence it rests on, which only becomes a fact when the analyst confirms it.
 _Avoid_: Hypothesis, guess, finding
+
+**vante ID**:
+A per-project integer ID shown with a kind prefix: `e42` for an entity, `v103` for evidence, `c7` for a claim, `l12` for a lead.
+_Avoid_: Handle, UUID, key
 
 **Merge**:
 Folding two entities that are the same thing into one. It happens automatically only on identical normalized hard identifiers; any other identity match is a claim.
@@ -119,3 +127,11 @@ _Avoid_: Built-in tool, API plugin
 **Egress**:
 The network route an adapter's traffic takes, for example direct or through a configured proxy. It is recorded with the evidence.
 _Avoid_: Network mode, exit
+
+**Contract record**:
+One line of an adapter's JSONL output: a header, entity, relation, claim or artifact record.
+_Avoid_: Message, event, row
+
+**Ref**:
+A batch-local name an adapter gives a new entity in its output, so that relations and claims in the same output can point to it before it has a vante ID.
+_Avoid_: Temp ID, local ID

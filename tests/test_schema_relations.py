@@ -1,0 +1,78 @@
+import pytest
+
+from vante.schema import EntityType, RelationType, is_allowed_relation
+
+E = EntityType
+R = RelationType
+
+
+def test_relation_types_are_a_closed_snake_case_vocabulary() -> None:
+    assert {relation.value for relation in RelationType} == {
+        "resolves_to",
+        "mail_handled_by",
+        "name_server",
+        "alias_of",
+        "owns",
+        "registered",
+        "uses_alias",
+        "employed_by",
+        "same_as",
+    }
+
+
+@pytest.mark.parametrize(
+    ("relation", "source", "target"),
+    [
+        (R.RESOLVES_TO, E.DOMAIN, E.IP),
+        (R.MAIL_HANDLED_BY, E.DOMAIN, E.DOMAIN),
+        (R.NAME_SERVER, E.DOMAIN, E.DOMAIN),
+        (R.ALIAS_OF, E.DOMAIN, E.DOMAIN),
+        (R.OWNS, E.PERSON, E.DOMAIN),
+        (R.OWNS, E.ORGANIZATION, E.NETBLOCK),
+        (R.OWNS, E.ORGANIZATION, E.ORGANIZATION),
+        (R.OWNS, E.PERSON, E.ACCOUNT),
+        (R.REGISTERED, E.EMAIL, E.DOMAIN),
+        (R.REGISTERED, E.ORGANIZATION, E.DOMAIN),
+        (R.REGISTERED, E.EMAIL, E.ACCOUNT),
+        (R.USES_ALIAS, E.PERSON, E.USERNAME),
+        (R.USES_ALIAS, E.ACCOUNT, E.USERNAME),
+        (R.EMPLOYED_BY, E.PERSON, E.ORGANIZATION),
+    ],
+)
+def test_allowed_pairs_are_facts(
+    relation: RelationType, source: EntityType, target: EntityType
+) -> None:
+    assert is_allowed_relation(relation, source, target)
+    assert is_allowed_relation(relation, source, target, in_claim=True)
+
+
+@pytest.mark.parametrize(
+    ("relation", "source", "target"),
+    [
+        (R.RESOLVES_TO, E.IP, E.DOMAIN),  # direction matters
+        (R.RESOLVES_TO, E.DOMAIN, E.DOMAIN),
+        (R.ALIAS_OF, E.USERNAME, E.USERNAME),
+        (R.EMPLOYED_BY, E.ORGANIZATION, E.PERSON),
+        (R.EMPLOYED_BY, E.PERSON, E.PERSON),
+        (R.OWNS, E.DOMAIN, E.PERSON),
+        (R.REGISTERED, E.DOMAIN, E.EMAIL),
+        (R.USES_ALIAS, E.USERNAME, E.PERSON),
+    ],
+)
+def test_other_pairs_are_not_allowed(
+    relation: RelationType, source: EntityType, target: EntityType
+) -> None:
+    assert not is_allowed_relation(relation, source, target)
+    assert not is_allowed_relation(relation, source, target, in_claim=True)
+
+
+@pytest.mark.parametrize("entity_type", list(EntityType))
+def test_same_as_links_two_entities_of_one_type_only_inside_a_claim(
+    entity_type: EntityType,
+) -> None:
+    assert is_allowed_relation(R.SAME_AS, entity_type, entity_type, in_claim=True)
+    assert not is_allowed_relation(R.SAME_AS, entity_type, entity_type)
+
+
+def test_same_as_never_links_different_types() -> None:
+    assert not is_allowed_relation(R.SAME_AS, E.PERSON, E.ORGANIZATION, in_claim=True)

@@ -1,0 +1,40 @@
+import json
+from importlib.resources import files
+from pathlib import Path
+
+from vante.schema import contract_json_schema
+from vante.schema.__main__ import main
+
+COMMITTED_SCHEMA = files("vante.schema").joinpath("contract.schema.json")
+
+
+def test_committed_contract_schema_is_up_to_date() -> None:
+    committed = COMMITTED_SCHEMA.read_text(encoding="utf-8")
+
+    assert committed == contract_json_schema(), (
+        "src/vante/schema/contract.schema.json is stale: run `uv run python -m vante.schema`"
+    )
+
+
+def test_contract_schema_is_json_schema_2020_12_naming_the_contract_version() -> None:
+    schema = json.loads(contract_json_schema())
+
+    assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+    assert "1.0" in schema["description"]
+
+
+def test_every_record_in_the_contract_schema_requires_its_kind() -> None:
+    schema = json.loads(contract_json_schema())
+    records = [schema["$defs"][ref["$ref"].rsplit("/", 1)[1]] for ref in schema["oneOf"]]
+
+    assert len(records) == 5
+    for record in records:
+        assert "kind" in record["required"], record["title"]
+
+
+def test_module_entry_point_writes_the_schema_to_the_given_path(tmp_path: Path) -> None:
+    output = tmp_path / "contract.schema.json"
+
+    main([str(output)])
+
+    assert output.read_text(encoding="utf-8") == contract_json_schema()
