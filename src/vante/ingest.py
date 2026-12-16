@@ -9,8 +9,7 @@ it rests on one adapter run evidence record that vante builds itself.
 The rules, in the order the records meet them:
 
 - The first record is the only header. Its contract version has vante's
-  major and at most vante's minor, and it names the manifest's adapter and
-  version.
+  major (ADR-0016), and it names the manifest's adapter and version.
 - An entity record's ref is unique in the run, whether it is a fact or a
   claimed entity, and its type is one the manifest produces.
 - A relation endpoint is a ref defined anywhere in the run, earlier or later,
@@ -220,13 +219,15 @@ class _Batch:
                 self.artifacts.append((line, record))
 
     def _check_header(self, line: int, header: HeaderRecord) -> None:
-        major, minor = _version(header.contract_version)
-        ours_major, ours_minor = _version(CONTRACT_VERSION)
-        if major != ours_major or minor > ours_minor:
+        # Only the major version decides (ADR-0016). A newer minor that uses a
+        # record or field this vante doesn't know already failed validation.
+        major, _ = _version(header.contract_version)
+        ours_major, _ = _version(CONTRACT_VERSION)
+        if major != ours_major:
             raise IngestError(
                 line,
                 f"contract version {header.contract_version} is not supported; "
-                f"this vante reads {CONTRACT_VERSION} and older {ours_major}.x",
+                f"this vante reads contract version {ours_major}.x",
             )
         manifest = self.run.manifest
         if (header.adapter.name, header.adapter.version) != (manifest.name, manifest.version):

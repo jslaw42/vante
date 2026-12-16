@@ -319,7 +319,6 @@ async def test_output_must_start_with_exactly_one_header(
     ("record", "message"),
     [
         (header(f"{OURS_MAJOR + 1}.0"), "is not supported"),
-        (header(f"{OURS_MAJOR}.{OURS_MINOR + 1}"), "is not supported"),
         (
             HeaderRecord(
                 contract_version=CONTRACT_VERSION,
@@ -335,7 +334,7 @@ async def test_output_must_start_with_exactly_one_header(
             "the header names adapter fake 9.9.9, but the manifest is fake 1.2.3",
         ),
     ],
-    ids=["newer-major", "newer-minor", "other-adapter", "other-version"],
+    ids=["newer-major", "other-adapter", "other-version"],
 )
 async def test_a_header_vante_cannot_read_or_that_names_another_adapter_is_refused(
     store: Store, artifact_dir: Path, record: HeaderRecord, message: str
@@ -358,6 +357,20 @@ async def test_an_older_minor_contract_version_is_read(
     assert evidence.record.contract_version == "1.1"
 
 
+async def test_a_newer_minor_contract_version_is_read(
+    store: Store, artifact_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Same major, so it is supported (ADR-0016); records using anything this vante
+    # doesn't know fail validation instead.
+    monkeypatch.setattr("vante.ingest.CONTRACT_VERSION", "1.0")
+
+    summary = await ingest(store, metadata(), [header("1.4"), ACME], artifact_dir=artifact_dir)
+
+    [evidence] = await store.evidence_for(summary.new_entities[0])
+    assert isinstance(evidence.record, AdapterRun)
+    assert evidence.record.contract_version == "1.4"
+
+
 async def test_an_older_major_contract_version_is_refused(
     store: Store, artifact_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -366,7 +379,9 @@ async def test_an_older_major_contract_version_is_refused(
     error = await refused(store, metadata(), [header("1.5"), ACME], artifact_dir)
 
     assert error.line == 1
-    assert "contract version 1.5 is not supported; this vante reads 2.0 and older 2.x" in str(error)
+    assert "contract version 1.5 is not supported; this vante reads contract version 2.x" in str(
+        error
+    )
 
 
 async def test_two_entity_records_with_one_ref_are_refused(
