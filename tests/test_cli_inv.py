@@ -257,7 +257,10 @@ def test_the_same_seed_given_twice_is_listed_once(project: Path) -> None:
     )
 
     assert result.exit_code == 0, result.output
-    assert len(seeds(project, "acme")) == 1
+    (seed,) = seeds(project, "acme")
+    assert len(seed.evidence) == 2
+    entries = read_store(project, lambda s: s.audit_log("acme"))
+    assert [entry.subject for entry in entries if entry.action == "seed_added"] == [seed.id]
     assert result.output.count("example.com\n") == 1
 
 

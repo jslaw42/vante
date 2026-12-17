@@ -74,8 +74,8 @@ class Transaction:
         """Set or replace an investigation's rolling brief and timestamp the update."""
         return await self._run(lambda conn: _writes.set_brief(conn, investigation, brief))
 
-    async def add_seed(self, investigation: str, entity: VanteId) -> None:
-        """Make a stored entity a seed of `investigation`. Adding it again is a no-op.
+    async def add_seed(self, investigation: str, entity: VanteId) -> bool:
+        """Make a stored entity a seed of `investigation`. Return False if already linked.
 
         The entity should rest on the analyst input that gave it as a seed.
         """

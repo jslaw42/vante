@@ -512,34 +512,53 @@ def _optional_time(text: str | None) -> datetime | None:
 
 
 def lead(conn: sqlite3.Connection, row_number: int) -> Lead:
-    row = conn.execute(
-        """
+    matches = _leads(conn, "leads.id = ?", [row_number])
+    if not matches:
+        raise UnknownIdError(f"no lead {VanteId(IdKind.LEAD, row_number)}")
+    return matches[0]
+
+
+def _leads(conn: sqlite3.Connection, where: str, params: list[object]) -> list[Lead]:
+    """Read the selected leads and their two ordered collections without a cross product."""
+    rows = conn.execute(
+        f"""
         SELECT leads.*, investigations.name AS investigation
         FROM leads JOIN investigations ON investigations.id = leads.investigation_id
-        WHERE leads.id = ?
-        """,
-        (row_number,),
-    ).fetchone()
-    if row is None:
-        raise UnknownIdError(f"no lead {VanteId(IdKind.LEAD, row_number)}")
-    subject_rows = conn.execute(
-        "SELECT entity_id FROM lead_subjects WHERE lead_id = ? ORDER BY position",
-        (row_number,),
+        WHERE {where} ORDER BY leads.id
+        """,  # noqa: S608 - internal predicates, all values bound
+        params,
     ).fetchall()
-    subjects = tuple(
-        VanteId(IdKind.ENTITY, n)
-        for n in dict.fromkeys(resolve(conn, row_id(r, "entity_id")) for r in subject_rows)
-    )
-    run_rows = conn.execute(
-        "SELECT evidence_id FROM lead_runs WHERE lead_id = ? ORDER BY evidence_id",
-        (row_number,),
-    ).fetchall()
-    runs = tuple(VanteId(IdKind.EVIDENCE, row_id(r, "evidence_id")) for r in run_rows)
+    if not rows:
+        return []
+    subjects: dict[int, dict[int, None]] = {row_id(row): {} for row in rows}
+    runs: dict[int, list[VanteId]] = {row_id(row): [] for row in rows}
+    for item in conn.execute(
+        f"""
+        SELECT lead_id, coalesce(entities.merged_into, entities.id) AS entity_id
+        FROM lead_subjects JOIN leads ON leads.id = lead_id
+        JOIN entities ON entities.id = entity_id
+        WHERE {where} ORDER BY lead_id, position
+        """,  # noqa: S608 - internal predicates, all values bound
+        params,
+    ):
+        subjects[row_id(item, "lead_id")][row_id(item, "entity_id")] = None
+    for item in conn.execute(
+        f"""
+        SELECT lead_id, evidence_id FROM lead_runs JOIN leads ON leads.id = lead_id
+        WHERE {where} ORDER BY lead_id, evidence_id
+        """,  # noqa: S608 - internal predicates, all values bound
+        params,
+    ):
+        runs[row_id(item, "lead_id")].append(VanteId(IdKind.EVIDENCE, row_id(item, "evidence_id")))
+    return [_lead_from_row(row, subjects[row_id(row)], runs[row_id(row)]) for row in rows]
+
+
+def _lead_from_row(row: sqlite3.Row, subjects: Collection[int], runs: list[VanteId]) -> Lead:
     return Lead(
         id=VanteId(IdKind.LEAD, row_id(row)),
         investigation=row["investigation"],
         specialist=row["specialist"],
-        subjects=subjects,
+        subjects=tuple(VanteId(IdKind.ENTITY, n) for n in subjects),
         rationale=row["rationale"],
         scope=Scope(row["scope"]),
         proposed_by=Actor(row["proposed_by"]),
@@ -548,7 +567,7 @@ def lead(conn: sqlite3.Connection, row_number: int) -> Lead:
         estimated_cost_usd=row["estimated_cost_usd"],
         result_summary=row["result_summary"],
         error=row["error"],
-        runs=runs,
+        runs=tuple(runs),
         reported_at=_optional_time(row["reported_at"]),
         created_at=from_text(row["created_at"]),
         updated_at=from_text(row["updated_at"]),
@@ -564,22 +583,16 @@ def list_leads(
     state: LeadState | Collection[LeadState] | None = None,
 ) -> list[Lead]:
     inv_id = investigation_number(conn, investigation)
-    if state is None:
-        rows = conn.execute(
-            "SELECT id FROM leads WHERE investigation_id = ? ORDER BY id",
-            (inv_id,),
-        ).fetchall()
-    else:
+    where = "leads.investigation_id = ?"
+    params: list[object] = [inv_id]
+    if state is not None:
         wanted = (state,) if isinstance(state, LeadState) else tuple(dict.fromkeys(state))
         if not wanted:
             return []
         placeholders = ", ".join("?" for _ in wanted)
-        rows = conn.execute(
-            f"SELECT id FROM leads WHERE investigation_id = ? AND state IN ({placeholders}) "  # noqa: S608 - fixed placeholders
-            "ORDER BY id",
-            [inv_id, *(LeadState(s).value for s in wanted)],
-        ).fetchall()
-    return [lead(conn, row_id(row)) for row in rows]
+        where += f" AND leads.state IN ({placeholders})"
+        params.extend(LeadState(s).value for s in wanted)
+    return _leads(conn, where, params)
 
 
 def audit_entry(conn: sqlite3.Connection, row_number: int) -> AuditEntry:
@@ -593,6 +606,10 @@ def audit_entry(conn: sqlite3.Connection, row_number: int) -> AuditEntry:
     ).fetchone()
     if row is None:  # pragma: no cover - only called with freshly inserted or selected IDs
         raise UnknownIdError(f"no audit entry {row_number}")
+    return _audit_entry_from_row(row)
+
+
+def _audit_entry_from_row(row: sqlite3.Row) -> AuditEntry:
     subject_text = row["subject_id"]
     return AuditEntry(
         id=row_id(row),
@@ -611,13 +628,12 @@ def audit_log(
     if limit is not None:
         _check_positive("limit", limit)
     inv_id = investigation_number(conn, investigation)
-    sql = "SELECT id FROM audit_log WHERE investigation_id = ? ORDER BY id"
-    params: list[object] = [inv_id]
+    sql = "SELECT *, ? AS investigation FROM audit_log WHERE investigation_id = ? ORDER BY id"
+    params: list[object] = [investigation, inv_id]
     if limit is not None:
         sql += " LIMIT ?"
         params.append(limit)
-    rows = conn.execute(sql, params).fetchall()
-    return [audit_entry(conn, row_id(row)) for row in rows]
+    return [_audit_entry_from_row(row) for row in conn.execute(sql, params)]
 
 
 def usage_record(conn: sqlite3.Connection, row_number: int) -> UsageRecord:
@@ -631,6 +647,10 @@ def usage_record(conn: sqlite3.Connection, row_number: int) -> UsageRecord:
     ).fetchone()
     if row is None:  # pragma: no cover - only called with freshly inserted or selected IDs
         raise UnknownIdError(f"no usage record {row_number}")
+    return _usage_record_from_row(row)
+
+
+def _usage_record_from_row(row: sqlite3.Row) -> UsageRecord:
     lead_num = row["lead_id"]
     return UsageRecord(
         id=row_id(row),
@@ -648,20 +668,15 @@ def list_usage(
     conn: sqlite3.Connection, investigation: str, *, lead: VanteId | None = None
 ) -> list[UsageRecord]:
     inv_id = investigation_number(conn, investigation)
-    if lead is None:
-        rows = conn.execute(
-            "SELECT id FROM usage WHERE investigation_id = ? ORDER BY id",
-            (inv_id,),
-        ).fetchall()
-    else:
+    sql = "SELECT *, ? AS investigation FROM usage WHERE investigation_id = ?"
+    params: list[object] = [investigation, inv_id]
+    if lead is not None:
         lead_num = number(lead, IdKind.LEAD)
         if conn.execute("SELECT 1 FROM leads WHERE id = ?", (lead_num,)).fetchone() is None:
             raise UnknownIdError(f"no lead {lead}")
-        rows = conn.execute(
-            "SELECT id FROM usage WHERE investigation_id = ? AND lead_id = ? ORDER BY id",
-            (inv_id, lead_num),
-        ).fetchall()
-    return [usage_record(conn, row_id(row)) for row in rows]
+        sql += " AND lead_id = ?"
+        params.append(lead_num)
+    return [_usage_record_from_row(row) for row in conn.execute(sql + " ORDER BY id", params)]
 
 
 def snapshot(conn: sqlite3.Connection) -> Snapshot:

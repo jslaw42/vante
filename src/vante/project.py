@@ -225,7 +225,8 @@ async def new_investigation(
                         AnalystInput(name, f"the analyst gave {text} as a seed")
                     )
                     stored = await tx.upsert_entity(entity, evidence=evidence)
-                    await tx.add_seed(name, stored.id)
+                    if not await tx.add_seed(name, stored.id):
+                        continue
                     await tx.append_audit(
                         name,
                         actor=Actor.ANALYST,

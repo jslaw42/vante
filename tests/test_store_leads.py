@@ -388,16 +388,17 @@ async def test_create_lead_and_add_lead_run_validate_inputs(store: Store) -> Non
 
 
 # Independent spec of the lead lifecycle from ADR-0007 / ADR-0023 / issue #43.
-_ALLOWED_TRANSITIONS: set[tuple[LeadState, LeadState]] = {
-    (LeadState.PROPOSED, LeadState.APPROVED),
-    (LeadState.PROPOSED, LeadState.DISMISSED),
-    (LeadState.APPROVED, LeadState.RUNNING),
-    (LeadState.APPROVED, LeadState.DISMISSED),
-    (LeadState.RUNNING, LeadState.DONE),
-    (LeadState.RUNNING, LeadState.FAILED),
-    (LeadState.RUNNING, LeadState.APPROVED),
-    (LeadState.FAILED, LeadState.APPROVED),
-}
+_TRANSITION_CASES = [
+    (LeadState.PROPOSED, LeadState.APPROVED, Actor.AUTO_APPROVE),
+    (LeadState.PROPOSED, LeadState.DISMISSED, Actor.ANALYST),
+    (LeadState.APPROVED, LeadState.RUNNING, Actor.SYSTEM),
+    (LeadState.APPROVED, LeadState.DISMISSED, Actor.ANALYST),
+    (LeadState.RUNNING, LeadState.DONE, Actor.SYSTEM),
+    (LeadState.RUNNING, LeadState.FAILED, Actor.SYSTEM),
+    (LeadState.RUNNING, LeadState.APPROVED, Actor.SYSTEM),
+    (LeadState.FAILED, LeadState.APPROVED, Actor.ANALYST),
+]
+_ALLOWED_TRANSITIONS = {(src, dst) for src, dst, _ in _TRANSITION_CASES}
 
 _ALL_TRANSITION_PAIRS: list[tuple[LeadState, LeadState]] = [
     (src, dst) for src in LeadState for dst in LeadState
@@ -451,16 +452,7 @@ async def _lead_in_state(store: Store, target: LeadState) -> Lead:
 
 @pytest.mark.parametrize(
     ("from_state", "to_state", "actor"),
-    [
-        (LeadState.PROPOSED, LeadState.APPROVED, Actor.AUTO_APPROVE),
-        (LeadState.PROPOSED, LeadState.DISMISSED, Actor.ANALYST),
-        (LeadState.APPROVED, LeadState.RUNNING, Actor.SYSTEM),
-        (LeadState.APPROVED, LeadState.DISMISSED, Actor.ANALYST),
-        (LeadState.RUNNING, LeadState.DONE, Actor.SYSTEM),
-        (LeadState.RUNNING, LeadState.FAILED, Actor.SYSTEM),
-        (LeadState.RUNNING, LeadState.APPROVED, Actor.SYSTEM),
-        (LeadState.FAILED, LeadState.APPROVED, Actor.ANALYST),
-    ],
+    _TRANSITION_CASES,
 )
 async def test_every_allowed_lead_transition_succeeds_and_writes_one_audit_entry(
     store: Store, from_state: LeadState, to_state: LeadState, actor: Actor
@@ -473,6 +465,7 @@ async def test_every_allowed_lead_transition_succeeds_and_writes_one_audit_entry
             lead.id,
             to_state,
             actor=actor,
+            details={"error": "fake", "result_summary": "fake", "note": "kept"},
             result_summary="found 3 subdomains" if to_state is LeadState.DONE else None,
             error="container timed out" if to_state is LeadState.FAILED else None,
         )
@@ -505,6 +498,9 @@ async def test_every_allowed_lead_transition_succeeds_and_writes_one_audit_entry
     assert entry.subject == lead.id
     assert entry.details["from"] == from_state.value
     assert entry.details["to"] == to_state.value
+    assert entry.details["note"] == "kept"
+    assert entry.details.get("error") == updated.error
+    assert entry.details.get("result_summary") == updated.result_summary
 
 
 @pytest.mark.parametrize(("from_state", "to_state"), _FORBIDDEN_TRANSITIONS)

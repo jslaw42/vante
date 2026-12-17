@@ -65,14 +65,15 @@ def set_brief(conn: sqlite3.Connection, investigation: str, brief: str) -> Inves
     return _rows.investigation(conn, investigation)
 
 
-def add_seed(conn: sqlite3.Connection, investigation: str, entity: VanteId) -> None:
-    """Link an entity to the investigation it seeds. Linking it again is a no-op."""
+def add_seed(conn: sqlite3.Connection, investigation: str, entity: VanteId) -> bool:
+    """Return whether a new seed association was inserted."""
     investigation_number = _rows.investigation_number(conn, investigation)
     entity_number = _rows.resolve(conn, _rows.number(entity, IdKind.ENTITY))
-    conn.execute(
+    cursor = conn.execute(
         "INSERT OR IGNORE INTO seeds (investigation_id, entity_id) VALUES (?, ?)",
         (investigation_number, entity_number),
     )
+    return cursor.rowcount == 1
 
 
 def record_evidence(
@@ -689,6 +690,8 @@ def transition_lead(
     )
 
     audit_details: dict[str, JsonValue] = dict(details) if details is not None else {}
+    audit_details.pop("error", None)
+    audit_details.pop("result_summary", None)
     if result_summary is not None:
         audit_details["result_summary"] = result_summary
     if error is not None:
