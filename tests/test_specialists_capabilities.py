@@ -10,6 +10,7 @@ from pydantic import SecretStr
 
 from vante.adapters.registry import Registry, load_registry
 from vante.config import Config, EgressProfile, EgressSettings
+from vante.container_runner import Completed
 from vante.schema import EntityType
 from vante.specialists import (
     AdapterState,
@@ -395,3 +396,27 @@ def test_capabilities_submodule_stays_importable_as_a_module() -> None:
 
     assert isinstance(module, ModuleType)
     assert module.AdapterState is AdapterState
+
+
+async def test_dead_container_daemon_makes_container_adapters_unavailable_not_pullable() -> None:
+    registry = fixture_registry()
+    specialists = bundled_specialists(registry)
+    down = Completed(
+        exit_status=1,
+        stdout="",
+        stderr="Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
+        "Is the docker daemon running?\n",
+    )
+    # A dead daemon fails `image inspect` just as a missing image does.
+    cli = FakeContainerCli(results={"info": down}, missing_images={SUBFINDER})
+
+    [mapper] = await specialist_capabilities(Config(), registry, cli, specialists=specialists)
+
+    by_name = {a.name: a for a in mapper.adapters}
+    assert by_name["dns"].state is AdapterState.RUNNABLE
+    assert by_name["subfinder"].state is AdapterState.UNAVAILABLE
+    assert by_name["subfinder"].reason == (
+        "docker's daemon doesn't answer: Cannot connect to the Docker daemon at "
+        "unix:///var/run/docker.sock. Is the docker daemon running?"
+    )
+    assert [a.name for a in mapper.effective_allowlist(AllowlistPurpose.PROPOSING)] == ["dns"]

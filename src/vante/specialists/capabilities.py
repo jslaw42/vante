@@ -6,7 +6,7 @@ tests), `specialist_capabilities` classifies every adapter on each specialist's 
 - *runnable*: native adapter ready to run, or container adapter whose pinned image is pulled;
 - *pullable*: container adapter whose image `images.lock` pins, not pulled yet;
 - *unavailable*: unpinned image, missing required key, incompatible egress, missing container
-  CLI, or a pullable adapter the analyst declined this session.
+  CLI or a daemon that doesn't answer, or a pullable adapter the analyst declined this session.
 
 From that classification, each specialist exposes its **effective allowlist** for a purpose:
 
@@ -18,9 +18,11 @@ A specialist is enabled when project config selects it (default: all built-in) a
 effective allowlist for proposing is non-empty; otherwise it is disabled with a reason.
 """
 
+import json
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
 
 from vante.adapters.base import RunnerError
 from vante.adapters.registry import (
@@ -239,6 +241,7 @@ class _AdapterChecker:
         self._declined = declined
         self._adapters: dict[str, AdapterCapability] = {}
         self._images: dict[str, bool] = {}
+        self._runtime: _Runtime | None = None
         self._runtime_error: str | None = None
 
     async def check(self, name: str) -> AdapterCapability:
@@ -248,6 +251,18 @@ class _AdapterChecker:
         result = await self._classify(self._registry.get(name))
         self._adapters[name] = result
         return result
+
+    async def _runtime_check(self) -> "_Runtime":
+        """Ask the container daemon about itself, once: whether it answers, and if it's Podman.
+
+        `image inspect` fails the same way for a missing image and a dead daemon, so no image
+        check is trusted before the daemon has answered.
+        """
+        if self._runtime is None:
+            self._runtime = await _ask_runtime(self._cli, self._config.container.cli)
+            if self._runtime.error is not None:
+                self._runtime_error = self._runtime.error
+        return self._runtime
 
     async def _has_image(self, reference: str) -> bool | None:
         """Whether `reference` is present locally, or `None` when the container CLI failed."""
@@ -318,6 +333,15 @@ class _AdapterChecker:
                 accepts=accepts,
             )
 
+        runtime = await self._runtime_check()
+        if runtime.error is not None:
+            return AdapterCapability(
+                name=adapter.name,
+                state=AdapterState.UNAVAILABLE,
+                reason=runtime.error,
+                accepts=accepts,
+            )
+
         if egress.proxy is not None and (forwarder := self._registry.egress_forwarder) is not None:
             forwarder_present = await self._has_image(forwarder.by_digest)
             if forwarder_present is None:
@@ -364,3 +388,31 @@ class _AdapterChecker:
             state=AdapterState.PULLABLE,
             accepts=accepts,
         )
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Runtime:
+    """What the container daemon said about itself."""
+
+    error: str | None = None
+    """Why container adapters can't run at all; `None` when the daemon answers."""
+    podman: bool = False
+
+
+async def _ask_runtime(cli: ContainerCli, binary: str) -> _Runtime:
+    try:
+        info = await cli.call(["info", "--format", "{{json .}}"])
+    except RunnerError as error:
+        return _Runtime(error=str(error))
+    name = Path(binary).name
+    if info.exit_status != 0:
+        lines = info.stderr.strip().splitlines()
+        detail = lines[-1].strip() if lines else f"exit status {info.exit_status}"
+        return _Runtime(error=f"{name}'s daemon doesn't answer: {detail}")
+    try:
+        daemon = json.loads(info.stdout)
+    except ValueError:
+        daemon = None
+    # Podman answers `info` with a `host` object, even behind a binary called `docker`.
+    host = daemon.get("host") if isinstance(daemon, dict) else None
+    return _Runtime(podman=name == "podman" or isinstance(host, dict))
