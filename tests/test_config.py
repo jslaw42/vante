@@ -978,6 +978,59 @@ def test_setting_source_names_the_highest_layer_that_sets_a_setting(
     }
 
 
+def test_specialists_defaults_to_none_and_loads_from_project_config(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    assert load_config(env=env).specialists is None
+
+    project = tmp_path / "project"
+    write(project / "vante.toml", 'specialists = ["infra-mapper"]\n')
+
+    assert load_config(project_dir=project, env=env).specialists == ("infra-mapper",)
+
+
+def test_specialists_can_be_explicitly_empty_in_project_config(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    write(project / "vante.toml", "specialists = []\n")
+
+    assert load_config(project_dir=project, env=env).specialists == ()
+
+
+def test_specialists_can_be_set_from_the_environment_as_json_array(env: dict[str, str]) -> None:
+    env["VANTE_SPECIALISTS"] = '["infra-mapper", "email-recon"]'
+
+    assert load_config(env=env).specialists == ("infra-mapper", "email-recon")
+
+
+@pytest.mark.parametrize("layer", ["global", "investigation"])
+def test_specialists_is_refused_in_global_and_investigation_configs(
+    env: dict[str, str], tmp_path: Path, layer: str
+) -> None:
+    config_toml = write(layer_file(env, tmp_path, layer), 'specialists = ["infra-mapper"]\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_with(env, config_toml, layer)
+
+    message = str(excinfo.value)
+    assert str(config_toml) in message
+    assert "specialists" in message
+    article = "an" if layer == "investigation" else "a"
+    assert f"can't be set in {article} {layer} config; set it in the project config" in message
+
+
+def test_invalid_specialist_name_in_config_is_refused(env: dict[str, str], tmp_path: Path) -> None:
+    project_toml = write(tmp_path / "project" / "vante.toml", 'specialists = ["Infra_Mapper"]\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(project_dir=project_toml.parent, env=env)
+
+    message = str(excinfo.value)
+    assert str(project_toml) in message
+    assert "specialists" in message
+
+
 def test_setting_source_names_the_variable_that_sets_an_egress_pin(
     env: dict[str, str],
 ) -> None:

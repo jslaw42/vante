@@ -51,6 +51,15 @@ from vante.project import (
 )
 from vante.runner import RunnerError, run_adapter
 from vante.schema import EntityType, IdKind, RelationType, VanteId
+from vante.specialists import (
+    AdapterState,
+    AllowlistPurpose,
+    SpecialistError,
+    UnknownSpecialistError,
+    bundled_specialists_dir,
+    capabilities,
+    load_specialists,
+)
 from vante.store import ClaimStatus, Direction, EvidenceKind, StoredEntity, StoreError
 from vante.telemetry import apply_process_tracing
 from vante.tools import (
@@ -741,6 +750,72 @@ def dev_run(
         _echo_entities(result.merged_entities)
     if not result.new_entities and not result.merged_entities:
         typer.echo("It found no entities.")
+
+
+def specialists_dir() -> Path:
+    """Where specialist definitions live: the built-ins this release ships.
+
+    The seam for tests, which replace it with a fixture directory.
+    """
+    return bundled_specialists_dir()
+
+
+@dev.command("specialists")
+def dev_specialists() -> None:
+    """Print each specialist's status, effective allowlists and unavailable adapters."""
+    try:
+        config = _tools_config()
+        registry = adapter_registry()
+        loaded = load_specialists(specialists_dir(), registry)
+        found = asyncio.run(capabilities(config, registry, _containers(config), specialists=loaded))
+    except (
+        SpecialistError,
+        UnknownSpecialistError,
+        ManifestError,
+        ImagesLockError,
+        ConfigError,
+        RunnerError,
+        OSError,
+    ) as error:
+        _fail(str(error))
+
+    table = Table(show_edge=False)
+    for column in ("Specialist", "Status", "Accepts", "Proposing", "Runnable", "Unavailable"):
+        table.add_column(column, no_wrap=column == "Specialist")
+
+    for entry in found:
+        status = (
+            "enabled" if entry.enabled else f"disabled ({entry.disabled_reason or 'unavailable'})"
+        )
+        accepts = ", ".join(sorted(t.value for t in entry.effective_accepts())) or "-"
+        proposing = (
+            ", ".join(
+                f"{a.name} (not pulled)" if a.state is AdapterState.PULLABLE else a.name
+                for a in entry.effective_allowlist(AllowlistPurpose.PROPOSING)
+            )
+            or "-"
+        )
+        runnable = (
+            ", ".join(a.name for a in entry.effective_allowlist(AllowlistPurpose.OUTSIDE_SESSION))
+            or "-"
+        )
+        unavailable = (
+            "; ".join(
+                f"{a.name} ({a.reason})"
+                for a in entry.adapters
+                if a.state is AdapterState.UNAVAILABLE
+            )
+            or "-"
+        )
+        table.add_row(
+            Text(entry.specialist.name),
+            Text(status),
+            Text(accepts),
+            Text(proposing),
+            Text(runnable),
+            Text(unavailable),
+        )
+    Console().print(table)
 
 
 def _entity_id(text: str) -> VanteId:

@@ -45,6 +45,9 @@ _PROJECT_CONFIG = f"""\
 #
 # Settings left at their defaults are commented out.
 
+# Specialists enabled for this project. Defaults to every built-in specialist.
+# specialists = ["infra-mapper"]
+
 # The DNS-over-HTTPS resolver used for lookups.
 # [dns]
 # resolver = "{QUAD9_DOH}"

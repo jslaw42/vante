@@ -74,3 +74,35 @@ def test_the_installed_wheel_lists_its_container_adapters(wheel: Path, tmp_path:
         "('subfinder', 'container', True)]\n"
         "2.6.7\n"
     )
+
+
+def test_the_wheel_ships_the_builtin_specialist_files(wheel: Path) -> None:
+    with zipfile.ZipFile(wheel) as archive:
+        shipped = sorted(
+            n
+            for n in archive.namelist()
+            if n.startswith("vante/specialists/") and n.endswith(".md")
+        )
+
+    assert shipped == ["vante/specialists/infra-mapper.md"]
+
+
+def test_the_installed_wheel_loads_its_builtin_specialists(wheel: Path, tmp_path: Path) -> None:
+    with zipfile.ZipFile(wheel) as archive:
+        archive.extractall(tmp_path / "site")  # noqa: S202 - the wheel we just built
+    script = (
+        "import sys; sys.path.insert(0, sys.argv[1]);"
+        "from vante.adapters.registry import bundled_registry;"
+        "from vante.specialists import bundled_specialists;"
+        "specs = bundled_specialists(bundled_registry());"
+        "print([(s.name, sorted(t.value for t in s.accepts), s.adapters) for s in specs.values()])"
+    )
+
+    loaded = subprocess.run(  # noqa: S603 - our own interpreter on our own script
+        [sys.executable, "-I", "-c", script, str(tmp_path / "site")],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+    assert loaded == "[('infra-mapper', ['domain'], ('dns', 'subfinder'))]\n"

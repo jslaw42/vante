@@ -91,13 +91,7 @@ class ContainerSettings(_Section):
     @field_validator("extra_args", mode="before")
     @classmethod
     def _parse_json_list(cls, value: object) -> object:
-        # An environment variable can only spell a list as JSON.
-        if not isinstance(value, str):
-            return value
-        try:
-            return json.loads(value)
-        except json.JSONDecodeError:
-            raise ValueError("must be a list, spelled as a JSON array in the environment") from None
+        return _parse_json_list(value)
 
     @field_validator("extra_args")
     @classmethod
@@ -371,6 +365,25 @@ underscores: `VANTE_KEYS__<NAME>` would read a double one as nesting."""
 AdapterKeys = dict[KeyName, Annotated[SecretStr, AfterValidator(_non_empty_secret)]]
 """The API keys adapters need, by name (`[keys] <name> = "…"`): global-only (ADR-0014)."""
 
+SPECIALIST_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+"""How a specialist is named: a lowercase slug, matching `specialists/<name>.md` (ADR-0024)."""
+
+SpecialistName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]*$")]
+
+
+def _parse_json_list(value: object) -> object:
+    # An environment variable can only spell a list as JSON.
+    if not isinstance(value, str):
+        return value
+    try:
+        return json.loads(value)
+    except json.JSONDecodeError:
+        raise ValueError("must be a list, spelled as a JSON array in the environment") from None
+
+
+SpecialistList = Annotated[tuple[SpecialistName, ...], BeforeValidator(_parse_json_list)]
+"""Enabled specialist names in a project config (`None` defaults to all built-in, ADR-0024)."""
+
 
 class LlmSettings(_Section):
     """How vante reaches LLM providers: its own global-only egress profile (ADR-0025)."""
@@ -389,6 +402,7 @@ class _EnvironmentLayer(_Section):
     models: ModelsSettings = ModelsSettings()
     providers: ProvidersSettings = ProvidersSettings()
     keys: AdapterKeys = Field(default={}, repr=False)
+    specialists: SpecialistList | None = None
 
 
 class Config(_EnvironmentLayer):
@@ -432,6 +446,7 @@ class _ProjectLayer(_Section):
     adapters: dict[str, AdapterSettings] = {}
     egress: _ProjectEgress = _ProjectEgress()
     models: ModelsSettings = ModelsSettings()
+    specialists: SpecialistList | None = None
 
 
 class _InvestigationLayer(_Section):
@@ -449,6 +464,7 @@ class _OverridesLayer(_Section):
     adapters: dict[str, AdapterSettings] = {}
     egress: _ProjectEgress = _ProjectEgress()
     models: ModelsSettings = ModelsSettings()
+    specialists: SpecialistList | None = None
 
 
 _FILE_LAYERS: dict[str, type[BaseModel]] = {

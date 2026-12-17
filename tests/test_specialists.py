@@ -1,0 +1,266 @@
+"""Specialist definitions: Markdown files with TOML front matter and built-ins (ADR-0024)."""
+
+from pathlib import Path
+
+import pytest
+
+from vante.adapters.registry import Registry, bundled_registry, load_registry
+from vante.schema import EntityType
+from vante.specialists import (
+    DEFAULT_MAX_STEPS,
+    SpecialistError,
+    bundled_specialists,
+    load_specialists,
+    read_specialist_file,
+)
+
+REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
+
+
+def fixture_registry() -> Registry:
+    return load_registry(
+        adapters_dir=REGISTRY_FIXTURES / "adapters",
+        lock=REGISTRY_FIXTURES / "images.lock",
+    )
+
+
+GOOD_SPECIALIST = """\
++++
+name = "infra-mapper"
+description = "Maps a domain's DNS records and subdomains"
+accepts = ["domain"]
+adapters = ["dns", "subfinder"]
++++
+You map infrastructure for the lead's subject domains.
+Only run your allowlisted adapters and report what they return.
+Never treat your own guesses as facts.
+"""
+
+
+def write_specialist(tmp_path: Path, filename: str, content: str) -> Path:
+    path = tmp_path / filename
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def test_builtin_infra_mapper_loads_with_expected_metadata_and_prompt() -> None:
+    specialists = bundled_specialists(bundled_registry())
+
+    assert list(specialists) == ["infra-mapper"]
+    mapper = specialists["infra-mapper"]
+    assert mapper.name == "infra-mapper"
+    assert mapper.description
+    assert mapper.accepts == frozenset({EntityType.DOMAIN})
+    assert mapper.adapters == ("dns", "subfinder")
+    assert mapper.model is None
+    assert mapper.max_steps == DEFAULT_MAX_STEPS == 20
+    prompt_lower = mapper.prompt.lower()
+    assert "adapter" in prompt_lower
+    assert "report" in prompt_lower
+    assert "fact" in prompt_lower
+
+
+def test_optional_model_and_max_steps_load_when_specified(tmp_path: Path) -> None:
+    content = """\
++++
+name = "infra-mapper"
+description = "Maps a domain's infrastructure"
+accepts = ["domain"]
+adapters = ["dns"]
+model = "anthropic:claude-sonnet-5-5"
+max_steps = 12
++++
+Map infrastructure and report findings.
+"""
+    path = write_specialist(tmp_path, "infra-mapper.md", content)
+
+    specialist = read_specialist_file(path, fixture_registry())
+
+    assert specialist.model == "anthropic:claude-sonnet-5-5"
+    assert specialist.max_steps == 12
+    assert specialist.prompt == "Map infrastructure and report findings."
+
+
+def test_a_specialist_may_list_an_unpinned_adapter_from_the_registry(tmp_path: Path) -> None:
+    content = """\
++++
+name = "email-recon"
+description = "Checks email accounts"
+accepts = ["email"]
+adapters = ["holehe"]
++++
+Run holehe on the lead's subject email addresses and report what it finds.
+"""
+    path = write_specialist(tmp_path, "email-recon.md", content)
+
+    specialist = read_specialist_file(path, fixture_registry())
+
+    assert specialist.name == "email-recon"
+    assert specialist.accepts == frozenset({EntityType.EMAIL})
+    assert specialist.adapters == ("holehe",)
+
+
+def test_unknown_front_matter_key_is_refused_naming_the_file_and_key(tmp_path: Path) -> None:
+    content = GOOD_SPECIALIST.replace("max_steps = 20\n", "").replace(
+        'adapters = ["dns", "subfinder"]\n',
+        'adapters = ["dns", "subfinder"]\npriority = 1\n',
+    )
+    path = write_specialist(tmp_path, "infra-mapper.md", content)
+
+    with pytest.raises(SpecialistError) as caught:
+        read_specialist_file(path, fixture_registry())
+
+    message = str(caught.value)
+    assert str(path) in message
+    assert "priority: unknown key" in message
+
+
+def test_unknown_entity_type_is_refused_naming_the_file_and_key(tmp_path: Path) -> None:
+    content = GOOD_SPECIALIST.replace('accepts = ["domain"]', 'accepts = ["domain", "host"]')
+    path = write_specialist(tmp_path, "infra-mapper.md", content)
+
+    with pytest.raises(SpecialistError) as caught:
+        read_specialist_file(path, fixture_registry())
+
+    message = str(caught.value)
+    assert str(path) in message
+    assert "accepts[1]" in message
+    assert "'host'" in message
+
+
+@pytest.mark.parametrize("adapter", ["shodan", "egress-forwarder"])
+def test_unknown_adapter_is_refused_naming_the_file_and_key(tmp_path: Path, adapter: str) -> None:
+    content = GOOD_SPECIALIST.replace(
+        'adapters = ["dns", "subfinder"]', f'adapters = ["dns", "{adapter}"]'
+    )
+    path = write_specialist(tmp_path, "infra-mapper.md", content)
+
+    with pytest.raises(SpecialistError) as caught:
+        read_specialist_file(path, fixture_registry())
+
+    message = str(caught.value)
+    assert str(path) in message
+    assert "adapters[1]" in message
+    assert adapter in message
+
+
+def test_accepts_type_not_taken_by_any_allowlisted_adapter_is_refused_naming_file_and_type(
+    tmp_path: Path,
+) -> None:
+    content = GOOD_SPECIALIST.replace('accepts = ["domain"]', 'accepts = ["domain", "ip"]')
+    path = write_specialist(tmp_path, "infra-mapper.md", content)
+
+    with pytest.raises(SpecialistError) as caught:
+        read_specialist_file(path, fixture_registry())
+
+    message = str(caught.value)
+    assert str(path) in message
+    assert "accepts" in message
+    assert "ip" in message
+
+
+@pytest.mark.parametrize("missing", ["name", "description", "accepts", "adapters"])
+def test_missing_required_key_is_refused_naming_the_file_and_key(
+    tmp_path: Path, missing: str
+) -> None:
+    lines = [
+        line for line in GOOD_SPECIALIST.splitlines(keepends=True) if not line.startswith(missing)
+    ]
+    path = write_specialist(tmp_path, "infra-mapper.md", "".join(lines))
+
+    with pytest.raises(SpecialistError) as caught:
+        read_specialist_file(path, fixture_registry())
+
+    message = str(caught.value)
+    assert str(path) in message
+    assert f"{missing}: missing key" in message
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "key"),
+    [
+        ('name = "infra-mapper"', 'name = "Infra_Mapper"', "name"),
+        (
+            'description = "Maps a domain\'s DNS records and subdomains"',
+            'description = "   "',
+            "description",
+        ),
+        ('accepts = ["domain"]', "accepts = []", "accepts"),
+        ('adapters = ["dns", "subfinder"]', "adapters = []", "adapters"),
+        ('adapters = ["dns", "subfinder"]', 'adapters = ["dns"]\nmodel = "openai:gpt-5"', "model"),
+        ('adapters = ["dns", "subfinder"]', 'adapters = ["dns"]\nmax_steps = 0', "max_steps"),
+        ('adapters = ["dns", "subfinder"]', 'adapters = ["dns"]\nmax_steps = true', "max_steps"),
+        ('adapters = ["dns", "subfinder"]', 'adapters = ["dns"]\nmax_steps = "20"', "max_steps"),
+    ],
+)
+def test_invalid_front_matter_values_are_refused_naming_file_and_key(
+    tmp_path: Path, old: str, new: str, key: str
+) -> None:
+    path = write_specialist(tmp_path, "infra-mapper.md", GOOD_SPECIALIST.replace(old, new))
+
+    with pytest.raises(SpecialistError) as caught:
+        read_specialist_file(path, fixture_registry())
+
+    message = str(caught.value)
+    assert str(path) in message
+    assert f"\n  - {key}: " in message
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "No front matter at all.\n",
+        '+++\nname = "infra-mapper"\n',
+        "---\nname: infra-mapper\n---\nPrompt.\n",
+        "+++\nname = [\n+++\nPrompt.\n",
+    ],
+)
+def test_malformed_front_matter_is_refused_naming_the_file(tmp_path: Path, content: str) -> None:
+    path = write_specialist(tmp_path, "infra-mapper.md", content)
+
+    with pytest.raises(SpecialistError) as caught:
+        read_specialist_file(path, fixture_registry())
+
+    assert str(path) in str(caught.value)
+
+
+def test_empty_prompt_body_is_refused_naming_the_file(tmp_path: Path) -> None:
+    content = """\
++++
+name = "infra-mapper"
+description = "Maps domains"
+accepts = ["domain"]
+adapters = ["dns"]
++++
+
+"""
+    path = write_specialist(tmp_path, "infra-mapper.md", content)
+
+    with pytest.raises(SpecialistError) as caught:
+        read_specialist_file(path, fixture_registry())
+
+    message = str(caught.value)
+    assert str(path) in message
+    assert "prompt" in message
+
+
+def test_non_utf8_specialist_file_is_refused_naming_the_file(tmp_path: Path) -> None:
+    path = tmp_path / "infra-mapper.md"
+    path.write_bytes(b'+++\nname = "\xff"\n+++\nPrompt.\n')
+
+    with pytest.raises(SpecialistError) as caught:
+        read_specialist_file(path, fixture_registry())
+
+    assert str(path) in str(caught.value)
+
+
+def test_load_specialists_refuses_filename_that_disagrees_with_name(tmp_path: Path) -> None:
+    path = write_specialist(tmp_path, "wrong-name.md", GOOD_SPECIALIST)
+
+    with pytest.raises(SpecialistError) as caught:
+        load_specialists(tmp_path, fixture_registry())
+
+    message = str(caught.value)
+    assert str(path) in message
+    assert "name" in message
