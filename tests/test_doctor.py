@@ -377,7 +377,7 @@ async def test_a_proxy_variable_in_the_environment_stops_every_direct_run(
     assert direct.detail.startswith("selected; HTTPS_PROXY is set, but the egress is direct")
     for adapter in ("dns", "subfinder"):
         assert check(report.adapters, adapter).detail == (
-            "can't run: its egress profile direct can't be used (see Egress)"
+            "can't run: its egress profile direct can't be used (see Egress profiles)"
         )
     assert not report.ok
 
@@ -462,7 +462,7 @@ async def test_a_proxy_the_host_cant_reach_stops_its_adapters_and_starts_no_forw
     )
     for adapter in ("dns", "subfinder"):
         assert check(report.adapters, adapter).detail == (
-            "can't run: its egress profile local can't be used (see Egress)"
+            "can't run: its egress profile local can't be used (see Egress profiles)"
         )
     assert not any(c[:2] == ("network", "create") for c in containers.log)
     assert not report.ok
@@ -486,7 +486,7 @@ async def test_a_proxy_the_forwarder_cant_reach_on_native_linux_gets_the_loopbac
     assert "SocksPort 172.17.0.1:9050" in local.detail
     assert "s3cret-pass" not in local.detail
     assert check(report.adapters, "subfinder").detail == (
-        "can't run: its egress profile local can't be used from a container (see Egress)"
+        "can't run: its egress profile local can't be used from a container (see Egress profiles)"
     )
     assert check(report.adapters, "dns").status is Status.OK
     assert (

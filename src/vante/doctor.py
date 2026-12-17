@@ -188,10 +188,11 @@ class _Found:
             except EgressError as error:
                 reasons.append(str(error))
         if profile.host_error is not None:
-            reasons.append(f"its egress profile {profile.name} can't be used (see Egress)")
+            reasons.append(f"its egress profile {profile.name} can't be used (see Egress profiles)")
         elif isinstance(adapter, ContainerAdapter) and profile.container_error is not None:
             reasons.append(
-                f"its egress profile {profile.name} can't be used from a container (see Egress)"
+                f"its egress profile {profile.name} can't be used from a container "
+                "(see Egress profiles)"
             )
         reasons += [
             _missing_key(key) for key in sorted(required) if adapter_key(key, self.config) is None
