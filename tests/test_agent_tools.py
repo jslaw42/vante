@@ -3,6 +3,7 @@
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -103,19 +104,41 @@ async def test_find_entities_matches_a_case_insensitive_substring(
     }
 
 
-async def test_find_entities_filters_by_type_and_says_when_it_truncated(store: Store) -> None:
+async def test_find_entities_filters_by_type_and_names_the_call_for_the_next_page(
+    store: Store,
+) -> None:
     evidence = await analyst_input(store)
     first = await add_entity(store, EntityType.DOMAIN, "a.acme.example", evidence)
     second = await add_entity(store, EntityType.DOMAIN, "b.acme.example", evidence)
-    await add_entity(store, EntityType.DOMAIN, "c.acme.example", evidence)
+    third = await add_entity(store, EntityType.DOMAIN, "c.acme.example", evidence)
     await add_entity(store, EntityType.EMAIL, "jane@acme.example", evidence)
     tools = AgentTools(store, INVESTIGATION, max_results=2)
 
-    result = await tools.find_entities(EntityType.DOMAIN)
+    result = await tools.find_entities(EntityType.DOMAIN, "acme")
+    next_page = await tools.find_entities(EntityType.DOMAIN, "acme", offset=2)
 
     assert [e["id"] for e in result["entities"]] == [first, second]
     assert result["truncated"] == (
-        "Showing the first 2 entities; more match. Narrow the search with type or text."
+        'Showing entities 1-2; more match. Call find_entities(type="domain", text="acme", '
+        "offset=2) for the next page, or narrow the search with type or text."
+    )
+    assert [e["id"] for e in next_page["entities"]] == [third]
+    assert "truncated" not in next_page
+
+
+async def test_find_entities_without_filters_pages_through_every_entity(store: Store) -> None:
+    evidence = await analyst_input(store)
+    hosts = [
+        await add_entity(store, EntityType.DOMAIN, f"h{n}.acme.example", evidence) for n in range(5)
+    ]
+    tools = AgentTools(store, INVESTIGATION, max_results=2)
+
+    page = await tools.find_entities(offset=2)
+
+    assert [e["id"] for e in page["entities"]] == hosts[2:4]
+    assert page["truncated"] == (
+        "Showing entities 3-4; more match. Call find_entities(offset=4) for the next page, "
+        "or narrow the search with type or text."
     )
 
 
@@ -160,7 +183,9 @@ async def test_neighbors_answers_for_the_surviving_entity_and_says_it_followed_a
     ]
 
 
-async def test_neighbors_filters_by_relation_and_says_when_it_truncated(store: Store) -> None:
+async def test_neighbors_filters_by_relation_and_names_the_call_for_the_next_page(
+    store: Store,
+) -> None:
     seed = await analyst_input(store)
     jane = await add_entity(store, EntityType.PERSON, "Jane Doe", seed)
     acme = await add_entity(store, EntityType.ORGANIZATION, "Acme Corp", seed)
@@ -172,6 +197,7 @@ async def test_neighbors_filters_by_relation_and_says_when_it_truncated(store: S
     tools = AgentTools(store, INVESTIGATION, max_results=1)
 
     result = await tools.neighbors(jane, RelationType.OWNS)
+    next_page = await tools.neighbors(jane, RelationType.OWNS, offset=1)
 
     assert "redirected" not in result
     assert result["relations"] == [
@@ -179,7 +205,53 @@ async def test_neighbors_filters_by_relation_and_says_when_it_truncated(store: S
     ]
     assert [e["id"] for e in result["neighbors"]] == [first]
     assert result["truncated"] == (
-        "Showing the first 1 relations; more exist. Narrow the query with relation."
+        f'Showing relations 1-1 of 2. Call neighbors(entity_id="{jane}", relation="owns", '
+        "offset=1) for the next page."
+    )
+    assert [r["relation"] for r in next_page["relations"]] == [f"{jane} -[owns]-> {second}"]
+    assert [e["id"] for e in next_page["neighbors"]] == [second]
+    assert "truncated" not in next_page
+
+
+async def test_neighbors_pages_through_more_relations_of_one_type_than_the_cap(
+    store: Store,
+) -> None:
+    seed = await analyst_input(store)
+    acme = await add_entity(store, EntityType.DOMAIN, "acme.example", seed)
+    hosts = [
+        await add_entity(store, EntityType.DOMAIN, f"h{n}.acme.example", seed) for n in range(5)
+    ]
+    for host in hosts:
+        await relate(store, RelationType.SUBDOMAIN_OF, host, acme, seed)
+    tools = AgentTools(store, INVESTIGATION, max_results=2)
+
+    middle = await tools.neighbors(acme, RelationType.SUBDOMAIN_OF, offset=2)
+    last = await tools.neighbors(acme, RelationType.SUBDOMAIN_OF, offset=4)
+
+    assert [e["id"] for e in middle["neighbors"]] == hosts[2:4]
+    assert middle["truncated"] == (
+        f'Showing relations 3-4 of 5. Call neighbors(entity_id="{acme}", '
+        'relation="subdomain_of", offset=4) for the next page.'
+    )
+    assert [e["id"] for e in last["neighbors"]] == hosts[4:]
+    assert "truncated" not in last
+
+
+async def test_neighbors_next_page_call_names_the_surviving_entity(store: Store) -> None:
+    seed = await analyst_input(store)
+    jane = await add_entity(store, EntityType.PERSON, "Jane Doe", seed)
+    j_doe = await add_entity(store, EntityType.PERSON, "J. Doe", seed)
+    for address in ("a@acme.example", "b@acme.example"):
+        email = await add_entity(store, EntityType.EMAIL, address, seed)
+        await relate(store, RelationType.OWNS, jane, email, seed)
+    await merge(store, jane, j_doe, seed)
+    tools = AgentTools(store, INVESTIGATION, max_results=1)
+
+    result = await tools.neighbors(j_doe)
+
+    assert result["truncated"] == (
+        f'Showing relations 1-1 of 2. Call neighbors(entity_id="{jane}", offset=1) '
+        "for the next page."
     )
 
 
@@ -237,10 +309,16 @@ async def test_evidence_for_a_relation_takes_the_form_neighbors_cites_and_trunca
     tools = AgentTools(store, INVESTIGATION, max_results=1)
 
     result = await tools.evidence_for(f"{jane} -[owns]-> {email}")
+    next_page = await tools.evidence_for(f"{jane} -[owns]-> {email}", offset=1)
 
     assert result["item"] == f"{jane} -[owns]-> {email}"
     assert [r["id"] for r in result["evidence"]] == [str(first_run)]
-    assert result["truncated"] == "Showing the first 1 evidence records of 2."
+    assert result["truncated"] == (
+        f'Showing evidence records 1-1 of 2. Call evidence_for(item="{jane} -[owns]-> {email}", '
+        "offset=1) for the next page."
+    )
+    assert [r["id"] for r in next_page["evidence"]] == [str(second_run)]
+    assert "truncated" not in next_page
 
 
 @pytest.mark.parametrize(
@@ -394,18 +472,28 @@ async def test_get_lead_does_not_answer_for_another_investigations_lead(
         await tools.get_lead("l99")
 
 
-async def test_open_leads_says_when_it_truncated(store: Store) -> None:
+async def test_open_leads_pages_through_the_backlog(store: Store) -> None:
     seed = await analyst_input(store)
     domain = await add_entity(store, EntityType.DOMAIN, "acme.example", seed)
     oldest = await add_lead(store, [domain])
-    await add_lead(store, [domain], states=(LeadState.APPROVED,))
-    await add_lead(store, [domain])
+    approved = await add_lead(store, [domain], states=(LeadState.APPROVED,))
+    newest = await add_lead(store, [domain])
     tools = AgentTools(store, INVESTIGATION, max_results=1)
 
     result = await tools.open_leads()
+    second_page = await tools.open_leads(offset=1)
+    last_page = await tools.open_leads(offset=2)
 
     assert [lead["id"] for lead in result["leads"]] == [oldest]
-    assert result["truncated"] == "Showing the oldest 1 of 3 open leads."
+    assert result["truncated"] == (
+        "Showing open leads 1-1 of 3. Call open_leads(offset=1) for the next page."
+    )
+    assert [lead["id"] for lead in second_page["leads"]] == [approved]
+    assert second_page["truncated"] == (
+        "Showing open leads 2-2 of 3. Call open_leads(offset=2) for the next page."
+    )
+    assert [lead["id"] for lead in last_page["leads"]] == [newest]
+    assert "truncated" not in last_page
 
 
 @pytest.mark.parametrize("max_results", [0, -1])
@@ -425,7 +513,7 @@ async def test_evidence_for_never_shows_the_agent_credentials_in_an_endpoint(
     assert result["evidence"][0]["endpoint"] == "https://***@api.example/host?***"
 
 
-async def test_an_entity_cites_at_most_ten_evidence_ids_and_says_where_the_rest_are(
+async def test_an_entity_cites_at_most_ten_evidence_ids_and_names_the_call_for_the_rest(
     store: Store, tools: AgentTools
 ) -> None:
     runs = [await adapter_run(store) for _ in range(11)]
@@ -437,10 +525,15 @@ async def test_an_entity_cites_at_most_ten_evidence_ids_and_says_where_the_rest_
 
     assert entity["id"] == domain
     assert entity["evidence"] == [str(run) for run in runs[:10]]
-    assert entity["evidence_truncated"] == "Showing 10 of 11; evidence_for lists them all."
+    assert entity["evidence_truncated"] == (
+        f'Showing evidence 1-10 of 11. Call evidence_for(item="{domain}", offset=10) '
+        "for the next page."
+    )
+    rest = await tools.evidence_for(domain, offset=10)
+    assert [r["id"] for r in rest["evidence"]] == [str(runs[10])]
 
 
-async def test_a_lead_lists_at_most_ten_subjects_in_the_backlog_and_the_cap_in_get_lead(
+async def test_a_leads_subjects_are_capped_and_get_lead_pages_through_them(
     store: Store,
 ) -> None:
     seed = await analyst_input(store)
@@ -450,12 +543,22 @@ async def test_a_lead_lists_at_most_ten_subjects_in_the_backlog_and_the_cap_in_g
     lead = await add_lead(store, hosts)
 
     [backlog_entry] = (await AgentTools(store, INVESTIGATION).open_leads())["leads"]
-    detail = await AgentTools(store, INVESTIGATION, max_results=11).get_lead(lead)
+    tools = AgentTools(store, INVESTIGATION, max_results=5)
+    detail = await tools.get_lead(lead)
+    rest = await tools.get_lead(lead, subjects_offset=10)
 
     assert backlog_entry["subjects"] == hosts[:10]
-    assert backlog_entry["subjects_truncated"] == "Showing 10 of 12; get_lead lists more."
-    assert detail["subjects"] == hosts[:11]
-    assert detail["subjects_truncated"] == "Showing 11 of 12."
+    assert backlog_entry["subjects_truncated"] == (
+        f'Showing subjects 1-10 of 12. Call get_lead(lead_id="{lead}", subjects_offset=10) '
+        "for the next page."
+    )
+    assert detail["subjects"] == hosts[:5]
+    assert detail["subjects_truncated"] == (
+        f'Showing subjects 1-5 of 12. Call get_lead(lead_id="{lead}", subjects_offset=5) '
+        "for the next page."
+    )
+    assert rest["subjects"] == hosts[10:]
+    assert "subjects_truncated" not in rest
 
 
 async def test_evidence_for_a_relation_follows_a_redirect_on_either_end(
@@ -479,3 +582,70 @@ async def test_evidence_for_a_relation_follows_a_redirect_on_either_end(
 async def test_open_leads_explains_an_investigation_that_does_not_exist(store: Store) -> None:
     with pytest.raises(AgentToolError, match="no investigation named 'gone'"):
         await AgentTools(store, "gone").open_leads()
+
+
+async def test_get_lead_pages_through_the_runs_it_produced_and_gives_its_cost(
+    store: Store,
+) -> None:
+    seed = await analyst_input(store)
+    domain = await add_entity(store, EntityType.DOMAIN, "acme.example", seed)
+    async with store.write() as tx:
+        lead = await tx.create_lead(
+            INVESTIGATION,
+            specialist="infra-mapper",
+            subjects=[VanteId.parse(domain)],
+            rationale="map acme's hosts",
+            proposed_by=Actor.LEAD_AGENT,
+            estimated_cost_usd=0.25,
+        )
+    runs = [await adapter_run(store, "subfinder") for _ in range(3)]
+    async with store.write() as tx:
+        for run in runs:
+            await tx.add_lead_run(lead.id, run)
+    tools = AgentTools(store, INVESTIGATION, max_results=2)
+
+    result = await tools.get_lead(str(lead.id))
+    rest = await tools.get_lead(str(lead.id), runs_offset=2)
+
+    assert result["estimated_cost_usd"] == 0.25
+    assert result["runs"] == [str(run) for run in runs[:2]]
+    assert result["runs_truncated"] == (
+        f'Showing runs 1-2 of 3. Call get_lead(lead_id="{lead.id}", runs_offset=2) '
+        "for the next page."
+    )
+    assert rest["runs"] == [str(runs[2])]
+    assert "runs_truncated" not in rest
+
+
+async def test_neighbors_caps_a_relations_evidence_ids_and_names_the_call_for_the_rest(
+    store: Store, tools: AgentTools
+) -> None:
+    runs = [await adapter_run(store) for _ in range(11)]
+    jane = await add_entity(store, EntityType.PERSON, "Jane Doe", runs[0])
+    email = await add_entity(store, EntityType.EMAIL, "jane@acme.example", runs[0])
+    for run in runs:
+        await relate(store, RelationType.OWNS, jane, email, run)
+
+    [relation] = (await tools.neighbors(jane))["relations"]
+
+    assert relation["evidence"] == [str(run) for run in runs[:10]]
+    assert relation["evidence_truncated"] == (
+        f'Showing evidence 1-10 of 11. Call evidence_for(item="{jane} -[owns]-> {email}", '
+        "offset=10) for the next page."
+    )
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda tools: tools.find_entities(offset=-1),
+        lambda tools: tools.neighbors("e1", offset=-1),
+        lambda tools: tools.evidence_for("e1", offset=-1),
+        lambda tools: tools.open_leads(offset=-1),
+        lambda tools: tools.get_lead("l1", subjects_offset=-1),
+        lambda tools: tools.get_lead("l1", runs_offset=-1),
+    ],
+)
+async def test_an_offset_cannot_be_negative(tools: AgentTools, call: Any) -> None:
+    with pytest.raises(AgentToolError, match="offset must be 0 or more, got -1"):
+        await call(tools)

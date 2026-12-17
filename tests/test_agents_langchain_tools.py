@@ -41,9 +41,41 @@ async def test_every_agent_tool_becomes_a_described_langchain_tool(store: Store)
     for name in tools:
         assert "at most 25" in tools[name].description, name
         assert "truncated" in tools[name].description, name
+        assert "  " not in tools[name].description, name
+        assert ".Lists" not in tools[name].description, name
     find = parameters(tools["find_entities"])
-    assert set(find["properties"]) == {"type", "text"}
+    assert set(find["properties"]) == {"type", "text", "offset"}
     assert "required" not in find
+
+
+async def test_every_list_a_tool_truncates_can_be_paged_with_an_offset(store: Store) -> None:
+    tools = by_name(langchain_tools(AgentTools(store, INVESTIGATION)))
+
+    offsets = {
+        name: {p for p in parameters(tool)["properties"] if "offset" in p}
+        for name, tool in tools.items()
+    }
+
+    assert offsets == {
+        "find_entities": {"offset"},
+        "neighbors": {"offset"},
+        "evidence_for": {"offset"},
+        "open_leads": {"offset"},
+        "get_lead": {"subjects_offset", "runs_offset"},
+    }
+
+
+async def test_the_descriptions_tell_facts_from_what_an_llm_wrote(store: Store) -> None:
+    tools = by_name(langchain_tools(AgentTools(store, INVESTIGATION)))
+
+    for name in ("find_entities", "neighbors", "evidence_for"):
+        description = tools[name].description
+        assert "Only evidence-backed facts" in description, name
+        assert "not found so far" in description, name
+    assert (
+        "`report` is the specialist's own LLM-written summary, not a fact"
+        in tools["get_lead"].description
+    )
 
 
 async def test_a_tool_answers_in_compact_json_and_says_when_it_truncated(store: Store) -> None:
@@ -56,14 +88,19 @@ async def test_a_tool_answers_in_compact_json_and_says_when_it_truncated(store: 
     ]
 
     answer = await find.ainvoke({"type": "domain", "text": "ACME"})
+    next_page = await find.ainvoke({"type": "domain", "text": "ACME", "offset": 1})
 
     assert isinstance(answer, str)
     assert "\n" not in answer
     assert json.loads(answer) == {
         "entities": [{"id": "e1", "type": "domain", "value": "a.acme.example", "evidence": ["v1"]}],
         "truncated": (
-            "Showing the first 1 entities; more match. Narrow the search with type or text."
+            'Showing entities 1-1; more match. Call find_entities(type="domain", text="ACME", '
+            "offset=1) for the next page, or narrow the search with type or text."
         ),
+    }
+    assert json.loads(next_page) == {
+        "entities": [{"id": "e2", "type": "domain", "value": "b.acme.example", "evidence": ["v1"]}]
     }
 
 

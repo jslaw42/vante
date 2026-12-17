@@ -5,8 +5,9 @@ or LangGraph; `vante.agents` wraps its methods as LangChain tools (ADR-0005). Ag
 structured knowledge through these graph queries rather than retrieval (ADR-0012).
 """
 
+import json
 import re
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence, Sized
 from contextlib import contextmanager
 from typing import Any
 
@@ -54,8 +55,6 @@ _EVIDENCE_KEYS = (
 )
 """What an agent sees of an evidence record. The full command line is left out for size."""
 
-_EVIDENCE_FOR_LISTS_ALL = "evidence_for lists them all"
-
 _KIND_NAMES = {
     IdKind.ENTITY: ("an entity", "e42"),
     IdKind.EVIDENCE: ("an evidence", "v103"),
@@ -74,9 +73,9 @@ class AgentTools:
     The graph queries see the whole project's knowledge base; the lead queries see only the
     bound investigation's leads. Every method takes and returns vante IDs as text, returns a
     `ToolResult` and raises `AgentToolError` with a message for the agent when it can't answer.
-    A list longer than `max_results` is cut there, and the result's `truncated` field says so;
-    a list of IDs inside a listed item is cut at `MAX_CITED_IDS`, and a `<list>_truncated`
-    field next to it says so.
+    A list longer than `max_results` is cut there, and the result's `truncated` field names the
+    call, with an offset, that lists the next page; a list of IDs inside a listed item is cut at
+    `MAX_CITED_IDS`, and a `<list>_truncated` field next to it names that call.
     """
 
     def __init__(
@@ -94,32 +93,43 @@ class AgentTools:
         return self._max_results
 
     async def find_entities(
-        self, entity_type: EntityType | None = None, text: str | None = None
+        self, entity_type: EntityType | None = None, text: str | None = None, offset: int = 0
     ) -> ToolResult:
         """Current entities, oldest first, of `entity_type` and whose value contains `text`.
 
-        `text` matches the value or the normalized key as a substring, ignoring case.
+        `text` matches the value or the normalized key as a substring, ignoring case. `offset`
+        skips that many matches, to page through them.
         """
+        _check_offset(offset)
         entities = await self._store.list_entities(
-            entity_type=entity_type, query=text, limit=self._max_results + 1
+            entity_type=entity_type, query=text, limit=offset + self._max_results + 1
         )
         result: ToolResult = {}
-        self._cap(
-            result,
-            "entities",
-            entities,
-            _entity,
-            f"Showing the first {self._max_results} entities; more match. "
-            "Narrow the search with type or text.",
-        )
+        shown = entities[offset : offset + self._max_results]
+        result["entities"] = [_entity(entity) for entity in shown]
+        if len(entities) > offset + len(shown):
+            call = _call(
+                "find_entities",
+                type=None if entity_type is None else entity_type.value,
+                text=text,
+                offset=offset + len(shown),
+            )
+            result["truncated"] = (
+                f"Showing entities {_span(offset, shown)}; more match. Call {call} for the "
+                "next page, or narrow the search with type or text."
+            )
         return result
 
-    async def neighbors(self, entity_id: str, relation: RelationType | None = None) -> ToolResult:
+    async def neighbors(
+        self, entity_id: str, relation: RelationType | None = None, offset: int = 0
+    ) -> ToolResult:
         """The relations from and to an entity, optionally of one type, and their other ends.
 
         Follows a redirect and says so in `redirected`. Relations are cited as
-        `e1 -[owns]-> e5`, the form `evidence_for` takes.
+        `e1 -[owns]-> e5`, the form `evidence_for` takes. `offset` skips that many relations,
+        to page through them; `neighbors` lists the other ends of the listed relations only.
         """
+        _check_offset(offset)
         asked = _parse_id(entity_id, IdKind.ENTITY)
         with _unknown_ids():
             subgraph = await self._store.neighbors(
@@ -128,23 +138,31 @@ class AgentTools:
         root = subgraph.root
         result: ToolResult = {"entity": _entity(root)}
         _note_redirects(result, [(asked, root.id)])
-        relations = self._cap(
+        relations = _page(
             result,
             "relations",
             subgraph.relations,
+            offset,
+            self._max_results,
             _relation,
-            f"Showing the first {self._max_results} relations; more exist. "
-            "Narrow the query with relation.",
+            lambda next_offset: _call(
+                "neighbors",
+                entity_id=str(root.id),
+                relation=None if relation is None else relation.value,
+                offset=next_offset,
+            ),
         )
         ends = {end for r in relations for end in (r.source, r.target)} - {root.id}
         result["neighbors"] = [_entity(e) for e in subgraph.entities if e.id in ends]
         return result
 
-    async def evidence_for(self, item: str) -> ToolResult:
+    async def evidence_for(self, item: str, offset: int = 0) -> ToolResult:
         """The evidence an entity (`e42`) or a relation (`e1 -[owns]-> e5`) rests on, oldest first.
 
         Follows redirects on the entity or the relation's ends and says so in `redirected`.
+        `offset` skips that many records, to page through them.
         """
+        _check_offset(offset)
         match = _RELATION.fullmatch(item)
         with _unknown_ids():
             if match is None:
@@ -161,63 +179,119 @@ class AgentTools:
                 result = {"item": _cite(relation)}
                 _note_redirects(result, zip(ends, (source, target), strict=True))
                 records = await self._store.evidence_for(relation)
-        self._cap(
+        cited = result["item"]
+        _page(
             result,
             "evidence",
             records,
+            offset,
+            self._max_results,
             _evidence,
-            f"Showing the first {self._max_results} evidence records of {len(records)}.",
+            lambda next_offset: _call("evidence_for", item=cited, offset=next_offset),
+            what="evidence records",
         )
         return result
 
-    async def open_leads(self) -> ToolResult:
-        """The investigation's open leads, oldest first, without reports or errors."""
+    async def open_leads(self, offset: int = 0) -> ToolResult:
+        """The investigation's open leads, oldest first, without reports or errors.
+
+        `offset` skips that many leads, to page through them.
+        """
+        _check_offset(offset)
         with _unknown_ids():
             leads = await self._store.list_leads(self._investigation, state=OPEN_LEAD_STATES)
         result: ToolResult = {}
-        self._cap(
+        _page(
             result,
             "leads",
             leads,
-            lambda lead: _lead(lead, MAX_CITED_IDS, "get_lead lists more"),
-            f"Showing the oldest {self._max_results} of {len(leads)} open leads.",
+            offset,
+            self._max_results,
+            lambda lead: _lead(lead, 0, MAX_CITED_IDS),
+            lambda next_offset: _call("open_leads", offset=next_offset),
+            what="open leads",
         )
         return result
 
-    async def get_lead(self, lead_id: str) -> ToolResult:
-        """One of the investigation's leads in any state, with its report or error and runs."""
+    async def get_lead(
+        self, lead_id: str, subjects_offset: int = 0, runs_offset: int = 0
+    ) -> ToolResult:
+        """One of the investigation's leads in any state, with its report or error and runs.
+
+        `subjects_offset` and `runs_offset` skip that many subjects or runs, to page through
+        them.
+        """
+        _check_offset(subjects_offset, "subjects_offset")
+        _check_offset(runs_offset, "runs_offset")
         asked = _parse_id(lead_id, IdKind.LEAD)
         with _unknown_ids():
             lead = await self._store.get_lead(asked)
         if lead.investigation != self._investigation:
             raise AgentToolError(f"no lead {asked} in this investigation")
-        result = _lead(lead, self._max_results)
+        result = _lead(lead, subjects_offset, self._max_results)
         if lead.estimated_cost_usd is not None:
             result["estimated_cost_usd"] = lead.estimated_cost_usd
         if lead.result_summary is not None:
             result["report"] = lead.result_summary
         if lead.error is not None:
             result["error"] = lead.error
-        _cite_ids(result, "runs", lead.runs, self._max_results)
+        _page(
+            result,
+            "runs",
+            lead.runs,
+            runs_offset,
+            self._max_results,
+            str,
+            lambda next_offset: _call("get_lead", lead_id=str(lead.id), runs_offset=next_offset),
+            note="runs_truncated",
+        )
         return result
 
-    def _cap[T](
-        self,
-        result: ToolResult,
-        key: str,
-        items: Sequence[T],
-        describe: Callable[[T], ToolResult],
-        note: str,
-    ) -> Sequence[T]:
-        """List the first `max_results` items under `key`; if there are more, say `note`.
 
-        Returns the items it listed.
-        """
-        shown = items[: self._max_results]
-        result[key] = [describe(item) for item in shown]
-        if len(items) > self._max_results:
-            result["truncated"] = note
-        return shown
+def _page[T](
+    result: ToolResult,
+    key: str,
+    items: Sequence[T],
+    offset: int,
+    limit: int,
+    describe: Callable[[T], Any],
+    next_call: Callable[[int], str],
+    *,
+    what: str | None = None,
+    note: str = "truncated",
+) -> Sequence[T]:
+    """List at most `limit` items from `offset` under `key` and return them.
+
+    When more items follow, `note` names the call that lists them: `next_call(next_offset)`.
+    """
+    shown = items[offset : offset + limit]
+    result[key] = [describe(item) for item in shown]
+    if offset + len(shown) < len(items):
+        result[note] = (
+            f"Showing {what or key} {_span(offset, shown)} of {len(items)}. "
+            f"Call {next_call(offset + len(shown))} for the next page."
+        )
+    return shown
+
+
+def _check_offset(offset: int, name: str = "offset") -> None:
+    if offset < 0:
+        raise AgentToolError(f"{name} must be 0 or more, got {offset}")
+
+
+def _span(offset: int, shown: Sized) -> str:
+    """The 1-based positions of a page's items, such as `51-100`."""
+    return f"{offset + 1}-{offset + len(shown)}"
+
+
+def _call(tool: str, **arguments: str | int | None) -> str:
+    """A tool call as a truncation note names it: `neighbors(entity_id="e1", offset=50)`."""
+    given = ", ".join(
+        f"{name}={json.dumps(value, ensure_ascii=False)}"
+        for name, value in arguments.items()
+        if value is not None
+    )
+    return f"{tool}({given})"
 
 
 @contextmanager
@@ -263,23 +337,13 @@ def _note_redirects(
         result["redirected"] = " ".join(notes)
 
 
-def _cite_ids(
-    result: ToolResult, key: str, ids: Sequence[VanteId], limit: int, where: str = ""
-) -> None:
-    """Cite up to `limit` IDs under `key`; when there are more, `<key>_truncated` says so."""
-    result[key] = [str(i) for i in ids[:limit]]
-    if len(ids) > limit:
-        shown = f"Showing {limit} of {len(ids)}"
-        result[f"{key}_truncated"] = f"{shown}; {where}." if where else f"{shown}."
-
-
 def _cite(relation: Relation | StoredRelation) -> str:
     return f"{relation.source} -[{relation.type.value}]-> {relation.target}"
 
 
 def _relation(relation: StoredRelation) -> ToolResult:
     result: ToolResult = {"relation": _cite(relation)}
-    _cite_ids(result, "evidence", relation.evidence, MAX_CITED_IDS, _EVIDENCE_FOR_LISTS_ALL)
+    _cite_evidence(result, _cite(relation), relation.evidence)
     return result
 
 
@@ -289,8 +353,22 @@ def _entity(entity: StoredEntity) -> ToolResult:
         "type": entity.type.value,
         "value": entity.value,
     }
-    _cite_ids(result, "evidence", entity.evidence, MAX_CITED_IDS, _EVIDENCE_FOR_LISTS_ALL)
+    _cite_evidence(result, str(entity.id), entity.evidence)
     return result
+
+
+def _cite_evidence(result: ToolResult, item: str, evidence: Sequence[VanteId]) -> None:
+    """Cite the first `MAX_CITED_IDS` evidence IDs; a note names the call that lists the rest."""
+    _page(
+        result,
+        "evidence",
+        evidence,
+        0,
+        MAX_CITED_IDS,
+        str,
+        lambda next_offset: _call("evidence_for", item=item, offset=next_offset),
+        note="evidence_truncated",
+    )
 
 
 def _evidence(evidence: Evidence) -> ToolResult:
@@ -299,13 +377,22 @@ def _evidence(evidence: Evidence) -> ToolResult:
     return {key: exported[key] for key in _EVIDENCE_KEYS if key in exported}
 
 
-def _lead(lead: Lead, max_subjects: int, where: str = "") -> ToolResult:
+def _lead(lead: Lead, subjects_offset: int, max_subjects: int) -> ToolResult:
     result: ToolResult = {
         "id": str(lead.id),
         "state": lead.state.value,
         "specialist": lead.specialist,
     }
-    _cite_ids(result, "subjects", lead.subjects, max_subjects, where)
+    _page(
+        result,
+        "subjects",
+        lead.subjects,
+        subjects_offset,
+        max_subjects,
+        str,
+        lambda next_offset: _call("get_lead", lead_id=str(lead.id), subjects_offset=next_offset),
+        note="subjects_truncated",
+    )
     result |= {
         "rationale": lead.rationale,
         "scope": lead.scope.value,

@@ -1,15 +1,17 @@
 """`AgentTools` as LangChain tools (ADR-0005).
 
 Each method of `AgentTools` becomes one tool with a description written for the model. A tool
-answers in compact JSON that cites vante IDs, lists at most `AgentTools.max_results` items and
-says so in a `truncated` field when there were more. When the agent asks about an entity that
-was merged away, the answer is about the surviving entity and a `redirected` field says so.
-A question a tool can't answer (an unknown or malformed ID) comes back as a plain-text message
-for the model instead of an exception.
+answers in compact JSON that cites vante IDs and lists at most `AgentTools.max_results` items;
+when there are more, a `truncated` field names the call, with an offset, that lists the next
+page. When the agent asks about an entity that was merged away, the answer is about the
+surviving entity and a `redirected` field says so. A question a tool can't answer (an unknown
+or malformed ID) comes back as a plain-text message for the model instead
+of an exception.
 """
 
 import json
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from pydantic import BaseModel, Field
@@ -19,13 +21,28 @@ from vante.schema import EntityType, RelationType
 
 _ENTITY_ID = "An entity's vante ID, such as e42."
 _CITED = (
-    f"Each list of evidence IDs stops at {MAX_CITED_IDS}; an `evidence_truncated` field "
-    "says when there are more, and evidence_for lists them all. "
+    f"Each list of evidence IDs stops at {MAX_CITED_IDS}; when there are more, an "
+    "`evidence_truncated` field names the evidence_for call that lists the next page."
+)
+_FACTS = (
+    "Only evidence-backed facts are listed, never unconfirmed claims or guesses. A relation "
+    "or entity that isn't listed was not found so far, which doesn't mean it doesn't exist."
 )
 _REDIRECTS = (
     "If the ID was merged into another entity, the answer is about the surviving entity "
     "and a `redirected` field says so."
 )
+
+
+def _offset(items: str, name: str = "offset") -> Any:
+    return Field(
+        default=0,
+        ge=0,
+        description=(
+            f"Skip this many {items}, to page through them. A truncation note gives the "
+            f"{name} of the next page."
+        ),
+    )
 
 
 class _FindEntitiesArgs(BaseModel):
@@ -36,11 +53,13 @@ class _FindEntitiesArgs(BaseModel):
             "Only entities whose value or normalized key contains this text, ignoring case."
         ),
     )
+    offset: int = _offset("matching entities")
 
 
 class _NeighborsArgs(BaseModel):
     entity_id: str = Field(description=_ENTITY_ID)
     relation: RelationType | None = Field(default=None, description="Only relations of this type.")
+    offset: int = _offset("relations")
 
 
 class _EvidenceForArgs(BaseModel):
@@ -50,14 +69,17 @@ class _EvidenceForArgs(BaseModel):
             "such as `e1 -[owns]-> e5`."
         )
     )
+    offset: int = _offset("evidence records")
 
 
-class _NoArgs(BaseModel):
-    pass
+class _OpenLeadsArgs(BaseModel):
+    offset: int = _offset("open leads")
 
 
 class _GetLeadArgs(BaseModel):
     lead_id: str = Field(description="A lead's vante ID, such as l12.")
+    subjects_offset: int = _offset("subjects", "subjects_offset")
+    runs_offset: int = _offset("runs", "runs_offset")
 
 
 def langchain_tools(tools: AgentTools) -> list[BaseTool]:
@@ -65,62 +87,95 @@ def langchain_tools(tools: AgentTools) -> list[BaseTool]:
     cap = tools.max_results
 
     def capped(items: str) -> str:
-        return f" Lists at most {cap} {items}; if there are more, a `truncated` field says so."
+        return (
+            f"Lists at most {cap} {items}; when there are more, a `truncated` field names the "
+            "call that lists the next page."
+        )
 
     async def find_entities(
         type: EntityType | None = None,
         text: str | None = None,
+        offset: int = 0,
     ) -> ToolResult:
-        return await tools.find_entities(type, text)
+        return await tools.find_entities(type, text, offset)
 
     return [
         _tool(
             find_entities,
             "find_entities",
-            "Search the project's knowledge base for entities, optionally by type and by "
-            "text in their value or normalized key. Without arguments it lists every entity, "
-            "oldest first. Each entity has its vante ID, type, value and the IDs of the "
-            "evidence it rests on. " + _CITED + capped("entities"),
+            _describe(
+                "Search the project's knowledge base for entities, optionally by type and by "
+                "text in their value or normalized key. Without arguments it lists every "
+                "entity, oldest first. Each entity has its vante ID, type, value and the IDs "
+                "of the evidence it rests on.",
+                _FACTS,
+                _CITED,
+                capped("entities"),
+            ),
             _FindEntitiesArgs,
         ),
         _tool(
             tools.neighbors,
             "neighbors",
-            "The relations from and to one entity, optionally only of one relation type, "
-            "and the entities at their other ends. Each relation is cited as "
-            "`source -[type]-> target` with the IDs of the evidence it rests on. "
-            + _CITED
-            + _REDIRECTS
-            + capped("relations"),
+            _describe(
+                "The relations from and to one entity, optionally only of one relation type, "
+                "and the entities at their other ends. Each relation is cited as "
+                "`source -[type]-> target` with the IDs of the evidence it rests on.",
+                _FACTS,
+                _CITED,
+                _REDIRECTS,
+                capped("relations"),
+            ),
             _NeighborsArgs,
         ),
         _tool(
             tools.evidence_for,
             "evidence_for",
-            "The evidence an entity or a relation rests on, oldest first: adapter runs "
-            "(adapter, version, when it ran, egress, endpoint, exit status, artifacts) and "
-            "analyst inputs (what the analyst stated). " + _REDIRECTS + capped("evidence records"),
+            _describe(
+                "The evidence an entity or a relation rests on, oldest first: adapter runs "
+                "(adapter, version, when it ran, egress, endpoint, exit status, artifacts) and "
+                "analyst inputs (what the analyst stated).",
+                _FACTS,
+                _REDIRECTS,
+                capped("evidence records"),
+            ),
             _EvidenceForArgs,
         ),
         _tool(
             tools.open_leads,
             "open_leads",
-            "This investigation's lead backlog, oldest first: every lead that is proposed, "
-            "approved, running or failed, with its specialist, subjects, rationale, scope, "
-            "who proposed it and its depth. Done and dismissed leads are left out; get_lead "
-            "reads any lead." + capped("leads"),
-            _NoArgs,
+            _describe(
+                "This investigation's lead backlog, oldest first: every lead that is "
+                "proposed, approved, running or failed, with its specialist, subjects, "
+                "rationale, scope, who proposed it and its depth. A lead's rationale is why "
+                "someone proposed it, not a finding. Done and dismissed leads are left out; "
+                "get_lead reads any lead.",
+                f"Each lead lists at most {MAX_CITED_IDS} subjects; when there are more, a "
+                "`subjects_truncated` field names the get_lead call that lists the next page.",
+                capped("leads"),
+            ),
+            _OpenLeadsArgs,
         ),
         _tool(
             tools.get_lead,
             "get_lead",
-            "One lead of this investigation in any state, with its specialist's report if it "
-            "is done, its error if it failed, and the evidence IDs of the adapter runs it "
-            f"produced. Lists at most {cap} subjects and runs; if there are more, "
-            "`subjects_truncated` or `runs_truncated` says so.",
+            _describe(
+                "One lead of this investigation in any state, with its estimated cost if it "
+                "has one, its specialist's report if it is done, its error if it failed, and "
+                "the evidence IDs of the adapter runs it produced.",
+                "The `report` is the specialist's own LLM-written summary, not a fact: what it "
+                "found is in the knowledge base, and neighbors and evidence_for show it.",
+                f"Lists at most {cap} subjects and {cap} runs; when there are more, "
+                "`subjects_truncated` or `runs_truncated` names the call that lists the next "
+                "page.",
+            ),
             _GetLeadArgs,
         ),
     ]
+
+
+def _describe(*sentences: str) -> str:
+    return " ".join(sentences)
 
 
 def _tool(
