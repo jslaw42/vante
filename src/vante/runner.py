@@ -6,24 +6,23 @@ artifact directory and the HTTP client with the run's egress. It then hands
 everything the adapter returned to `ingest`, together with the adapter run
 metadata only vante knows (ADR-0016).
 
-The egress is `direct`. The HTTP client ignores proxy variables in the
-environment (`trust_env=False`), because a proxy taken from there would make
-the egress recorded in the evidence untrue (design §5, "Egress"). And because
-vante has no egress setting yet, a run refuses to start while a proxy variable
-is set: going direct behind an analyst who relies on that proxy would expose
-their address. It speaks
-HTTP/2, the minimum RFC 8484 recommends for DoH; Quad9, the default resolver,
-answers HTTP/1.1 requests with 505.
+The egress is the run's egress profile (`vante.egress`, ADR-0021). The HTTP
+client ignores proxy variables in the environment, because a proxy taken from
+there would make the egress recorded in the evidence untrue (design §5,
+"Egress"). A proxy profile whose proxy can't be reached refuses the run before
+it starts, and so does a `direct` run while a proxy variable is set. The
+client speaks HTTP/2, the minimum RFC 8484 recommends for DoH; Quad9, the
+default resolver, answers HTTP/1.1 requests with 505.
 """
 
 import asyncio
-import os
 import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpcore
 import httpx
 
 from vante import __version__
@@ -34,7 +33,15 @@ from vante.adapters.registry import (
     UnknownAdapterError,
     bundled_registry,
 )
-from vante.config import DIRECT, Config, load_config
+from vante.config import Config, load_config
+from vante.egress import (
+    Egress,
+    EgressError,
+    check_reachable,
+    egress_transport,
+    refuse_environment_proxy,
+    resolve_egress,
+)
 from vante.ingest import AdapterRunMetadata, AdapterRunSummary, ingest
 from vante.project import INVESTIGATIONS_DIR
 from vante.schema import ContractRecord, VanteId
@@ -60,28 +67,6 @@ class NativeRunResult:
     """The known entities the run merged a hard identifier into, as stored."""
 
 
-_PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
-
-
-def _refuse_environment_proxy() -> None:
-    for name in (*_PROXY_VARIABLES, *(v.lower() for v in _PROXY_VARIABLES)):
-        if os.environ.get(name, ""):  # an empty variable means no proxy
-            raise RunnerError(
-                f"{name} is set, but vante can't send adapter traffic through a proxy yet; "
-                "the run would go direct and expose your address. Unset it to run direct."
-            )
-
-
-def _refuse_proxy_egress(config: Config, adapter: str) -> None:
-    """Refuse a run whose selected egress profile is a proxy, rather than go direct (ADR-0021)."""
-    profile = config.egress.adapters.get(adapter, config.egress.profile)
-    if profile != DIRECT:
-        raise RunnerError(
-            f"the egress profile {profile} is selected for {adapter}, but vante can't send "
-            "adapter traffic through a proxy yet; select direct to run it"
-        )
-
-
 async def run_native_adapter(
     project: Path,
     adapter: str,
@@ -89,16 +74,19 @@ async def run_native_adapter(
     investigation: str,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
+    network: httpcore.AsyncNetworkBackend | None = None,
     registry: Registry | None = None,
 ) -> NativeRunResult:
     """Run the built-in native adapter named `adapter` against `entity` in `investigation`.
 
-    `transport` replaces the HTTP client's network transport; `None` is the real network.
+    `network` is where TCP connections go: to the proxy under a proxy profile, both the
+    reachability check and the run's own; `None` is the real network. `transport` replaces
+    the HTTP client's transport, egress and all, so it is for tests of what a run does with
+    the answers; `None` is the egress's transport over `network`.
     `registry` is where `adapter` is looked up; `None` is the adapters this release ships.
     Container adapters are known there but refused: running them comes later (ADR-0020).
     """
     native = _native_adapter(bundled_registry() if registry is None else registry, adapter)
-    _refuse_environment_proxy()
     async with await Store.open(project) as store:
         # Checked first: the name becomes a path when the investigation's config is read.
         if investigation not in {i.name for i in await store.investigations()}:
@@ -117,8 +105,15 @@ async def run_native_adapter(
         config = load_config(
             project_dir=project, investigation_dir=project / INVESTIGATIONS_DIR / investigation
         )
-        _refuse_proxy_egress(config, manifest.name)
-        summary = await _run(native, config, store, target, investigation, transport)
+        egress = resolve_egress(config, manifest.name)
+        try:
+            refuse_environment_proxy(egress)
+            await check_reachable(egress, network)
+        except EgressError as error:
+            raise RunnerError(str(error)) from None
+        if transport is None:
+            transport = egress_transport(egress, network)
+        summary = await _run(native, config, store, target, investigation, egress, transport)
         return NativeRunResult(
             input=target,
             summary=summary,
@@ -147,7 +142,8 @@ async def _run[S](
     store: Store,
     target: StoredEntity,
     investigation: str,
-    transport: httpx.AsyncBaseTransport | None,
+    egress: Egress,
+    transport: httpx.AsyncBaseTransport,
 ) -> AdapterRunSummary:
     manifest = native.adapter.manifest
     settings = native.settings(config)
@@ -166,7 +162,7 @@ async def _run[S](
                 inputs=inputs, artifact_dir=artifact_dir, http=http, settings=settings
             )
             started_at = datetime.now(UTC)
-            records = await _collect(native.adapter, context, manifest)
+            records = await _collect(native.adapter, context, manifest, egress)
             ended_at = datetime.now(UTC)
         run = AdapterRunMetadata(
             manifest=manifest,
@@ -175,7 +171,7 @@ async def _run[S](
             started_at=started_at,
             ended_at=ended_at,
             command=_command(manifest, target),
-            egress=DIRECT,
+            egress=egress.label,
             endpoint=native.endpoint(settings),
             image_digest=None,
             exit_status=0,
@@ -189,22 +185,29 @@ def _command(manifest: AdapterManifest, target: StoredEntity) -> str:
 
 
 async def _collect[S](
-    adapter: Adapter[S], context: RunContext[S], manifest: AdapterManifest
+    adapter: Adapter[S], context: RunContext[S], manifest: AdapterManifest, egress: Egress
 ) -> list[ContractRecord]:
     """Everything the adapter run returns, within the manifest's timeout.
 
     The run finishes before ingest starts, so the timeout covers the adapter
-    run alone and never interrupts the store transaction.
+    run alone and never interrupts the store transaction. A failure's message
+    never shows the egress proxy's credentials, and then doesn't chain the
+    original error, whose text would.
     """
     seconds = manifest.timeout.total_seconds()
     try:
         async with asyncio.timeout(seconds):
             return [record async for record in adapter.run(context)]
-    except AdapterRunError:
-        raise
+    except AdapterRunError as error:
+        message = egress.redact(str(error))
+        if message == str(error):
+            raise
+        raise AdapterRunError(message) from None
     except TimeoutError:
         raise AdapterRunError(
             f"the {manifest.name} adapter run timed out after {seconds:g} s"
         ) from None
     except Exception as error:
-        raise AdapterRunError(f"the {manifest.name} adapter run failed: {error}") from error
+        message = egress.redact(str(error))
+        failed = AdapterRunError(f"the {manifest.name} adapter run failed: {message}")
+        raise failed from (error if message == str(error) else None)

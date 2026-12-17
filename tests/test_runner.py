@@ -8,11 +8,13 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fake_proxy import FakeProxy, Tunnel
 from test_adapters_dns import RESOLVER, replay_fixtures
 
 import vante
 from vante.adapters.base import AdapterManifest, AdapterRunError, RunContext, Scope
 from vante.adapters.registry import NATIVE_ADAPTERS, NativeAdapter, load_registry
+from vante.export import export_json
 from vante.project import init_project, new_investigation
 from vante.runner import RunnerError, run_native_adapter
 from vante.schema import ContractRecord, EntityType, VanteId
@@ -47,11 +49,24 @@ async def snapshot(project: Path) -> Snapshot:
         return await store.snapshot()
 
 
-async def refused(project: Path, adapter: str, entity: VanteId, investigation: str) -> str:
-    """Run what the runner must refuse; check nothing was stored and return the message."""
+async def refused(
+    project: Path,
+    adapter: str,
+    entity: VanteId,
+    investigation: str,
+    *,
+    network: FakeProxy | None = None,
+) -> str:
+    """Run what the runner must refuse; check nothing was stored and return the message.
+
+    Without a fake `network`, the run gets the replayed DoH answers as its transport.
+    """
+    transport = replay() if network is None else None
     before = await snapshot(project)
     with pytest.raises(RunnerError) as caught:
-        await run_native_adapter(project, adapter, entity, investigation, transport=replay())
+        await run_native_adapter(
+            project, adapter, entity, investigation, transport=transport, network=network
+        )
     assert await snapshot(project) == before
     return str(caught.value)
 
@@ -264,11 +279,11 @@ async def test_an_adapter_that_raises_unexpectedly_is_reported_as_a_failed_run(
 
 
 @pytest.mark.parametrize("name", ["HTTPS_PROXY", "http_proxy", "ALL_PROXY"])
-async def test_a_proxy_in_the_environment_is_refused_rather_than_bypassed(
+async def test_a_proxy_in_the_environment_refuses_a_direct_run_rather_than_bypass_it(
     project: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    # vante has no egress setting yet; going direct behind the analyst's back would
-    # expose their address, so the run refuses instead.
+    # The egress is direct: going around the analyst's proxy would expose their
+    # address, so the run refuses instead (ADR-0021).
     monkeypatch.setenv(name, "http://proxy.example:3128")
 
     message = await refused(project, "dns", E1, "acme")
@@ -277,19 +292,154 @@ async def test_a_proxy_in_the_environment_is_refused_rather_than_bypassed(
     assert "direct" in message
 
 
-async def test_a_run_under_a_proxy_profile_is_refused_until_proxied_runs_exist(
+def global_config(tmp_path: Path, text: str) -> None:
+    config = tmp_path / "xdg" / "vante" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(text, encoding="utf-8")
+
+
+TOR = '[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n'
+
+
+async def test_dns_under_a_proxy_profile_sends_its_doh_through_the_proxy(
     project: Path, tmp_path: Path
 ) -> None:
-    # A configured proxy must never be silently bypassed (ADR-0021): refuse, don't go direct.
-    config = tmp_path / "xdg" / "vante" / "config.toml"
-    config.parent.mkdir(parents=True)
-    config.write_text(
-        '[egress]\nprofile = "tor"\n[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n'
+    global_config(tmp_path, '[egress]\nprofile = "tor"\n' + TOR)
+    proxy = FakeProxy(replay_fixtures)
+
+    result = await run_native_adapter(project, "dns", E1, "acme", network=proxy)
+
+    assert result.summary.new_entities
+    assert {connect for connect in proxy.tcp_connects} == {("127.0.0.1", 9050)}
+    assert set(proxy.tunnels) == {Tunnel(host="doh.example", port=443, by_name=True)}
+    assert {(r.method, r.url.host, r.url.path) for r in proxy.requests} == {
+        ("POST", "doh.example", "/dns-query")
+    }
+
+
+async def test_evidence_of_a_proxied_run_names_the_profile_and_scheme_but_not_the_proxy(
+    project: Path, tmp_path: Path
+) -> None:
+    global_config(
+        tmp_path,
+        '[egress]\nprofile = "tor"\n'
+        '[egress.profiles.tor]\nurl = "socks5h://user:pa55@proxy.example:9050"\n',
     )
-    before = await snapshot(project)
 
-    message = await refused(project, "dns", E1, "acme")
+    proxy = FakeProxy(replay_fixtures)
 
-    assert "egress profile tor" in message
-    assert "can't send adapter traffic through a proxy yet" in message
-    assert await snapshot(project) == before
+    result = await run_native_adapter(project, "dns", E1, "acme", network=proxy)
+
+    async with await Store.open(project) as store:
+        evidence = await store.get_evidence(result.summary.evidence)
+    assert isinstance(evidence.record, AdapterRun)
+    assert evidence.record.egress == "tor (socks5h)"
+    assert set(proxy.credentials) == {("user", "pa55")}
+    exported = await export_json(project)
+    for secret in ("proxy.example", "9050", "user", "pa55"):
+        assert secret not in exported
+
+
+async def test_an_unreachable_proxy_refuses_the_run_with_nothing_stored(
+    project: Path, tmp_path: Path
+) -> None:
+    global_config(tmp_path, '[egress]\nprofile = "tor"\n' + TOR)
+    proxy = FakeProxy(replay_fixtures, reachable=False)
+
+    message = await refused(project, "dns", E1, "acme", network=proxy)
+
+    assert proxy.tcp_connects == [("127.0.0.1", 9050)]
+    assert message == (
+        "the egress profile tor can't reach its proxy socks5h://127.0.0.1:9050 "
+        "([Errno 61] Connection refused); the run is refused rather than sent direct"
+    )
+
+
+async def test_refusing_an_unreachable_proxy_never_shows_its_credentials(
+    project: Path, tmp_path: Path
+) -> None:
+    url = "socks5h://analyst:s3cret@proxy.example:1080"
+    global_config(tmp_path, f'[egress]\nprofile = "corp"\n[egress.profiles.corp]\nurl = "{url}"\n')
+    proxy = FakeProxy(replay_fixtures, reachable=False, refusal=f"can't connect to {url}")
+
+    message = await refused(project, "dns", E1, "acme", network=proxy)
+
+    assert "s3cret" not in message
+    assert "analyst" not in message
+    assert message.startswith("the egress profile corp can't reach its proxy socks5h://***@proxy")
+
+
+class _NamesTheProxy:
+    """An adapter whose failure quotes the proxy URL, credentials and all."""
+
+    manifest = _Stalls.manifest
+
+    async def run(self, context: RunContext[None]) -> AsyncIterator[ContractRecord]:
+        yield self.manifest.header()
+        raise AdapterRunError("refused by socks5h://analyst:s3cret@proxy.example:1080")
+
+
+async def test_a_failed_proxied_run_never_shows_the_proxy_credentials(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    url = "socks5h://analyst:s3cret@proxy.example:1080"
+    global_config(tmp_path, f'[egress]\nprofile = "corp"\n[egress.profiles.corp]\nurl = "{url}"\n')
+    names = NativeAdapter(
+        adapter=_NamesTheProxy(), settings=lambda _: None, endpoint=lambda _: None
+    )
+    monkeypatch.setitem(NATIVE_ADAPTERS, "stalls", names)
+
+    with pytest.raises(AdapterRunError) as caught:
+        await run_native_adapter(project, "stalls", E1, "acme", network=FakeProxy(replay_fixtures))
+
+    assert str(caught.value) == "refused by socks5h://***@proxy.example:1080"
+
+
+async def test_a_proxy_in_the_environment_is_ignored_under_a_proxy_profile(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    global_config(tmp_path, '[egress]\nprofile = "tor"\n' + TOR)
+    proxy = FakeProxy(replay_fixtures)
+
+    result = await run_native_adapter(project, "dns", E1, "acme", network=proxy)
+
+    assert result.summary.new_entities
+    assert set(proxy.tcp_connects) == {("127.0.0.1", 9050)}
+
+
+async def test_an_http_proxy_profile_tunnels_with_connect_and_its_credentials(
+    project: Path, tmp_path: Path
+) -> None:
+    global_config(
+        tmp_path,
+        '[egress]\nprofile = "corp"\n'
+        '[egress.profiles.corp]\nurl = "http://analyst:s3cret@proxy.example:3128"\n',
+    )
+    proxy = FakeProxy(replay_fixtures, protocol="http")
+
+    result = await run_native_adapter(project, "dns", E1, "acme", network=proxy)
+
+    assert result.summary.new_entities
+    assert set(proxy.tcp_connects) == {("proxy.example", 3128)}
+    assert set(proxy.tunnels) == {Tunnel(host="doh.example", port=443, by_name=True)}
+    assert set(proxy.authorizations) == {"Basic YW5hbHlzdDpzM2NyZXQ="}
+
+
+async def test_the_projects_direct_pin_wins_over_the_investigations_proxy(
+    project: Path, tmp_path: Path
+) -> None:
+    global_config(tmp_path, TOR)
+    (project / "vante.toml").write_text('[egress.adapters]\ndns = "direct"\n', encoding="utf-8")
+    (project / "investigations" / "acme" / "vante.toml").write_text(
+        '[egress]\nprofile = "tor"\n', encoding="utf-8"
+    )
+    proxy = FakeProxy(replay_fixtures)
+
+    result = await run_native_adapter(project, "dns", E1, "acme", transport=replay(), network=proxy)
+
+    async with await Store.open(project) as store:
+        evidence = await store.get_evidence(result.summary.evidence)
+    assert isinstance(evidence.record, AdapterRun)
+    assert evidence.record.egress == "direct"
+    assert proxy.tcp_connects == []

@@ -1,0 +1,183 @@
+"""A fake proxy at the TCP level, for testing that proxied runs really go through it.
+
+`FakeProxy` is an `httpcore.AsyncNetworkBackend`: every TCP connection vante opens is a
+connection to the proxy. It answers the SOCKS5 handshake or the HTTP CONNECT request, records
+the target the client asks for, skips TLS, and hands each HTTP/1.1 request it then receives to
+an httpx-style handler. Nothing touches the network.
+"""
+
+import ssl
+import struct
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any, override
+
+import httpcore
+import httpx
+
+
+@dataclass(frozen=True)
+class Tunnel:
+    """A SOCKS5 or HTTP CONNECT the proxy received: where the client asked it to connect."""
+
+    host: str
+    port: int
+    by_name: bool
+    """Whether the client sent a name for the proxy to resolve, not an address."""
+
+
+@dataclass
+class FakeProxy(httpcore.AsyncNetworkBackend):
+    """A proxy that answers requests with `handler`, or refuses every connection."""
+
+    handler: Callable[[httpx.Request], httpx.Response]
+    protocol: str = "socks5"
+    """``socks5`` or ``http`` (HTTP CONNECT)."""
+    reachable: bool = True
+    refusal: str = "[Errno 61] Connection refused"
+    """The error a connection to an unreachable proxy fails with."""
+    tcp_connects: list[tuple[str, int]] = field(default_factory=list)
+    """Every TCP connection opened through this network: (host, port)."""
+    credentials: list[tuple[str, str]] = field(default_factory=list)
+    """The SOCKS5 username and password of each connection that sent them."""
+    authorizations: list[str] = field(default_factory=list)
+    """The Proxy-Authorization header of each HTTP CONNECT that sent one."""
+    tunnels: list[Tunnel] = field(default_factory=list)
+    requests: list[httpx.Request] = field(default_factory=list)
+    """The HTTP requests that came through the proxy, with the URL of their target."""
+
+    @override
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any = None,
+    ) -> httpcore.AsyncNetworkStream:
+        self.tcp_connects.append((host, port))
+        if not self.reachable:
+            raise httpcore.ConnectError(self.refusal)
+        return _ProxyStream(self)
+
+    @override
+    async def sleep(self, seconds: float) -> None:
+        pass
+
+
+class _ProxyStream(httpcore.AsyncNetworkStream):
+    def __init__(self, proxy: FakeProxy) -> None:
+        self._proxy = proxy
+        self._state = "greeting" if proxy.protocol == "socks5" else "http-connect"
+        self._incoming = b""
+        self._outgoing = b""
+        self._target: Tunnel | None = None
+
+    @override
+    async def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._incoming += buffer
+        self._outgoing += self._answer()
+
+    @override
+    async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        data, self._outgoing = self._outgoing[:max_bytes], self._outgoing[max_bytes:]
+        return data
+
+    @override
+    async def aclose(self) -> None:
+        pass
+
+    @override
+    async def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore.AsyncNetworkStream:
+        return self  # The fake has no TLS; without an ssl_object the client speaks HTTP/1.1.
+
+    @override
+    def get_extra_info(self, info: str) -> Any:
+        return False if info == "is_readable" else None
+
+    def _answer(self) -> bytes:
+        data = self._incoming
+        if self._state == "http-connect":
+            head, separator, self._incoming = data.partition(b"\r\n\r\n")
+            if not separator:
+                self._incoming = data
+                return b""
+            request_line, *header_lines = head.decode().split("\r\n")
+            method, authority, _ = request_line.split(" ")
+            assert method == "CONNECT"
+            host, _, port = authority.rpartition(":")
+            self._proxy.authorizations += [
+                line.split(": ", 1)[1]
+                for line in header_lines
+                if line.lower().startswith("proxy-authorization:")
+            ]
+            self._target = Tunnel(host=host, port=int(port), by_name=True)
+            self._proxy.tunnels.append(self._target)
+            self._state = "http"
+            return b"HTTP/1.1 200 Connection established\r\n\r\n"
+        if self._state == "greeting":
+            # VER NMETHODS METHODS...: choose username/password when offered.
+            methods = data[2 : 2 + data[1]]
+            self._incoming = b""
+            if 2 in methods:
+                self._state = "auth"
+                return b"\x05\x02"
+            self._state = "connect"
+            return b"\x05\x00"
+        if self._state == "auth":
+            # VER ULEN UNAME PLEN PASSWD
+            ulen = data[1]
+            username = data[2 : 2 + ulen].decode()
+            plen = data[2 + ulen]
+            password = data[3 + ulen : 3 + ulen + plen].decode()
+            self._proxy.credentials.append((username, password))
+            self._incoming = b""
+            self._state = "connect"
+            return b"\x01\x00"
+        if self._state == "connect":
+            # VER CMD RSV ATYP ADDR PORT
+            assert data[:3] == b"\x05\x01\x00", "only CONNECT is supported"
+            if data[3] == 3:
+                length = data[4]
+                host, rest = data[5 : 5 + length].decode(), data[5 + length :]
+            else:
+                size = 4 if data[3] == 1 else 16
+                host, rest = data[4 : 4 + size].hex(), data[4 + size :]
+            (port,) = struct.unpack("!H", rest[:2])
+            self._target = Tunnel(host=host, port=port, by_name=data[3] == 3)
+            self._proxy.tunnels.append(self._target)
+            self._incoming = b""
+            self._state = "http"
+            return b"\x05\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+        return self._http()
+
+    def _http(self) -> bytes:
+        head, separator, body = self._incoming.partition(b"\r\n\r\n")
+        if not separator:
+            return b""
+        request_line, *header_lines = head.decode().split("\r\n")
+        headers = [(k, v) for k, _, v in (line.partition(": ") for line in header_lines)]
+        length = next((int(v) for k, v in headers if k.lower() == "content-length"), 0)
+        if len(body) < length:
+            return b""
+        self._incoming = body[length:]
+        method, target, _ = request_line.split(" ")
+        assert self._target is not None
+        request = httpx.Request(
+            method,
+            f"https://{self._target.host}:{self._target.port}{target}",
+            headers=headers,
+            content=body[:length],
+        )
+        self._proxy.requests.append(request)
+        response = self._proxy.handler(request)
+        content = response.read()
+        lines = [f"HTTP/1.1 {response.status_code} {response.reason_phrase}"]
+        lines += [f"{k}: {v}" for k, v in response.headers.items() if k != "content-length"]
+        lines.append(f"content-length: {len(content)}")
+        return ("\r\n".join(lines) + "\r\n\r\n").encode() + content

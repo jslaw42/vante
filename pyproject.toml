@@ -23,7 +23,7 @@ classifiers = [
 ]
 dependencies = [
     "dnspython>=2.9.2",
-    "httpx[http2]>=0.29.0",
+    "httpx[http2,socks]>=0.29.0",
     "idna>=3.22",
     "pydantic>=2.14.4",
     "typer>=0.29",

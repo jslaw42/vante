@@ -1,0 +1,197 @@
+"""Egress: which route an adapter run's traffic takes, and the HTTP transport that takes it.
+
+An adapter run's egress is an egress profile from the effective config (ADR-0021): the
+per-adapter pin from the project config if there is one, else the ``egress.profile`` the
+config layers select, else ``direct``. `resolve_egress` makes that choice in one place, for
+native and container runs alike.
+
+Before a run starts, `refuse_environment_proxy` and `check_reachable` refuse an egress that
+can't be used: a proxy profile fails closed and never falls back to direct. Native adapter
+runs then send their HTTP traffic through `egress_transport`, which has the proxy resolve
+names. Errors and evidence never show the proxy's credentials, and evidence never shows its
+host or port either (`Egress.label`).
+"""
+
+import os
+import re
+import ssl
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import cast
+from urllib.parse import unquote
+
+import httpcore
+import httpx
+from pydantic import AnyUrl
+
+from vante.adapters.base import redact_url
+from vante.config import DIRECT, Config
+
+PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+"""The environment's proxy variables, which vante's HTTP clients never follow."""
+
+REACHABILITY_TIMEOUT = 10.0
+"""Seconds a proxy has to accept a TCP connection before the run is refused."""
+
+_DEFAULT_PORTS = {"http": 80, "https": 443, "socks5h": 1080}
+_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20)
+"""httpx's own default connection limits."""
+
+
+class EgressError(Exception):
+    """The run's egress can't be used, so the run must not start."""
+
+
+@dataclass(frozen=True)
+class Egress:
+    """The egress profile one adapter run takes."""
+
+    profile: str
+    """The profile's name: ``direct`` or a proxy profile from the global config."""
+    proxy: AnyUrl | None = field(default=None, repr=False)
+    """The proxy, credentials included; `None` for ``direct``. Kept out of the repr."""
+
+    @property
+    def label(self) -> str:
+        """How evidence records the egress: ``direct``, or the profile and proxy scheme.
+
+        For example ``tor (socks5h)``. Never the proxy's host, port or credentials (ADR-0021).
+        """
+        return self.profile if self.proxy is None else f"{self.profile} ({self.proxy.scheme})"
+
+    def redact(self, text: str) -> str:
+        """`text`, such as an error message, without the proxy's credentials."""
+        text = _USERINFO.sub(r"\1***@", text)
+        if self.proxy is not None:
+            for secret in filter(None, (self.proxy.username, self.proxy.password)):
+                text = text.replace(secret, "***").replace(unquote(secret), "***")
+        return text
+
+
+_USERINFO = re.compile(r"([a-z][a-z0-9+.-]*://)[^/@\s]*@", re.IGNORECASE)
+"""The userinfo of any URL in a text, which may carry credentials."""
+
+
+def resolve_egress(config: Config, adapter: str) -> Egress:
+    """The egress a run of `adapter` takes under `config`: its pin, else the selected profile."""
+    profile = config.egress.adapters.get(adapter, config.egress.profile)
+    if profile == DIRECT:
+        return Egress(profile=DIRECT)
+    return Egress(profile=profile, proxy=config.egress.profiles[profile].url)
+
+
+def refuse_environment_proxy(egress: Egress, env: Mapping[str, str] | None = None) -> None:
+    """Refuse a ``direct`` run while a proxy variable is set in `env` (the process environment).
+
+    vante never takes a proxy from the environment, because the evidence would then record
+    the wrong egress. Going direct behind an analyst who relies on that proxy would expose
+    their address, so a direct run refuses instead. A proxy profile ignores the variables.
+    """
+    if egress.proxy is not None:
+        return
+    env = os.environ if env is None else env
+    for name in (*PROXY_VARIABLES, *(v.lower() for v in PROXY_VARIABLES)):
+        if env.get(name, ""):  # an empty variable means no proxy
+            raise EgressError(
+                f"{name} is set, but the egress is {DIRECT}: the run would bypass that proxy "
+                "and expose your address. Unset it, or define an egress profile for the proxy "
+                "and select it."
+            )
+
+
+async def check_reachable(
+    egress: Egress, network: httpcore.AsyncNetworkBackend | None = None
+) -> None:
+    """Refuse a proxy profile whose proxy doesn't accept a TCP connection over `network`.
+
+    A run under a proxy profile never falls back to direct (ADR-0021). ``direct`` passes.
+    `network` is the real network when `None`; tests pass a fake one.
+    """
+    url = egress.proxy
+    if url is None:
+        return
+    network = _real_network() if network is None else network
+    try:
+        stream = await network.connect_tcp(url.host or "", _port(url), timeout=REACHABILITY_TIMEOUT)
+    except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as error:
+        raise EgressError(
+            f"the egress profile {egress.profile} can't reach its proxy {_shown(url)} "
+            f"({egress.redact(str(error))}); the run is refused rather than sent direct"
+        ) from None
+    await stream.aclose()
+
+
+def _port(url: AnyUrl) -> int:
+    return url.port or _DEFAULT_PORTS[url.scheme]
+
+
+def _shown(url: AnyUrl) -> str:
+    """The proxy URL as an error message may show it: without credentials."""
+    return redact_url(str(url)).removesuffix("/")
+
+
+def egress_transport(
+    egress: Egress, network: httpcore.AsyncNetworkBackend | None = None
+) -> httpx.AsyncHTTPTransport:
+    """An HTTP/2-capable transport whose connections take `egress` over `network`.
+
+    `network` is the real network when `None`; tests pass a fake one.
+    It never reads proxy settings from the environment. A ``socks5h`` proxy is handed the
+    names to resolve, so no name is looked up locally; an ``http`` or ``https`` proxy is
+    asked to tunnel with ``CONNECT host:port``, which leaves the lookup to the proxy too.
+    """
+    ssl_context = httpx.create_ssl_context(trust_env=False)
+    transport = httpx.AsyncHTTPTransport(verify=ssl_context, http2=True, trust_env=False)
+    # The pool is the one httpx would build for the same proxy, plus `network`, which
+    # httpx has no parameter for. It is how tests put a fake proxy beneath the transport.
+    transport._pool = _pool(egress, ssl_context, _real_network() if network is None else network)
+    return transport
+
+
+def _pool(
+    egress: Egress, ssl_context: ssl.SSLContext, network: httpcore.AsyncNetworkBackend
+) -> httpcore.AsyncConnectionPool:
+    if egress.proxy is None:
+        return httpcore.AsyncConnectionPool(
+            ssl_context=ssl_context,
+            http2=True,
+            network_backend=network,
+            max_connections=_LIMITS.max_connections,
+            max_keepalive_connections=_LIMITS.max_keepalive_connections,
+            keepalive_expiry=_LIMITS.keepalive_expiry,
+        )
+    proxy = httpx.Proxy(str(egress.proxy))  # parses and unquotes the credentials
+    proxy_url = httpcore.URL(
+        scheme=proxy.url.raw_scheme,
+        host=proxy.url.raw_host,
+        port=_port(egress.proxy),
+        target=b"/",
+    )
+    if proxy.url.scheme == "socks5h":
+        pool = httpcore.AsyncSOCKSProxy(
+            proxy_url=proxy_url,
+            proxy_auth=proxy.raw_auth,
+            ssl_context=ssl_context,
+            http2=True,
+            network_backend=network,
+            max_connections=_LIMITS.max_connections,
+            max_keepalive_connections=_LIMITS.max_keepalive_connections,
+            keepalive_expiry=_LIMITS.keepalive_expiry,
+        )
+        # httpcore declares a stand-in class for when socksio is missing; it is a dependency.
+        return cast(httpcore.AsyncConnectionPool, pool)
+    return httpcore.AsyncHTTPProxy(
+        proxy_url=proxy_url,
+        proxy_auth=proxy.raw_auth,
+        ssl_context=ssl_context,
+        http2=True,
+        network_backend=network,
+        max_connections=_LIMITS.max_connections,
+        max_keepalive_connections=_LIMITS.max_keepalive_connections,
+        keepalive_expiry=_LIMITS.keepalive_expiry,
+    )
+
+
+def _real_network() -> httpcore.AsyncNetworkBackend:
+    # httpcore declares a stand-in class for when anyio is missing; httpx depends on it.
+    return cast(httpcore.AsyncNetworkBackend, httpcore.AnyIOBackend())
