@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # The subfinder adapter: ProjectDiscovery's subfinder (MIT, see LICENSE.md in the image) and
 # a stdlib-only wrapper that speaks vante's adapter contract (adapters/AGENTS.md, ADR-0020).
 
