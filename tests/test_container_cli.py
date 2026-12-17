@@ -354,12 +354,13 @@ async def test_sigint_to_vantes_process_group_during_teardown_still_completes_rm
     standin.chmod(0o755)
 
     driver = (
-        "import asyncio, sys\n"
+        "import asyncio, os, sys\n"
         "import httpx\n"
         "from vante.adapters.images import PinnedImage\n"
         "from vante.config import Config\n"
         "from vante.container_runner import DockerCli, check_egress_path\n"
         "from vante.egress import Egress\n"
+        "os.getuid = lambda: 1000\n"
         "forwarder = PinnedImage(\n"
         "    repository='ghcr.io/jslaw42/vante-adapter-egress-forwarder',\n"
         "    tag='1.0.0-aaaaaaaaaaaa',\n"
