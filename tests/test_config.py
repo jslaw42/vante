@@ -1,9 +1,10 @@
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from vante.config import ConfigError, load_config
+from vante.config import Config, ConfigError, load_config
 
 QUAD9 = "https://dns.quad9.net/dns-query"
 
@@ -29,6 +30,19 @@ def write(path: Path, content: str) -> Path:
 
 def global_config(env: dict[str, str]) -> Path:
     return Path(env["XDG_CONFIG_HOME"]) / "vante" / "config.toml"
+
+
+def layer_file(env: dict[str, str], tmp_path: Path, layer: str) -> Path:
+    return global_config(env) if layer == "global" else tmp_path / layer / "vante.toml"
+
+
+def load_with(env: dict[str, str], config_toml: Path, layer: str) -> Config:
+    """Load the config with `config_toml` as the global, project or investigation config."""
+    return load_config(
+        project_dir=config_toml.parent if layer == "project" else None,
+        investigation_dir=config_toml.parent if layer == "investigation" else None,
+        env=env,
+    )
 
 
 def test_global_config_overrides_defaults(env: dict[str, str]) -> None:
@@ -204,3 +218,397 @@ def test_environment_variable_nested_under_a_setting_is_an_error(env: dict[str, 
 
     with pytest.raises(ConfigError, match="VANTE_DNS__RESOLVER__EXTRA"):
         load_config(env=env)
+
+
+def test_container_cli_defaults_to_docker_and_the_global_config_can_change_it(
+    env: dict[str, str],
+) -> None:
+    assert load_config(env=env).container.cli == "docker"
+
+    write(global_config(env), '[container]\ncli = "podman"\n')
+
+    assert load_config(env=env).container.cli == "podman"
+
+
+@pytest.mark.parametrize("layer", ["project", "investigation"])
+@pytest.mark.parametrize(
+    ("toml", "key"),
+    [
+        ('[container]\ncli = "podman"\n', "container.cli"),
+        ('[container]\nextra_args = ["--runtime=runsc"]\n', "container.extra_args"),
+    ],
+)
+def test_container_settings_are_global_only(
+    env: dict[str, str], tmp_path: Path, layer: str, toml: str, key: str
+) -> None:
+    config_toml = write(tmp_path / layer / "vante.toml", toml)
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_with(env, config_toml, layer)
+
+    message = str(excinfo.value)
+    assert str(config_toml) in message
+    article = "an" if layer == "investigation" else "a"
+    assert f"{key} can't be set in {article} {layer} config; set it in the global config" in message
+
+
+def extra_args_config(env: dict[str, str], extra_args: list[str]) -> Config:
+    toml_list = ", ".join(f'"{arg}"' for arg in extra_args)
+    write(global_config(env), f"[container]\nextra_args = [{toml_list}]\n")
+    return load_config(env=env)
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["--runtime", "runsc"],
+        ["--runtime=runsc"],
+        ["--platform", "linux/amd64"],
+        ["--platform=linux/arm64"],
+        ["--security-opt", "seccomp=/etc/vante/seccomp.json"],
+        ["--security-opt=apparmor=vante-adapter"],
+        ["--ulimit", "nofile=1024:2048"],
+        ["--ulimit=core=0"],
+        ["--label", "team=osint"],
+        ["--label=team=osint"],
+        ["--runtime=runsc", "--label", "a=b", "--ulimit", "core=0"],
+    ],
+)
+def test_extra_args_accepts_allowlisted_flags_in_both_spellings(
+    env: dict[str, str], extra_args: list[str]
+) -> None:
+    config = extra_args_config(env, extra_args)
+
+    assert config.container.extra_args == tuple(extra_args)
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "named"),
+    [
+        (["--privileged"], "--privileged"),
+        (["-v", "/:/host"], "-v"),
+        (["--volume=/:/host"], "--volume"),
+        (["--cap-add", "NET_ADMIN"], "--cap-add"),
+        (["--cap-add=ALL"], "--cap-add"),
+        (["--network", "host"], "--network"),
+        (["--network=host"], "--network"),
+        (["--pid=host"], "--pid"),
+        (["--user", "0:0"], "--user"),
+        (["--mount", "type=bind,src=/,dst=/host"], "--mount"),
+        (["--dns", "1.1.1.1"], "--dns"),
+        (["-e", "FOO=bar"], "-e"),
+        (["--label", "a=b", "--privileged"], "--privileged"),
+        (["--runtime runsc"], "--runtime runsc"),
+        (["runsc"], "runsc"),
+    ],
+)
+def test_extra_args_refuses_any_other_flag_naming_it(
+    env: dict[str, str], extra_args: list[str], named: str
+) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        extra_args_config(env, extra_args)
+
+    message = str(excinfo.value)
+    assert str(global_config(env)) in message
+    assert "container.extra_args" in message
+    assert f"{named} is not allowed" in message
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["--security-opt", "label=disable"],
+        ["--security-opt=no-new-privileges=false"],
+        ["--security-opt", "seccomp=unconfined"],
+        ["--security-opt=apparmor=unconfined"],
+        ["--security-opt", "systempaths=unconfined"],
+    ],
+)
+def test_extra_args_accepts_only_a_seccomp_or_apparmor_profile_as_security_opt(
+    env: dict[str, str], extra_args: list[str]
+) -> None:
+    with pytest.raises(ConfigError, match="--security-opt"):
+        extra_args_config(env, extra_args)
+
+
+@pytest.mark.parametrize(
+    "extra_args", [["--runtime"], ["--label", "--privileged"], ["--platform="]]
+)
+def test_extra_args_refuses_a_flag_without_a_value(
+    env: dict[str, str], extra_args: list[str]
+) -> None:
+    with pytest.raises(ConfigError, match=f"{extra_args[0].rstrip('=')} needs a value"):
+        extra_args_config(env, extra_args)
+
+
+@pytest.mark.parametrize("extra_args", [["--label", "vante.run=abc"], ["--label=vante.x"]])
+def test_extra_args_refuses_labels_in_vantes_own_namespace(
+    env: dict[str, str], extra_args: list[str]
+) -> None:
+    with pytest.raises(ConfigError, match="vante\\."):
+        extra_args_config(env, extra_args)
+
+
+def test_extra_args_can_come_from_the_environment(env: dict[str, str]) -> None:
+    env["VANTE_CONTAINER__EXTRA_ARGS"] = '["--runtime", "runsc"]'
+
+    config = load_config(env=env)
+
+    assert config.container.extra_args == ("--runtime", "runsc")
+
+
+def test_adapter_limits_merge_key_by_key_across_every_layer(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    write(
+        global_config(env),
+        '[adapters.subfinder.limits]\nmemory = "1g"\ncpus = 2\npids = 512\n',
+    )
+    project = tmp_path / "project"
+    write(project / "vante.toml", '[adapters.subfinder.limits]\ncpus = 0.5\ntmpfs_size = "64m"\n')
+    investigation = project / "investigations" / "acme"
+    write(investigation / "vante.toml", "[adapters.subfinder.limits]\ntimeout = 600\n")
+    env["VANTE_ADAPTERS__SUBFINDER__LIMITS__PIDS"] = "128"
+
+    config = load_config(project_dir=project, investigation_dir=investigation, env=env)
+
+    limits = config.adapters["subfinder"].limits
+    assert limits.memory == "1g"
+    assert limits.cpus == 0.5
+    assert limits.pids == 128
+    assert limits.tmpfs_size == "64m"
+    assert limits.timeout == timedelta(minutes=10)
+
+
+def test_adapter_limits_left_unset_fall_back_to_the_manifest(env: dict[str, str]) -> None:
+    write(global_config(env), '[adapters.subfinder.limits]\nmemory = "1g"\n')
+
+    limits = load_config(env=env).adapters["subfinder"].limits
+
+    assert (limits.cpus, limits.pids, limits.tmpfs_size, limits.timeout) == (None,) * 4
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("memory", '"lots"'),
+        ("memory", "512"),
+        ("memory", '"512"'),
+        ("tmpfs_size", '"-1m"'),
+        ("cpus", "0"),
+        ("pids", "-1"),
+        ("pids", "1.5"),
+        ("timeout", "0"),
+        ("burst", "1"),
+    ],
+)
+def test_invalid_adapter_limits_are_refused_naming_the_key(
+    env: dict[str, str], tmp_path: Path, setting: str, value: str
+) -> None:
+    project_toml = write(
+        tmp_path / "project" / "vante.toml", f"[adapters.subfinder.limits]\n{setting} = {value}\n"
+    )
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(project_dir=project_toml.parent, env=env)
+
+    message = str(excinfo.value)
+    assert str(project_toml) in message
+    assert f"adapters.subfinder.limits.{setting}" in message
+
+
+TOR = "socks5h://127.0.0.1:9050"
+
+
+def test_egress_defaults_to_the_built_in_direct_profile(env: dict[str, str]) -> None:
+    config = load_config(env=env)
+
+    assert config.egress.profile == "direct"
+    assert config.egress.profiles == {}
+    assert config.egress.adapters == {}
+
+
+@pytest.mark.parametrize(
+    "url", [TOR, "http://proxy.example:3128", "https://analyst:hunter2@proxy.example:8443"]
+)
+def test_the_global_config_defines_egress_profiles(env: dict[str, str], url: str) -> None:
+    write(global_config(env), f'[egress.profiles.tor]\nurl = "{url}"\n')
+
+    config = load_config(env=env)
+
+    assert str(config.egress.profiles["tor"].url).rstrip("/") == url
+
+
+@pytest.mark.parametrize("layer", ["project", "investigation"])
+def test_egress_profiles_are_global_only(env: dict[str, str], tmp_path: Path, layer: str) -> None:
+    config_toml = write(
+        tmp_path / layer / "vante.toml",
+        '[egress.profiles.tor]\nurl = "socks5h://analyst:hunter2@127.0.0.1:9050"\n',
+    )
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_with(env, config_toml, layer)
+
+    message = str(excinfo.value)
+    assert str(config_toml) in message
+    assert "egress.profiles.tor.url can't be set in a" in message
+    assert "set it in the global config" in message
+    assert "hunter2" not in message
+
+
+def test_a_socks5_profile_is_refused_in_favour_of_socks5h(env: dict[str, str]) -> None:
+    write(global_config(env), '[egress.profiles.tor]\nurl = "socks5://127.0.0.1:9050"\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(env=env)
+
+    message = str(excinfo.value)
+    assert "egress.profiles.tor.url" in message
+    assert "socks5h://" in message
+    assert "resolve" in message
+
+
+@pytest.mark.parametrize("url", ["ftp://proxy.example", "socks4://127.0.0.1:9050", "127.0.0.1"])
+def test_a_profile_with_another_scheme_is_refused(env: dict[str, str], url: str) -> None:
+    write(global_config(env), f'[egress.profiles.tor]\nurl = "{url}"\n')
+
+    with pytest.raises(ConfigError, match=r"egress\.profiles\.tor\.url"):
+        load_config(env=env)
+
+
+def test_direct_is_built_in_and_cant_be_defined(env: dict[str, str]) -> None:
+    write(global_config(env), f'[egress.profiles.direct]\nurl = "{TOR}"\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(env=env)
+
+    message = str(excinfo.value)
+    assert "egress.profiles" in message
+    assert "direct is built in" in message
+
+
+def test_a_profile_can_come_from_the_environment(env: dict[str, str]) -> None:
+    env["VANTE_EGRESS__PROFILES__TOR__URL"] = TOR
+
+    config = load_config(env=env)
+
+    assert str(config.egress.profiles["tor"].url) == TOR
+
+
+def test_proxy_urls_never_appear_in_the_effective_configs_repr(env: dict[str, str]) -> None:
+    write(
+        global_config(env),
+        '[egress.profiles.tor]\nurl = "socks5h://analyst:hunter2@tor.internal:9050"\n',
+    )
+
+    config = load_config(env=env)
+
+    for text in (repr(config), str(config), repr(config.egress), repr(config.egress.profiles)):
+        assert "hunter2" not in text
+        assert "tor.internal" not in text
+
+
+def profiles_toml(*names: str) -> str:
+    return "".join(f'[egress.profiles.{name}]\nurl = "{TOR}"\n' for name in names)
+
+
+def define_profiles(env: dict[str, str], *names: str) -> None:
+    write(global_config(env), profiles_toml(*names))
+
+
+@pytest.mark.parametrize("layer", ["global", "project", "investigation"])
+def test_every_file_layer_selects_an_egress_profile(
+    env: dict[str, str], tmp_path: Path, layer: str
+) -> None:
+    define_profiles(env, "tor")
+    config_toml = layer_file(env, tmp_path, layer)
+    selection = '[egress]\nprofile = "tor"\n'
+    write(config_toml, selection + profiles_toml("tor") if layer == "global" else selection)
+
+    config = load_with(env, config_toml, layer)
+
+    assert config.egress.profile == "tor"
+
+
+def test_the_investigations_profile_beats_the_projects(env: dict[str, str], tmp_path: Path) -> None:
+    define_profiles(env, "tor", "vpn")
+    project = tmp_path / "project"
+    write(project / "vante.toml", '[egress]\nprofile = "vpn"\n')
+    investigation = project / "investigations" / "acme"
+    write(investigation / "vante.toml", '[egress]\nprofile = "tor"\n')
+
+    config = load_config(project_dir=project, investigation_dir=investigation, env=env)
+
+    assert config.egress.profile == "tor"
+
+
+def test_the_project_overrides_the_profile_per_adapter(env: dict[str, str], tmp_path: Path) -> None:
+    define_profiles(env, "tor")
+    project = tmp_path / "project"
+    write(
+        project / "vante.toml",
+        '[egress]\nprofile = "tor"\n\n[egress.adapters]\nholehe = "direct"\n',
+    )
+
+    config = load_config(project_dir=project, env=env)
+
+    assert config.egress.profile == "tor"
+    assert config.egress.adapters == {"holehe": "direct"}
+
+
+@pytest.mark.parametrize("layer", ["global", "investigation"])
+def test_per_adapter_egress_overrides_are_project_only(
+    env: dict[str, str], tmp_path: Path, layer: str
+) -> None:
+    config_toml = write(layer_file(env, tmp_path, layer), '[egress.adapters]\nholehe = "direct"\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_with(env, config_toml, layer)
+
+    message = str(excinfo.value)
+    assert str(config_toml) in message
+    article = "an" if layer == "investigation" else "a"
+    assert f"egress.adapters.holehe can't be set in {article} {layer} config" in message
+    assert "set it in the project config" in message
+
+
+@pytest.mark.parametrize(
+    ("layer", "toml", "key"),
+    [
+        ("global", '[egress]\nprofile = "tor"\n', "egress.profile"),
+        ("project", '[egress]\nprofile = "tor"\n', "egress.profile"),
+        ("investigation", '[egress]\nprofile = "tor"\n', "egress.profile"),
+        ("project", '[egress.adapters]\nholehe = "tor"\n', "egress.adapters.holehe"),
+    ],
+)
+def test_naming_an_undefined_profile_is_an_error(
+    env: dict[str, str], tmp_path: Path, layer: str, toml: str, key: str
+) -> None:
+    config_toml = write(layer_file(env, tmp_path, layer), toml)
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_with(env, config_toml, layer)
+
+    message = str(excinfo.value)
+    assert str(config_toml) in message
+    assert f"{key}: no egress profile is named tor" in message
+    assert "[egress.profiles.tor]" in message
+
+
+def test_an_undefined_profile_from_the_environment_names_the_variable(
+    env: dict[str, str],
+) -> None:
+    env["VANTE_EGRESS__PROFILE"] = "tor"
+
+    with pytest.raises(ConfigError, match="VANTE_EGRESS__PROFILE: no egress profile is named tor"):
+        load_config(env=env)
+
+
+def test_a_profile_defined_in_the_environment_can_be_selected_in_a_file(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    env["VANTE_EGRESS__PROFILES__TOR__URL"] = TOR
+    project = tmp_path / "project"
+    write(project / "vante.toml", '[egress]\nprofile = "tor"\n')
+
+    assert load_config(project_dir=project, env=env).egress.profile == "tor"

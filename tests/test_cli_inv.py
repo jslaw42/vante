@@ -1,4 +1,5 @@
 import asyncio
+import re
 import shutil
 import sqlite3
 from collections.abc import Awaitable, Callable
@@ -13,6 +14,8 @@ from vante.schema import EntityType
 from vante.store import AnalystInput, Evidence, Investigation, Store, StoredEntity
 
 runner = CliRunner()
+
+_COMMENTED_SETTING = re.compile(r"^# (\[[a-z_.]+\]|[a-z_]+ = .+)$", re.MULTILINE)
 
 
 @pytest.fixture
@@ -50,6 +53,25 @@ def test_inv_new_creates_the_investigation_directory(project: Path, tmp_path: Pa
     )
     assert config == Config()
     assert str(investigation) in result.output
+
+
+def test_the_commented_out_settings_in_the_investigation_config_are_valid(
+    project: Path, tmp_path: Path
+) -> None:
+    runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"])
+    investigation = project / "investigations" / "acme"
+    config_file = investigation / "vante.toml"
+    text = config_file.read_text(encoding="utf-8")
+    config_file.write_text(_COMMENTED_SETTING.sub(r"\1", text), encoding="utf-8")
+
+    config = load_config(
+        project_dir=project,
+        investigation_dir=investigation,
+        env={"XDG_CONFIG_HOME": str(tmp_path / "xdg")},
+    )
+
+    assert config.egress.profile == "direct"
+    assert config.adapters["subfinder"].limits.timeout is not None
 
 
 def test_inv_new_registers_the_investigation_in_the_store(project: Path) -> None:

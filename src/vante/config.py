@@ -18,22 +18,35 @@ Environment variables are spelled ``VANTE_<SECTION>__<KEY>``: the ``VANTE_`` pre
 dotted key path upper-cased with ``__`` between levels. ``dns.resolver`` is ``VANTE_DNS__RESOLVER``
 and ``tracing.langsmith`` is ``VANTE_TRACING__LANGSMITH``. Every key of the effective config,
 secrets included, may come from the environment. An unknown ``VANTE_*`` variable is an error.
+A list is spelled as a JSON array: ``VANTE_CONTAINER__EXTRA_ARGS='["--runtime", "runsc"]'``.
+
+A table of named entries, such as ``[adapters.<name>]`` or ``[egress.profiles.<name>]``, takes
+the name as one more level: ``VANTE_EGRESS__PROFILES__TOR__URL``. Once every layer is read,
+an egress choice that names a profile no layer defines is an error naming where it was made.
 
 CLI overrides map dotted key paths to values, for example ``{"dns.resolver": "https://..."}``.
 A ``None`` value means the flag wasn't passed and is skipped.
 """
 
+import json
 import os
+import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
+from datetime import timedelta
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, get_args, get_origin
 
 from pydantic import (
+    AfterValidator,
+    AnyUrl,
     BaseModel,
     ConfigDict,
+    Field,
     HttpUrl,
+    PositiveFloat,
+    PositiveInt,
     UrlConstraints,
     ValidationError,
     field_validator,
@@ -62,11 +75,151 @@ class TracingSettings(_Section):
     langsmith: bool = False
 
 
+class ContainerSettings(_Section):
+    """How vante calls the container CLI to run container adapters (ADR-0020)."""
+
+    cli: str = Field(default="docker", min_length=1)
+    extra_args: tuple[str, ...] = ()
+    """Flags added to every ``docker run``, limited to `EXTRA_ARGS_ALLOWED`."""
+
+    @field_validator("extra_args", mode="before")
+    @classmethod
+    def _parse_json_list(cls, value: object) -> object:
+        # An environment variable can only spell a list as JSON.
+        if not isinstance(value, str):
+            return value
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError:
+            raise ValueError("must be a list, spelled as a JSON array in the environment") from None
+
+    @field_validator("extra_args")
+    @classmethod
+    def _allow_only_harmless_flags(cls, args: tuple[str, ...]) -> tuple[str, ...]:
+        remaining = list(args)
+        while remaining:
+            flag, has_value, value = remaining.pop(0).partition("=")
+            if flag not in EXTRA_ARGS_ALLOWED:
+                allowed = ", ".join(EXTRA_ARGS_ALLOWED)
+                raise ValueError(f"{flag} is not allowed; extra_args accepts only {allowed}")
+            if not has_value:
+                value = remaining.pop(0) if remaining else ""
+                has_value = not value.startswith("-")
+            if not value or not has_value:
+                raise ValueError(f"{flag} needs a value")
+            _check_extra_arg_value(flag, value)
+        return args
+
+
+EXTRA_ARGS_ALLOWED = ("--runtime", "--platform", "--security-opt", "--ulimit", "--label")
+"""The ``docker run`` flags `ContainerSettings.extra_args` accepts: none can weaken the hardening
+(ADR-0020). Each is spelled ``--flag value`` or ``--flag=value``."""
+
+
+def _check_extra_arg_value(flag: str, value: str) -> None:
+    if flag == "--security-opt":
+        kind, _, profile = value.partition("=")
+        if kind not in ("seccomp", "apparmor") or not profile or profile == "unconfined":
+            raise ValueError(
+                f"--security-opt {value} is not allowed; only a seccomp=<profile> or "
+                "apparmor=<profile> other than unconfined can be added"
+            )
+    if flag == "--label" and value.startswith("vante."):
+        raise ValueError(f"--label {value} is not allowed; vante.* labels are vante's own")
+
+
+_BYTE_SIZE = re.compile(r"[0-9]+(\.[0-9]+)?[kmg]", re.IGNORECASE)
+
+
+def _byte_size(value: str) -> str:
+    if not _BYTE_SIZE.fullmatch(value):
+        raise ValueError("must be a size with a unit of k, m or g, such as 512m or 1.5g")
+    return value
+
+
+ByteSize = Annotated[str, AfterValidator(_byte_size)]
+"""A size as ``docker run`` spells it, with a unit: ``512m``, ``1.5g``."""
+
+
+def _positive(value: timedelta) -> timedelta:
+    if value <= timedelta(0):
+        raise ValueError("must be longer than zero")
+    return value
+
+
+class AdapterLimits(_Section):
+    """Resource limits for one adapter's runs. A limit left unset keeps the manifest's default."""
+
+    memory: ByteSize | None = None
+    cpus: PositiveFloat | None = None
+    pids: PositiveInt | None = None
+    tmpfs_size: ByteSize | None = None
+    timeout: Annotated[timedelta, AfterValidator(_positive)] | None = None
+    """In seconds."""
+
+
+class AdapterSettings(_Section):
+    """Settings for one adapter, under ``[adapters.<name>]``."""
+
+    limits: AdapterLimits = AdapterLimits()
+
+
+DIRECT = "direct"
+"""The built-in egress profile: no proxy."""
+
+ProxyUrl = Annotated[
+    AnyUrl, UrlConstraints(allowed_schemes=["http", "https", "socks5h"], host_required=True)
+]
+
+
+class EgressProfile(_Section):
+    """A named route through a proxy, defined in the global config (ADR-0021)."""
+
+    url: ProxyUrl = Field(repr=False)
+    """The proxy, credentials included. Kept out of the repr so it doesn't end up in logs."""
+
+    @field_validator("url", mode="before")
+    @classmethod
+    def _refuse_socks5(cls, url: object) -> object:
+        if isinstance(url, str) and url.lower().startswith("socks5://"):
+            raise ValueError(
+                "socks5:// would resolve names locally and leak them; use socks5h://, "
+                "which has the proxy resolve them"
+            )
+        return url
+
+
+class _EgressChoice(_Section):
+    profile: str = DIRECT
+    """The egress profile adapter runs use: ``direct`` or a profile defined in the global config."""
+
+
+class _GlobalEgress(_EgressChoice):
+    profiles: dict[str, EgressProfile] = {}
+
+    @field_validator("profiles")
+    @classmethod
+    def _refuse_direct(cls, profiles: dict[str, EgressProfile]) -> dict[str, EgressProfile]:
+        if DIRECT in profiles:
+            raise ValueError(f"{DIRECT} is built in and can't be defined")
+        return profiles
+
+
+class EgressSettings(_GlobalEgress):
+    """Which egress adapter runs take, and the profiles to choose from (ADR-0021)."""
+
+    adapters: dict[str, str] = {}
+    """Per-adapter overrides of `profile`, set in the project config."""
+
+
 class Config(_Section):
     """The effective config: every layer merged and validated."""
 
     dns: DnsSettings = DnsSettings()
     tracing: TracingSettings = TracingSettings()
+    container: ContainerSettings = ContainerSettings()
+    adapters: dict[str, AdapterSettings] = {}
+    egress: EgressSettings = EgressSettings()
 
 
 # What each config file may hold. Secrets belong only in `_GlobalLayer`.
@@ -75,6 +228,9 @@ class Config(_Section):
 class _GlobalLayer(_Section):
     dns: DnsSettings = DnsSettings()
     tracing: TracingSettings = TracingSettings()
+    container: ContainerSettings = ContainerSettings()
+    adapters: dict[str, AdapterSettings] = {}
+    egress: _GlobalEgress = _GlobalEgress()
 
 
 class _ProjectDnsSettings(DnsSettings):
@@ -87,12 +243,19 @@ class _ProjectDnsSettings(DnsSettings):
         return url
 
 
+class _ProjectEgress(_EgressChoice):
+    adapters: dict[str, str] = {}
+
+
 class _ProjectLayer(_Section):
     dns: _ProjectDnsSettings = _ProjectDnsSettings()
+    adapters: dict[str, AdapterSettings] = {}
+    egress: _ProjectEgress = _ProjectEgress()
 
 
 class _InvestigationLayer(_Section):
-    """No settings are investigation-level yet, so any key is refused."""
+    adapters: dict[str, AdapterSettings] = {}
+    egress: _EgressChoice = _EgressChoice()
 
 
 _FILE_LAYERS: dict[str, type[BaseModel]] = {
@@ -132,7 +295,11 @@ def load_config(
     layers.append(_overrides_layer(overrides or {}))
     for layer in layers:
         layer.check()
-    return Config.model_validate(_deep_merge([layer.data for layer in layers]))
+    merged = _deep_merge([layer.data for layer in layers])
+    profiles = {DIRECT, *_table(_table(merged, "egress"), "profiles")}
+    for layer in layers:
+        layer.check_profile_names(profiles)
+    return Config.model_validate(merged)
 
 
 @dataclass(frozen=True)
@@ -155,6 +322,23 @@ class _Layer:
             lines = "\n".join(f"  - {problem}" for problem in problems)
             raise ConfigError(f"{self.source}:\n{lines}") from None
 
+    def check_profile_names(self, defined: Collection[str]) -> None:
+        """Refuse an egress choice that names a profile no layer defines."""
+        egress = _table(self.data, "egress")
+        choices: list[tuple[tuple[str, ...], object]] = [
+            (("egress", "profile"), egress.get("profile"))
+        ]
+        choices += [(("egress", "adapters", k), v) for k, v in _table(egress, "adapters").items()]
+        problems = [
+            f"{self._spell(loc)}: no egress profile is named {name}; define it under "
+            f"[egress.profiles.{name}] in the global config, or choose {DIRECT}"
+            for loc, name in choices
+            if name is not None and name not in defined
+        ]
+        if problems:
+            lines = "\n".join(f"  - {problem}" for problem in problems)
+            raise ConfigError(f"{self.source}:\n{lines}")
+
     def _describe(self, error: ErrorDetails) -> list[str]:
         if error["type"] != "extra_forbidden":
             return [f"{self._spell(error['loc'])}: {error['msg']}"]
@@ -166,7 +350,10 @@ class _Layer:
         if self.file_kind is None or not allowed:
             return f"{key} is not a known setting"
         where = " or ".join(allowed)
-        return f"{key} can't be set in a {self.file_kind} config; set it in the {where} config"
+        article = "an" if self.file_kind == "investigation" else "a"
+        return (
+            f"{key} can't be set in {article} {self.file_kind} config; set it in the {where} config"
+        )
 
     def _spell(self, loc: tuple[int | str, ...]) -> str:
         parts = tuple(str(part) for part in loc)
@@ -208,6 +395,11 @@ def _overrides_layer(overrides: Mapping[str, object]) -> _Layer:
     return _Layer(source="command line", model=Config, data=data)
 
 
+def _table(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    value = data.get(key)
+    return value if isinstance(value, dict) else {}
+
+
 def _nest(key: tuple[str, ...], value: object) -> dict[str, object]:
     head, *rest = key
     return {head: _nest(tuple(rest), value) if rest else value}
@@ -221,15 +413,17 @@ def _leaf_keys(loc: tuple[int | str, ...], value: object) -> list[tuple[int | st
 
 
 def _is_setting(model: type[BaseModel], loc: tuple[int | str, ...]) -> bool:
-    for i, part in enumerate(loc):
-        info = model.model_fields.get(str(part))
-        if info is None:
-            return False
-        annotation = info.annotation
-        if i < len(loc) - 1:
-            if not (isinstance(annotation, type) and issubclass(annotation, BaseModel)):
+    annotation: object = model
+    for part in loc:
+        if get_origin(annotation) is dict:  # a table of named entries, such as [adapters.<name>]
+            annotation = get_args(annotation)[1]
+        elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            info = annotation.model_fields.get(str(part))
+            if info is None:
                 return False
-            model = annotation
+            annotation = info.annotation
+        else:
+            return False
     return True
 
 

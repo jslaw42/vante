@@ -83,7 +83,11 @@ def test_the_commented_out_settings_in_the_project_config_are_valid(
 
     config = load_config(project_dir=cwd, env={"XDG_CONFIG_HOME": str(tmp_path / "xdg")})
 
-    assert config == Config()
+    assert config.dns == Config().dns
+    assert config.egress.profile == "direct"
+    assert config.egress.adapters == {"subfinder": "direct"}
+    limits = config.adapters["subfinder"].limits
+    assert None not in (limits.memory, limits.cpus, limits.pids, limits.tmpfs_size, limits.timeout)
 
 
 def test_init_cleans_up_when_the_store_cant_be_created(

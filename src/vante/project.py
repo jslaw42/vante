@@ -21,7 +21,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from vante.config import QUAD9_DOH
+from vante.config import DIRECT, QUAD9_DOH
 from vante.schema import Entity, EntityType, InvalidIdentifierError, normalized_key
 from vante.store import AnalystInput, Store, StoredEntity, StoreError
 from vante.store.artifacts import DIRECTORY_NAME as ARTIFACTS_DIR
@@ -48,15 +48,51 @@ _PROJECT_CONFIG = f"""\
 # The DNS-over-HTTPS resolver used for lookups.
 # [dns]
 # resolver = "{QUAD9_DOH}"
+
+# The egress profile adapter runs take: "{DIRECT}", or the name of a profile
+# defined under [egress.profiles.<name>] in the global config. An
+# investigation's vante.toml can choose another.
+# [egress]
+# profile = "{DIRECT}"
+
+# Per-adapter egress profiles, which beat every other choice. Pin an adapter
+# that can't run behind a proxy to "{DIRECT}" here.
+# [egress.adapters]
+# subfinder = "{DIRECT}"
+
+# Resource limits for one adapter's runs, overriding its manifest's defaults.
+# The values below are examples; timeout is in seconds. An investigation's
+# vante.toml can override them too.
+# [adapters.subfinder.limits]
+# memory = "512m"
+# cpus = 1.0
+# pids = 256
+# tmpfs_size = "64m"
+# timeout = 300
 """
 
-_INVESTIGATION_CONFIG = """\
-# vante investigation config for "{name}": settings for this investigation only,
+_INVESTIGATION_CONFIG = f"""\
+# vante investigation config for "{{name}}": settings for this investigation only,
 # overriding the project's vante.toml.
 #
 # Never put secrets here; vante refuses to load a secret from this file.
 #
-# No settings are investigation-level yet.
+# Settings left at the project's choice are commented out.
+
+# The egress profile adapter runs take: "{DIRECT}", or the name of a profile
+# defined under [egress.profiles.<name>] in the global config. The project's
+# per-adapter choices under [egress.adapters] still win.
+# [egress]
+# profile = "{DIRECT}"
+
+# Resource limits for one adapter's runs, overriding the project's and the
+# manifest's. The values below are examples; timeout is in seconds.
+# [adapters.subfinder.limits]
+# memory = "512m"
+# cpus = 1.0
+# pids = 256
+# tmpfs_size = "64m"
+# timeout = 300
 """
 
 
