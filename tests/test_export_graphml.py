@@ -294,7 +294,7 @@ async def test_xml_special_chars_unicode_and_illegal_control_chars_round_trip(
         await tx.upsert_entity(
             Entity(
                 type=EntityType.PERSON,
-                value='Jürgen <"A&B"> \t\n\x00\x0b\x0c\x1f\ufffe\uffff',
+                value='Jürgen <"A&B"> \t\n\r\x00\x0b\x0c\x1f\ufffe\uffff',
                 attributes={
                     "bio": 'Tom & Jerry <tag> "quote" \x00\x0b\ufffe',
                     "emoji": "🔍",
@@ -314,7 +314,7 @@ async def test_xml_special_chars_unicode_and_illegal_control_chars_round_trip(
     person_node, url_node = graph_of(text).findall(tag("node"))
     fields = data_map(person_node)
 
-    expected_value = 'Jürgen <"A&B"> \t\n\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd'
+    expected_value = 'Jürgen <"A&B"> \t\n\r\ufffd\ufffd\ufffd\ufffd\ufffd\ufffd'
     assert fields["n_label"] == expected_value
     assert fields["n_value"] == expected_value
     assert json.loads(fields["n_attributes"]) == {

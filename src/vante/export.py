@@ -118,7 +118,8 @@ async def export_graphml(project: Path) -> str:
     snapshot = await _snapshot(project)
     root = _graphml(snapshot)
     ET.indent(root, space="  ")
-    return ET.tostring(root, encoding="unicode", xml_declaration=True) + "\n"
+    # XML 1.0 parsers normalize literal CR to LF; encode CR as a character reference.
+    return ET.tostring(root, encoding="unicode", xml_declaration=True).replace("\r", "&#13;") + "\n"
 
 
 def _xml_safe(text: str) -> str:

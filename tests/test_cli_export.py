@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 import httpx
@@ -102,7 +103,8 @@ def test_unsupported_formats_are_refused() -> None:
     result = runner.invoke(app, ["export", "--format", "yaml"])
 
     assert result.exit_code == 2
-    message = " ".join(line.strip(" │") for line in result.stderr.splitlines())
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.stderr)
+    message = " ".join(line.strip(" │") for line in plain.splitlines())
     assert "'yaml' is not one of 'json', 'graphml'" in message
 
 
