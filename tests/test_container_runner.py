@@ -86,15 +86,13 @@ async def test_a_container_run_stores_its_records_on_evidence_with_the_image_dig
     assert [(e.type, e.value) for e in result.new_entities] == [
         (EntityType.DOMAIN, "www.example.com")
     ]
-    async with await Store.open(project) as store:
-        evidence = await store.get_evidence(result.summary.evidence)
-    assert isinstance(evidence.record, AdapterRun)
-    assert evidence.record.adapter == "subfinder"
-    assert evidence.record.adapter_version == "2.6.7"
-    assert evidence.record.image_digest == DIGEST
-    assert evidence.record.exit_status == 0
-    assert evidence.record.egress == "direct"
-    assert evidence.record.endpoint is None
+    evidence = await evidence_of(project, result.summary.evidence)
+    assert evidence.adapter == "subfinder"
+    assert evidence.adapter_version == "2.6.7"
+    assert evidence.image_digest == DIGEST
+    assert evidence.exit_status == 0
+    assert evidence.egress == "direct"
+    assert evidence.endpoint is None
 
 
 def hardened_run(token: str, user: str = f"{os.getuid()}:{os.getgid()}") -> list[str]:
@@ -306,6 +304,11 @@ async def test_an_empty_stderr_is_no_artifact(project: Path) -> None:
     assert (await evidence_of(project, result.summary.evidence)).artifacts == ()
 
 
+def no_run_directories(project: Path) -> bool:
+    runs = project / "artifacts" / ".runs"
+    return not runs.exists() or not any(runs.iterdir())
+
+
 async def failed(
     project: Path, containers: FakeContainerCli, error: type[Exception] = AdapterRunError
 ) -> str:
@@ -317,7 +320,7 @@ async def failed(
             project, "subfinder", E1, "acme", registry=registry(), containers=containers
         )
     assert await snapshot(project) == before
-    assert not (project / "artifacts" / ".runs").exists()
+    assert no_run_directories(project)
     return str(caught.value)
 
 
@@ -457,7 +460,7 @@ async def test_a_cancelled_run_kills_its_container_and_stores_nothing(project: P
     _, token = only_run(containers)
     assert containers.kills == [f"vante-{token}"]
     assert await snapshot(project) == before
-    assert not (project / "artifacts" / ".runs").exists()
+    assert no_run_directories(project)
 
 
 async def test_a_container_run_under_a_proxy_profile_is_refused_never_run_direct(
@@ -474,3 +477,20 @@ async def test_a_container_run_under_a_proxy_profile_is_refused_never_run_direct
 
     assert "egress profile tor" in message
     assert containers.runs == []
+
+
+async def test_a_run_that_crashes_mid_line_reports_its_exit_not_the_cut_off_line(
+    project: Path,
+) -> None:
+    containers = FakeContainerCli(
+        stdout=jsonl(HEADER) + b'{"kind": "entity", "ref": "w',
+        stderr=b"panic: runtime error\n",
+        exit_status=2,
+    )
+
+    message = await failed(project, containers)
+
+    assert message == (
+        "the subfinder adapter run exited with status 2; its stderr ended with:\n"
+        "  panic: runtime error"
+    )

@@ -1,6 +1,7 @@
 """The hidden `vante dev run` command: a native adapter run from the command line."""
 
 import asyncio
+import hashlib
 import os
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from typer.testing import CliRunner
 from vante import cli
 from vante.adapters.registry import load_registry
 from vante.cli import app
-from vante.store import Snapshot, Store
+from vante.store import AdapterRun, ArtifactRef, Snapshot, Store
 
 runner = CliRunner()
 
@@ -261,7 +262,14 @@ def test_dev_run_runs_a_container_adapter_and_prints_what_it_found(
         "New entities:\n"
         "e2  domain  www.example.com\n"
     )
-    assert len(containers.runs) == 1
+    [evidence] = [e.record for e in snapshot(project).evidence if isinstance(e.record, AdapterRun)]
+    assert evidence.image_digest == "sha256:" + "ab" * 32
+    assert evidence.command.startswith("docker run --rm -i --pull never --name vante-")
+    assert "--user '<uid>:<gid>'" in evidence.command
+    assert "src=<artifacts>" in evidence.command
+    assert evidence.artifacts == (
+        ArtifactRef(hashlib.sha256(b"[INF] Found 1 subdomain\n").hexdigest(), "text/plain"),
+    )
 
 
 def test_a_broken_adapter_manifest_is_an_error_naming_the_file(

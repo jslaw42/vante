@@ -31,7 +31,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
-from pydantic import JsonValue, ValidationError
+from pydantic import ValidationError
 
 from vante.adapters.base import (
     AdapterManifest,
@@ -40,6 +40,7 @@ from vante.adapters.base import (
     Resources,
     RunnerError,
 )
+from vante.adapters.images import PinnedImage
 from vante.config import Config
 from vante.schema import AdapterInput, ContractRecord, parse_record
 from vante.store.artifacts import DIRECTORY_NAME as ARTIFACTS_DIR
@@ -141,7 +142,6 @@ async def container_run(
     inputs: Sequence[InputEntity],
     *,
     project: Path,
-    settings: dict[str, JsonValue] | None = None,
 ) -> AsyncGenerator[ContainerRun]:
     """Run the container adapter `manifest` over `inputs`; remove the run directory after.
 
@@ -174,9 +174,10 @@ async def container_run(
             network=_DIRECT_NETWORK,
             limits=effective_limits(manifest, config),
             extra_args=config.container.extra_args,
-            image=image.by_digest,
+            image=image,
         )
-        stdin = AdapterInput(inputs=tuple(inputs), settings=settings or {})
+        # Container adapters have no non-secret settings yet, so `settings` stays empty.
+        stdin = AdapterInput(inputs=tuple(inputs))
         yield await _run(cli, flags, manifest, stdin.model_dump_json().encode())
     finally:
         await asyncio.to_thread(_remove, run_dir)
@@ -193,7 +194,7 @@ class _Flags:
     network: str
     limits: Limits
     extra_args: Sequence[str]
-    image: str
+    image: PinnedImage
 
     @property
     def name(self) -> str:
@@ -247,7 +248,7 @@ class _Flags:
             "--network",
             network,
             *self.extra_args,
-            self.image,
+            self.image.by_digest,
         ]
         return args
 
@@ -265,12 +266,13 @@ async def _run(
     seconds = flags.limits.timeout.total_seconds()
     started_at = datetime.now(UTC)
     process = await cli.run(flags.args(), stdin=stdin)
+    records: list[ContractRecord] = []
     stderr = _Stderr()
     reading_stderr = asyncio.create_task(stderr.read(process.stderr))
     finished = False
     try:
         async with asyncio.timeout(seconds):
-            records = await _records(process.stdout, manifest)
+            unterminated = await _records(process.stdout, manifest, records)
             await reading_stderr
             exit_status = await process.wait()
         finished = True
@@ -285,11 +287,13 @@ async def _run(
     ended_at = datetime.now(UTC)
     if exit_status != 0:
         raise AdapterRunError(_failure(manifest, flags, exit_status, stderr.tail()))
+    if unterminated:
+        records.append(_parse(unterminated, len(records) + 1, manifest))
     return ContainerRun(
         records=tuple(records),
         run_dir=flags.run_dir,
         command=flags.command(),
-        image_digest=flags.image.rpartition("@")[2],
+        image_digest=flags.image.digest,
         stderr=stderr.head(),
         exit_status=exit_status,
         started_at=started_at,
@@ -302,9 +306,12 @@ async def _kill(cli: ContainerCli, name: str, process: ContainerProcess) -> None
     await process.wait()
 
 
-async def _records(stdout: asyncio.StreamReader, manifest: AdapterManifest) -> list[ContractRecord]:
-    """The contract records on stdout, parsed line by line as they arrive, within the cap."""
-    records: list[ContractRecord] = []
+async def _records(
+    stdout: asyncio.StreamReader, manifest: AdapterManifest, records: list[ContractRecord]
+) -> bytes:
+    """Parse the contract records on stdout into `records` line by line as they arrive,
+    within the cap. Returns the last line if it doesn't end in a newline: a run that crashed
+    may have cut it off, so it is only parsed once the exit status says the run succeeded."""
     pending = bytearray()
     total = 0
     while chunk := await stdout.read(_CHUNK):
@@ -322,9 +329,7 @@ async def _records(stdout: asyncio.StreamReader, manifest: AdapterManifest) -> l
             line_start = end + 1
             end = pending.find(b"\n", line_start)
         del pending[:line_start]
-    if pending:
-        records.append(_parse(bytes(pending), len(records) + 1, manifest))
-    return records
+    return bytes(pending)
 
 
 def _parse(line: bytes, number: int, manifest: AdapterManifest) -> ContractRecord:
@@ -391,8 +396,6 @@ def _remove(run_dir: Path) -> None:
         function(path)
 
     shutil.rmtree(run_dir, onexc=make_writable)
-    with contextlib.suppress(OSError):
-        run_dir.parent.rmdir()  # .runs/, when no other run is using it
 
 
 class DockerCli:

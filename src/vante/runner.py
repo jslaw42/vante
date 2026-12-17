@@ -1,18 +1,22 @@
 """The runner: one adapter run against a stored entity, its records stored through ingest.
 
-M1 runs built-in native adapters only. The runner, not the adapter, sets up the
-run: the effective config, the input entity from the store, a temporary
-artifact directory and the HTTP client with the run's egress. It then hands
-everything the adapter returned to `ingest`, together with the adapter run
-metadata only vante knows (ADR-0016).
+`run_adapter` runs both kinds of adapter and shares the checks, the config,
+ingest and the run result between them (ADR-0020). The runner, not the
+adapter, sets up the run: the effective config and the input entity from the
+store, then for a native adapter a temporary artifact directory and the HTTP
+client with the run's egress, and for a container adapter the hardened
+container run (`vante.container_runner`). It then hands everything the adapter
+returned to `ingest`, together with the adapter run metadata only vante knows
+(ADR-0016).
 
 The egress is the run's egress profile (`vante.egress`, ADR-0021). The HTTP
 client ignores proxy variables in the environment, because a proxy taken from
 there would make the egress recorded in the evidence untrue (design §5,
-"Egress"). A proxy profile whose proxy can't be reached refuses the run before
-it starts, and so does a `direct` run while a proxy variable is set. The
-client speaks HTTP/2, the minimum RFC 8484 recommends for DoH; Quad9, the
-default resolver, answers HTTP/1.1 requests with 505.
+"Egress"). A proxy profile whose proxy can't be reached refuses a native run
+before it starts, a `direct` run refuses while a proxy variable is set, and a
+container run under a proxy profile is refused until proxied container runs
+exist. The client speaks HTTP/2, the minimum RFC 8484 recommends for DoH;
+Quad9, the default resolver, answers HTTP/1.1 requests with 505.
 """
 
 import asyncio
@@ -97,7 +101,9 @@ async def run_adapter(
     configured `container.cli`.
     """
     install_log_scrubbing()
-    registered = _runnable_adapter(bundled_registry() if registry is None else registry, adapter)
+    manifest, native = _runnable_adapter(
+        bundled_registry() if registry is None else registry, adapter
+    )
     async with await Store.open(project) as store:
         # Checked first: the name becomes a path when the investigation's config is read.
         if investigation not in {i.name for i in await store.investigations()}:
@@ -106,7 +112,6 @@ async def run_adapter(
             target = await store.get_entity(entity)
         except UnknownIdError as error:
             raise RunnerError(str(error)) from None
-        manifest = registered.manifest
         if target.type not in manifest.accepts:
             accepts = ", ".join(sorted(manifest.accepts))
             raise RunnerError(
@@ -118,7 +123,7 @@ async def run_adapter(
         )
         egress = resolve_egress(config, manifest.name)
         inputs = (InputEntity(id=target.id, type=target.type, value=target.value),)
-        if isinstance(registered, NativeAdapter):
+        if native is not None:
             if transport is not None and egress.proxy is not None:
                 raise RunnerError(
                     f"a test transport replaces the egress, so it can't be used under the egress "
@@ -132,9 +137,7 @@ async def run_adapter(
                 raise RunnerError(str(error)) from None
             if transport is None:
                 transport = egress_transport(egress, network)
-            summary = await _run(
-                registered, config, store, inputs, investigation, egress, transport
-            )
+            summary = await _run(native, config, store, inputs, investigation, egress, transport)
         else:
             try:
                 refuse_unproxyable(egress, manifest)
@@ -159,25 +162,21 @@ async def run_adapter(
         )
 
 
-def _runnable_adapter(registry: Registry, name: str) -> "NativeAdapter[Any] | _Container":
+def _runnable_adapter(
+    registry: Registry, name: str
+) -> tuple[AdapterManifest, NativeAdapter[Any] | None]:
+    """The manifest of the adapter `name`, and the native adapter if it is one."""
     try:
         adapter = registry.get(name)
     except UnknownAdapterError as error:
         raise RunnerError(str(error)) from None
     if isinstance(adapter, NativeAdapter):
-        return adapter
+        return adapter.manifest, adapter
     if adapter.manifest is None:
         raise RunnerError(
             f"{name} is a container adapter, but images.lock pins no image for it, so it can't run"
         )
-    return _Container(adapter.manifest)
-
-
-@dataclass(frozen=True)
-class _Container:
-    """A container adapter whose image is pinned, so it can run."""
-
-    manifest: AdapterManifest
+    return adapter.manifest, None
 
 
 async def _run_container(
