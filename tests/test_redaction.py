@@ -1595,3 +1595,28 @@ def test_a_malformed_log_call_is_reported_by_logging_not_raised_into_the_caller(
     shown = capsys.readouterr().err
     assert "fixture-malformed-4" not in shown
     assert "bad %d from [REDACTED:keys.demo]" in shown
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        "AbCd+EfGh/IjKl==",  # the value itself
+        "AbCd%2BEfGh/IjKl%3D%3D",  # quote(value): "/" is safe by default
+        "AbCd%2BEfGh%2FIjKl%3D%3D",  # quote(value, safe=""), and quote_plus with no spaces
+        "AbCd%2bEfGh%2fIjKl%3d%3d",  # lowercase hex escapes
+        "AbCd%2bEfGh/IjKl%3D%3d",  # mixed
+    ],
+)
+def test_redacts_percent_encoded_forms_of_a_secret(shown: str) -> None:
+    redactor = Redactor({"keys.demo": "AbCd+EfGh/IjKl=="})
+
+    assert redactor.redact_text(f"https://api.example/{shown}?x=1") == (
+        "https://api.example/[REDACTED:keys.demo]?x=1"
+    )
+    assert redactor.redact_bytes(f"key={shown}".encode()) == b"key=[REDACTED:keys.demo]"
+
+
+def test_redacts_a_secret_with_spaces_encoded_by_quote_plus() -> None:
+    redactor = Redactor({"keys.demo": "pass phrase/with+plus"})
+
+    assert redactor.redact_text("q=pass+phrase%2Fwith%2Bplus") == "q=[REDACTED:keys.demo]"

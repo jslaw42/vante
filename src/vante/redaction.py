@@ -26,15 +26,31 @@ MIN_SECRET_LENGTH = 8
 
 
 @dataclass(frozen=True, slots=True)
+class _Secret:
+    text: re.Pattern[str]
+    data: re.Pattern[bytes]
+    placeholder: str
+
+
+@dataclass(frozen=True, slots=True)
 class _Compiled:
     pattern: re.Pattern[str] | None
-    replacements: Mapping[str, str]
     byte_pattern: re.Pattern[bytes] | None = None
-    byte_replacements: Mapping[bytes, bytes] | None = None
+    secrets: tuple[_Secret, ...] = ()
+    """Each secret's own patterns, in `pattern`'s order, to name the one a match is of."""
     overlap: int = 0
+    """How many bytes one match can span, less one: what a chunk boundary can split."""
+
+    def text_placeholder(self, match: re.Match[str]) -> str:
+        # The first secret matching the whole text is the alternative `pattern` chose.
+        # Capturing groups would say which directly, but make matching several times slower.
+        return next(s.placeholder for s in self.secrets if s.text.fullmatch(match[0]))
+
+    def byte_placeholder(self, match: re.Match[bytes]) -> bytes:
+        return next(s.placeholder for s in self.secrets if s.data.fullmatch(match[0])).encode()
 
 
-_EMPTY = _Compiled(pattern=None, replacements={})
+_EMPTY = _Compiled(pattern=None)
 
 
 class Redactor:
@@ -86,22 +102,20 @@ class Redactor:
         compiled = self._compiled
         if compiled.pattern is None or not text:
             return text
-        replacements = compiled.replacements
-        return compiled.pattern.sub(lambda match: replacements[match.group(0)], text)
+        return compiled.pattern.sub(compiled.text_placeholder, text)
 
     def redact_bytes(self, data: bytes) -> bytes:
         """Replace exact UTF-8 secret sequences even in otherwise binary data."""
         compiled = self._compiled
-        replacements = compiled.byte_replacements
-        if compiled.byte_pattern is None or replacements is None:
+        if compiled.byte_pattern is None:
             return data
-        return compiled.byte_pattern.sub(lambda m: replacements[m[0]], data)
+        return compiled.byte_pattern.sub(compiled.byte_placeholder, data)
 
     def redact_chunks(self, chunks: Iterable[bytes]) -> Iterator[bytes]:
         """Keep enough undecided bytes for the longest secret spanning a chunk boundary."""
         compiled = self._compiled
-        pattern, replacements = compiled.byte_pattern, compiled.byte_replacements
-        if pattern is None or replacements is None:
+        pattern = compiled.byte_pattern
+        if pattern is None:
             yield from chunks
             return
         pending = b""
@@ -115,14 +129,14 @@ class Redactor:
                 if match.start() >= cutoff:
                     break
                 out.extend(data[start : match.start()])
-                out.extend(replacements[match[0]])
+                out.extend(compiled.byte_placeholder(match))
                 start = match.end()
             out.extend(data[start:cutoff])
             pending = data[max(start, cutoff) :]
             if out:
                 yield bytes(out)
         if pending:
-            yield pattern.sub(lambda m: replacements[m[0]], pending)
+            yield pattern.sub(compiled.byte_placeholder, pending)
 
     def redact_json(self, value: JsonValue) -> JsonValue:
         """Recursively redact every string (keys and values) in a JSON value."""
@@ -169,34 +183,66 @@ class Redactor:
     def _record(self, path: str, value: str) -> bool:
         if len(value) < MIN_SECRET_LENGTH:
             return False
-        changed = self._record_literal(path, value)
-        encoded = quote(value, safe="")
-        if encoded != value:
-            changed = self._record_literal(path, encoded) or changed
-        return changed
-
-    def _record_literal(self, path: str, literal: str) -> bool:
-        existing = self._entries.get(literal)
+        existing = self._entries.get(value)
         if existing is not None and existing <= path:
             return False
-        self._entries[literal] = path
+        self._entries[value] = path
         return True
 
     def _recompile(self) -> None:
         if not self._entries:
             self._compiled = _EMPTY
             return
+        # Longest first, so a secret that starts with another one is matched whole.
         ordered = sorted(self._entries.items(), key=lambda item: (-len(item[0]), item[1]))
-        pattern = re.compile("|".join(re.escape(value) for value, _ in ordered))
-        replacements = {value: f"[REDACTED:{path}]" for value, path in ordered}
-        encoded = {k.encode(): v.encode() for k, v in replacements.items()}
-        self._compiled = _Compiled(
-            pattern,
-            replacements,
-            re.compile(b"|".join(map(re.escape, encoded))),
-            encoded,
-            max(map(len, encoded)) - 1,
+        secrets = tuple(
+            _Secret(
+                re.compile(_text_pattern(value)),
+                re.compile(_byte_pattern(value)),
+                f"[REDACTED:{path}]",
+            )
+            for value, path in ordered
         )
+        self._compiled = _Compiled(
+            re.compile("|".join(secret.text.pattern for secret in secrets)),
+            re.compile(b"|".join(secret.data.pattern for secret in secrets)),
+            secrets,
+            max(_longest_match(value) for value in self._entries) - 1,
+        )
+
+
+def _escapes(char: str) -> list[str]:
+    """How a URL may percent-encode `char`, hex digits in either case, or none if it needn't.
+
+    Covers `urllib.parse.quote` whatever its ``safe`` characters, and `quote_plus`, which
+    also turns a space into ``+``.
+    """
+    if quote(char, safe="") == char:
+        return []
+    escape = "".join(
+        "%" + "".join(f"[{d}{d.lower()}]" if d.isalpha() else d for d in f"{byte:02X}")
+        for byte in char.encode()
+    )
+    return [escape, r"\+"] if char == " " else [escape]
+
+
+def _text_pattern(value: str) -> str:
+    """Match `value` as it is or with any of its characters percent-encoded."""
+    parts: list[str] = []
+    for char in value:
+        escapes = _escapes(char)
+        parts.append(f"(?:{'|'.join([re.escape(char), *escapes])})" if escapes else re.escape(char))
+    return "".join(parts)
+
+
+def _byte_pattern(value: str) -> bytes:
+    """`_text_pattern` for `value`'s UTF-8 bytes."""
+    return _text_pattern(value).encode()
+
+
+def _longest_match(value: str) -> int:
+    """The most UTF-8 bytes `_text_pattern(value)` can match: three per encoded byte."""
+    return sum(len(char.encode()) * (3 if _escapes(char) else 1) for char in value)
 
 
 def _config_secrets(value: object, path: tuple[str, ...] = ()) -> Iterator[tuple[str, str]]:
