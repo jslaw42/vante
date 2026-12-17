@@ -57,8 +57,8 @@ from vante.specialists import (
     SpecialistError,
     UnknownSpecialistError,
     bundled_specialists_dir,
-    capabilities,
     load_specialists,
+    specialist_capabilities,
 )
 from vante.store import ClaimStatus, Direction, EvidenceKind, StoredEntity, StoreError
 from vante.telemetry import apply_process_tracing
@@ -767,7 +767,9 @@ def dev_specialists() -> None:
         config = _tools_config()
         registry = adapter_registry()
         loaded = load_specialists(specialists_dir(), registry)
-        found = asyncio.run(capabilities(config, registry, _containers(config), specialists=loaded))
+        found = asyncio.run(
+            specialist_capabilities(config, registry, _containers(config), specialists=loaded)
+        )
     except (
         SpecialistError,
         UnknownSpecialistError,

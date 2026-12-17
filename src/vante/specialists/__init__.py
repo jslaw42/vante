@@ -5,7 +5,7 @@ from vante.specialists.capabilities import (
     AdapterState,
     AllowlistPurpose,
     SpecialistCapabilities,
-    capabilities,
+    specialist_capabilities,
 )
 from vante.specialists.definition import (
     DEFAULT_MAX_STEPS,
@@ -29,7 +29,7 @@ __all__ = [
     "UnknownSpecialistError",
     "bundled_specialists",
     "bundled_specialists_dir",
-    "capabilities",
     "load_specialists",
     "read_specialist_file",
+    "specialist_capabilities",
 ]

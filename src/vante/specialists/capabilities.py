@@ -1,7 +1,7 @@
 """Specialist capabilities and effective allowlists (ADR-0020, ADR-0023, ADR-0024).
 
 Given the effective config, the adapter registry and a `ContainerCli` (never running Docker in
-tests), `capabilities` classifies every adapter on each specialist's allowlist as:
+tests), `specialist_capabilities` classifies every adapter on each specialist's allowlist as:
 
 - *runnable*: native adapter ready to run, or container adapter whose pinned image is pulled;
 - *pullable*: container adapter whose image `images.lock` pins, not pulled yet;
@@ -149,7 +149,7 @@ class SpecialistCapabilities:
         return self.specialist.accepts & covered
 
 
-async def capabilities(
+async def specialist_capabilities(
     config: Config,
     registry: Registry,
     cli: ContainerCli,
@@ -223,7 +223,7 @@ def _selected_specialists(config: Config, catalog: Mapping[str, Specialist]) -> 
 
 
 class _AdapterChecker:
-    """Checks and caches each adapter's availability once per `capabilities` call."""
+    """Checks and caches each adapter's availability once per `specialist_capabilities` call."""
 
     def __init__(
         self,

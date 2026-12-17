@@ -1,6 +1,7 @@
 """Specialist capabilities and effective allowlists (ADR-0020, ADR-0023, ADR-0024)."""
 
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from fake_containers import FakeContainerCli
@@ -16,7 +17,7 @@ from vante.specialists import (
     Specialist,
     UnknownSpecialistError,
     bundled_specialists,
-    capabilities,
+    specialist_capabilities,
 )
 
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
@@ -86,7 +87,7 @@ async def test_all_adapters_runnable_when_images_are_pulled() -> None:
     specialists = bundled_specialists(registry)
     cli = FakeContainerCli()
 
-    [mapper] = await capabilities(Config(), registry, cli, specialists=specialists)
+    [mapper] = await specialist_capabilities(Config(), registry, cli, specialists=specialists)
 
     assert mapper.specialist.name == "infra-mapper"
     assert mapper.enabled is True
@@ -114,7 +115,7 @@ async def test_missing_pinned_image_is_pullable_on_proposing_and_off_outside_ses
     specialists = bundled_specialists(registry)
     cli = FakeContainerCli(missing_images={SUBFINDER})
 
-    [mapper] = await capabilities(Config(), registry, cli, specialists=specialists)
+    [mapper] = await specialist_capabilities(Config(), registry, cli, specialists=specialists)
 
     assert mapper.enabled is True
     assert [(a.name, a.state) for a in mapper.adapters] == [
@@ -149,7 +150,7 @@ async def test_declined_pullable_adapter_is_unavailable_until_pulled() -> None:
     specialists = bundled_specialists(registry)
     cli = FakeContainerCli(missing_images={SUBFINDER})
 
-    [declined_cap] = await capabilities(
+    [declined_cap] = await specialist_capabilities(
         Config(), registry, cli, specialists=specialists, declined={"subfinder"}
     )
     by_name = {a.name: a for a in declined_cap.adapters}
@@ -164,7 +165,7 @@ async def test_declined_pullable_adapter_is_unavailable_until_pulled() -> None:
     # If the image was pulled meanwhile (e.g. via `vante tools pull`), a fresh check sees it
     # as runnable.
     cli.missing_images.discard(SUBFINDER)
-    [pulled_cap] = await capabilities(
+    [pulled_cap] = await specialist_capabilities(
         Config(), registry, cli, specialists=specialists, declined={"subfinder"}
     )
     assert {a.name: a.state for a in pulled_cap.adapters}["subfinder"] is AdapterState.RUNNABLE
@@ -175,7 +176,7 @@ async def test_unpinned_container_adapter_is_unavailable(tmp_path: Path) -> None
     specialists = bundled_specialists(registry)
     cli = FakeContainerCli()
 
-    [mapper] = await capabilities(Config(), registry, cli, specialists=specialists)
+    [mapper] = await specialist_capabilities(Config(), registry, cli, specialists=specialists)
 
     by_name = {a.name: a for a in mapper.adapters}
     assert by_name["dns"].state is AdapterState.RUNNABLE
@@ -193,7 +194,7 @@ async def test_specialist_with_no_runnable_or_pullable_adapters_is_disabled_with
     subfinder_only = make_specialist("infra-mapper", {EntityType.DOMAIN}, ("subfinder",))
     cli = FakeContainerCli()
 
-    [mapper] = await capabilities(
+    [mapper] = await specialist_capabilities(
         Config(), registry, cli, specialists={"infra-mapper": subfinder_only}
     )
 
@@ -211,7 +212,9 @@ async def test_specialist_with_only_pullable_adapter_is_still_enabled_for_propos
     subfinder_only = make_specialist("sub-only", {EntityType.DOMAIN}, ("subfinder",))
     cli = FakeContainerCli(missing_images={SUBFINDER})
 
-    [cap] = await capabilities(Config(), registry, cli, specialists={"sub-only": subfinder_only})
+    [cap] = await specialist_capabilities(
+        Config(), registry, cli, specialists={"sub-only": subfinder_only}
+    )
 
     assert cap.enabled is True
     assert cap.disabled_reason is None
@@ -230,7 +233,7 @@ async def test_missing_required_key_makes_adapter_unavailable_until_provided(
     email_recon = make_specialist("email-recon", {EntityType.EMAIL}, ("holehe",))
     cli = FakeContainerCli()
 
-    [without_key] = await capabilities(
+    [without_key] = await specialist_capabilities(
         Config(), registry, cli, specialists={"email-recon": email_recon}
     )
     assert without_key.enabled is False
@@ -239,14 +242,14 @@ async def test_missing_required_key_makes_adapter_unavailable_until_provided(
     assert "hibp" in without_key.adapters[0].reason
 
     config_with_key = Config(keys={"hibp": SecretStr("secret-key")})
-    [from_config] = await capabilities(
+    [from_config] = await specialist_capabilities(
         config_with_key, registry, cli, specialists={"email-recon": email_recon}
     )
     assert from_config.enabled is True
     assert from_config.adapters[0].state is AdapterState.RUNNABLE
 
     fake_keyring.set_password("vante", "keys.hibp", "from-keychain")
-    [from_keychain] = await capabilities(
+    [from_keychain] = await specialist_capabilities(
         Config(), registry, cli, specialists={"email-recon": email_recon}
     )
     assert from_keychain.enabled is True
@@ -260,7 +263,7 @@ async def test_unproxyable_adapter_is_unavailable_behind_proxy_unless_pinned_dir
     email_recon = make_specialist("email-recon", {EntityType.EMAIL}, ("holehe",))
     cli = FakeContainerCli()
 
-    [behind_proxy] = await capabilities(
+    [behind_proxy] = await specialist_capabilities(
         proxied_config(), registry, cli, specialists={"email-recon": email_recon}
     )
     assert behind_proxy.enabled is False
@@ -268,7 +271,7 @@ async def test_unproxyable_adapter_is_unavailable_behind_proxy_unless_pinned_dir
     assert behind_proxy.adapters[0].reason is not None
     assert "tor" in behind_proxy.adapters[0].reason
 
-    [pinned_direct] = await capabilities(
+    [pinned_direct] = await specialist_capabilities(
         proxied_config(pins={"holehe": "direct"}),
         registry,
         cli,
@@ -283,7 +286,9 @@ async def test_proxied_container_adapter_needs_egress_forwarder_image(tmp_path: 
     specialists = bundled_specialists(registry)
     cli = FakeContainerCli(missing_images={FORWARDER})
 
-    [mapper] = await capabilities(proxied_config(), registry, cli, specialists=specialists)
+    [mapper] = await specialist_capabilities(
+        proxied_config(), registry, cli, specialists=specialists
+    )
     by_name = {a.name: a for a in mapper.adapters}
     assert by_name["dns"].state is AdapterState.RUNNABLE
     assert by_name["subfinder"].state is AdapterState.UNAVAILABLE
@@ -295,7 +300,7 @@ async def test_proxied_container_adapter_needs_egress_forwarder_image(tmp_path: 
         tmp_path,
         f'[images]\nsubfinder = "{repo}-subfinder:2.6.7-0123456789ab@sha256:{"ab" * 32}"\n',
     )
-    [unpinned_cap] = await capabilities(
+    [unpinned_cap] = await specialist_capabilities(
         proxied_config(), unpinned_forwarder, FakeContainerCli(), specialists=specialists
     )
     sub = {a.name: a for a in unpinned_cap.adapters}["subfinder"]
@@ -311,7 +316,7 @@ async def test_missing_container_cli_makes_container_adapters_unavailable_but_ke
     specialists = bundled_specialists(registry)
     cli = FakeContainerCli(not_installed=True)
 
-    [mapper] = await capabilities(Config(), registry, cli, specialists=specialists)
+    [mapper] = await specialist_capabilities(Config(), registry, cli, specialists=specialists)
 
     assert mapper.enabled is True
     by_name = {a.name: a for a in mapper.adapters}
@@ -329,7 +334,7 @@ async def test_project_config_specialists_list_selects_enabled_specialists() -> 
     }
     cli = FakeContainerCli()
 
-    caps = await capabilities(
+    caps = await specialist_capabilities(
         Config(specialists=("infra-mapper",)),
         registry,
         cli,
@@ -343,7 +348,7 @@ async def test_project_config_specialists_list_selects_enabled_specialists() -> 
     assert by_name["sub-only"].effective_allowlist(AllowlistPurpose.PROPOSING) == ()
     assert by_name["sub-only"].effective_accepts(AllowlistPurpose.PROPOSING) == frozenset()
 
-    none_caps = await capabilities(
+    none_caps = await specialist_capabilities(
         Config(specialists=()),
         registry,
         cli,
@@ -357,7 +362,7 @@ async def test_unknown_specialist_in_project_config_is_refused() -> None:
     specialists = bundled_specialists(registry)
 
     with pytest.raises(UnknownSpecialistError) as caught:
-        await capabilities(
+        await specialist_capabilities(
             Config(specialists=("infra-maper",)),
             registry,
             FakeContainerCli(),
@@ -377,7 +382,16 @@ async def test_effective_accepts_narrows_to_available_adapters_types() -> None:
         ("dns", "holehe"),
     )
 
-    [cap] = await capabilities(Config(), registry, FakeContainerCli(), specialists={"mixed": mixed})
+    [cap] = await specialist_capabilities(
+        Config(), registry, FakeContainerCli(), specialists={"mixed": mixed}
+    )
 
     assert cap.enabled is True
     assert cap.effective_accepts(AllowlistPurpose.PROPOSING) == frozenset({EntityType.DOMAIN})
+
+
+def test_capabilities_submodule_stays_importable_as_a_module() -> None:
+    import vante.specialists.capabilities as module
+
+    assert isinstance(module, ModuleType)
+    assert module.AdapterState is AdapterState
