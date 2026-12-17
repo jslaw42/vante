@@ -663,3 +663,164 @@ def test_egress_profile_names_are_lowercase_slugs(env: dict[str, str], name: str
 
     with pytest.raises(ConfigError, match="lowercase letters, digits and hyphens"):
         load_config(env=env)
+
+
+def test_default_models_put_lead_on_a_stronger_model_than_specialists(env: dict[str, str]) -> None:
+    config = load_config(env=env)
+
+    assert config.models.lead == "anthropic:claude-sonnet-5-5"
+    assert config.models.specialist == "anthropic:claude-haiku-5-5"
+    assert config.models.report == "anthropic:claude-sonnet-5-5"
+    assert config.models.lead != config.models.specialist
+
+
+@pytest.mark.parametrize("layer", ["global", "project", "investigation"])
+def test_every_file_layer_can_override_models(
+    env: dict[str, str], tmp_path: Path, layer: str
+) -> None:
+    config_toml = write(
+        layer_file(env, tmp_path, layer),
+        '[models]\nlead = "anthropic:claude-opus-5-5"\n'
+        'specialist = "anthropic:claude-sonnet-5-5"\n'
+        'report = "anthropic:claude-opus-5-5"\n',
+    )
+
+    config = load_with(env, config_toml, layer)
+
+    assert config.models.lead == "anthropic:claude-opus-5-5"
+    assert config.models.specialist == "anthropic:claude-sonnet-5-5"
+    assert config.models.report == "anthropic:claude-opus-5-5"
+
+
+def test_models_precedence_across_all_layers(env: dict[str, str], tmp_path: Path) -> None:
+    write(
+        global_config(env),
+        '[models]\nlead = "anthropic:claude-opus-5-5"\n'
+        'specialist = "anthropic:claude-haiku-5-5"\n'
+        'report = "anthropic:claude-haiku-5-5"\n',
+    )
+    project = tmp_path / "project"
+    write(project / "vante.toml", '[models]\nlead = "anthropic:claude-sonnet-5-5"\n')
+    investigation = project / "investigations" / "acme"
+    write(investigation / "vante.toml", '[models]\nreport = "anthropic:claude-opus-5-5"\n')
+    env["VANTE_MODELS__SPECIALIST"] = "anthropic:claude-sonnet-5-5"
+
+    config = load_config(project_dir=project, investigation_dir=investigation, env=env)
+
+    assert config.models.lead == "anthropic:claude-sonnet-5-5"
+    assert config.models.specialist == "anthropic:claude-sonnet-5-5"
+    assert config.models.report == "anthropic:claude-opus-5-5"
+
+
+@pytest.mark.parametrize("role", ["lead", "specialist", "report"])
+def test_unknown_provider_in_models_is_refused_naming_the_key(
+    env: dict[str, str], tmp_path: Path, role: str
+) -> None:
+    project_toml = write(
+        tmp_path / "project" / "vante.toml", f'[models]\n{role} = "openai:gpt-5"\n'
+    )
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(project_dir=project_toml.parent, env=env)
+
+    message = str(excinfo.value)
+    assert str(project_toml) in message
+    assert f"models.{role}" in message
+    assert "openai" in message
+
+
+def test_unknown_provider_in_models_env_var_names_the_variable(env: dict[str, str]) -> None:
+    env["VANTE_MODELS__LEAD"] = "openai:gpt-5"
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(env=env)
+
+    message = str(excinfo.value)
+    assert "VANTE_MODELS__LEAD" in message
+    assert "openai" in message
+
+
+@pytest.mark.parametrize("spec", ["claude-sonnet-5-5", "anthropic:", ":claude", "anthropic:a b"])
+def test_malformed_model_spec_is_refused_naming_the_key(env: dict[str, str], spec: str) -> None:
+    write(global_config(env), f'[models]\nlead = "{spec}"\n')
+
+    with pytest.raises(ConfigError, match=r"models\.lead"):
+        load_config(env=env)
+
+
+def test_unknown_provider_table_is_refused_naming_the_key(env: dict[str, str]) -> None:
+    config_toml = write(global_config(env), '[providers.openai]\napi_key = "sk-secret"\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(env=env)
+
+    message = str(excinfo.value)
+    assert str(config_toml) in message
+    assert "providers.openai.api_key" in message
+    assert "sk-secret" not in message
+
+
+def test_anthropic_api_key_loads_from_global_config_and_env_beats_it(env: dict[str, str]) -> None:
+    assert load_config(env=env).providers.anthropic.api_key is None
+
+    write(global_config(env), '[providers.anthropic]\napi_key = "sk-ant-global"\n')
+    from_global = load_config(env=env)
+    assert from_global.providers.anthropic.api_key is not None
+    assert from_global.providers.anthropic.api_key.get_secret_value() == "sk-ant-global"
+
+    env["VANTE_PROVIDERS__ANTHROPIC__API_KEY"] = "sk-ant-env"
+    from_env = load_config(env=env)
+    assert from_env.providers.anthropic.api_key is not None
+    assert from_env.providers.anthropic.api_key.get_secret_value() == "sk-ant-env"
+
+
+@pytest.mark.parametrize("layer", ["project", "investigation"])
+def test_providers_anthropic_is_refused_in_project_and_investigation_configs(
+    env: dict[str, str], tmp_path: Path, layer: str
+) -> None:
+    config_toml = write(
+        tmp_path / layer / "vante.toml", '[providers.anthropic]\napi_key = "sk-ant-leaked"\n'
+    )
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_with(env, config_toml, layer)
+
+    message = str(excinfo.value)
+    assert str(config_toml) in message
+    assert "providers.anthropic.api_key" in message
+    article = "an" if layer == "investigation" else "a"
+    assert f"can't be set in {article} {layer} config; set it in the global config" in message
+    assert "sk-ant-leaked" not in message
+
+
+def test_provider_api_key_never_appears_in_repr_or_dump(env: dict[str, str]) -> None:
+    write(global_config(env), '[providers.anthropic]\napi_key = "sk-ant-topsecret"\n')
+
+    config = load_config(env=env)
+
+    for text in (
+        repr(config),
+        str(config),
+        repr(config.providers),
+        repr(config.providers.anthropic),
+        config.model_dump_json(),
+        str(config.model_dump()),
+    ):
+        assert "sk-ant-topsecret" not in text
+
+
+def test_empty_anthropic_api_key_is_refused(env: dict[str, str]) -> None:
+    write(global_config(env), '[providers.anthropic]\napi_key = "   "\n')
+
+    with pytest.raises(ConfigError, match=r"providers\.anthropic\.api_key"):
+        load_config(env=env)
+
+
+def test_cli_overrides_refuse_provider_secrets(env: dict[str, str]) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(env=env, overrides={"providers.anthropic.api_key": "sk-cli-leaked"})
+
+    message = str(excinfo.value)
+    assert "command line" in message
+    assert "providers.anthropic.api_key" in message
+    assert "sk-cli-leaked" not in message

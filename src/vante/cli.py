@@ -42,6 +42,7 @@ from vante.project import (
 from vante.runner import RunnerError, run_native_adapter
 from vante.schema import EntityType, IdKind, RelationType, VanteId
 from vante.store import ClaimStatus, Direction, EvidenceKind, StoredEntity, StoreError
+from vante.telemetry import apply_process_tracing
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 inv = typer.Typer(no_args_is_help=True, help="Create and manage investigations.")
@@ -76,6 +77,7 @@ def main(
     ] = False,
 ) -> None:
     """Agent harness for OSINT investigations."""
+    apply_process_tracing()
 
 
 @app.command()
