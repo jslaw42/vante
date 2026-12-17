@@ -5,16 +5,17 @@ answers in compact JSON that cites vante IDs and lists at most `AgentTools.max_r
 when there are more, a `truncated` field names the call, with an offset, that lists the next
 page. When the agent asks about an entity that was merged away, the answer is about the
 surviving entity and a `redirected` field says so. A question a tool can't answer (an unknown
-or malformed ID) comes back as a plain-text message for the model instead
+or malformed ID, an invalid argument) comes back as a plain-text message for the model instead
 of an exception.
 """
 
 import json
 from collections.abc import Awaitable, Callable
-from typing import Any
+from enum import StrEnum
+from typing import Any, get_args
 
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from vante.agent_tools import MAX_CITED_IDS, AgentToolError, AgentTools, ToolResult
 from vante.schema import EntityType, RelationType
@@ -197,4 +198,32 @@ def _tool(
         description=description,
         args_schema=args_schema,
         handle_tool_error=True,
+        handle_validation_error=lambda error: _invalid_arguments(error, args_schema),
     )
+
+
+def _invalid_arguments(error: ValidationError, args_schema: type[BaseModel]) -> str:
+    """Say which arguments were invalid and, for a choice, which values are valid."""
+    problems = []
+    for problem in error.errors():
+        name = ".".join(str(part) for part in problem["loc"])
+        given = problem.get("input")
+        choices = _choices(args_schema, name)
+        if problem["type"] == "enum" and choices:
+            problems.append(f"invalid {name} {given!r}; use one of: {', '.join(choices)}")
+        elif problem["type"] == "missing":
+            problems.append(f"missing {name}")
+        else:
+            problems.append(f"invalid {name} {given!r}: {problem['msg']}")
+    return "; ".join(problems)
+
+
+def _choices(args_schema: type[BaseModel], name: str) -> list[str]:
+    """The valid values of an argument that takes one of an enum's values."""
+    field = args_schema.model_fields.get(name)
+    if field is None:
+        return []
+    for option in get_args(field.annotation) or (field.annotation,):
+        if isinstance(option, type) and issubclass(option, StrEnum):
+            return [member.value for member in option]
+    return []

@@ -55,6 +55,8 @@ _EVIDENCE_KEYS = (
 )
 """What an agent sees of an evidence record. The full command line is left out for size."""
 
+_OR_A_RELATION = ", or a relation in the form `e1 -[owns]-> e5`"
+
 _KIND_NAMES = {
     IdKind.ENTITY: ("an entity", "e42"),
     IdKind.EVIDENCE: ("an evidence", "v103"),
@@ -166,7 +168,7 @@ class AgentTools:
         match = _RELATION.fullmatch(item)
         with _unknown_ids():
             if match is None:
-                asked = _parse_id(item, IdKind.ENTITY)
+                asked = _parse_id(item, IdKind.ENTITY, _OR_A_RELATION)
                 entity = await self._store.get_entity(asked)
                 result: ToolResult = {"item": str(entity.id)}
                 _note_redirects(result, [(asked, entity.id)])
@@ -303,16 +305,19 @@ def _unknown_ids() -> Generator[None]:
         raise AgentToolError(str(error)) from error
 
 
-def _parse_id(text: str, kind: IdKind) -> VanteId:
+def _parse_id(text: str, kind: IdKind, alternative: str = "") -> VanteId:
+    """Parse an ID of `kind`; if it isn't one, say what to give instead, with an example.
+
+    `alternative` names another form the tool takes, such as a relation.
+    """
+    name, example = _KIND_NAMES[kind]
+    wanted = f"give {name} ID such as {example}{alternative}"
     try:
         parsed = VanteId.parse(text.strip())
     except ValueError as error:
-        raise AgentToolError(str(error)) from error
+        raise AgentToolError(f"{error}; {wanted}") from error
     if parsed.kind is not kind:
-        name, example = _KIND_NAMES[kind]
-        raise AgentToolError(
-            f"{parsed} is {_KIND_NAMES[parsed.kind][0]} ID; give {name} ID such as {example}"
-        )
+        raise AgentToolError(f"{parsed} is {_KIND_NAMES[parsed.kind][0]} ID; {wanted}")
     return parsed
 
 

@@ -154,3 +154,38 @@ async def test_the_lead_tools_need_no_arguments_but_a_lead_id(store: Store) -> N
     assert json.loads(await tools["open_leads"].ainvoke({})) == {"leads": []}
     schema = parameters(tools["get_lead"])
     assert schema["required"] == ["lead_id"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "message"),
+    [
+        (
+            "find_entities",
+            {"type": "subdomain"},
+            "invalid type 'subdomain'; use one of: person, organization, ",
+        ),
+        (
+            "neighbors",
+            {"entity_id": "e1", "relation": "resolves"},
+            "invalid relation 'resolves'; use one of: resolves_to, mail_handled_by, ",
+        ),
+        ("evidence_for", {"item": "e1", "offset": -1}, "invalid offset -1: "),
+    ],
+)
+async def test_a_tool_answers_an_invalid_argument_with_the_valid_values(
+    store: Store, tool: str, arguments: dict[str, object], message: str
+) -> None:
+    tools = by_name(langchain_tools(AgentTools(store, INVESTIGATION)))
+
+    answer = await tools[tool].ainvoke(arguments)
+
+    assert isinstance(answer, str)
+    assert answer.startswith(message)
+
+
+async def test_a_tool_explains_a_malformed_id(store: Store) -> None:
+    tools = by_name(langchain_tools(AgentTools(store, INVESTIGATION)))
+
+    answer = await tools["get_lead"].ainvoke({"lead_id": "L1"})
+
+    assert answer == "not a vante ID: 'L1'; give a lead ID such as l12"
