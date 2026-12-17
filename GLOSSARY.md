@@ -127,8 +127,8 @@ The file that declares a specialist: its name, the entity types it accepts, its 
 _Avoid_: Specialist config, agent spec, manifest
 
 **Effective allowlist**:
-The adapters on a specialist's allowlist that it can use right now. For proposing leads that includes pullable adapters; for running a lead, only runnable ones and those the analyst agreed to pull.
-_Avoid_: Available tools, active adapters
+The adapters on a specialist's allowlist that it can use right now. For proposing leads it holds the runnable and pullable adapters; for starting a lead, the runnable ones plus, in a session, the pullable ones the analyst agreed to pull. A specialist is enabled exactly when its effective allowlist for proposing isn't empty.
+_Avoid_: Available tools, available adapters, active adapters
 
 **Brief**:
 The lead agent's rolling summary of an investigation: key entities, open questions and the state of the lead backlog.
@@ -164,9 +164,17 @@ _Avoid_: Job, scan, execution
 An adapter's description of itself: its name and version, the entity types it accepts and produces, its scope, whether it takes a batch, and its timeout. It also lists the API keys it requires and whether it can run behind a proxy. A container adapter's manifest adds its image and resource limits but has no version: a container adapter's version comes from its pinned image tag.
 _Avoid_: Descriptor, metadata, spec
 
+**Runnable**:
+An adapter that can run right now: a native adapter, or a container adapter whose pinned image is pulled, in both cases with nothing in the config or environment that would make vante refuse the run.
+_Avoid_: Available, installed, ready
+
 **Pullable**:
-A container adapter whose image `images.lock` pins but that isn't pulled yet. In a session, vante asks the analyst before pulling it; elsewhere it can't run until `vante tools pull`.
+A container adapter whose image `images.lock` pins but that isn't pulled yet, and that would otherwise be runnable. In a session, vante asks the analyst before pulling it; elsewhere it can't run until `vante tools pull`.
 _Avoid_: Missing, not installed
+
+**Unavailable**:
+An adapter that is neither runnable nor pullable, always with the reason: vante would refuse to run it (no pinned image, a missing required key, an egress it can't use, a container runtime it can't use), or the analyst declined to pull it this session.
+_Avoid_: Disabled (that is what a specialist is), broken, missing
 
 **Run context**:
 What the runner hands one adapter run: the input entities with their vante IDs, the run directory, the HTTP client set up with the egress, and the adapter's settings.

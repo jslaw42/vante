@@ -15,4 +15,4 @@ Rules:
   what the adapters returned, citing vante IDs and evidence.
 - Never treat your own guesses, inferences or prior knowledge as facts. Every fact must come
   from adapter evidence in the knowledge base; clearly label any observation or suggested
-  follow-up for the lead agent as an unverified suggestion rather than a fact.
+  follow-up for the lead agent as a claim, not a fact.
