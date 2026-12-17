@@ -388,6 +388,17 @@ class _InvestigationLayer(_Section):
     models: ModelsSettings = ModelsSettings()
 
 
+class _OverridesLayer(_Section):
+    """Settings CLI flags may override: non-secret settings only (ADR-0014)."""
+
+    dns: _ProjectDnsSettings = _ProjectDnsSettings()
+    tracing: TracingSettings = TracingSettings()
+    container: ContainerSettings = ContainerSettings()
+    adapters: dict[str, AdapterSettings] = {}
+    egress: _ProjectEgress = _ProjectEgress()
+    models: ModelsSettings = ModelsSettings()
+
+
 _FILE_LAYERS: dict[str, type[BaseModel]] = {
     "global": _GlobalLayer,
     "project": _ProjectLayer,
@@ -476,9 +487,11 @@ class _Layer:
     def _describe_forbidden(self, loc: tuple[int | str, ...]) -> str:
         key = self._spell(loc)
         allowed = [kind for kind, model in _FILE_LAYERS.items() if _is_setting(model, loc)]
-        if self.file_kind is None or not allowed:
+        if not allowed:
             return f"{key} is not a known setting"
         where = " or ".join(allowed)
+        if self.file_kind is None:
+            return f"{key} can't be set on the {self.source}; set it in the {where} config"
         article = "an" if self.file_kind == "investigation" else "a"
         return (
             f"{key} can't be set in {article} {self.file_kind} config; set it in the {where} config"
@@ -531,7 +544,7 @@ def _overrides_layer(overrides: Mapping[str, object]) -> _Layer:
     for key, value in overrides.items():
         if value is not None:
             data = _deep_merge([data, _nest(tuple(key.split(".")), value)])
-    return _Layer(source="command line", model=Config, data=data)
+    return _Layer(source="command line", model=_OverridesLayer, data=data)
 
 
 def _table(data: Mapping[str, Any], key: str) -> Mapping[str, Any]:

@@ -1,4 +1,5 @@
 import os
+import sys
 from collections.abc import Iterator
 from typing import override
 
@@ -7,6 +8,16 @@ import pytest
 from keyring.backend import KeyringBackend
 
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
+
+
+def _clear_langsmith_cache() -> None:
+    utils = sys.modules.get("langsmith.utils")
+    if utils is None:
+        return
+    get_env_var = getattr(utils, "get_env_var", None)
+    cache_clear = getattr(get_env_var, "cache_clear", None)
+    if callable(cache_clear):
+        cache_clear()
 
 
 class MemoryKeyring(KeyringBackend):
@@ -39,11 +50,17 @@ def no_proxy_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def no_tracing_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A developer's LangSmith/LangChain env vars must not leak into tests."""
+def no_tracing_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A developer's LangSmith/LangChain env vars and cache must not leak across tests."""
     for name in list(os.environ):
         if name.startswith(("LANGSMITH_", "LANGCHAIN_")):
             monkeypatch.delenv(name, raising=False)
+    _clear_langsmith_cache()
+    try:
+        yield
+    finally:
+        monkeypatch.undo()
+        _clear_langsmith_cache()
 
 
 @pytest.fixture(autouse=True)

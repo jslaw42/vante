@@ -128,3 +128,32 @@ def test_scripted_fake_fails_loudly_when_script_runs_out() -> None:
 
     with pytest.raises(AssertionError, match="no more scripted turns"):
         fake.invoke("second")
+
+
+def test_generated_call_ids_never_collide_with_explicit_ids() -> None:
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall(name="lookup_dns", args={"domain": "a.test"}),
+                    ScriptedCall(name="lookup_dns", args={"domain": "b.test"}, id="call_1"),
+                    ScriptedCall(name="lookup_dns", args={"domain": "c.test"}, id="call_2"),
+                )
+            ),
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall(name="lookup_dns", args={"domain": "d.test"}),
+                    ScriptedCall(name="lookup_dns", args={"domain": "e.test"}, id="call_4"),
+                )
+            ),
+        ]
+    )
+
+    first = fake.invoke("turn 1")
+    second = fake.invoke("turn 2")
+
+    ids = [call["id"] for call in (*first.tool_calls, *second.tool_calls)]
+    assert len(ids) == len(set(ids))
+    assert first.tool_calls[1]["id"] == "call_1"
+    assert first.tool_calls[2]["id"] == "call_2"
+    assert second.tool_calls[1]["id"] == "call_4"

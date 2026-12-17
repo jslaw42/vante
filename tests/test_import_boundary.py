@@ -32,6 +32,31 @@ def _is_forbidden_import(target: str) -> bool:
     return top_level.startswith(FORBIDDEN_PREFIXES)
 
 
+_DYNAMIC_IMPORTERS = frozenset({"__import__", "import_module"})
+
+
+def _dynamic_import_target(node: ast.Call) -> str | None:
+    func = node.func
+    name = (
+        func.id
+        if isinstance(func, ast.Name)
+        else func.attr
+        if isinstance(func, ast.Attribute)
+        else None
+    )
+    if name not in _DYNAMIC_IMPORTERS:
+        return None
+    arg: ast.expr | None = node.args[0] if node.args else None
+    if arg is None:
+        for keyword in node.keywords:
+            if keyword.arg == "name":
+                arg = keyword.value
+                break
+    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+        return arg.value
+    return None
+
+
 def _forbidden_imports_in_source(source: str, filename: str) -> list[tuple[int, str]]:
     tree = ast.parse(source, filename=filename)
     found: list[tuple[int, str]] = []
@@ -47,6 +72,10 @@ def _forbidden_imports_in_source(source: str, filename: str) -> list[tuple[int, 
             and _is_forbidden_import(node.module)
         ):
             found.append((node.lineno, node.module))
+        elif isinstance(node, ast.Call):
+            target = _dynamic_import_target(node)
+            if target is not None and _is_forbidden_import(target):
+                found.append((node.lineno, target))
     return found
 
 
@@ -76,6 +105,10 @@ def test_only_allowed_modules_import_langchain_or_langgraph() -> None:
             "def helper():\n    from langchain_anthropic import ChatAnthropic\n",
             [(2, "langchain_anthropic")],
         ),
+        ('importlib.import_module("langchain_core")\n', [(1, "langchain_core")]),
+        ('import_module(name="langgraph.graph")\n', [(1, "langgraph.graph")]),
+        ('__import__("langsmith")\n', [(1, "langsmith")]),
+        ('importlib.import_module("vante.config")\n', []),
         ("from vante.config import Config\n", []),
     ],
 )

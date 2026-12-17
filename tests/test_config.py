@@ -814,3 +814,13 @@ def test_empty_anthropic_api_key_is_refused(env: dict[str, str]) -> None:
 
     with pytest.raises(ConfigError, match=r"providers\.anthropic\.api_key"):
         load_config(env=env)
+
+
+def test_cli_overrides_refuse_provider_secrets(env: dict[str, str]) -> None:
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(env=env, overrides={"providers.anthropic.api_key": "sk-cli-leaked"})
+
+    message = str(excinfo.value)
+    assert "command line" in message
+    assert "providers.anthropic.api_key" in message
+    assert "sk-cli-leaked" not in message

@@ -18,26 +18,31 @@ from collections.abc import MutableMapping
 from vante.config import ConfigError, load_config
 
 _STRIPPED_PREFIXES = ("LANGSMITH_", "LANGCHAIN_")
-_FORCED_OFF = {
-    "LANGSMITH_TRACING": "false",
-    "LANGCHAIN_TRACING_V2": "false",
-}
+_TRACING_FLAGS = ("LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2")
 
 
 def configure_tracing(
     *, enabled: bool = False, env: MutableMapping[str, str] | None = None
 ) -> None:
-    """Force LangSmith/LangChain tracing off in `env` unless `enabled` is true.
+    """Configure LangSmith/LangChain tracing in `env` from vante's `tracing.langsmith` flag.
+
+    When `enabled` is false, strips every ``LANGSMITH_*`` and ``LANGCHAIN_*`` variable and
+    forces the tracing flags to ``"false"``. When `enabled` is true, sets the tracing flags
+    to ``"true"`` and preserves the analyst's ``LANGSMITH_*`` credentials and endpoint.
 
     `env` defaults to `os.environ`. Does not import LangChain or LangSmith; if
     ``langsmith.utils`` is already loaded, clears its cached environment lookups so the
     change takes effect immediately.
     """
     target: MutableMapping[str, str] = os.environ if env is None else env
-    if not enabled:
+    if enabled:
+        for flag in _TRACING_FLAGS:
+            target[flag] = "true"
+    else:
         for key in [k for k in target if k.startswith(_STRIPPED_PREFIXES)]:
             del target[key]
-        target.update(_FORCED_OFF)
+        for flag in _TRACING_FLAGS:
+            target[flag] = "false"
     if target is os.environ:
         _clear_langsmith_env_cache()
 

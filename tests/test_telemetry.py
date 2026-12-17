@@ -59,13 +59,13 @@ def test_configure_tracing_off_prevents_langchain_from_configuring_a_tracer(
     assert not any(isinstance(h, LangChainTracer) for h in manager.handlers)
 
 
-def test_configure_tracing_on_preserves_env_and_allows_tracer(
+def test_configure_tracing_on_enables_tracing_even_when_ambient_flags_are_unset_or_false(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import langsmith
     from langchain_core.tracers import langchain as lc_tracer
 
-    monkeypatch.setenv("LANGSMITH_TRACING", "true")
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
     monkeypatch.setenv("LANGSMITH_API_KEY", "lsv2_pt_allowed")
     monkeypatch.setattr(
         lc_tracer,
@@ -76,10 +76,23 @@ def test_configure_tracing_on_preserves_env_and_allows_tracer(
     configure_tracing(enabled=True)
 
     assert os.environ["LANGSMITH_TRACING"] == "true"
+    assert os.environ["LANGCHAIN_TRACING_V2"] == "true"
     assert os.environ["LANGSMITH_API_KEY"] == "lsv2_pt_allowed"
     assert langsmith_utils.tracing_is_enabled() is True
     manager = _configure(CallbackManager)
     assert any(isinstance(h, LangChainTracer) for h in manager.handlers)
+
+
+def test_configure_tracing_on_sets_flags_when_env_is_empty() -> None:
+    env: dict[str, str] = {"LANGSMITH_API_KEY": "lsv2_pt_allowed"}
+
+    configure_tracing(enabled=True, env=env)
+
+    assert env == {
+        "LANGSMITH_API_KEY": "lsv2_pt_allowed",
+        "LANGSMITH_TRACING": "true",
+        "LANGCHAIN_TRACING_V2": "true",
+    }
 
 
 def test_apply_process_tracing_defaults_off_and_honours_global_config(tmp_path: Path) -> None:

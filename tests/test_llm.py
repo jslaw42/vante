@@ -166,6 +166,7 @@ async def test_provider_and_proxy_environment_variables_have_no_effect(
         assert str(client.base_url).rstrip("/") == ANTHROPIC_BASE_URL
         assert client.api_key == "sk-vante-own-key"
         assert client.auth_token is None
+        assert client.timeout is not None
         assert client.webhook_key == ""
         assert client.open_telemetry["propagation"] is False
         assert client.open_telemetry["traces"]["enabled"] is False

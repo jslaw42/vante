@@ -57,6 +57,7 @@ class ScriptedChatModel(BaseChatModel):
 
     _cursor: int = PrivateAttr(default=0)
     _call_seq: int = PrivateAttr(default=0)
+    _used_call_ids: set[str] = PrivateAttr(default_factory=set)
     _calls: list[RecordedCall] = PrivateAttr(default_factory=list)
 
     @field_validator("script", mode="before")
@@ -144,12 +145,14 @@ class ScriptedChatModel(BaseChatModel):
         if isinstance(item, AIMessage):
             return item
         turn = ScriptedTurn(content=item) if isinstance(item, str) else item
+        for call in turn.tool_calls:
+            if call.id is not None:
+                self._used_call_ids.add(call.id)
         tool_calls: list[ToolCall] = []
         for call in turn.tool_calls:
             call_id = call.id
             if call_id is None:
-                self._call_seq += 1
-                call_id = f"call_{self._call_seq}"
+                call_id = self._next_call_id()
             tool_calls.append(
                 ToolCall(name=call.name, args=dict(call.args), id=call_id, type="tool_call")
             )
@@ -164,6 +167,14 @@ class ScriptedChatModel(BaseChatModel):
             usage_metadata=usage,
             response_metadata={"model_name": self.model_name},
         )
+
+    def _next_call_id(self) -> str:
+        while True:
+            self._call_seq += 1
+            candidate = f"call_{self._call_seq}"
+            if candidate not in self._used_call_ids:
+                self._used_call_ids.add(candidate)
+                return candidate
 
 
 def _tool_name(tool: Any) -> str:

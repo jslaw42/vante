@@ -29,6 +29,13 @@ ANTHROPIC_BASE_URL = "https://api.anthropic.com"
 _STREAM_CHUNK_TIMEOUT = 120.0
 """Pinned stream chunk timeout; ``LANGCHAIN_ANTHROPIC_STREAM_CHUNK_TIMEOUT_S`` is ignored."""
 
+_REQUEST_TIMEOUT = anthropic.Timeout(600.0, connect=10.0)
+"""Finite deadline for Anthropic requests (10s connect, 10m read/write/pool).
+
+Also distinct from `anthropic.DEFAULT_TIMEOUT` (5s connect), which otherwise triggers the
+SDK's non-streaming guard against `langchain-anthropic`'s default 128k `max_tokens`.
+"""
+
 _PROVIDER_ENV_VARS = {
     "anthropic": ("VANTE_PROVIDERS__ANTHROPIC__API_KEY", "ANTHROPIC_API_KEY"),
 }
@@ -145,7 +152,7 @@ def _build_anthropic_model(model_name: str, api_key: str) -> ChatAnthropic:
     sync_client = anthropic.Client(
         api_key=api_key,
         base_url=ANTHROPIC_BASE_URL,
-        timeout=None,
+        timeout=_REQUEST_TIMEOUT,
         webhook_key="",
         open_telemetry={"propagation": False, "traces": False},
         http_client=http_client,
@@ -153,7 +160,7 @@ def _build_anthropic_model(model_name: str, api_key: str) -> ChatAnthropic:
     async_client = anthropic.AsyncClient(
         api_key=api_key,
         base_url=ANTHROPIC_BASE_URL,
-        timeout=None,
+        timeout=_REQUEST_TIMEOUT,
         webhook_key="",
         open_telemetry={"propagation": False, "traces": False},
         http_client=http_async_client,
