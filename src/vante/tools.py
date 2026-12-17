@@ -12,7 +12,7 @@ from datetime import timedelta
 from enum import StrEnum
 
 from vante.adapters.base import Resources, Scope
-from vante.adapters.images import PinnedImage
+from vante.adapters.images import PinnedImage, download_size
 from vante.adapters.registry import AdapterKind, ContainerAdapter, RegisteredAdapter, Registry
 from vante.config import Config
 from vante.container_runner import ContainerCli, Limits, override_limits
@@ -40,21 +40,28 @@ class ToolRow:
     accepts: tuple[EntityType, ...]
     produces: tuple[EntityType, ...]
     pulled: Pulled
+    download_size: int | None
+    """Compressed download size in bytes for the host's architecture, or `None` when none is
+    known."""
 
 
 async def list_tools(registry: Registry, cli: ContainerCli) -> list[ToolRow]:
     """Every adapter in `registry` in name order, with whether `cli` has its image."""
-    return [
-        ToolRow(
-            name=adapter.name,
-            kind=adapter.kind,
-            scope=_scope(adapter),
-            accepts=_sorted(_accepts(adapter)),
-            produces=_sorted(_produces(adapter)),
-            pulled=await _pulled(adapter, cli),
+    rows: list[ToolRow] = []
+    for adapter in registry:
+        image = _image(adapter)
+        rows.append(
+            ToolRow(
+                name=adapter.name,
+                kind=adapter.kind,
+                scope=_scope(adapter),
+                accepts=_sorted(_accepts(adapter)),
+                produces=_sorted(_produces(adapter)),
+                pulled=await _pulled(adapter, cli),
+                download_size=None if image is None else download_size(image),
+            )
         )
-        for adapter in registry
-    ]
+    return rows
 
 
 async def _pulled(adapter: RegisteredAdapter, cli: ContainerCli) -> Pulled:
@@ -123,6 +130,9 @@ class ToolInfo:
     required_keys: tuple[str, ...]
     timeout: timedelta
     image: PinnedImage | None
+    download_size: int | None
+    """Compressed download size in bytes for the host's architecture, or `None` when none is
+    known."""
     egress: str
     """The egress profile its runs take here."""
     egress_pinned: bool
@@ -159,6 +169,7 @@ def tool_info(registry: Registry, name: str, config: Config, source: SettingSour
             required_keys=tuple(sorted(manifest.required_keys)),
             timeout=manifest.timeout,
             image=None,
+            download_size=None,
             limits=(),
             hardening_exceptions=(),
         )
@@ -178,6 +189,7 @@ def tool_info(registry: Registry, name: str, config: Config, source: SettingSour
         required_keys=tuple(sorted(manifest_file.required_keys)),
         timeout=effective.timeout,
         image=image,
+        download_size=None if image is None else download_size(image),
         limits=_limit_settings(name, effective, source),
         hardening_exceptions=tuple(manifest_file.hardening_exceptions),
     )

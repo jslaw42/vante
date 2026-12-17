@@ -54,6 +54,7 @@ from vante.schema import EntityType, IdKind, RelationType, VanteId
 from vante.store import ClaimStatus, Direction, EvidenceKind, StoredEntity, StoreError
 from vante.telemetry import apply_process_tracing
 from vante.tools import (
+    Pulled,
     ToolInfo,
     UnknownToolError,
     format_size,
@@ -438,19 +439,30 @@ def _containers(config: Config) -> ContainerCli:
 
 @tools.command("list")
 def tools_list() -> None:
-    """List every adapter: its kind, scope, entity types and whether its image is pulled."""
+    """List every adapter: its kind, scope, entity types, pull status and download size."""
     try:
         config = _tools_config()
         found = asyncio.run(list_tools(adapter_registry(), _containers(config)))
     except (ManifestError, ImagesLockError, ConfigError, RunnerError, OSError) as error:
         _fail(str(error))
     table = Table(show_edge=False)
-    for column in ("Name", "Kind", "Scope", "Accepts → Produces", "Pulled"):
+    for column in ("Name", "Kind", "Scope", "Accepts → Produces", "Pulled", "Size"):
         table.add_column(column, no_wrap=column != "Accepts → Produces")
     for row in found:
         types = f"{', '.join(row.accepts)} → {', '.join(row.produces)}"
+        if row.pulled in (Pulled.BUILT_IN, Pulled.NOT_PINNED):
+            size = "-"
+        elif row.download_size is None:
+            size = "size unknown"
+        else:
+            size = format_size(row.download_size)
         table.add_row(
-            Text(row.name), Text(row.kind), Text(row.scope), Text(types), Text(row.pulled)
+            Text(row.name),
+            Text(row.kind),
+            Text(row.scope),
+            Text(types),
+            Text(row.pulled),
+            Text(size),
         )
     Console().print(table)
 
@@ -557,11 +569,13 @@ def _echo_tool_info(info: ToolInfo) -> None:
         "required keys": names(info.required_keys),
     }
     if info.container:
-        fields["image"] = (
-            str(info.image)
-            if info.image is not None
-            else "none: images.lock pins no image for it yet, so it can't run"
-        )
+        if info.image is not None:
+            fields["image"] = str(info.image)
+            fields["download size"] = (
+                "size unknown" if info.download_size is None else format_size(info.download_size)
+            )
+        else:
+            fields["image"] = "none: images.lock pins no image for it yet, so it can't run"
     else:
         fields["timeout"] = f"{info.timeout.total_seconds():g} s"
     if info.egress_source is None:

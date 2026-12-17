@@ -1,24 +1,45 @@
 """`images.lock`: the image each container adapter runs, pinned by digest (ADR-0009, ADR-0020).
 
-The lock is TOML with one `[images]` table, written by `.github/workflows/images.yml`:
+The lock is TOML with an `[images]` table and optional `[sizes.<name>]` tables, written by
+`.github/workflows/images.yml`:
 
     [images]
     <name> = "<repository>:<TOOL_VERSION>-<tree>@sha256:<digest>"
 
+    [sizes.<name>]
+    amd64 = <bytes>
+    arm64 = <bytes>
+
 `<tree>` is the first 12 hex digits of the git tree hash of `adapters/<name>/`, so the
-adapter's version is the tag up to its last `-`. Not every pinned image is an adapter: the
-egress forwarder is pinned here too but has no manifest (ADR-0021).
+adapter's version is the tag up to its last `-`. Each `[sizes.<name>]` records the compressed
+download size in bytes per published platform (layers plus config blob, excluding attestations).
+Not every pinned image is an adapter: the egress forwarder is pinned here too but has no
+manifest (ADR-0021).
 """
 
+import platform
 import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import override
 
 ADAPTER_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 """What an adapter or image name in `adapters/` may look like (adapters/AGENTS.md)."""
+
+PLATFORMS: tuple[str, ...] = ("amd64", "arm64")
+"""The image platforms `images.lock` records download sizes for."""
+
+_MACHINE_TO_PLATFORM: Mapping[str, str] = {
+    "x86_64": "amd64",
+    "amd64": "amd64",
+    "aarch64": "arm64",
+    "arm64": "arm64",
+}
+_EMPTY_SIZES: Mapping[str, int] = MappingProxyType({})
+_TOP_LEVEL_KEYS = frozenset({"images", "sizes"})
 
 _PIN = re.compile(
     # Path segments are non-empty; a colon only as a registry port, in the first one.
@@ -43,6 +64,16 @@ class PinnedImage:
     """`<TOOL_VERSION>-<tree>`."""
     digest: str
     """`sha256:<hex>`, the only thing vante trusts about the image."""
+    sizes: Mapping[str, int] = field(default=_EMPTY_SIZES, hash=False)
+    """Compressed download size in bytes by platform (`amd64`, `arm64`), if `images.lock` has it."""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.sizes, MappingProxyType):
+            object.__setattr__(self, "sizes", MappingProxyType(dict(self.sizes)))
+
+    def size_for(self, platform_name: str) -> int | None:
+        """The compressed download size in bytes for `platform_name`, or `None` if absent."""
+        return self.sizes.get(platform_name)
 
     @property
     def version(self) -> str:
@@ -63,15 +94,16 @@ def read_images_lock(path: Path) -> Mapping[str, PinnedImage]:
     """Every image `path` pins, by name.
 
     Raises `ImagesLockError` naming the file and the key when the lock isn't valid TOML, has
-    keys other than `[images]`, or pins an image in another format.
+    keys other than `[images]` and optional `[sizes]`, pins an image in another format, or
+    records an invalid size entry.
     """
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
         raise ImagesLockError(f"{path}:\n  - not valid TOML: {error}") from None
-    problems = [f"{key}: unknown key" for key in data if key != "images"]
+    problems = [f"{key}: unknown key" for key in data if key not in _TOP_LEVEL_KEYS]
     table = data.get("images")
-    images: dict[str, PinnedImage] = {}
+    pins: dict[str, dict[str, str]] = {}
     if not isinstance(table, dict):
         problems.append("images: missing table")
         table = {}
@@ -84,8 +116,55 @@ def read_images_lock(path: Path) -> Mapping[str, PinnedImage]:
         elif (pin := _PIN.fullmatch(value)) is None:
             problems.append(f"{key}: expected {_PIN_FORMAT!r}, got {value!r}")
         else:
-            images[name] = PinnedImage(**pin.groupdict())
+            pins[name] = pin.groupdict()
+    sizes_by_name: dict[str, dict[str, int]] = {}
+    if "sizes" in data:
+        sizes_table = data["sizes"]
+        if not isinstance(sizes_table, dict):
+            problems.append("sizes: expected a table")
+        else:
+            for name, entry in sizes_table.items():
+                key = f"sizes.{name}"
+                if name not in table:
+                    problems.append(f"{key}: not pinned in [images]")
+                elif not isinstance(entry, dict):
+                    problems.append(f"{key}: expected a table")
+                else:
+                    parsed: dict[str, int] = {}
+                    for arch, size in entry.items():
+                        arch_key = f"{key}.{arch}"
+                        if arch not in PLATFORMS:
+                            expected = ", ".join(PLATFORMS)
+                            problems.append(
+                                f"{arch_key}: unknown platform; expected one of {expected}"
+                            )
+                        elif isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+                            problems.append(
+                                f"{arch_key}: expected a positive integer, got {size!r}"
+                            )
+                        else:
+                            parsed[arch] = size
+                    sizes_by_name[name] = parsed
     if problems:
         lines = "\n".join(f"  - {problem}" for problem in sorted(problems))
         raise ImagesLockError(f"{path}:\n{lines}")
-    return images
+    return {
+        name: PinnedImage(**fields, sizes=sizes_by_name.get(name, _EMPTY_SIZES))
+        for name, fields in pins.items()
+    }
+
+
+def host_platform(machine: str | None = None) -> str | None:
+    """The image platform (`amd64` or `arm64`) for `machine` (default: `platform.machine()`),
+    or `None` when the host architecture isn't one vante publishes images for.
+    """
+    raw = platform.machine() if machine is None else machine
+    return _MACHINE_TO_PLATFORM.get(raw.lower())
+
+
+def download_size(image: PinnedImage, *, machine: str | None = None) -> int | None:
+    """`image`'s compressed download size in bytes for the host's architecture, or `None` when
+    the lock has no size for it or the host architecture isn't published.
+    """
+    arch = host_platform(machine)
+    return None if arch is None else image.size_for(arch)

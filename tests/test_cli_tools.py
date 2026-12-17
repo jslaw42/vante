@@ -5,6 +5,7 @@ runs Docker.
 """
 
 import os
+import platform
 from pathlib import Path
 
 import pytest
@@ -64,7 +65,7 @@ def test_list_shows_each_adapter_its_kind_scope_types_and_whether_it_is_pulled(
 
     assert result.exit_code == 0, result.output
     table = rows(result.stdout)
-    assert table["Name"] == ["Name", "Kind", "Scope", "Accepts", "→", "Produces", "Pulled"]
+    assert table["Name"] == ["Name", "Kind", "Scope", "Accepts", "→", "Produces", "Pulled", "Size"]
     assert table["dns"] == [
         "dns",
         "native",
@@ -75,13 +76,23 @@ def test_list_shows_each_adapter_its_kind_scope_types_and_whether_it_is_pulled(
         "ip",
         "built",
         "in",
+        "-",
     ]
     assert table["holehe"] == [
-        "holehe", "container", "passive", "email", "→", "account", "not", "pinned"
+        "holehe", "container", "passive", "email", "→", "account", "not", "pinned", "-"
     ]  # fmt: skip
     assert table["subfinder"] == [
-        "subfinder", "container", "passive", "domain", "→", "domain,", "ip", "yes"
-    ]  # fmt: skip
+        "subfinder",
+        "container",
+        "passive",
+        "domain",
+        "→",
+        "domain,",
+        "ip",
+        "yes",
+        "size",
+        "unknown",
+    ]
     assert containers.pulls == []
 
 
@@ -89,7 +100,41 @@ def test_list_says_no_for_an_image_that_isnt_pulled(containers: FakeContainerCli
     result = runner.invoke(app, ["tools", "list"])
 
     assert result.exit_code == 0, result.output
-    assert rows(result.stdout)["subfinder"][-1] == "no"
+    assert rows(result.stdout)["subfinder"][-3:] == ["no", "size", "unknown"]
+
+
+@pytest.mark.parametrize(
+    ("machine", "expected"),
+    [
+        ("x86_64", ["31.5", "MB"]),
+        ("aarch64", ["29.9", "MB"]),
+        ("arm64", ["29.9", "MB"]),
+        ("riscv64", ["size", "unknown"]),
+    ],
+)
+def test_list_shows_download_size_for_the_hosts_architecture(
+    tmp_path: Path,
+    containers: FakeContainerCli,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: str,
+    expected: list[str],
+) -> None:
+    lock = tmp_path / "images.lock"
+    lock.write_text(
+        (REGISTRY_FIXTURES / "images.lock").read_text()
+        + "\n[sizes.subfinder]\namd64 = 31457280\narm64 = 29884416\n"
+    )
+    monkeypatch.setattr(
+        cli,
+        "adapter_registry",
+        lambda: load_registry(adapters_dir=REGISTRY_FIXTURES / "adapters", lock=lock),
+    )
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+
+    result = runner.invoke(app, ["tools", "list"])
+
+    assert result.exit_code == 0, result.output
+    assert rows(result.stdout)["subfinder"][-2:] == expected
 
 
 def test_pull_pulls_every_pinned_image_by_digest_and_shows_sizes(
@@ -266,6 +311,7 @@ def test_info_shows_the_manifest_image_limits_with_their_layer_and_hardening_exc
         "  required keys  none\n"
         "  image          ghcr.io/jslaw42/vante-adapter-subfinder:2.6.7-0123456789ab"
         f"@sha256:{'ab' * 32}\n"
+        "  download size  size unknown\n"
         "  egress         direct, the default\n"
         "Limits:\n"
         f"  memory      1.5g   set by project config {config}\n"
@@ -275,6 +321,36 @@ def test_info_shows_the_manifest_image_limits_with_their_layer_and_hardening_exc
         "  timeout     120 s  set by VANTE_ADAPTERS__SUBFINDER__LIMITS__TIMEOUT\n"
         "Hardening exceptions: none\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("machine", "expected"),
+    [
+        ("x86_64", "31.5 MB"),
+        ("aarch64", "29.9 MB"),
+        ("arm64", "29.9 MB"),
+        ("riscv64", "size unknown"),
+    ],
+)
+def test_info_shows_download_size_for_the_hosts_architecture(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, machine: str, expected: str
+) -> None:
+    lock = tmp_path / "images.lock"
+    lock.write_text(
+        (REGISTRY_FIXTURES / "images.lock").read_text()
+        + "\n[sizes.subfinder]\namd64 = 31457280\narm64 = 29884416\n"
+    )
+    monkeypatch.setattr(
+        cli,
+        "adapter_registry",
+        lambda: load_registry(adapters_dir=REGISTRY_FIXTURES / "adapters", lock=lock),
+    )
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+
+    result = runner.invoke(app, ["tools", "info", "subfinder"])
+
+    assert result.exit_code == 0, result.output
+    assert f"  download size  {expected}\n" in result.stdout
 
 
 def test_info_shows_an_egress_pin_and_the_layer_that_set_it(project: Path) -> None:

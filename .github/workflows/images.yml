@@ -20,6 +20,7 @@ on:
       - ".github/scripts/connect_proxy.py"
       - ".github/scripts/egress_leak_probe.py"
       - ".github/scripts/egress_leak_test.sh"
+      - ".github/scripts/update_images_lock.py"
       - "src/vante/container_runner.py"
       - "tests/fixtures/**"
   push:
@@ -31,6 +32,7 @@ on:
       - ".github/scripts/connect_proxy.py"
       - ".github/scripts/egress_leak_probe.py"
       - ".github/scripts/egress_leak_test.sh"
+      - ".github/scripts/update_images_lock.py"
       - "src/vante/container_runner.py"
       - "tests/fixtures/**"
   workflow_dispatch:
@@ -290,26 +292,10 @@ jobs:
       - env:
           ADAPTERS: ${{ needs.plan.outputs.adapters }}
         run: |
-          # Regenerate [images] from adapters/: keep existing pins whose tag is
-          # current, resolve the rest from the registry, drop removed adapters.
-          {
-            sed '/^\[images\]$/q' "$LOCK"
-            jq -r '.[] | [.name, .image, .tag] | @tsv' <<<"$ADAPTERS" \
-              | while IFS=$'\t' read -r name image tag; do
-                  pinned=$(grep -F -- "$name = \"$image:$tag@sha256:" "$LOCK" || true)
-                  if [[ -n "$pinned" ]]; then
-                    echo "$pinned"
-                    continue
-                  fi
-                  digest=$(docker buildx imagetools inspect "$image:$tag" --format '{{json .Manifest}}' | jq -er .digest)
-                  if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-                    echo "::error::no digest for $image:$tag" >&2
-                    exit 1
-                  fi
-                  echo "$name = \"$image:$tag@$digest\""
-                done
-          } > "$LOCK.new"
-          mv "$LOCK.new" "$LOCK"
+          # Regenerate [images] and [sizes.<name>] from adapters/: keep existing
+          # pins whose tag is current, resolve the rest, compute per-platform
+          # download sizes for every pinned digest, and drop removed adapters.
+          python3 .github/scripts/update_images_lock.py "$LOCK" <<<"$ADAPTERS"
           git diff -- "$LOCK"
       # RELEASE_TOKEN so the PR triggers CI (see release.yml).
       - uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
