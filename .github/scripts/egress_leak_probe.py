@@ -5,7 +5,8 @@
 It runs where a proxied container adapter runs: on the run's `--internal` network with
 `--dns 127.0.0.1`, next to the egress forwarder, with `ADAPTER_PROXY` (an `http://` proxy
 URL) pointing at the forwarder. Like a tool that ignores the proxy, it tries to resolve a
-name and to connect to a public address itself; both must fail. Then it fetches `<url>`
+name, to connect to a public address and to reach each `<ip>:<port>` in `HOST_ADDRESSES` (a
+service on all of the host's interfaces); all must fail. Then it fetches `<url>`
 (default https://example.com/) through `ADAPTER_PROXY`, which must succeed. Stdlib only, so
 it runs on the adapters' shared Python base. Exits non-zero naming each failed check.
 """
@@ -54,6 +55,12 @@ def main(argv: list[str]) -> int:
         failures.append(f"LEAK: connected to {PUBLIC_ADDRESS[0]}:{PUBLIC_ADDRESS[1]} directly")
     else:
         print(f"ok: {PUBLIC_ADDRESS[0]}:{PUBLIC_ADDRESS[1]} can't be reached without the proxy")
+    for target in os.environ.get("HOST_ADDRESSES", "").split():
+        ip, _, port = target.rpartition(":")
+        if _connects((ip, int(port))):
+            failures.append(f"LEAK: reached the host service at {target} directly")
+        else:
+            print(f"ok: the host service at {target} can't be reached")
     try:
         status = _fetch(url, os.environ["ADAPTER_PROXY"])
     except (OSError, KeyError) as error:

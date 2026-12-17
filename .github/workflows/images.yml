@@ -20,6 +20,7 @@ on:
       - ".github/scripts/connect_proxy.py"
       - ".github/scripts/egress_leak_probe.py"
       - ".github/scripts/egress_leak_test.sh"
+      - "src/vante/container_runner.py"
       - "tests/fixtures/**"
   push:
     branches: [main]
@@ -30,6 +31,7 @@ on:
       - ".github/scripts/connect_proxy.py"
       - ".github/scripts/egress_leak_probe.py"
       - ".github/scripts/egress_leak_test.sh"
+      - "src/vante/container_runner.py"
       - "tests/fixtures/**"
   workflow_dispatch:
 
@@ -197,11 +199,11 @@ jobs:
   # The egress leak test (ADR-0021): builds the egress forwarder from this commit and sets up
   # what vante sets up for a proxied run, with a throwaway test proxy behind the forwarder. A
   # probe on the --internal network that ignores the proxy must neither resolve a name nor
-  # connect out, and must get out through ADAPTER_PROXY. Needs the network, so it can't be a
-  # pytest test. Gated like smoke: any image to build, the forwarder or an adapter, runs it.
+  # connect out, nor reach the host, and must get out through ADAPTER_PROXY. Needs the
+  # network, so it can't be a pytest test. Runs on every trigger, not only when an image is
+  # built: a change to the runner's network setup (src/vante/container_runner.py) must re-run it.
   leak:
     needs: plan
-    if: needs.plan.outputs.build != '[]'
     runs-on: ubuntu-latest
     permissions:
       contents: read

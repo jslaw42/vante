@@ -880,12 +880,17 @@ def proxied_setup(token: str, *forwarder_extra: str) -> list[tuple[str, ...]]:
             "network",
             "create",
             "--internal",
+            "-o",
+            "com.docker.network.bridge.gateway_mode_ipv4=isolated",
+            "-o",
+            "com.docker.network.bridge.gateway_mode_ipv6=isolated",
             "--label",
             f"vante.run={token}",
             "--label",
             LEASE,
             f"vante-egress-{token}",
         ),
+        ("network", "inspect", "--format", "{{json .IPAM.Config}}", f"vante-egress-{token}"),
         forwarder_run(token, *forwarder_extra),
         ("network", "connect", "bridge", f"vante-forwarder-{token}"),
         (
@@ -1011,10 +1016,10 @@ async def test_on_a_native_linux_daemon_the_forwarder_maps_the_host_alias_to_the
     assert containers.log == [
         *image_checks(),
         *STALE_CLEANUP,
-        proxied_setup(token)[2],
+        *proxied_setup(token)[2:4],
         ("info", "--format", "{{.OperatingSystem}}\t{{.Name}}"),
         forwarder_run(token, "--add-host", "host.docker.internal:host-gateway"),
-        *proxied_setup(token)[4:],
+        *proxied_setup(token)[5:],
         run.args,
         *teardown(token),
     ]
@@ -1324,3 +1329,160 @@ async def test_a_forwarder_without_an_address_on_the_egress_network_refuses_the_
     assert containers.runs == []
     token = containers.log[-1][-1].removeprefix("vante-egress-")
     assert containers.log[-2:] == teardown(token)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        '[{"Subnet":"192.168.97.0/24","Gateway":"192.168.97.1"}]',
+        '[{"Subnet":"192.168.97.0/24"},{"Subnet":"fd07::/64","Gateway":"fd07::1"}]',
+    ],
+)
+async def test_an_egress_network_that_keeps_a_gateway_to_the_host_refuses_the_run(
+    project: Path, tmp_path: Path, host: Callable[[str], None], config: str
+) -> None:
+    # A gateway is an address on the host itself: the tool could reach host services
+    # through it without the forwarder, for example a DNS resolver listening on 0.0.0.0.
+    write_config(tmp_path, TOR)
+    inspected = Completed(exit_status=0, stdout=config + "\n", stderr="")
+    containers = FakeContainerCli(stdout=FOUND_WWW, results={"network inspect": inspected})
+
+    message = await failed(project, containers, RunnerError)
+
+    assert message == (
+        "the egress network keeps a gateway to the host, so the tool could bypass the egress "
+        "forwarder; proxied container runs need a runtime that isolates the gateway "
+        "(Docker 28 or later)"
+    )
+    assert containers.runs == []
+    assert not [c for c in containers.calls if c.args[:2] == ("run", "-d")]
+    token = containers.log[-1][-1].removeprefix("vante-egress-")
+    assert containers.log[-2:] == teardown(token)
+
+
+@pytest.mark.parametrize(
+    "inspected",
+    [
+        Completed(exit_status=125, stdout="", stderr="template: no such field IPAM\n"),
+        Completed(exit_status=0, stdout="not json\n", stderr=""),
+        Completed(exit_status=0, stdout="null\n", stderr=""),
+    ],
+)
+async def test_an_egress_network_vante_cant_check_for_a_gateway_refuses_the_run(
+    project: Path, tmp_path: Path, host: Callable[[str], None], inspected: Completed
+) -> None:
+    write_config(tmp_path, TOR)
+    containers = FakeContainerCli(stdout=FOUND_WWW, results={"network inspect": inspected})
+
+    message = await failed(project, containers, RunnerError)
+
+    assert message.startswith("vante couldn't check the egress network for a gateway")
+    assert containers.runs == []
+    token = containers.log[-1][-1].removeprefix("vante-egress-")
+    assert containers.log[-2:] == teardown(token)
+
+
+@pytest.mark.parametrize("stuck", ["network create", "run", "network connect", "inspect", "exec"])
+async def test_a_proxied_setup_that_stalls_is_refused_within_its_deadline_and_torn_down(
+    project: Path,
+    tmp_path: Path,
+    host: Callable[[str], None],
+    monkeypatch: pytest.MonkeyPatch,
+    stuck: str,
+) -> None:
+    # Unbounded, a stalled daemon would outlast the run's lease, and another vante would then
+    # remove the live run's forwarder and network as stale.
+    monkeypatch.setattr(container_runner, "_SETUP_DEADLINE", 0.05)
+    write_config(tmp_path, TOR)
+    containers = FakeContainerCli(stdout=FOUND_WWW, hanging={stuck})
+
+    message = await failed(project, containers, RunnerError)
+
+    assert message == "setting up the egress network took longer than 0.05 s; the run is refused"
+    assert containers.runs == []
+    token = containers.log[-1][-1].removeprefix("vante-egress-")
+    assert containers.log[-2:] == teardown(token)
+
+
+def test_a_runs_lease_outlasts_its_setup_kill_and_cleanup_deadlines() -> None:
+    bounded = (
+        container_runner._SETUP_DEADLINE
+        + container_runner._KILL_DEADLINE
+        + container_runner._CLEANUP_DEADLINE
+    )
+    assert bounded < container_runner._LEASE_MARGIN
+
+
+CORP = (
+    '[egress]\nprofile = "corp"\n'
+    '[egress.profiles.corp]\nurl = "http://analyst:s%40cret@proxy.corp.example:3128"\n'
+)
+LEAKY_STDERR = b"[DBG] using proxy http://analyst:s%40cret@10.89.0.7:1080\n[DBG] password s@cret\n"
+
+
+async def test_a_proxied_runs_stderr_artifact_hides_the_proxys_credentials(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(tmp_path, CORP)
+    containers = FakeContainerCli(stdout=FOUND_WWW, stderr=LEAKY_STDERR, forwarder_ip="10.89.0.7")
+
+    result = await run_adapter(
+        project, "subfinder", E1, "acme", registry=registry(), containers=containers
+    )
+
+    evidence = await evidence_of(project, result.summary.evidence)
+    [ref] = evidence.artifacts
+    async with await Store.open(project) as store:
+        stored = store.artifact_path(ref.sha256).read_bytes()
+    assert b"s%40cret" not in stored
+    assert b"s@cret" not in stored
+    assert b"[DBG] using proxy http://***@10.89.0.7:1080\n" in stored
+
+
+async def test_a_failed_proxied_runs_stderr_tail_hides_the_proxys_credentials(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(tmp_path, CORP)
+    containers = FakeContainerCli(
+        stdout=FOUND_WWW, stderr=LEAKY_STDERR, exit_status=1, forwarder_ip="10.89.0.7"
+    )
+
+    message = await failed(project, containers)
+
+    assert "s%40cret" not in message
+    assert "s@cret" not in message
+    assert message.endswith("  [DBG] using proxy http://***@10.89.0.7:1080\n  [DBG] password ***")
+
+
+async def test_a_direct_runs_stderr_artifact_is_kept_byte_for_byte(project: Path) -> None:
+    stderr = b"GET https://api.example/v1?key=abc&q=example.com\n\xff\xfe not utf-8\n"
+    containers = FakeContainerCli(stdout=FOUND_WWW, stderr=stderr)
+
+    result = await run_adapter(
+        project, "subfinder", E1, "acme", registry=registry(), containers=containers
+    )
+
+    evidence = await evidence_of(project, result.summary.evidence)
+    assert evidence.artifacts == (ArtifactRef(hashlib.sha256(stderr).hexdigest(), "text/plain"),)
+
+
+async def test_an_https_proxy_profile_is_refused_for_a_container_adapter_before_any_setup(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(
+        tmp_path,
+        '[egress]\nprofile = "corp"\n'
+        '[egress.profiles.corp]\nurl = "https://analyst:s%40cret@proxy.corp.example:3128"\n',
+    )
+    containers = FakeContainerCli(stdout=FOUND_WWW)
+
+    message = await failed(project, containers, RunnerError)
+
+    assert message == (
+        "the egress profile corp uses an https:// proxy, which container adapters can't use "
+        "yet: the egress forwarder relays TCP, so a tool checking the proxy's certificate "
+        "would see the forwarder's address instead. Pin subfinder to an http:// or socks5h:// "
+        "profile in [egress.adapters]"
+    )
+    assert "s%40cret" not in message
+    assert containers.log == []

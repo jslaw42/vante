@@ -153,6 +153,8 @@ class FakeContainerCli:
             "info": self.daemon + "\n",
             "ps": self.leftovers,
             "network ls": self.leftover_networks,
+            # An egress network whose gateway is isolated: no `Gateway` in its IPAM config.
+            "network inspect": '[{"Subnet":"172.30.0.0/16"}]\n',
         }
         return Completed(exit_status=0, stdout=answers.get(command, ""), stderr="")
 

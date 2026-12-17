@@ -35,6 +35,7 @@ import asyncio
 import contextlib
 import csv
 import io
+import json
 import os
 import secrets
 import shlex
@@ -42,7 +43,7 @@ import shutil
 import stat
 import sys
 import time
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -101,6 +102,10 @@ _LEASE_MARGIN = 300
 """Seconds a run's lease outlasts its timeout: setup, the kill deadline and teardown."""
 _CLEANUP_DEADLINE = 30.0
 """Seconds removing stale leftovers, or a run's forwarder and network, may take."""
+_SETUP_DEADLINE = 120.0
+"""Seconds setting up a proxied run's egress network and forwarder may take. With the kill
+and cleanup deadlines it stays inside `_LEASE_MARGIN`, so no other vante removes a live run
+as stale."""
 _LOOPBACK_ALIAS = "host.docker.internal"
 """The name a container reaches the host by, which a loopback proxy is rewritten to."""
 _FORWARDER_PORT = 1080
@@ -108,6 +113,14 @@ _FORWARDER_PORT = 1080
 _FORWARDER_PROBE = ("python3", "-I", "-B", "/opt/vante/forwarder.py", "--probe")
 _FORWARDER_RESOURCES = Resources(memory=64 * 2**20, cpus=0.5, pids=64, tmpfs_size=16 * 2**20)
 """The forwarder is a small asyncio relay: one process, one thread, little memory."""
+_ISOLATED_GATEWAY = (
+    "-o",
+    "com.docker.network.bridge.gateway_mode_ipv4=isolated",
+    "-o",
+    "com.docker.network.bridge.gateway_mode_ipv6=isolated",
+)
+"""An `--internal` network still has a gateway: an address on the host itself, which reaches
+every host service listening on all interfaces. Isolated, the network has none (Docker 28)."""
 _NO_DNS = "127.0.0.1"
 """The proxied container's DNS server: its own loopback, where nothing answers."""
 _VM_DAEMONS = ("colima", "lima-")
@@ -227,6 +240,13 @@ async def container_run(
             f"vante won't run the {manifest.name} container as root (UID 0); "
             "run vante as your own user"
         )
+    if egress.proxy is not None and egress.proxy.scheme == "https":
+        raise RunnerError(
+            f"the egress profile {egress.profile} uses an https:// proxy, which container "
+            "adapters can't use yet: the egress forwarder relays TCP, so a tool checking the "
+            "proxy's certificate would see the forwarder's address instead. Pin "
+            f"{manifest.name} to an http:// or socks5h:// profile in [egress.adapters]"
+        )
     if not await cli.has_image(image.by_digest):
         raise RunnerError(
             f"the {manifest.name} image isn't present locally; "
@@ -331,6 +351,16 @@ class _Route:
     env: Mapping[str, str] = field(default_factory=dict)
     """Variables the container gets by name (`-e NAME`), their values only in the CLI's
     environment."""
+    redact: Callable[[str], str] | None = None
+    """Hides the proxy's credentials in what the tool writes to stderr, which may log
+    `ADAPTER_PROXY`."""
+
+    def redacted(self, stderr: bytes) -> bytes:
+        """`stderr` without the proxy's credentials; a direct run's is kept byte for byte."""
+        if self.redact is None:
+            return stderr
+        text = stderr.decode(errors="surrogateescape")
+        return self.redact(text).encode(errors="surrogateescape")
 
 
 _DIRECT_ROUTE = _Route(network=_DIRECT_NETWORK)
@@ -406,69 +436,113 @@ async def _route(
     network = f"vante-egress-{host.token}"
     name = f"vante-forwarder-{host.token}"
     try:
-        await _must(
-            cli,
-            ["network", "create", "--internal", *host.labels, network],
-            "create the egress network",
-        )
-        upstream, port = proxy_address(egress)
-        loopback = is_loopback(upstream)
-        native = loopback and await _native_linux_daemon(cli, host.cli)
-        await _must(
-            cli,
-            [
-                "run",
-                "-d",
-                "--rm",
-                "--pull",
-                "never",
-                "--name",
-                name,
-                *host.labels,
-                *host.hardening(_FORWARDER_RESOURCES, user=host.user),
-                "--network",
-                network,
-                *(["--add-host", f"{_LOOPBACK_ALIAS}:host-gateway"] if native else []),
-                "-e",
-                "UPSTREAM_HOST",
-                "-e",
-                "UPSTREAM_PORT",
-                forwarder.by_digest,
-            ],
-            "start the egress forwarder",
-            env={
-                "UPSTREAM_HOST": _LOOPBACK_ALIAS if loopback else upstream,
-                "UPSTREAM_PORT": str(port),
-            },
-        )
-        await _must(
-            cli, ["network", "connect", _DIRECT_NETWORK, name], "connect the egress forwarder"
-        )
-        inspected = await _must(
-            cli,
-            [
-                "inspect",
-                "--format",
-                f'{{{{(index .NetworkSettings.Networks "{network}").IPAddress}}}}',
-                name,
-            ],
-            "find the egress forwarder's address",
-        )
-        address = inspected.stdout.strip()
-        if not address:
+        try:
+            async with asyncio.timeout(_SETUP_DEADLINE):
+                address = await _start_forwarder(cli, host, egress, forwarder, network, name)
+        except TimeoutError:
             raise RunnerError(
-                "vante couldn't find the egress forwarder's address on the egress network"
-            )
-        probe = await cli.call(["exec", name, *_FORWARDER_PROBE])
-        if probe.exit_status != 0:
-            raise RunnerError(_unreachable(egress, probe, native=native))
+                f"setting up the egress network took longer than {_SETUP_DEADLINE:g} s; "
+                "the run is refused"
+            ) from None
         yield _Route(
             network=network,
             dns=_NO_DNS,
             env={"ADAPTER_PROXY": proxy_via(egress, address, _FORWARDER_PORT)},
+            redact=egress.redact,
         )
     finally:
         await asyncio.shield(_teardown(cli, network, [name, f"vante-{host.token}"]))
+
+
+async def _start_forwarder(
+    cli: ContainerCli,
+    host: _Host,
+    egress: Egress,
+    forwarder: PinnedImage,
+    network: str,
+    name: str,
+) -> str:
+    """Create the egress network, start the forwarder on it and probe the proxy through it.
+    Returns the forwarder's address on the egress network; any failure refuses the run."""
+    await _must(
+        cli,
+        ["network", "create", "--internal", *_ISOLATED_GATEWAY, *host.labels, network],
+        "create the egress network",
+    )
+    await _refuse_gateway(cli, network)
+    upstream, port = proxy_address(egress)
+    loopback = is_loopback(upstream)
+    native = loopback and await _native_linux_daemon(cli, host.cli)
+    await _must(
+        cli,
+        [
+            "run",
+            "-d",
+            "--rm",
+            "--pull",
+            "never",
+            "--name",
+            name,
+            *host.labels,
+            *host.hardening(_FORWARDER_RESOURCES, user=host.user),
+            "--network",
+            network,
+            *(["--add-host", f"{_LOOPBACK_ALIAS}:host-gateway"] if native else []),
+            "-e",
+            "UPSTREAM_HOST",
+            "-e",
+            "UPSTREAM_PORT",
+            forwarder.by_digest,
+        ],
+        "start the egress forwarder",
+        env={
+            "UPSTREAM_HOST": _LOOPBACK_ALIAS if loopback else upstream,
+            "UPSTREAM_PORT": str(port),
+        },
+    )
+    await _must(cli, ["network", "connect", _DIRECT_NETWORK, name], "connect the egress forwarder")
+    inspected = await _must(
+        cli,
+        [
+            "inspect",
+            "--format",
+            f'{{{{(index .NetworkSettings.Networks "{network}").IPAddress}}}}',
+            name,
+        ],
+        "find the egress forwarder's address",
+    )
+    address = inspected.stdout.strip()
+    if not address:
+        raise RunnerError(
+            "vante couldn't find the egress forwarder's address on the egress network"
+        )
+    probe = await cli.call(["exec", name, *_FORWARDER_PROBE])
+    if probe.exit_status != 0:
+        raise RunnerError(_unreachable(egress, probe, native=native))
+    return address
+
+
+async def _refuse_gateway(cli: ContainerCli, network: str) -> None:
+    """Refuse the run unless the egress network has no gateway to the host. A runtime that
+    ignores `_ISOLATED_GATEWAY` (before Docker 28) still creates one."""
+    inspected = await cli.call(["network", "inspect", "--format", "{{json .IPAM.Config}}", network])
+    try:
+        if inspected.exit_status != 0:
+            raise ValueError(inspected.stderr.strip() or f"exit status {inspected.exit_status}")
+        config = json.loads(inspected.stdout)
+        if not isinstance(config, list):
+            raise TypeError(f"unexpected IPAM config {inspected.stdout.strip()!r}")
+        gateways = [entry.get("Gateway") for entry in config if isinstance(entry, dict)]
+    except (ValueError, TypeError) as error:
+        raise RunnerError(
+            f"vante couldn't check the egress network for a gateway: {error}"
+        ) from None
+    if any(gateways):
+        raise RunnerError(
+            "the egress network keeps a gateway to the host, so the tool could bypass the egress "
+            "forwarder; proxied container runs need a runtime that isolates the gateway "
+            "(Docker 28 or later)"
+        )
 
 
 async def _must(
@@ -602,7 +676,10 @@ async def _run(
             await asyncio.shield(_kill(cli, flags.name, process, reading_stderr))
     ended_at = datetime.now(UTC)
     if exit_status != 0:
-        raise AdapterRunError(_failure(manifest, flags, exit_status, stderr.tail()))
+        tail = stderr.tail()
+        if flags.route.redact is not None:
+            tail = [flags.route.redact(line) for line in tail]
+        raise AdapterRunError(_failure(manifest, flags, exit_status, tail))
     if unterminated:
         records.append(_parse(unterminated, len(records) + 1, manifest))
     return ContainerRun(
@@ -610,7 +687,7 @@ async def _run(
         run_dir=flags.run_dir,
         command=flags.command(),
         image_digest=flags.image.digest,
-        stderr=stderr.head(),
+        stderr=flags.route.redacted(stderr.head()),
         exit_status=exit_status,
         started_at=started_at,
         ended_at=ended_at,
