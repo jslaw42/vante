@@ -91,6 +91,8 @@ class FakeContainerCli:
     """Whether stdout reaches EOF while stderr stays open until the container is killed."""
     ignore_kills: int = 0
     """How many `kill` calls for a container do nothing before one stops it (startup race)."""
+    kill_hangs: bool = False
+    """Whether `kill` hangs forever instead of returning, like a stalled container daemon."""
     writes: Mapping[str, bytes] = field(default_factory=dict)
     """Files the container writes into its run directory, by path under `/artifacts`."""
     prepare: Callable[[Path], None] | None = None
@@ -129,6 +131,8 @@ class FakeContainerCli:
 
     async def kill(self, name: str) -> None:
         self.kills.append(name)
+        if self.kill_hangs:
+            await asyncio.Event().wait()
         if self.kills.count(name) <= self.ignore_kills:
             return
         process = self._processes.get(name)

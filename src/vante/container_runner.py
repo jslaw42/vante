@@ -65,6 +65,18 @@ _ARTIFACTS_PLACEHOLDER = "<artifacts>"
 _USER_PLACEHOLDER = "<uid>:<gid>"
 _NETWORK_PLACEHOLDER = "<egress-network>"
 _DIRECT_NETWORK = "bridge"
+_CLEARED_PROXY_VARS = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+)
+"""Proxy variables explicitly cleared via `-e VAR=` on every container run so Docker/Podman
+client proxy config (`~/.docker/config.json`) cannot inject a proxy into a direct run."""
 _DOCKER_ERROR = 125
 """The exit status `docker run` and `podman run` use when the container didn't start."""
 
@@ -257,6 +269,7 @@ class _Flags:
             _csv(["type=bind", f"src={run_dir}", "dst=/artifacts"]),
             "--network",
             network,
+            *(arg for var in _CLEARED_PROXY_VARS for arg in ("-e", f"{var}=")),
             *self.extra_args,
             self.image.by_digest,
         ]
@@ -326,7 +339,14 @@ async def _kill(
     deadline = loop.time() + _KILL_DEADLINE
     try:
         while not wait_task.done():
-            await cli.kill(name)
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            try:
+                async with asyncio.timeout(remaining):
+                    await cli.kill(name)
+            except TimeoutError:
+                break
             if wait_task.done():
                 break
             remaining = deadline - loop.time()
@@ -470,7 +490,13 @@ class DockerCli:
         process = await self._start(
             "kill", name, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL
         )
-        await process.wait()
+        try:
+            await process.wait()
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+            raise
 
     async def has_image(self, reference: str) -> bool:
         process = await self._start(

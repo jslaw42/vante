@@ -123,6 +123,26 @@ def hardened_run(token: str, user: str = f"{os.getuid()}:{os.getgid()}") -> list
     ]
 
 
+CLEARED_PROXY_ARGS = [
+    "-e",
+    "HTTP_PROXY=",
+    "-e",
+    "HTTPS_PROXY=",
+    "-e",
+    "ALL_PROXY=",
+    "-e",
+    "NO_PROXY=",
+    "-e",
+    "http_proxy=",
+    "-e",
+    "https_proxy=",
+    "-e",
+    "all_proxy=",
+    "-e",
+    "no_proxy=",
+]
+
+
 def only_run(containers: FakeContainerCli) -> tuple[FakeRun, str]:
     """The one run vante started, and its token."""
     [run] = containers.runs
@@ -151,6 +171,7 @@ async def test_the_container_runs_with_exactly_the_hardening_flags_and_the_manif
         f"type=bind,src={run.run_dir},dst=/artifacts",
         "--network",
         "bridge",
+        *CLEARED_PROXY_ARGS,
         IMAGE,
     ]
     assert not run.run_dir.exists()
@@ -199,6 +220,7 @@ pids = 64
         f"type=bind,src={run.run_dir},dst=/artifacts",
         "--network",
         "bridge",
+        *CLEARED_PROXY_ARGS,
         "--runtime",
         "runsc",
         "--ulimit=nofile=1024",
@@ -280,7 +302,10 @@ async def test_the_recorded_command_leaves_out_the_run_directory_uid_and_network
         "--read-only --tmpfs /tmp:rw,nosuid,nodev,size=67108864 --cap-drop ALL "
         "--security-opt no-new-privileges --user '<uid>:<gid>' --pids-limit 128 "
         "--memory 536870912 --cpus 1.5 --mount 'type=bind,src=<artifacts>,dst=/artifacts' "
-        f"--network '<egress-network>' {IMAGE}"
+        "--network '<egress-network>' "
+        "-e HTTP_PROXY= -e HTTPS_PROXY= -e ALL_PROXY= -e NO_PROXY= "
+        "-e http_proxy= -e https_proxy= -e all_proxy= -e no_proxy= "
+        f"{IMAGE}"
     )
 
 
@@ -408,6 +433,22 @@ async def test_kill_stops_retrying_at_its_deadline_instead_of_hanging_forever(
     run, token = only_run(containers)
     assert len(containers.kills) >= 2
     assert all(name == f"vante-{token}" for name in containers.kills)
+    assert not run.run_dir.exists()
+
+
+async def test_kill_bounds_a_stalled_kill_cli_by_its_deadline_and_removes_run_dir(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(container_runner, "_KILL_RETRY_INTERVAL", 0.01)
+    monkeypatch.setattr(container_runner, "_KILL_DEADLINE", 0.04)
+    (project / "vante.toml").write_text("[adapters.subfinder.limits]\ntimeout = 0.05\n")
+    containers = FakeContainerCli(stdout=jsonl(HEADER, WWW), hangs=True, kill_hangs=True)
+
+    message = await failed(project, containers)
+
+    assert message == "the subfinder adapter run timed out after 0.05 s"
+    run, token = only_run(containers)
+    assert containers.kills == [f"vante-{token}"]
     assert not run.run_dir.exists()
 
 
@@ -556,8 +597,10 @@ async def test_a_cancelled_run_kills_its_container_and_stores_nothing(project: P
     task = asyncio.create_task(
         run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
     )
-    while not containers.runs:
+    while not containers.runs and not task.done():
         await asyncio.sleep(0)
+    if task.done():
+        await task
 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):

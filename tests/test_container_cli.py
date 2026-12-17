@@ -5,7 +5,10 @@ The stand-in records its argv and stdin, answers `image inspect` for one known i
 """
 
 import asyncio
+import contextlib
 import json
+import os
+import signal
 import sys
 from pathlib import Path
 
@@ -66,16 +69,71 @@ async def test_has_image_inspects_without_pulling(cli: Path) -> None:
 
     assert await docker.has_image(KNOWN_IMAGE)
     assert not await docker.has_image(KNOWN_IMAGE.replace("ab", "cd"))
-    assert calls(cli)[0] == {
-        "argv": ["image", "inspect", "--format", "{{.Id}}", KNOWN_IMAGE],
-        "stdin": "",
-    }
+    assert calls(cli) == [
+        {"argv": ["image", "inspect", "--format", "{{.Id}}", KNOWN_IMAGE], "stdin": ""},
+        {
+            "argv": ["image", "inspect", "--format", "{{.Id}}", KNOWN_IMAGE.replace("ab", "cd")],
+            "stdin": "",
+        },
+    ]
 
 
 async def test_kill_names_the_container(cli: Path) -> None:
     await DockerCli(str(cli)).kill("vante-0123456789abcdef")
 
     assert calls(cli) == [{"argv": ["kill", "vante-0123456789abcdef"], "stdin": ""}]
+
+
+async def test_cancelling_kill_terminates_and_reaps_the_subprocess(
+    cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ready = cli.with_name("kill.pid")
+    stalled = cli.with_name("stalled-docker")
+    stalled.write_text(
+        f"#!{sys.executable}\n"
+        "import os, time\n"
+        "from pathlib import Path\n"
+        f"ready = Path({str(ready)!r})\n"
+        "tmp = ready.with_suffix('.tmp')\n"
+        "tmp.write_text(str(os.getpid()), encoding='utf-8')\n"
+        "os.replace(tmp, ready)\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    stalled.chmod(0o755)
+
+    started: list[asyncio.subprocess.Process] = []
+
+    async def record_start(
+        self: DockerCli, *args: str, **streams: int
+    ) -> asyncio.subprocess.Process:
+        process = await REAL_START(self, *args, **streams)
+        started.append(process)
+        return process
+
+    monkeypatch.setattr(DockerCli, "_start", record_start)
+
+    task = asyncio.create_task(DockerCli(str(stalled)).kill("vante-0123456789abcdef"))
+    try:
+        async with asyncio.timeout(5):
+            while not ready.exists() and not task.done():
+                await asyncio.sleep(0.01)
+            if task.done():
+                await task
+        pid = int(ready.read_text(encoding="utf-8"))
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        [process] = started
+        assert process.returncode == -signal.SIGKILL
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    finally:
+        for process in started:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
 
 
 async def test_a_container_cli_that_isnt_installed_is_refused_naming_it(
