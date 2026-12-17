@@ -1,0 +1,484 @@
+"""`vante doctor`: what can run here, and why not (design §5, ADR-0020, ADR-0021).
+
+`diagnose` checks the container runtime, whether the project can be mounted, the pinned
+images, every egress profile and the stale leftovers of earlier runs, and says for each
+adapter whether it can run under the effective config. It never pulls an image and never
+talks to a registry; under a proxy profile it sends nothing direct.
+"""
+
+import asyncio
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from enum import StrEnum
+from pathlib import Path
+
+import httpcore
+
+from vante.adapters.base import RunnerError, redact_url
+from vante.adapters.images import PinnedImage
+from vante.adapters.registry import (
+    EGRESS_FORWARDER,
+    ContainerAdapter,
+    RegisteredAdapter,
+    Registry,
+)
+from vante.config import DIRECT, Config
+from vante.container_runner import (
+    ContainerCli,
+    LeftoverState,
+    check_egress_path,
+    check_mount,
+    remove_stale,
+)
+from vante.egress import (
+    Egress,
+    EgressError,
+    check_reachable,
+    refuse_environment_proxy,
+    refuse_unproxyable,
+    resolve_egress,
+    shown_proxy,
+)
+from vante.keys import KEYRING_SERVICE, adapter_key, keyring_account
+
+_CLEANUP_DEADLINE = 30.0
+"""Seconds listing and removing stale leftovers may take."""
+_LOCAL_ENDPOINTS = ("unix://", "npipe://")
+"""Docker endpoints on this machine; anything else (`tcp://`, `ssh://`) is a remote daemon."""
+
+
+class Status(StrEnum):
+    """How one check went."""
+
+    OK = "ok"
+    WARNING = "warning"
+    """Worth knowing, but it stops nothing that is selected from running."""
+    FAILED = "failed"
+    """Something selected can't run because of it."""
+    SKIPPED = "skipped"
+
+
+@dataclass(frozen=True, kw_only=True)
+class Check:
+    """One thing `vante doctor` checked."""
+
+    name: str
+    status: Status
+    detail: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class Report:
+    """Everything `vante doctor` found, section by section."""
+
+    runtime: tuple[Check, ...]
+    project: tuple[Check, ...]
+    images: tuple[Check, ...]
+    egress: tuple[Check, ...]
+    leftovers: tuple[Check, ...]
+    adapters: tuple[Check, ...]
+
+    @property
+    def ok(self) -> bool:
+        """Whether everything selected can run."""
+        return all(
+            check.status is not Status.FAILED
+            for check in (
+                *self.runtime,
+                *self.project,
+                *self.images,
+                *self.egress,
+                *self.leftovers,
+                *self.adapters,
+            )
+        )
+
+
+async def diagnose(
+    registry: Registry,
+    cli: ContainerCli,
+    config: Config,
+    *,
+    project: Path | None,
+    network: httpcore.AsyncNetworkBackend | None = None,
+    env: Mapping[str, str] | None = None,
+) -> Report:
+    """Check what can run here under `config`, and remove the stale leftovers of earlier runs.
+
+    `project` is the project whose mounting is checked, `None` outside one. `network` is the
+    network proxies are checked over, and `env` the process environment; both are the real
+    ones when `None`, and tests pass fakes.
+    """
+    runtime = await _runtime(cli, Path(config.container.cli).name)
+    egress = {adapter.name: resolve_egress(config, adapter.name) for adapter in registry}
+    proxied = any(
+        isinstance(adapter, ContainerAdapter) and egress[adapter.name].proxy is not None
+        for adapter in registry
+    )
+    if runtime.usable:
+        images = tuple(
+            [
+                await _image_check(cli, name, image, needed=name != EGRESS_FORWARDER or proxied)
+                for name, image in sorted(registry.images.items())
+            ]
+        )
+    else:
+        images = tuple(
+            Check(name=name, status=Status.SKIPPED, detail="not checked: no container runtime")
+            for name in sorted(registry.images)
+        )
+    present = {check.name: check.status is Status.OK for check in images}
+    leftovers = await _leftovers(cli) if runtime.usable else ()
+    mount = await _mount_check(cli, config, project, runtime, registry, present)
+    selected = {config.egress.profile, *config.egress.adapters.values()}
+    profiles = [
+        await _profile(
+            name,
+            config,
+            selected=name in selected,
+            env=env,
+            network=network,
+            cli=cli,
+            runtime=runtime,
+            forwarder=registry.egress_forwarder,
+        )
+        for name in [DIRECT, *sorted(config.egress.profiles)]
+    ]
+    found = _Found(
+        config=config,
+        runtime=runtime,
+        present=present,
+        mount=mount,
+        profiles={profile.name: profile for profile in profiles},
+    )
+    adapters = tuple(found.adapter(adapter, egress[adapter.name]) for adapter in registry)
+    return Report(
+        runtime=runtime.checks,
+        project=(mount,),
+        images=images,
+        egress=tuple(profile.check for profile in profiles),
+        leftovers=leftovers,
+        adapters=adapters,
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Found:
+    """What the checks found that decides whether an adapter can run."""
+
+    config: Config
+    runtime: "_Runtime"
+    present: Mapping[str, bool]
+    mount: Check
+    profiles: Mapping[str, "_Profile"]
+
+    def adapter(self, adapter: RegisteredAdapter, egress: Egress) -> Check:
+        """Whether `adapter` can run under `egress`, and if not, every reason why not."""
+        reasons = []
+        if isinstance(adapter, ContainerAdapter):
+            reasons += self._container(adapter)
+            required = adapter.manifest_file.required_keys
+        else:
+            required = adapter.manifest.required_keys
+        profile = self.profiles[egress.profile]
+        if adapter.manifest is not None:
+            try:
+                refuse_unproxyable(egress, adapter.manifest)
+            except EgressError as error:
+                reasons.append(str(error))
+        if profile.host_error is not None:
+            reasons.append(f"its egress profile {profile.name} can't be used (see Egress)")
+        elif isinstance(adapter, ContainerAdapter) and profile.container_error is not None:
+            reasons.append(
+                f"its egress profile {profile.name} can't be used from a container (see Egress)"
+            )
+        reasons += [
+            _missing_key(key) for key in sorted(required) if adapter_key(key, self.config) is None
+        ]
+        pin = self.config.egress.adapters.get(adapter.name)
+        pinned = "" if pin is None else f", pinned to {pin}"
+        if not reasons:
+            return Check(name=adapter.name, status=Status.OK, detail=f"can run{pinned}")
+        return Check(
+            name=adapter.name,
+            status=Status.FAILED,
+            detail=f"can't run{pinned}: {'; '.join(reasons)}",
+        )
+
+    def _container(self, adapter: ContainerAdapter) -> list[str]:
+        if adapter.manifest is None:
+            return ["images.lock pins no image for it"]
+        if not self.runtime.usable:
+            return [f"the container CLI {self.runtime.binary} isn't usable"]
+        reasons = []
+        if not self.present[adapter.name]:
+            reasons.append(f"its image isn't pulled; run `vante tools pull {adapter.name}`")
+        if self.mount.status is Status.FAILED:
+            reasons.append("the project mount check failed (see Project)")
+        return reasons
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Profile:
+    """What `vante doctor` found out about one egress profile."""
+
+    name: str
+    selected: bool
+    shown: str | None = None
+    """The proxy without its credentials; `None` for ``direct``."""
+    host_error: str | None = None
+    """Why no run can use it, or `None` if runs can."""
+    container_error: str | None = None
+    """Why container runs can't use it, or `None` if they can or it wasn't checked."""
+    not_checked: str | None = None
+    """Why the path through the egress forwarder wasn't checked."""
+
+    @property
+    def check(self) -> Check:
+        prefix = "selected; " if self.selected else ""
+        failed = Status.FAILED if self.selected else Status.WARNING
+        if self.host_error is not None:
+            return Check(name=self.name, status=failed, detail=prefix + self.host_error)
+        if self.shown is None:
+            return Check(name=self.name, status=Status.OK, detail=prefix + "no proxy")
+        reachable = f"{prefix}{self.shown} is reachable from the host"
+        if self.container_error is not None:
+            detail = f"{reachable}, but not from a container: {self.container_error}"
+            return Check(name=self.name, status=failed, detail=detail)
+        if self.not_checked is not None:
+            detail = f"{reachable}; not checked from a container: {self.not_checked}"
+            return Check(name=self.name, status=Status.OK, detail=detail)
+        detail = f"{reachable} and from a container through the egress forwarder"
+        return Check(name=self.name, status=Status.OK, detail=detail)
+
+
+async def _profile(
+    name: str,
+    config: Config,
+    *,
+    selected: bool,
+    env: Mapping[str, str] | None,
+    network: httpcore.AsyncNetworkBackend | None,
+    cli: ContainerCli,
+    runtime: "_Runtime",
+    forwarder: PinnedImage | None,
+) -> _Profile:
+    """Check `name` from the host and, for a proxy profile, through the egress forwarder."""
+    if name == DIRECT:
+        try:
+            refuse_environment_proxy(Egress(profile=DIRECT), env)
+        except EgressError as error:
+            return _Profile(name=name, selected=selected, host_error=str(error))
+        return _Profile(name=name, selected=selected)
+    egress = Egress(profile=name, proxy=config.egress.profiles[name].url)
+    found = _Profile(name=name, selected=selected, shown=shown_proxy(egress))
+    try:
+        await check_reachable(egress, network)
+    except EgressError as error:
+        return replace(found, host_error=str(error))
+    if not runtime.usable:
+        return replace(found, not_checked="no container runtime")
+    if runtime.podman:
+        return replace(
+            found, container_error="vante doesn't support proxied container runs on Podman yet"
+        )
+    try:
+        await check_egress_path(cli, config, egress, forwarder)
+    except RunnerError as error:
+        return replace(found, container_error=egress.redact(str(error)))
+    return found
+
+
+_LEFTOVERS = {
+    LeftoverState.REMOVED: (Status.OK, "removed: its lease ran out"),
+    LeftoverState.NOT_REMOVED: (
+        Status.WARNING,
+        "its lease ran out, but vante couldn't remove it; the next run tries again",
+    ),
+    LeftoverState.UNLEASED: (
+        Status.WARNING,
+        "left alone: it has no lease vante can read, so another vante may still be using it; "
+        "remove it yourself if none is running",
+    ),
+    LeftoverState.LIVE: (Status.OK, "left alone: a run of another vante is using it"),
+}
+
+
+async def _leftovers(cli: ContainerCli) -> tuple[Check, ...]:
+    """Remove the stale leftovers of earlier runs, as a run does first, and report them all."""
+    try:
+        async with asyncio.timeout(_CLEANUP_DEADLINE):
+            found = await remove_stale(cli)
+    except TimeoutError:
+        return (
+            Check(
+                name="leftovers",
+                status=Status.WARNING,
+                detail=f"not checked: listing them took longer than {_CLEANUP_DEADLINE:g} s",
+            ),
+        )
+    except RunnerError as error:
+        return (Check(name="leftovers", status=Status.WARNING, detail=f"not checked: {error}"),)
+    if not found:
+        return (Check(name="leftovers", status=Status.OK, detail="none"),)
+    return tuple(
+        Check(name=f"{leftover.kind} {leftover.name}", status=status, detail=detail)
+        for leftover in found
+        for status, detail in [_LEFTOVERS[leftover.state]]
+    )
+
+
+async def _mount_check(
+    cli: ContainerCli,
+    config: Config,
+    project: Path | None,
+    runtime: "_Runtime",
+    registry: Registry,
+    present: Mapping[str, bool],
+) -> Check:
+    """Whether the runtime can mount the project, checked with a pinned image that is present,
+    the egress forwarder's if it is."""
+    if project is None:
+        return Check(name="mount", status=Status.SKIPPED, detail="not checked: not in a project")
+    name = str(project)
+    if not runtime.usable:
+        return Check(name=name, status=Status.SKIPPED, detail="not checked: no container runtime")
+    candidates = sorted(present, key=lambda image: (image != EGRESS_FORWARDER, image))
+    image = next((registry.images[c] for c in candidates if present[c]), None)
+    if image is None:
+        return Check(
+            name=name,
+            status=Status.SKIPPED,
+            detail="not checked: no pinned image is present to check it with",
+        )
+    try:
+        await check_mount(cli, config, project, image)
+    except RunnerError as error:
+        return Check(name=name, status=Status.FAILED, detail=str(error))
+    return Check(name=name, status=Status.OK, detail="the container runtime can mount it")
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Runtime:
+    binary: str
+    podman: bool = False
+    checks: tuple[Check, ...]
+
+    @property
+    def usable(self) -> bool:
+        return all(check.status is not Status.FAILED for check in self.checks)
+
+
+async def _runtime(cli: ContainerCli, binary: str) -> _Runtime:
+    """The container CLI: on PATH, its daemon answering, and a setup vante supports."""
+
+    def failed(detail: str) -> _Runtime:
+        return _Runtime(
+            binary=binary, checks=(Check(name=binary, status=Status.FAILED, detail=detail),)
+        )
+
+    try:
+        info = await cli.call(["info", "--format", "{{json .}}"])
+    except RunnerError as error:
+        return failed(str(error))
+    if info.exit_status != 0:
+        error = _last_line(info.stderr) or f"exit status {info.exit_status}"
+        return failed(f"found, but its daemon doesn't answer: {error}")
+    try:
+        daemon = json.loads(info.stdout)
+        if not isinstance(daemon, dict):
+            raise TypeError
+    except (ValueError, TypeError):
+        return failed(f"found, but `{binary} info` answered with something other than JSON")
+    if binary == "podman" or isinstance(daemon.get("host"), dict):
+        version = daemon.get("version")
+        number = version.get("Version") if isinstance(version, dict) else None
+        detail = (
+            f"Podman {number or '(unknown version)'}, whose daemon answers; vante supports it "
+            "for direct runs, but not yet for proxied container runs"
+        )
+        return _Runtime(
+            binary=binary,
+            podman=True,
+            checks=(Check(name=binary, status=Status.WARNING, detail=detail),),
+        )
+    system = daemon.get("OperatingSystem") or "unknown system"
+    version = daemon.get("ServerVersion") or "unknown"
+    checks = [
+        Check(
+            name=binary,
+            status=Status.OK,
+            detail=f"found; the daemon answers ({system}, version {version})",
+        ),
+        await _context(cli),
+    ]
+    rootless = any("name=rootless" in str(option) for option in daemon.get("SecurityOptions") or [])
+    checks.append(
+        Check(
+            name="rootless",
+            status=Status.FAILED,
+            detail="yes: vante doesn't support rootless Docker yet",
+        )
+        if rootless
+        else Check(name="rootless", status=Status.OK, detail="no")
+    )
+    return _Runtime(binary=binary, checks=tuple(checks))
+
+
+async def _context(cli: ContainerCli) -> Check:
+    """Whether the current Docker context (`DOCKER_HOST` included) is a local socket."""
+    inspected = await cli.call(["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
+    host = inspected.stdout.strip()
+    if inspected.exit_status != 0 or not host:
+        error = _last_line(inspected.stderr) or f"exit status {inspected.exit_status}"
+        return Check(
+            name="context",
+            status=Status.WARNING,
+            detail=f"vante couldn't tell whether it is local: {error}",
+        )
+    if host.startswith(_LOCAL_ENDPOINTS):
+        return Check(name="context", status=Status.OK, detail=f"local ({host})")
+    return Check(
+        name="context",
+        status=Status.FAILED,
+        detail=f"remote ({redact_url(host)}): vante doesn't support remote Docker contexts yet",
+    )
+
+
+def _last_line(text: str) -> str:
+    lines = text.strip().splitlines()
+    return lines[-1].strip() if lines else ""
+
+
+async def _image_check(cli: ContainerCli, name: str, image: PinnedImage, *, needed: bool) -> Check:
+    """Whether the pinned image is present by its digest; `needed` says whether anything
+    selected needs it.
+
+    vante only ever uses an image by its digest, so the only way to have it "with another
+    digest" is the pin's tag naming another image locally: pulled by tag after the tag moved,
+    or built locally. Neither is the pinned image, so vante can't run it.
+    """
+    if await cli.has_image(image.by_digest):
+        return Check(name=name, status=Status.OK, detail="present")
+    tag = f"{image.repository}:{image.tag}"
+    if await cli.has_image(tag):
+        problem = f"digest mismatch: {tag} is present, but not as the pinned {image.digest}"
+    else:
+        problem = "missing"
+    pull = f"run `vante tools pull {name}`"
+    if needed:
+        return Check(name=name, status=Status.FAILED, detail=f"{problem}; {pull}")
+    return Check(
+        name=name,
+        status=Status.WARNING,
+        detail=f"{problem}; only proxied container runs need it; {pull}",
+    )
+
+
+def _missing_key(name: str) -> str:
+    return (
+        f"it needs the {name} key; set [keys] {name} in the global config or "
+        f"VANTE_KEYS__{name.upper()}, or store it in the OS keychain (service {KEYRING_SERVICE}, "
+        f"account {keyring_account(name)})"
+    )

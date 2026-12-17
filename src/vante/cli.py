@@ -2,8 +2,8 @@
 
 `vante.project` creates and finds projects and investigations, `vante.runner`
 runs adapters, `vante.tools` describes adapters and pulls their images,
-`vante.inspect` builds read-only inspection views and `vante.export` writes the
-knowledge base out.
+`vante.inspect` builds read-only inspection views, `vante.export` writes the
+knowledge base out and `vante.doctor` checks what can run.
 """
 
 import asyncio
@@ -13,6 +13,7 @@ from functools import partial
 from pathlib import Path
 from typing import Annotated, NoReturn
 
+import httpcore
 import httpx
 import typer
 from rich.console import Console
@@ -26,6 +27,7 @@ from vante.adapters.manifest import ManifestError
 from vante.adapters.registry import Registry, UnknownAdapterError, bundled_registry
 from vante.config import Config, ConfigError, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli, PullError
+from vante.doctor import Status, diagnose
 from vante.export import export_graphml, export_json
 from vante.ingest import IngestError
 from vante.inspect import (
@@ -580,6 +582,74 @@ def _echo_tool_info(info: ToolInfo) -> None:
         source = "manifest default" if limit.source is None else f"set by {limit.source}"
         typer.echo(f"  {limit.name:<{name_width}}  {limit.value:<{value_width}}  {source}")
     typer.echo(f"Hardening exceptions: {names(info.hardening_exceptions)}")
+
+
+def egress_network() -> httpcore.AsyncNetworkBackend | None:
+    """The network `vante doctor` checks proxies over from the host: `None`, the real one.
+
+    The seam for tests, which replace it with a fake proxy.
+    """
+    return None
+
+
+_MARKS = {
+    Status.OK: ("✓", "green"),
+    Status.WARNING: ("!", "yellow"),
+    Status.FAILED: ("✗", "red"),
+    Status.SKIPPED: ("-", "dim"),
+}
+
+
+@app.command()
+def doctor() -> None:
+    """Check what can run here, and why not: the container runtime, the project's mount,
+    images, egress profiles and adapters. Removes stale leftovers of earlier runs."""
+    try:
+        project, investigation = _config_dirs()
+        config = load_config(project_dir=project, investigation_dir=investigation)
+        registry = adapter_registry()
+        report = asyncio.run(
+            diagnose(
+                registry,
+                _containers(config),
+                config,
+                project=project,
+                network=egress_network(),
+            )
+        )
+    except (ManifestError, ImagesLockError, ConfigError, OSError) as error:
+        _fail(str(error))
+    source = setting_source("egress.profile", project_dir=project, investigation_dir=investigation)
+    selected = "the default" if source is None else f"selected by {source}"
+    sections = (
+        ("Container runtime", report.runtime),
+        ("Project", report.project),
+        ("Images", report.images),
+        ("Egress profiles", report.egress),
+        ("Leftovers", report.leftovers),
+        (
+            f"Adapters, under the egress profile {config.egress.profile} ({selected})",
+            report.adapters,
+        ),
+    )
+    console = Console()
+    for title, checks in sections:
+        if not checks:
+            continue
+        console.print(Text(title, style="bold"))
+        table = Table.grid(padding=(0, 1))
+        table.add_column(no_wrap=True)
+        table.add_column(no_wrap=True)
+        table.add_column()
+        for check in checks:
+            mark, style = _MARKS[check.status]
+            table.add_row(Text(f"  {mark}", style=style), Text(check.name), Text(check.detail))
+        console.print(table)
+    if report.ok:
+        console.print(Text("Everything selected can run.", style="green"))
+        return
+    console.print(Text("Something selected can't run.", style="red"))
+    raise typer.Exit(1)
 
 
 def dev_run_transport() -> httpx.AsyncBaseTransport | None:

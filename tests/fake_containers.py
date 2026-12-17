@@ -14,15 +14,25 @@ every command vante asked for, in order, so tests can assert the egress network'
 
 import asyncio
 import csv
+import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from vante.adapters.base import RunnerError
 from vante.container_runner import Completed, PullError
 from vante.schema import ContractRecord, serialize_record
 
 KILLED = 137
 """The exit status `docker run` reports for a container stopped by `docker kill`."""
+
+DOCKER_INFO = {
+    "ServerVersion": "29.8.2",
+    "OperatingSystem": "OrbStack",
+    "Name": "orbstack",
+    "SecurityOptions": ["name=seccomp,profile=builtin", "name=cgroupns"],
+}
+"""What a local, rootful Docker daemon says about itself, in part."""
 
 DEFAULT_SIZE = 100_000_000
 """The size of a present image the fake has no size for: 100 MB."""
@@ -119,12 +129,23 @@ class FakeContainerCli:
     prepare: Callable[[Path], None] | None = None
     """Anything else the container does to its run directory."""
     missing_images: set[str] = field(default_factory=set)
-    """The image references that aren't present locally; every other one is. A pull makes
-    one present."""
+    """The image references by digest that aren't present locally; every other one is. A
+    pull makes one present."""
+    tagged: set[str] = field(default_factory=set)
+    """The `repository:tag` references that are present locally; no other one is."""
     forwarder_ip: str = "172.30.0.2"
     """What `inspect` answers for the forwarder's address on the egress network."""
     daemon: str = "OrbStack\torbstack"
     """What `info` answers: the daemon's operating system and name, tab-separated."""
+    info: Mapping[str, object] = field(default_factory=lambda: dict(DOCKER_INFO))
+    """What `info --format '{{json .}}'` answers, as JSON."""
+    context_host: str = "unix:///var/run/docker.sock"
+    """What `context inspect` answers: the current Docker context's endpoint."""
+    unmountable: bool = False
+    """Whether the runtime can't mount the project, as with Colima and a path outside `~`. A
+    `run` that mounts a directory otherwise creates the file its last argument names there."""
+    not_installed: bool = False
+    """Whether the CLI binary isn't on PATH, so every command fails to start."""
     leftovers: str = ""
     """What `ps -a` answers: labelled containers, one `<name>\t<expires>` per line."""
     leftover_networks: str = ""
@@ -150,12 +171,23 @@ class FakeContainerCli:
     pull_platforms: list[str | None] = field(default_factory=list)
     _processes: dict[str, _FakeProcess] = field(default_factory=dict)
 
+    def _start(self) -> None:
+        if self.not_installed:
+            raise RunnerError(
+                "the container CLI 'docker' isn't installed or isn't on PATH; "
+                "install Docker, OrbStack, Colima or Podman, or set container.cli"
+            )
+
     async def has_image(self, reference: str) -> bool:
+        self._start()
         self.inspected.append(reference)
         self.log.append(("image", "inspect", "--format", "{{.Id}}", reference))
+        if "@" not in reference:
+            return reference in self.tagged
         return reference not in self.missing_images
 
     async def call(self, args: Sequence[str], *, env: Mapping[str, str] | None = None) -> Completed:
+        self._start()
         self.calls.append(FakeCall(args=tuple(args), env=dict(env or {})))
         self.log.append(tuple(args))
         command = " ".join(args[:2]) if args[0] == "network" else args[0]
@@ -163,15 +195,31 @@ class FakeContainerCli:
             await asyncio.Event().wait()
         if command in self.results:
             return self.results[command]
+        if command == "run" and "--mount" in args:
+            return self._mounting_run(args)
         answers = {
             "inspect": self.forwarder_ip + "\n",
-            "info": self.daemon + "\n",
+            "info": (json.dumps(self.info) if "{{json .}}" in args else self.daemon) + "\n",
+            "context": self.context_host + "\n",
             "ps": self.leftovers,
             "network ls": self.leftover_networks,
             # An egress network whose gateway is isolated: no `Gateway` in its IPAM config.
             "network inspect": '[{"Subnet":"172.30.0.0/16"}]\n',
         }
         return Completed(exit_status=0, stdout=answers.get(command, ""), stderr="")
+
+    def _mounting_run(self, args: Sequence[str]) -> Completed:
+        run_dir = _mounted_run_dir(args)
+        if self.unmountable:
+            return Completed(
+                exit_status=125,
+                stdout="",
+                stderr='docker: Error response from daemon: invalid mount config for type "bind": '
+                f"bind source path does not exist: {run_dir}\n",
+            )
+        if args[-1].startswith("/artifacts/"):
+            (run_dir / args[-1].removeprefix("/artifacts/")).touch()
+        return Completed(exit_status=0, stdout="", stderr="")
 
     async def image_size(self, reference: str) -> int | None:
         self.inspected.append(reference)

@@ -196,7 +196,7 @@ built-in defaults < global ~/.config/vante/config.toml < project vante.toml
   < investigation vante.toml < VANTE_* env < CLI flags
 ```
 
-- **Global:** LLM providers and their API keys (`[providers.anthropic] api_key`, or the OS keychain), models per role (`[models]`), the LLM egress (`llm.egress`, global only; ADR-0025), container CLI and extra arguments, egress profile definitions and the default egress selection.
+- **Global:** LLM providers and their API keys (`[providers.anthropic] api_key`, or the OS keychain), adapter keys (`[keys] <name>`, or the OS keychain), models per role (`[models]`), the LLM egress (`llm.egress`, global only; ADR-0025), container CLI and extra arguments, egress profile definitions and the default egress selection.
 - **Project:** enabled specialists (`specialists`), the egress profile and per-adapter egress pins (which win over every layer's `egress.profile` selection, ADR-0021), the auto-approve policy (`auto_approve`), the blackboard's depth cap (`[blackboard] max_depth`), concurrency caps (`[concurrency] specialists`, `containers`), model overrides, budgets.
 - **Investigation:** description, seeds, model overrides, the egress profile, its own auto-approve policy.
 

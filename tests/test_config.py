@@ -826,6 +826,45 @@ def test_cli_overrides_refuse_provider_secrets(env: dict[str, str]) -> None:
     assert "sk-cli-leaked" not in message
 
 
+def test_adapter_keys_load_from_the_global_config_and_env_beats_it(env: dict[str, str]) -> None:
+    assert load_config(env=env).keys == {}
+
+    write(global_config(env), '[keys]\nhibp = "hibp-global-key"\n')
+    assert load_config(env=env).keys["hibp"].get_secret_value() == "hibp-global-key"
+
+    env["VANTE_KEYS__HIBP"] = "hibp-env-key"
+    assert load_config(env=env).keys["hibp"].get_secret_value() == "hibp-env-key"
+
+
+@pytest.mark.parametrize("layer", ["project", "investigation"])
+def test_adapter_keys_are_refused_in_project_and_investigation_configs(
+    env: dict[str, str], tmp_path: Path, layer: str
+) -> None:
+    config_toml = write(tmp_path / layer / "vante.toml", '[keys]\nhibp = "hibp-leaked-key"\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_with(env, config_toml, layer)
+
+    message = str(excinfo.value)
+    assert "keys.hibp" in message
+    assert "set it in the global config" in message
+    assert "hibp-leaked-key" not in message
+
+
+def test_cli_overrides_refuse_adapter_keys(env: dict[str, str]) -> None:
+    with pytest.raises(ConfigError, match=r"keys\.hibp"):
+        load_config(env=env, overrides={"keys.hibp": "hibp-cli-key"})
+
+
+def test_an_adapter_key_never_appears_in_repr_or_dump(env: dict[str, str]) -> None:
+    write(global_config(env), '[keys]\nhibp = "hibp-topsecret-key"\n')
+
+    config = load_config(env=env)
+
+    for text in (repr(config), str(config), config.model_dump_json(), str(config.model_dump())):
+        assert "hibp-topsecret-key" not in text
+
+
 def test_setting_source_is_none_for_a_setting_no_layer_sets(env: dict[str, str]) -> None:
     assert setting_source("adapters.subfinder.limits.memory", env=env) is None
 

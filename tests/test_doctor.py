@@ -1,0 +1,633 @@
+"""`vante.doctor.diagnose`: what can run here, and why not (design §5, ADR-0020, ADR-0021).
+
+The container CLI is a fake that never runs Docker, and proxies are fake networks, so
+nothing touches the network.
+"""
+
+import os
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+import httpx
+import pytest
+from fake_containers import DOCKER_INFO, FakeContainerCli
+from fake_proxy import FakeProxy
+from keyring.backend import KeyringBackend
+
+from vante.adapters.registry import Registry, load_registry
+from vante.config import Config
+from vante.container_runner import Completed
+from vante.doctor import Check, Report, Status, diagnose
+
+REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
+SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
+FORWARDER = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "1" * 64
+
+
+@pytest.fixture
+def registry() -> Registry:
+    return load_registry(
+        adapters_dir=REGISTRY_FIXTURES / "adapters", lock=REGISTRY_FIXTURES / "images.lock"
+    )
+
+
+@pytest.fixture
+def pinned(registry: Registry) -> Registry:
+    """The fixture registry without holehe, which images.lock doesn't pin, so it can't run."""
+    adapters = {name: a for name, a in registry.adapters.items() if name != "holehe"}
+    return Registry(adapters, registry.images)
+
+
+def pinned_holehe(tmp_path: Path, *, required_keys: str) -> Registry:
+    """A registry with holehe, which can't use a proxy, pinned along with the forwarder."""
+    adapters = tmp_path / "adapters"
+    (adapters / "holehe").mkdir(parents=True)
+    manifest = (REGISTRY_FIXTURES / "adapters" / "holehe" / "manifest.toml").read_text()
+    manifest = manifest.replace('required_keys = ["hibp"]', f"required_keys = {required_keys}")
+    (adapters / "holehe" / "manifest.toml").write_text(manifest)
+    repository = "ghcr.io/jslaw42/vante-adapter"
+    lock = tmp_path / "images.lock"
+    lock.write_text(
+        "[images]\n"
+        f'holehe = "{repository}-holehe:2.0.0-0123456789ab@sha256:{"cd" * 32}"\n'
+        f'egress-forwarder = "{repository}-egress-forwarder:1.0.0-aaaaaaaaaaaa@sha256:{"1" * 64}"\n'
+    )
+    return load_registry(adapters_dir=adapters, lock=lock)
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    path = tmp_path / "project"
+    path.mkdir()
+    return path
+
+
+def statuses(checks: Sequence[Check]) -> dict[str, Status]:
+    return {check.name: check.status for check in checks}
+
+
+async def test_with_a_working_docker_every_pinned_adapter_can_run_direct(
+    registry: Registry, project: Path
+) -> None:
+    report = await diagnose(registry, FakeContainerCli(), Config(), project=project, env={})
+
+    assert isinstance(report, Report)
+    assert statuses(report.adapters) == {
+        "dns": Status.OK,
+        "holehe": Status.FAILED,  # images.lock pins no image for it
+        "subfinder": Status.OK,
+    }
+    assert [check.detail for check in report.adapters if check.name == "subfinder"] == ["can run"]
+
+
+def check(checks: Sequence[Check], name: str) -> Check:
+    [found] = [c for c in checks if c.name == name]
+    return found
+
+
+async def test_a_missing_image_is_reported_and_its_adapter_cant_run_until_it_is_pulled(
+    registry: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli(missing_images={SUBFINDER})
+
+    report = await diagnose(registry, containers, Config(), project=project, env={})
+
+    image = check(report.images, "subfinder")
+    assert image.status is Status.FAILED
+    assert image.detail == "missing; run `vante tools pull subfinder`"
+    assert check(report.images, "egress-forwarder").status is Status.OK
+    subfinder = check(report.adapters, "subfinder")
+    assert subfinder.status is Status.FAILED
+    assert subfinder.detail == "can't run: its image isn't pulled; run `vante tools pull subfinder`"
+    assert containers.pulls == []
+    assert not report.ok
+
+
+async def test_an_image_tagged_like_the_pin_but_with_another_digest_is_a_mismatch(
+    registry: Registry, project: Path
+) -> None:
+    tag = "ghcr.io/jslaw42/vante-adapter-subfinder:2.6.7-0123456789ab"
+    containers = FakeContainerCli(missing_images={SUBFINDER}, tagged={tag})
+
+    report = await diagnose(registry, containers, Config(), project=project, env={})
+
+    image = check(report.images, "subfinder")
+    assert image.status is Status.FAILED
+    assert image.detail == (
+        f"digest mismatch: {tag} is present, but not as the pinned sha256:{'ab' * 32}; "
+        "run `vante tools pull subfinder`"
+    )
+    assert check(report.adapters, "subfinder").detail == (
+        "can't run: its image isn't pulled; run `vante tools pull subfinder`"
+    )
+
+
+async def test_a_missing_egress_forwarder_is_only_a_warning_when_every_adapter_runs_direct(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli(missing_images={FORWARDER})
+
+    report = await diagnose(pinned, containers, Config(), project=project, env={})
+
+    forwarder = check(report.images, "egress-forwarder")
+    assert forwarder.status is Status.WARNING
+    assert forwarder.detail == (
+        "missing; only proxied container runs need it; run `vante tools pull egress-forwarder`"
+    )
+    assert report.ok
+
+
+async def test_without_the_container_cli_only_native_adapters_can_run(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli(not_installed=True)
+
+    report = await diagnose(pinned, containers, Config(), project=project, env={})
+
+    cli = check(report.runtime, "docker")
+    assert cli.status is Status.FAILED
+    assert "isn't installed or isn't on PATH" in cli.detail
+    assert statuses(report.images) == {
+        "egress-forwarder": Status.SKIPPED,
+        "subfinder": Status.SKIPPED,
+    }
+    assert check(report.adapters, "dns").status is Status.OK
+    assert check(report.adapters, "subfinder").detail == (
+        "can't run: the container CLI docker isn't usable"
+    )
+    assert not report.ok
+
+
+async def test_a_daemon_that_doesnt_answer_is_named_with_the_clis_error(
+    pinned: Registry, project: Path
+) -> None:
+    down = Completed(
+        exit_status=1,
+        stdout='{"ServerVersion": ""}\n',
+        stderr="failed to connect to the docker API at unix:///var/run/docker.sock; check if "
+        "the path is correct and if the daemon is running\n",
+    )
+    containers = FakeContainerCli(results={"info": down})
+
+    report = await diagnose(pinned, containers, Config(), project=project, env={})
+
+    assert check(report.runtime, "docker").detail == (
+        "found, but its daemon doesn't answer: failed to connect to the docker API at "
+        "unix:///var/run/docker.sock; check if the path is correct and if the daemon is running"
+    )
+    assert check(report.adapters, "subfinder").status is Status.FAILED
+
+
+async def test_a_remote_docker_context_is_unsupported_and_shown_without_credentials(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli(context_host="tcp://analyst:hunter22@build.example:2376")
+
+    report = await diagnose(pinned, containers, Config(), project=project, env={})
+
+    context = check(report.runtime, "context")
+    assert context.status is Status.FAILED
+    assert context.detail == (
+        "remote (tcp://***@build.example:2376): vante doesn't support remote Docker contexts yet"
+    )
+    assert check(report.adapters, "subfinder").status is Status.FAILED
+    assert check(report.adapters, "dns").status is Status.OK
+
+
+async def test_a_local_docker_context_and_rootful_daemon_are_reported_ok(
+    pinned: Registry, project: Path
+) -> None:
+    report = await diagnose(pinned, FakeContainerCli(), Config(), project=project, env={})
+
+    assert check(report.runtime, "docker").detail == (
+        "found; the daemon answers (OrbStack, version 29.8.2)"
+    )
+    assert check(report.runtime, "context").detail == "local (unix:///var/run/docker.sock)"
+    assert check(report.runtime, "rootless").detail == "no"
+    assert report.ok
+
+
+async def test_rootless_docker_is_unsupported(pinned: Registry, project: Path) -> None:
+    rootless = ["name=seccomp,profile=builtin", "name=rootless"]
+    containers = FakeContainerCli(info={**DOCKER_INFO, "SecurityOptions": rootless})
+
+    report = await diagnose(pinned, containers, Config(), project=project, env={})
+
+    rootless = check(report.runtime, "rootless")
+    assert rootless.status is Status.FAILED
+    assert rootless.detail == "yes: vante doesn't support rootless Docker yet"
+    assert check(report.adapters, "subfinder").status is Status.FAILED
+
+
+PODMAN_INFO = {
+    "host": {"os": "linux", "security": {"rootless": True}},
+    "version": {"Version": "5.6.1"},
+}
+
+
+async def test_podman_is_named_and_its_adapters_run_direct(pinned: Registry, project: Path) -> None:
+    containers = FakeContainerCli(info=PODMAN_INFO)
+    config = Config.model_validate({"container": {"cli": "/usr/bin/podman"}})
+
+    report = await diagnose(pinned, containers, config, project=project, env={})
+
+    assert statuses(report.runtime) == {"podman": Status.WARNING}
+    assert check(report.runtime, "podman").detail == (
+        "Podman 5.6.1, whose daemon answers; vante supports it for direct runs, but not yet "
+        "for proxied container runs"
+    )
+    assert check(report.adapters, "subfinder").status is Status.OK
+    assert not any(call.args[0] == "context" for call in containers.calls)
+
+
+def mount_check(containers: FakeContainerCli) -> tuple[str, ...]:
+    [run] = [c.args for c in containers.calls if c.args[0] == "run" and "--mount" in c.args]
+    return run
+
+
+async def test_the_project_is_mounted_into_a_hardened_container_without_network(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli()
+
+    report = await diagnose(pinned, containers, Config(), project=project, env={})
+
+    mounted = check(report.project, str(project))
+    assert mounted.status is Status.OK
+    assert mounted.detail == "the container runtime can mount it"
+    args = mount_check(containers)
+    uid, gid = os.getuid(), os.getgid()
+    for flags in (
+        ("--rm", "--pull", "never"),
+        ("--read-only",),
+        ("--cap-drop", "ALL"),
+        ("--security-opt", "no-new-privileges"),
+        ("--user", f"{uid}:{gid}"),
+        ("--network", "none"),
+        ("--entrypoint", "python3", FORWARDER),
+    ):
+        assert any(args[i : i + len(flags)] == flags for i in range(len(args))), flags
+    assert str(project.resolve() / "artifacts" / ".runs") in args[args.index("--mount") + 1]
+    assert list((project / "artifacts" / ".runs").iterdir()) == []
+
+
+async def test_a_project_the_runtime_cant_mount_stops_container_adapters_with_a_hint(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli(unmountable=True)
+
+    report = await diagnose(pinned, containers, Config(), project=project, env={})
+
+    mounted = check(report.project, str(project))
+    assert mounted.status is Status.FAILED
+    assert "move the project there, or share its path with the VM" in mounted.detail
+    assert check(report.adapters, "subfinder").detail == (
+        "can't run: the project mount check failed (see Project)"
+    )
+    assert check(report.adapters, "dns").status is Status.OK
+
+
+async def test_outside_a_project_the_mount_check_is_skipped(pinned: Registry) -> None:
+    containers = FakeContainerCli()
+
+    report = await diagnose(pinned, containers, Config(), project=None, env={})
+
+    assert [(c.name, c.status, c.detail) for c in report.project] == [
+        ("mount", Status.SKIPPED, "not checked: not in a project")
+    ]
+    assert check(report.adapters, "subfinder").status is Status.OK
+
+
+async def test_without_a_pinned_image_present_the_mount_check_is_skipped(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli(missing_images={FORWARDER, SUBFINDER})
+
+    report = await diagnose(pinned, containers, Config(), project=project, env={})
+
+    assert check(report.project, str(project)).detail == (
+        "not checked: no pinned image is present to check it with"
+    )
+    assert not any(c.args[0] == "run" for c in containers.calls)
+
+
+async def test_leftovers_whose_lease_is_past_are_removed_and_others_left_alone(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli(
+        leftovers="vante-old\t1000\nvante-unleased\t\nvante-live\t9999999999\n",
+        leftover_networks="vante-egress-old\t1000\nvante-egress-unleased\tsoon\n",
+    )
+
+    report = await diagnose(pinned, containers, Config(), project=project, env={})
+
+    assert [(c.name, c.status, c.detail) for c in report.leftovers] == [
+        ("container vante-old", Status.OK, "removed: its lease ran out"),
+        (
+            "container vante-unleased",
+            Status.WARNING,
+            "left alone: it has no lease vante can read, so another vante may still be using "
+            "it; remove it yourself if none is running",
+        ),
+        ("container vante-live", Status.OK, "left alone: a run of another vante is using it"),
+        ("network vante-egress-old", Status.OK, "removed: its lease ran out"),
+        (
+            "network vante-egress-unleased",
+            Status.WARNING,
+            "left alone: it has no lease vante can read, so another vante may still be using "
+            "it; remove it yourself if none is running",
+        ),
+    ]
+    assert ("rm", "-f", "vante-old") in containers.log
+    assert ("network", "rm", "vante-egress-old") in containers.log
+    assert containers.log.index(("rm", "-f", "vante-old")) < containers.log.index(
+        mount_check(containers)
+    )
+    assert report.ok
+
+
+async def test_without_leftovers_there_is_nothing_to_clean_up(
+    pinned: Registry, project: Path
+) -> None:
+    report = await diagnose(pinned, FakeContainerCli(), Config(), project=project, env={})
+
+    assert [(c.name, c.status, c.detail) for c in report.leftovers] == [
+        ("leftovers", Status.OK, "none")
+    ]
+
+
+async def test_direct_is_reported_with_no_proxy(pinned: Registry, project: Path) -> None:
+    report = await diagnose(pinned, FakeContainerCli(), Config(), project=project, env={})
+
+    assert [(c.name, c.status, c.detail) for c in report.egress] == [
+        ("direct", Status.OK, "selected; no proxy")
+    ]
+
+
+async def test_a_proxy_variable_in_the_environment_stops_every_direct_run(
+    pinned: Registry, project: Path
+) -> None:
+    env = {"HTTPS_PROXY": "http://corp-proxy:3128"}
+
+    report = await diagnose(pinned, FakeContainerCli(), Config(), project=project, env=env)
+
+    direct = check(report.egress, "direct")
+    assert direct.status is Status.FAILED
+    assert direct.detail.startswith("selected; HTTPS_PROXY is set, but the egress is direct")
+    for adapter in ("dns", "subfinder"):
+        assert check(report.adapters, adapter).detail == (
+            "can't run: its egress profile direct can't be used (see Egress)"
+        )
+    assert not report.ok
+
+
+LOCAL_PROXY = "http://analyst:s3cret-pass@127.0.0.1:3128"
+
+
+def proxied(*, profile: str = "local", url: str = LOCAL_PROXY, cli: str = "docker") -> Config:
+    """A config defining the proxy profile `local` and selecting `profile`."""
+    return Config.model_validate(
+        {
+            "container": {"cli": cli},
+            "egress": {"profile": profile, "profiles": {"local": {"url": url}}},
+        }
+    )
+
+
+def proxy(*, reachable: bool = True) -> FakeProxy:
+    return FakeProxy(
+        handler=lambda request: httpx.Response(200), protocol="http", reachable=reachable
+    )
+
+
+async def test_a_proxy_profile_is_checked_from_the_host_and_through_the_egress_forwarder(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli()
+    network = proxy()
+
+    report = await diagnose(pinned, containers, proxied(), project=project, network=network, env={})
+
+    assert [(c.name, c.status, c.detail) for c in report.egress] == [
+        ("direct", Status.OK, "no proxy"),
+        (
+            "local",
+            Status.OK,
+            "selected; http://***@127.0.0.1:3128 is reachable from the host and from a "
+            "container through the egress forwarder",
+        ),
+    ]
+    assert network.tcp_connects == [("127.0.0.1", 3128)]
+    [create] = [c for c in containers.log if c[:2] == ("network", "create")]
+    assert create[2:7] == (
+        "--internal",
+        "-o",
+        "com.docker.network.bridge.gateway_mode_ipv4=isolated",
+        "-o",
+        "com.docker.network.bridge.gateway_mode_ipv6=isolated",
+    )
+    egress_network = create[-1]
+    token = egress_network.removeprefix("vante-egress-")
+    forwarder = f"vante-forwarder-{token}"
+    assert containers.log[-4:] == [
+        (
+            "inspect",
+            "--format",
+            f'{{{{(index .NetworkSettings.Networks "{egress_network}").IPAddress}}}}',
+            forwarder,
+        ),
+        ("exec", forwarder, "python3", "-I", "-B", "/opt/vante/forwarder.py", "--probe"),
+        ("rm", "-f", forwarder, f"vante-{token}"),
+        ("network", "rm", egress_network),
+    ]
+    assert statuses(report.adapters) == {"dns": Status.OK, "subfinder": Status.OK}
+    assert report.ok
+
+
+async def test_a_proxy_the_host_cant_reach_stops_its_adapters_and_starts_no_forwarder(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli()
+
+    report = await diagnose(
+        pinned, containers, proxied(), project=project, network=proxy(reachable=False), env={}
+    )
+
+    local = check(report.egress, "local")
+    assert local.status is Status.FAILED
+    assert local.detail == (
+        "selected; the egress profile local can't reach its proxy http://***@127.0.0.1:3128 "
+        "([Errno 61] Connection refused); the run is refused rather than sent direct"
+    )
+    for adapter in ("dns", "subfinder"):
+        assert check(report.adapters, adapter).detail == (
+            "can't run: its egress profile local can't be used (see Egress)"
+        )
+    assert not any(c[:2] == ("network", "create") for c in containers.log)
+    assert not report.ok
+
+
+async def test_a_proxy_the_forwarder_cant_reach_on_native_linux_gets_the_loopback_advice(
+    pinned: Registry, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    probe = Completed(exit_status=1, stdout="", stderr="host.docker.internal:3128: refused\n")
+    containers = FakeContainerCli(daemon="Ubuntu 24.04.1 LTS\tci-runner", results={"exec": probe})
+
+    report = await diagnose(pinned, containers, proxied(), project=project, network=proxy(), env={})
+
+    local = check(report.egress, "local")
+    assert local.status is Status.FAILED
+    assert local.detail.startswith(
+        "selected; http://***@127.0.0.1:3128 is reachable from the host, but not from a "
+        "container: the egress profile local can't reach its proxy"
+    )
+    assert "SocksPort 172.17.0.1:9050" in local.detail
+    assert "s3cret-pass" not in local.detail
+    assert check(report.adapters, "subfinder").detail == (
+        "can't run: its egress profile local can't be used from a container (see Egress)"
+    )
+    assert check(report.adapters, "dns").status is Status.OK
+    assert (
+        "network",
+        "rm",
+        next(c[-1] for c in containers.log if c[:2] == ("network", "create")),
+    ) in containers.log
+
+
+async def test_a_profile_nothing_selects_only_warns_when_it_doesnt_work(
+    pinned: Registry, project: Path
+) -> None:
+    report = await diagnose(
+        pinned,
+        FakeContainerCli(),
+        proxied(profile="direct"),
+        project=project,
+        network=proxy(reachable=False),
+        env={},
+    )
+
+    assert check(report.egress, "direct").detail == "selected; no proxy"
+    assert check(report.egress, "local").status is Status.WARNING
+    assert report.ok
+
+
+async def test_an_adapter_that_cant_use_a_proxy_gets_the_direct_pin_hint(
+    project: Path, tmp_path: Path
+) -> None:
+    registry = pinned_holehe(tmp_path, required_keys="[]")
+
+    report = await diagnose(
+        registry, FakeContainerCli(), proxied(), project=project, network=proxy(), env={}
+    )
+
+    assert check(report.adapters, "holehe").detail == (
+        "can't run: the holehe adapter can't run behind a proxy, but the egress profile local "
+        "is selected for it; pin it to direct in the project config ([egress.adapters] holehe = "
+        '"direct") to run it'
+    )
+
+
+async def test_under_podman_a_proxy_profile_stops_container_adapters_but_not_native_ones(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli(info=PODMAN_INFO)
+    config = proxied(cli="podman")
+
+    report = await diagnose(pinned, containers, config, project=project, network=proxy(), env={})
+
+    assert check(report.egress, "local").detail == (
+        "selected; http://***@127.0.0.1:3128 is reachable from the host, but not from a "
+        "container: vante doesn't support proxied container runs on Podman yet"
+    )
+    assert check(report.adapters, "subfinder").status is Status.FAILED
+    assert check(report.adapters, "dns").status is Status.OK
+    assert not any(c[:2] == ("network", "create") for c in containers.log)
+
+
+async def test_an_https_proxy_profile_stops_container_adapters(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli()
+    config = proxied(url="https://proxy.corp.example:8443")
+
+    report = await diagnose(pinned, containers, config, project=project, network=proxy(), env={})
+
+    assert "which container adapters can't use yet" in check(report.egress, "local").detail
+    assert check(report.adapters, "subfinder").status is Status.FAILED
+    assert check(report.adapters, "dns").status is Status.OK
+    assert not any(c[:2] == ("network", "create") for c in containers.log)
+
+
+async def test_a_missing_egress_forwarder_stops_container_adapters_under_a_proxy_profile(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli(missing_images={FORWARDER})
+
+    report = await diagnose(pinned, containers, proxied(), project=project, network=proxy(), env={})
+
+    forwarder = check(report.images, "egress-forwarder")
+    assert (forwarder.status, forwarder.detail) == (
+        Status.FAILED,
+        "missing; run `vante tools pull egress-forwarder`",
+    )
+    assert check(report.egress, "local").detail.endswith(
+        "but not from a container: the egress forwarder image isn't present locally; "
+        "run `vante tools pull egress-forwarder`"
+    )
+    assert check(report.adapters, "subfinder").status is Status.FAILED
+
+
+@pytest.fixture
+def needs_a_key(tmp_path: Path) -> Registry:
+    """A registry whose one container adapter, holehe, is pinned and needs the hibp key."""
+    return pinned_holehe(tmp_path, required_keys='["hibp"]')
+
+
+async def test_an_adapter_whose_required_key_isnt_set_anywhere_cant_run(
+    needs_a_key: Registry, project: Path
+) -> None:
+    report = await diagnose(needs_a_key, FakeContainerCli(), Config(), project=project, env={})
+
+    assert check(report.adapters, "holehe").detail == (
+        "can't run: it needs the hibp key; set [keys] hibp in the global config or "
+        "VANTE_KEYS__HIBP, or store it in the OS keychain (service vante, account keys.hibp)"
+    )
+
+
+async def test_a_required_key_in_the_os_keychain_lets_the_adapter_run(
+    needs_a_key: Registry, project: Path, fake_keyring: KeyringBackend
+) -> None:
+    fake_keyring.set_password("vante", "keys.hibp", "hibp-key-from-keychain")
+
+    report = await diagnose(needs_a_key, FakeContainerCli(), Config(), project=project, env={})
+
+    assert check(report.adapters, "holehe").detail == "can run"
+
+
+async def test_a_required_key_in_the_config_lets_the_adapter_run(
+    needs_a_key: Registry, project: Path
+) -> None:
+    config = Config.model_validate({"keys": {"hibp": "hibp-key-from-config"}})
+
+    report = await diagnose(needs_a_key, FakeContainerCli(), config, project=project, env={})
+
+    assert check(report.adapters, "holehe").detail == "can run"
+
+
+async def test_a_forwarder_digest_mismatch_is_only_a_warning_when_every_adapter_runs_direct(
+    pinned: Registry, project: Path
+) -> None:
+    tag = "ghcr.io/jslaw42/vante-adapter-egress-forwarder:1.0.0-aaaaaaaaaaaa"
+    containers = FakeContainerCli(missing_images={FORWARDER}, tagged={tag})
+
+    report = await diagnose(pinned, containers, Config(), project=project, env={})
+
+    forwarder = check(report.images, "egress-forwarder")
+    assert forwarder.status is Status.WARNING
+    assert forwarder.detail.startswith(f"digest mismatch: {tag} is present, but not as the pinned")
+    assert forwarder.detail.endswith(
+        "; only proxied container runs need it; run `vante tools pull egress-forwarder`"
+    )
+    assert report.ok

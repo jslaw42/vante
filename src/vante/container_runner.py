@@ -46,6 +46,7 @@ import time
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
@@ -123,6 +124,13 @@ _ISOLATED_GATEWAY = (
 every host service listening on all interfaces. Isolated, the network has none (Docker 28)."""
 _NO_DNS = "127.0.0.1"
 """The proxied container's DNS server: its own loopback, where nothing answers."""
+_VM_SHARES = (
+    "If your runtime runs in a VM (Colima, Lima), it shares only some host paths, usually "
+    "your home directory: move the project there, or share its path with the VM"
+)
+_MOUNT_CHECK_DEADLINE = 60.0
+"""Seconds the mount check's container may take, startup included."""
+_CREATE_FILE = "import sys; open(sys.argv[1], 'x').close()"
 _VM_DAEMONS = ("colima", "lima-")
 """`docker info` names of daemons that run in a Lima VM, even on a Linux host."""
 
@@ -268,12 +276,10 @@ async def container_run(
             f"vante won't run the {manifest.name} container as root (UID 0); "
             "run vante as your own user"
         )
-    if egress.proxy is not None and egress.proxy.scheme == "https":
+    if _https(egress):
         raise RunnerError(
-            f"the egress profile {egress.profile} uses an https:// proxy, which container "
-            "adapters can't use yet: the egress forwarder relays TCP, so a tool checking the "
-            "proxy's certificate would see the forwarder's address instead. Pin "
-            f"{manifest.name} to an http:// or socks5h:// profile in [egress.adapters]"
+            f"{_HTTPS_PROXY.format(profile=egress.profile)}. Pin {manifest.name} to an http:// "
+            "or socks5h:// profile in [egress.adapters]"
         )
     if not await cli.has_image(image.by_digest):
         raise RunnerError(
@@ -281,16 +287,9 @@ async def container_run(
             f"run `vante tools pull {manifest.name}`"
         )
     if egress.proxy is not None:
-        if forwarder is None:
-            raise RunnerError(
-                "images.lock pins no egress forwarder image, so vante can't run "
-                f"{manifest.name} under the egress profile {egress.profile}"
-            )
-        if not await cli.has_image(forwarder.by_digest):
-            raise RunnerError(
-                "the egress forwarder image isn't present locally; "
-                "run `vante tools pull egress-forwarder`"
-            )
+        await _require_forwarder(
+            cli, forwarder, f"run {manifest.name} under the egress profile {egress.profile}"
+        )
     await _remove_stale(cli)
     limits = effective_limits(manifest, config)
     token = secrets.token_hex(8)
@@ -318,6 +317,130 @@ async def container_run(
             )
             run = await _run(cli, flags, manifest, stdin.model_dump_json().encode())
         yield run
+    finally:
+        await asyncio.to_thread(_remove, run_dir)
+
+
+_HTTPS_PROXY = (
+    "the egress profile {profile} uses an https:// proxy, which container adapters can't use "
+    "yet: the egress forwarder relays TCP, so a tool checking the proxy's certificate would "
+    "see the forwarder's address instead"
+)
+
+
+def _https(egress: Egress) -> bool:
+    return egress.proxy is not None and egress.proxy.scheme == "https"
+
+
+async def _require_forwarder(cli: ContainerCli, forwarder: PinnedImage | None, doing: str) -> None:
+    """Refuse a proxied run unless the egress forwarder's image is pinned and present."""
+    if forwarder is None:
+        raise RunnerError(f"images.lock pins no egress forwarder image, so vante can't {doing}")
+    if not await cli.has_image(forwarder.by_digest):
+        raise RunnerError(
+            "the egress forwarder image isn't present locally; "
+            "run `vante tools pull egress-forwarder`"
+        )
+
+
+async def check_egress_path(
+    cli: ContainerCli, config: Config, egress: Egress, forwarder: PinnedImage | None
+) -> None:
+    """Check that a proxied container run under `egress` can reach its proxy.
+
+    Sets up exactly what a proxied run sets up, the isolated egress network, the gateway
+    check and the egress forwarder, probes the proxy from the forwarder, and tears it all
+    down; no tool container starts. Raises `RunnerError` saying why the path doesn't work,
+    with the advice for a loopback proxy on a native Linux daemon. Never sends anything
+    direct: the probe only connects to the proxy.
+    """
+    if egress.proxy is None:
+        raise ValueError(f"the egress profile {egress.profile} has no proxy")
+    uid, gid = os.getuid(), os.getgid()
+    if uid == 0:
+        raise RunnerError("vante won't run a container as root (UID 0); run vante as your own user")
+    if _https(egress):
+        raise RunnerError(_HTTPS_PROXY.format(profile=egress.profile))
+    await _require_forwarder(cli, forwarder, f"check the egress profile {egress.profile}")
+    host = _Host(
+        cli=config.container.cli,
+        token=secrets.token_hex(8),
+        user=f"{uid}:{gid}",
+        lease=int(time.time() + _SETUP_DEADLINE) + _LEASE_MARGIN,
+    )
+    async with _route(cli, host, egress, forwarder):
+        pass
+
+
+MOUNT_CHECK_FILE = "vante-mount-check"
+"""The file the mount check's container creates in its run directory."""
+
+
+async def check_mount(cli: ContainerCli, config: Config, project: Path, image: PinnedImage) -> None:
+    """Check that the runtime mounts `project`'s run directories as a run mounts them.
+
+    A container from `image`, which must be present, starts with the run's hardening and no
+    network, and creates a file in a fresh run directory; the host then looks for it. Nothing
+    is pulled and nothing leaves the machine. Raises `RunnerError` saying why the mount
+    doesn't work, with a hint for a runtime in a VM that doesn't share the project's path.
+    """
+    uid, gid = os.getuid(), os.getgid()
+    if uid == 0:
+        raise RunnerError("vante won't run a container as root (UID 0); run vante as your own user")
+    token = secrets.token_hex(8)
+    host = _Host(
+        cli=config.container.cli,
+        token=token,
+        user=f"{uid}:{gid}",
+        lease=int(time.time() + _MOUNT_CHECK_DEADLINE) + _LEASE_MARGIN,
+    )
+    name = f"vante-{token}"
+    run_dir = project.resolve() / RUNS_DIR / token
+    run_dir.mkdir(parents=True, mode=0o700)
+    try:
+        try:
+            async with asyncio.timeout(_MOUNT_CHECK_DEADLINE):
+                done = await cli.call(
+                    [
+                        "run",
+                        "--rm",
+                        "--pull",
+                        "never",
+                        "--name",
+                        name,
+                        *host.labels,
+                        *host.hardening(_FORWARDER_RESOURCES, user=host.user),
+                        "--mount",
+                        _csv(["type=bind", f"src={run_dir}", "dst=/artifacts"]),
+                        "--network",
+                        "none",
+                        *config.container.extra_args,
+                        "--entrypoint",
+                        "python3",
+                        image.by_digest,
+                        "-I",
+                        "-c",
+                        _CREATE_FILE,
+                        f"/artifacts/{MOUNT_CHECK_FILE}",
+                    ]
+                )
+        except TimeoutError:
+            await asyncio.shield(_teardown(cli, None, [name]))
+            raise RunnerError(
+                f"the mount check's container took longer than {_MOUNT_CHECK_DEADLINE:g} s"
+            ) from None
+        binary = Path(config.container.cli).name
+        if done.exit_status == _DOCKER_ERROR and str(run_dir) in done.stderr:
+            raise RunnerError(f"{binary} couldn't mount {run_dir} into a container. {_VM_SHARES}")
+        if done.exit_status != 0:
+            message = f"the mount check's container exited with status {done.exit_status}"
+            if reason := done.stderr.strip().splitlines()[-1:]:
+                message += f": {reason[0]}"
+            raise RunnerError(message)
+        if not (run_dir / MOUNT_CHECK_FILE).is_file():
+            raise RunnerError(
+                f"{binary} mounted something other than {run_dir} into the container. {_VM_SHARES}"
+            )
     finally:
         await asyncio.to_thread(_remove, run_dir)
 
@@ -619,57 +742,92 @@ async def _native_linux_daemon(cli: ContainerCli, binary: str) -> bool:
     return "Docker Desktop" not in system and not name.startswith(_VM_DAEMONS)
 
 
-async def _teardown(cli: ContainerCli, network: str, containers: list[str]) -> None:
+async def _teardown(cli: ContainerCli, network: str | None, containers: list[str]) -> None:
     """Remove a run's containers and network, within a deadline. Failures are left for the
     next run's stale cleanup: the lease labels say when they are stale."""
     with contextlib.suppress(TimeoutError, RunnerError):
         async with asyncio.timeout(_CLEANUP_DEADLINE):
             await cli.call(["rm", "-f", *containers])
-            await cli.call(["network", "rm", network])
+            if network is not None:
+                await cli.call(["network", "rm", network])
 
 
 async def _remove_stale(cli: ContainerCli) -> None:
     """Remove labelled containers and networks whose lease is past, best effort."""
-    now = time.time()
     with contextlib.suppress(TimeoutError, RunnerError):
         async with asyncio.timeout(_CLEANUP_DEADLINE):
-            containers = await cli.call(
-                [
-                    "ps",
-                    "-a",
-                    "--filter",
-                    "label=vante.run",
-                    "--format",
-                    '{{.Names}}\t{{.Label "vante.expires"}}',
-                ]
-            )
-            if stale := _expired(containers, now):
-                await cli.call(["rm", "-f", *stale])
-            networks = await cli.call(
-                [
-                    "network",
-                    "ls",
-                    "--filter",
-                    "label=vante.run",
-                    "--format",
-                    '{{.Name}}\t{{.Label "vante.expires"}}',
-                ]
-            )
-            if stale := _expired(networks, now):
-                await cli.call(["network", "rm", *stale])
+            await remove_stale(cli)
 
 
-def _expired(listed: Completed, now: float) -> list[str]:
-    """The names in `<name>\t<lease>` lines whose lease is past. Without a lease it is left
-    alone: a vante from before leases may still be running it."""
-    if listed.exit_status != 0:
-        return []
-    stale = []
-    for line in listed.stdout.splitlines():
+class LeftoverState(StrEnum):
+    """What became of something labelled `vante.run` that `remove_stale` found."""
+
+    REMOVED = "removed"
+    """Its lease was past, and it is gone."""
+    NOT_REMOVED = "not removed"
+    """Its lease was past, but the container CLI couldn't remove it."""
+    UNLEASED = "unleased"
+    """It has no lease, or one that can't be read: another vante may still be using it."""
+    LIVE = "live"
+    """Its lease isn't past: a run is using it."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class Leftover:
+    """A container or network labelled `vante.run`, and what `remove_stale` did with it."""
+
+    kind: str
+    """``container`` or ``network``."""
+    name: str
+    state: LeftoverState
+
+
+async def remove_stale(cli: ContainerCli) -> list[Leftover]:
+    """Remove the labelled containers and networks whose lease is past (ADR-0021), and say
+    what was found. Anything unleased, or with a lease that can't be read, is left alone.
+
+    Raises `RunnerError` when the container CLI can't list them; the caller sets a deadline.
+    """
+    now = time.time()
+    found = []
+    for kind, listing, name_field, removal in (
+        ("container", ["ps", "-a"], "{{.Names}}", ["rm", "-f"]),
+        ("network", ["network", "ls"], "{{.Name}}", ["network", "rm"]),
+    ):
+        listed = await cli.call(
+            [
+                *listing,
+                "--filter",
+                "label=vante.run",
+                "--format",
+                f'{name_field}\t{{{{.Label "vante.expires"}}}}',
+            ]
+        )
+        if listed.exit_status != 0:
+            error = listed.stderr.strip().splitlines()[-1:] or [f"exit {listed.exit_status}"]
+            raise RunnerError(f"vante couldn't list the leftover {kind}s: {error[0]}")
+        leases = _leases(listed.stdout)
+        stale = [name for name, lease in leases.items() if lease is not None and lease < now]
+        removed = stale and (await cli.call([*removal, *stale])).exit_status == 0
+        for name, lease in leases.items():
+            if lease is None:
+                state = LeftoverState.UNLEASED
+            elif lease >= now:
+                state = LeftoverState.LIVE
+            else:
+                state = LeftoverState.REMOVED if removed else LeftoverState.NOT_REMOVED
+            found.append(Leftover(kind=kind, name=name, state=state))
+    return found
+
+
+def _leases(listed: str) -> dict[str, int | None]:
+    """The names in `<name>\t<lease>` lines, with their lease, or `None` if it can't be read."""
+    leases: dict[str, int | None] = {}
+    for line in listed.splitlines():
         name, _, lease = line.strip().partition("\t")
-        if name and lease.isdigit() and int(lease) < now:
-            stale.append(name)
-    return stale
+        if name:
+            leases[name] = int(lease) if lease.isdigit() else None
+    return leases
 
 
 def _csv(fields: list[str]) -> str:
@@ -842,9 +1000,7 @@ def _failure(manifest: AdapterManifest, flags: _Flags, exit_status: int, tail: l
     if exit_status == _DOCKER_ERROR and any(str(flags.run_dir) in line for line in tail):
         message = (
             f"{Path(flags.cli).name} couldn't mount the run directory {flags.run_dir} into the "
-            f"{manifest.name} container. If your runtime runs in a VM (Colima, Lima), it shares "
-            "only some host paths, usually your home directory: move the project there, or "
-            "share its path with the VM"
+            f"{manifest.name} container. {_VM_SHARES}"
         )
     if tail:
         message += "; its stderr ended with:\n" + "\n".join(f"  {line}" for line in tail)

@@ -350,6 +350,19 @@ class ProvidersSettings(_Section):
     anthropic: AnthropicProviderSettings = AnthropicProviderSettings()
 
 
+def _non_empty_secret(value: SecretStr) -> SecretStr:
+    if not value.get_secret_value().strip():
+        raise ValueError("must not be empty")
+    return value
+
+
+KeyName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")]
+"""An adapter key's name, as manifests list it in `required_keys`."""
+
+AdapterKeys = dict[KeyName, Annotated[SecretStr, AfterValidator(_non_empty_secret)]]
+"""The API keys adapters need, by name (`[keys] <name> = "…"`): global-only (ADR-0014)."""
+
+
 class Config(_Section):
     """The effective config: every layer merged and validated."""
 
@@ -360,6 +373,7 @@ class Config(_Section):
     egress: EgressSettings = EgressSettings()
     models: ModelsSettings = ModelsSettings()
     providers: ProvidersSettings = ProvidersSettings()
+    keys: AdapterKeys = Field(default={}, repr=False)
 
 
 # What each config file may hold. Secrets belong only in `_GlobalLayer`.
@@ -373,6 +387,7 @@ class _GlobalLayer(_Section):
     egress: _GlobalEgress = _GlobalEgress()
     models: ModelsSettings = ModelsSettings()
     providers: ProvidersSettings = ProvidersSettings()
+    keys: AdapterKeys = Field(default={}, repr=False)
 
 
 class _ProjectDnsSettings(DnsSettings):

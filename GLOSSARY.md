@@ -200,6 +200,14 @@ _Avoid_: Proxy network, sandbox network
 The `vante.expires=<unix time>` label on everything vante starts for a container adapter run. Past it, the run's leftovers are stale, and the next run or `vante doctor` removes them. Anything without a lease is left alone.
 _Avoid_: Expiry, TTL, deadline
 
+**Leftover**:
+A container or network labelled `vante.run` that is still there after the run that started it. It is stale once its lease is past; one without a lease is reported but never removed.
+_Avoid_: Orphan, zombie, garbage
+
+**Adapter key**:
+An API key an adapter's manifest lists in `required_keys`, by name. It comes only from `[keys] <name>` in the global config, `VANTE_KEYS__<NAME>` or the OS keychain (service `vante`, account `keys.<name>`).
+_Avoid_: Token, credential, secret (for this meaning)
+
 **Contract record**:
 One line of an adapter's JSONL output: a header, entity, relation, claim or artifact record.
 _Avoid_: Message, event, row

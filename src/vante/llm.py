@@ -18,10 +18,8 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import SecretStr
 
 from vante.config import Config, ModelRole, parse_model_id
+from vante.keys import KEYRING_SERVICE
 from vante.telemetry import configure_tracing
-
-KEYRING_SERVICE = "vante"
-"""The OS keychain service name vante stores provider and adapter keys under."""
 
 ANTHROPIC_BASE_URL = "https://api.anthropic.com"
 """Pinned Anthropic API base URL; ``ANTHROPIC_BASE_URL`` and ``ANTHROPIC_API_URL`` are ignored."""
