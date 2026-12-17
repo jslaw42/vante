@@ -202,7 +202,28 @@ built-in defaults < global ~/.config/vante/config.toml < project vante.toml
 
 vante **refuses to load secrets** from project or investigation configs, so a project directory can be zipped and handed over safely. Every configured secret is also redacted from anything vante stores, in case a tool or API echoes it back (ADR-0014). The refusal is structural: each config file has its own model listing exactly the keys allowed at that layer, secret fields exist only in the global model, and unknown keys are errors. A secret or other disallowed key in a `vante.toml` stops vante with an error that names the file and the key.
 
-The global config lives at `$XDG_CONFIG_HOME/vante/config.toml`, which is `~/.config/vante/config.toml` when `XDG_CONFIG_HOME` is unset. Environment variables are spelled `VANTE_<SECTION>__<KEY>`, with `__` between nesting levels: `dns.resolver` is `VANTE_DNS__RESOLVER`. Any key of the effective config, secrets included, may come from the environment, and an unknown `VANTE_*` variable is an error. `vante.config` is the only module that reads config files or `VANTE_*` variables.
+The global config lives at `$XDG_CONFIG_HOME/vante/config.toml`, which is `~/.config/vante/config.toml` when `XDG_CONFIG_HOME` is unset. Environment variables are spelled `VANTE_<SECTION>__<KEY>`, with `__` between nesting levels: `dns.resolver` is `VANTE_DNS__RESOLVER`. Any key except negotiated prices may come from the environment, and an unknown `VANTE_*` variable is an error. `vante.config` is the only module that reads config files or `VANTE_*` variables.
+
+### Offline pricing
+
+The 2026-12-17 price table uses [Anthropic's standard global rates](https://platform.claude.com/docs/en/about-claude/pricing) for the exact IDs `anthropic:claude-sonnet-5-5`, `anthropic:claude-haiku-5-5` and `anthropic:claude-opus-5-5`. Haiku's higher tier applies to the whole call above 100,000 input tokens, including cache reads and writes. Count each token in just one class. The built-in `dns` and `subfinder` batches are free. Missing rates mean unknown cost, not zero. Pricing never contacts a provider.
+
+Negotiated prices belong only in the global file. Each entry replaces the entire tariff for that exact ID, including any tiers. Model rates are USD per million tokens; adapter rates are USD per batch and per separately billed API unit. For example:
+
+```toml
+[pricing.models."anthropic:claude-sonnet-5-5"]
+input = 1.80
+output = 9.00
+cache_read = 0.09
+cache_write_5m = 2.25
+cache_write_1h = 3.60
+
+[pricing.adapters.example]
+batch = 0.02
+api_unit = "included"
+```
+
+Use a decimal `api_unit` for metered units or `"included"` when the batch fee covers them. Omitted cache or API rates matter only when those units are used. Each operation retains the applied rates and quantities. Round up once, after summing the operation, to the nearest billionth of a dollar. Budget limits must already be exact at that precision.
 
 ## 7. Outputs
 

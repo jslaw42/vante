@@ -16,8 +16,8 @@ model forbids unknown keys. That is how secrets are refused in project and inves
 
 Environment variables are spelled ``VANTE_<SECTION>__<KEY>``: the ``VANTE_`` prefix, then the
 dotted key path upper-cased with ``__`` between levels. ``dns.resolver`` is ``VANTE_DNS__RESOLVER``
-and ``tracing.langsmith`` is ``VANTE_TRACING__LANGSMITH``. Every key of the effective config,
-secrets included, may come from the environment. An unknown ``VANTE_*`` variable is an error.
+and ``tracing.langsmith`` is ``VANTE_TRACING__LANGSMITH``. Negotiated prices belong only in the
+global file. An unknown ``VANTE_*`` variable is an error.
 A list is spelled as a JSON array: ``VANTE_CONTAINER__EXTRA_ARGS='["--runtime", "runsc"]'``.
 
 A table of named entries, such as ``[adapters.<name>]`` or ``[egress.profiles.<name>]``, takes
@@ -35,6 +35,7 @@ import tomllib
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
+from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, get_args, get_origin
@@ -55,6 +56,8 @@ from pydantic import (
     field_validator,
 )
 from pydantic_core import ErrorDetails
+
+from vante.pricing import Pricing
 
 ENV_PREFIX = "VANTE_"
 QUAD9_DOH = "https://dns.quad9.net/dns-query"
@@ -364,9 +367,7 @@ AdapterKeys = dict[KeyName, Annotated[SecretStr, AfterValidator(_non_empty_secre
 """The API keys adapters need, by name (`[keys] <name> = "…"`): global-only (ADR-0014)."""
 
 
-class Config(_Section):
-    """The effective config: every layer merged and validated."""
-
+class _EnvironmentLayer(_Section):
     dns: DnsSettings = DnsSettings()
     tracing: TracingSettings = TracingSettings()
     container: ContainerSettings = ContainerSettings()
@@ -375,6 +376,12 @@ class Config(_Section):
     models: ModelsSettings = ModelsSettings()
     providers: ProvidersSettings = ProvidersSettings()
     keys: AdapterKeys = Field(default={}, repr=False)
+
+
+class Config(_EnvironmentLayer):
+    """The effective config: every layer merged and validated."""
+
+    pricing: Pricing = Pricing()
 
 
 # What each config file may hold. Secrets belong only in `_GlobalLayer`.
@@ -389,6 +396,7 @@ class _GlobalLayer(_Section):
     models: ModelsSettings = ModelsSettings()
     providers: ProvidersSettings = ProvidersSettings()
     keys: AdapterKeys = Field(default={}, repr=False)
+    pricing: Pricing = Pricing()
 
 
 class _ProjectDnsSettings(DnsSettings):
@@ -608,7 +616,7 @@ def _env_layer(env: Mapping[str, str]) -> _Layer:
     if nested:
         lines = "\n".join(f"  - {name} is not a known setting" for name in nested)
         raise ConfigError(f"environment:\n{lines}")
-    return _Layer(source="environment", model=Config, data=data, spellings=spellings)
+    return _Layer(source="environment", model=_EnvironmentLayer, data=data, spellings=spellings)
 
 
 def _overrides_layer(overrides: Mapping[str, object]) -> _Layer:
@@ -664,7 +672,7 @@ def _read_toml(path: Path) -> dict[str, Any]:
         return {}
     try:
         with path.open("rb") as f:
-            return tomllib.load(f)
+            return tomllib.load(f, parse_float=Decimal)
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}:\n  - not valid TOML: {e}") from None
 
