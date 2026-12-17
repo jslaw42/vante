@@ -37,7 +37,15 @@ def problems(
 ) -> list[str]:
     found: list[str] = []
     adapter_input = Draft202012Validator({"$defs": schema["$defs"], "$ref": "#/$defs/AdapterInput"})
-    found += [f"input: {error.message}" for error in adapter_input.iter_errors(stdin)]
+    input_errors = [f"input: {error.message}" for error in adapter_input.iter_errors(stdin)]
+    found += input_errors
+    if not input_errors and isinstance(stdin, dict):
+        input_version = str(stdin.get("contract_version", ""))
+        if input_version.partition(".")[0] != SUPPORTED_CONTRACT_MAJOR:
+            found.append(
+                f"input: contract version {input_version!r} isn't supported; "
+                f"expected {SUPPORTED_CONTRACT_MAJOR}.x"
+            )
     record = Draft202012Validator(schema)
     records: list[dict[str, object]] = []
     for number, line in enumerate(lines, start=1):
@@ -60,6 +68,8 @@ def problems(
                 f"contract version {contract_version!r} isn't supported; "
                 f"expected {SUPPORTED_CONTRACT_MAJOR}.x"
             )
+    if any(r.get("kind") == "header" for r in records[1:]):
+        found.append("a second header record; a run has exactly one")
     if not any(r.get("kind") == "entity" for r in records):
         found.append("no entity records")
     root = artifacts.resolve()

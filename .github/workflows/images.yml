@@ -17,12 +17,14 @@ on:
       - "adapters/**"
       - ".github/workflows/images.yml"
       - ".github/scripts/check_adapter_output.py"
+      - "tests/fixtures/**"
   push:
     branches: [main]
     paths:
       - "adapters/**"
       - ".github/workflows/images.yml"
       - ".github/scripts/check_adapter_output.py"
+      - "tests/fixtures/**"
   workflow_dispatch:
 
 permissions: {}

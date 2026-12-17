@@ -112,6 +112,35 @@ def test_unsupported_major_contract_version_is_rejected(tmp_path: Path, bad_vers
     assert any("contract version" in problem for problem in found)
 
 
+@pytest.mark.parametrize("bad_version", ["0.1", "2.0", "99.0"])
+def test_unsupported_major_input_contract_version_is_rejected(
+    tmp_path: Path, bad_version: str
+) -> None:
+    lines, artifacts = _valid_run(tmp_path)
+    bad_input = {**VALID_INPUT, "contract_version": bad_version}
+
+    found = checker.problems(SCHEMA, bad_input, lines, artifacts, "subfinder", "v2.17.0")
+
+    assert any("contract version" in problem for problem in found)
+
+
+def test_second_header_record_is_rejected(tmp_path: Path) -> None:
+    lines, artifacts = _valid_run(tmp_path)
+    lines.append(
+        json.dumps(
+            {
+                "kind": "header",
+                "contract_version": "1.1",
+                "adapter": {"name": "subfinder", "version": "v2.17.0"},
+            }
+        )
+    )
+
+    found = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, "subfinder", "v2.17.0")
+
+    assert any("header" in problem for problem in found)
+
+
 @pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
 def test_non_standard_json_constants_are_rejected(tmp_path: Path, constant: str) -> None:
     lines, artifacts = _valid_run(tmp_path)

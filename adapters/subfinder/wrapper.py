@@ -47,12 +47,42 @@ type Subfinder = Callable[[Sequence[str], float], subprocess.CompletedProcess[by
 # What vante takes as a domain (vante.schema.normalize_domain), checked with the stdlib:
 # ASCII labels of letters, digits, `-` and `_`, and A-labels whose decoded U-label satisfies
 # RFC 5891 (NFC, hyphen restrictions, no initial combiner), RFC 5892 (allowed categories,
-# NFKC/casefold stability with §2.6 exceptions ß and ς, no mixed Arabic-Indic digit sets)
+# NFKC/casefold stability, §2.6 PVALID/DISALLOWED exceptions, Appendix A CONTEXTO/CONTEXTJ)
 # and RFC 5893 (Bidi rule).
 _LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
 _MAX_NAME_LENGTH = 253
 _U_LABEL_CATEGORIES = frozenset({"Ll", "Lm", "Lo", "Mn", "Mc", "Nd"})
-_IDNA_STABILITY_EXCEPTIONS = frozenset({"\u00df", "\u03c2"})  # ß, final sigma (RFC 5892 §2.6)
+_IDNA_PVALID_EXCEPTIONS = frozenset({"\u00df", "\u03c2", "\u06fd", "\u06fe", "\u0f0b", "\u3007"})
+# RFC 5892 §2.6 DISALLOWED, Default_Ignorable, Hangul Jamo, variation selectors, and combining
+# musical/symbol marks that pass category+NFKC stability in stdlib unicodedata but are
+# DISALLOWED by IDNA 2008 (`idna.idnadata`).
+_IDNA_DISALLOWED_RANGES: tuple[tuple[int, int], ...] = (
+    (0x034F, 0x034F),
+    (0x0640, 0x0640),
+    (0x07FA, 0x07FA),
+    (0x1100, 0x11FF),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180D),
+    (0x180F, 0x180F),
+    (0x20D0, 0x20DC),
+    (0x20E1, 0x20E1),
+    (0x20E5, 0x20F0),
+    (0x302E, 0x302F),
+    (0x3031, 0x3035),
+    (0x303B, 0x303B),
+    (0xA960, 0xA97C),
+    (0xD7B0, 0xD7C6),
+    (0xD7CB, 0xD7FB),
+    (0xFE00, 0xFE0F),
+    (0x1D165, 0x1D169),
+    (0x1D16D, 0x1D172),
+    (0x1D17B, 0x1D182),
+    (0x1D185, 0x1D18B),
+    (0x1D1AA, 0x1D1AD),
+    (0x1D242, 0x1D244),
+    (0xE0100, 0xE01EF),
+)
+_VIRAMA_COMBINING_CLASS = 9
 _BIDI_RTL_CATEGORIES = frozenset({"AL", "AN", "R"})
 _BIDI_RTL_FIRST = frozenset({"AL", "R"})
 _BIDI_RTL_ALLOWED = frozenset({"AL", "AN", "EN", "ET", "R", "CS", "NSM", "BN", "ON", "ES"})
@@ -160,9 +190,10 @@ def _read_input(stdin: TextIO) -> tuple[dict[str, str], float]:
         if entity["type"] != "domain":
             raise WrapperError(f"subfinder takes domains, not {entity['type']}")
         # Vante sends stored normalized ASCII domain values (A-labels for IDNs); refuse
-        # anything that isn't a valid ASCII domain rather than silently dropping inputs.
+        # anything that isn't a valid ASCII domain without re-running hand-rolled Unicode
+        # checks on IDNs vante already accepted.
         name = entity["value"].lower().removesuffix(".")
-        if not _is_valid_name(name):
+        if not _is_valid_ascii_name(name):
             raise WrapperError(f"invalid input domain {entity['value']!r}")
         inputs[name] = entity["id"]
     return inputs, timeout_seconds
@@ -172,14 +203,15 @@ def _parse_timeout(settings: Mapping[str, object]) -> float:
     if "timeout_seconds" not in settings:
         return DEFAULT_TIMEOUT_SECONDS
     raw = settings["timeout_seconds"]
-    if (
-        isinstance(raw, bool)
-        or not isinstance(raw, (int, float))
-        or not math.isfinite(raw)
-        or raw <= 0
-    ):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         raise WrapperError("settings.timeout_seconds must be a positive number")
-    return float(raw)
+    try:
+        value = float(raw)
+    except OverflowError:
+        raise WrapperError("settings.timeout_seconds must be a positive number") from None
+    if not math.isfinite(value) or value <= 0:
+        raise WrapperError("settings.timeout_seconds must be a positive number")
+    return value
 
 
 def _is_input_entity(entity: object) -> bool:
@@ -365,7 +397,7 @@ def _records(raw: bytes, inputs: Mapping[str, str]) -> Iterator[Record]:
         if (host, parent) in related or not host.endswith(f".{parent}"):
             continue
         related.add((host, parent))
-        if not _is_valid_name(host):
+        if not _is_valid_output_host(host, parent):
             _note(f"left out {host!r}: vante wouldn't take it as a domain name")
             continue
         if host not in refs:
@@ -392,16 +424,29 @@ def _result(line: str, number: int) -> tuple[str, str]:
     return host.lower().removesuffix("."), parent.lower().removesuffix(".")
 
 
-def _is_valid_name(name: str) -> bool:
+def _is_valid_ascii_name(name: str) -> bool:
+    """Syntactic ASCII DNS domain check (no Unicode decoding of `xn--` labels)."""
     if not name or not name.isascii() or len(name) > _MAX_NAME_LENGTH:
         return False
-    if not all(_is_valid_label(label) for label in name.split(".")):
+    if not all(_LABEL.fullmatch(label) for label in name.split(".")):
         return False
     try:
         ipaddress.ip_address(name)
     except ValueError:
         return True
     return False
+
+
+def _is_valid_name(name: str) -> bool:
+    return _is_valid_ascii_name(name) and all(_is_valid_label(label) for label in name.split("."))
+
+
+def _is_valid_output_host(host: str, parent: str) -> bool:
+    """Validate a discovered subdomain; `parent` was already normalized by vante."""
+    if not _is_valid_ascii_name(host):
+        return False
+    prefix = host.removesuffix(f".{parent}")
+    return all(_is_valid_label(label) for label in prefix.split("."))
 
 
 def _is_valid_label(label: str) -> bool:
@@ -421,7 +466,10 @@ def _is_valid_label(label: str) -> bool:
         or decoded.endswith("-")
         or decoded[2:4] == "--"
         or unicodedata.category(decoded[0]).startswith("M")
-        or not all(_is_valid_u_label_char(ch) for ch in decoded)
+        or not all(
+            _is_valid_u_label_char(ch) or _is_valid_context_char(decoded, index)
+            for index, ch in enumerate(decoded)
+        )
         or not _check_arabic_indic_digits(decoded)
         or not _check_bidi(decoded)
     ):
@@ -430,13 +478,62 @@ def _is_valid_label(label: str) -> bool:
 
 
 def _is_valid_u_label_char(ch: str) -> bool:
-    if ch == "-":
+    if ch == "-" or ch in _IDNA_PVALID_EXCEPTIONS:
         return True
+    cp = ord(ch)
+    if any(lo <= cp <= hi for lo, hi in _IDNA_DISALLOWED_RANGES):
+        return False
     if unicodedata.category(ch) not in _U_LABEL_CATEGORIES:
         return False
-    if ch in _IDNA_STABILITY_EXCEPTIONS:
-        return True
     return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", ch).casefold()) == ch
+
+
+def _is_valid_context_char(label: str, index: int) -> bool:
+    """RFC 5892 Appendix A CONTEXTO and virama-based CONTEXTJ rules."""
+    ch = label[index]
+    if ch == "\u00b7":  # MIDDLE DOT (Appendix A.3)
+        return 0 < index < len(label) - 1 and label[index - 1] == "l" and label[index + 1] == "l"
+    if ch == "\u0375":  # GREEK LOWER NUMERAL SIGN (Appendix A.4)
+        return index + 1 < len(label) and _is_greek(label[index + 1])
+    if ch in {"\u05f3", "\u05f4"}:  # HEBREW GERESH / GERSHAYIM (Appendix A.5/A.6)
+        return index > 0 and _is_hebrew(label[index - 1])
+    if ch == "\u30fb":  # KATAKANA MIDDLE DOT (Appendix A.7)
+        return any(_is_hiragana_katakana_han(other) for other in label)
+    if ch in {"\u200c", "\u200d"}:  # ZWNJ / ZWJ after Virama (Appendix A.1/A.2)
+        return index > 0 and unicodedata.combining(label[index - 1]) == _VIRAMA_COMBINING_CLASS
+    return False
+
+
+def _is_greek(ch: str) -> bool:
+    if ch == "\u0375":
+        return True
+    cp = ord(ch)
+    return (
+        cp >= 0x0370
+        and cp != 0x0374
+        and "GREEK" in unicodedata.name(ch, "")
+        and unicodedata.category(ch) in {"Ll", "Lm", "Lo", "Lu", "Mn"}
+    )
+
+
+def _is_hebrew(ch: str) -> bool:
+    return 0x0591 <= ord(ch) <= 0x05F4 and unicodedata.category(ch) in {"Lo", "Mn", "Po"}
+
+
+def _is_hiragana_katakana_han(ch: str) -> bool:
+    if ch in {"\u3005", "\u3007"}:
+        return True
+    if ch in {"\u30fb", "\u30fc"}:
+        return False
+    name = unicodedata.name(ch, "")
+    if "HALFWIDTH" in name:
+        return False
+    return (
+        "HIRAGANA" in name
+        or "KATAKANA" in name
+        or "CJK UNIFIED IDEOGRAPH" in name
+        or "CJK COMPATIBILITY IDEOGRAPH" in name
+    ) and unicodedata.category(ch) in {"Lo", "Lm", "Nl"}
 
 
 def _check_arabic_indic_digits(label: str) -> bool:

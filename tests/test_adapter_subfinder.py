@@ -8,10 +8,14 @@ import hashlib
 import io
 import json
 import subprocess
+import unicodedata
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
+import idna.core
+import idna.idnadata
+import idna.intranges
 import pytest
 from jsonschema import Draft202012Validator
 
@@ -422,7 +426,7 @@ def test_max_time_accounts_for_ten_domain_waves_and_clamps_to_at_least_one_minut
     assert tight.argv[tight.argv.index("-max-time") + 1] == "1"
 
 
-@pytest.mark.parametrize("bad_timeout", [0, -10, "60", True, False, None, []])
+@pytest.mark.parametrize("bad_timeout", [0, -10, "60", True, False, None, [], 10**400, -(10**400)])
 def test_invalid_timeout_seconds_is_refused_before_subfinder_runs(
     tmp_path: Path, bad_timeout: object
 ) -> None:
@@ -531,20 +535,47 @@ def test_valid_a_label_inputs_are_passed_to_subfinder(tmp_path: Path) -> None:
         subfinder_output(
             ("www.xn--strae-oqa.example", "xn--strae-oqa.example"),
             ("www.xn--bcher-kva.example", "xn--bcher-kva.example"),
+            ("www.xn--ll-0ea.example", "xn--ll-0ea.example"),
+            ("www.xn--mgbb899q.example", "xn--mgbb899q.example"),
         )
     )
 
     records = run_wrapper(
-        adapter_input(("e1", "xn--strae-oqa.example"), ("e2", "xn--bcher-kva.example")),
+        adapter_input(
+            ("e1", "xn--strae-oqa.example"),
+            ("e2", "xn--bcher-kva.example"),
+            ("e3", "xn--ll-0ea.example"),
+            ("e4", "xn--mgbb899q.example"),  # Arabic joining ZWNJ (valid in vante/idna)
+        ),
         tmp_path,
         subfinder,
     )
 
-    assert subfinder.files["-dL"] == "xn--strae-oqa.example\nxn--bcher-kva.example\n"
+    assert subfinder.files["-dL"] == (
+        "xn--strae-oqa.example\nxn--bcher-kva.example\nxn--ll-0ea.example\nxn--mgbb899q.example\n"
+    )
     assert found(records) == [
         ("www.xn--strae-oqa.example", "e1"),
         ("www.xn--bcher-kva.example", "e2"),
+        ("www.xn--ll-0ea.example", "e3"),
+        ("www.xn--mgbb899q.example", "e4"),
     ]
+
+
+def test_disallowed_idna_output_is_dropped_while_valid_contexto_output_is_kept(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    subfinder = FakeSubfinder(
+        subfinder_output(
+            ("xn--pgba0a3c.example.com", "example.com"),  # U+0640 ARABIC TATWEEL (DISALLOWED)
+            ("xn--ll-0ea.example.com", "example.com"),  # l·l (CONTEXTO U+00B7)
+        )
+    )
+
+    records = run_wrapper(adapter_input(("e1", "example.com")), tmp_path, subfinder)
+
+    assert found(records) == [("xn--ll-0ea.example.com", "e1")]
+    assert "left out 'xn--pgba0a3c.example.com'" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -557,7 +588,22 @@ def test_valid_a_label_inputs_are_passed_to_subfinder(tmp_path: Path) -> None:
         ("xn--5dbqzzl.example.com", True),  # Hebrew RTL
         ("xn--1-ymcl5hc.example.com", True),  # Arabic RTL + European digit
         ("xn--mgbh0fb7l.example.com", True),  # Arabic RTL + Arabic-Indic digit
+        ("xn--ll-0ea.example.com", True),  # U+00B7 MIDDLE DOT between l and l (CONTEXTO)
+        ("xn--wva4j.example.com", True),  # U+0375 GREEK LOWER NUMERAL SIGN before Greek (CONTEXTO)
+        ("xn--4db4e.example.com", True),  # U+05F3 HEBREW GERESH after Hebrew (CONTEXTO)
+        ("xn--4db6e.example.com", True),  # U+05F4 HEBREW GERSHAYIM after Hebrew (CONTEXTO)
+        ("xn--ccke4x.example.com", True),  # U+30FB KATAKANA MIDDLE DOT with Katakana (CONTEXTO)
+        ("xn--11ba1o090g.example.com", True),  # U+200D ZWJ after virama (CONTEXTJ)
+        ("xn--a-0cg.example.com", True),  # U+0F0B PVALID exception
+        ("xn--a-j4t.example.com", True),  # U+3007 PVALID exception
+        ("xn--mgb14b.example.com", True),  # U+06FD PVALID exception
         ("_dmarc.example.com", True),  # service label with underscore
+        ("xn--pgba0a3c.example.com", False),  # U+0640 ARABIC TATWEEL (RFC 5892 §2.6 DISALLOWED)
+        ("xn--al-0ea.example.com", False),  # U+00B7 MIDDLE DOT not between l and l
+        ("xn--a-jib.example.com", False),  # U+0375 before non-Greek
+        ("xn--a-0jc.example.com", False),  # U+05F3 after non-Hebrew
+        ("xn--a-iju.example.com", False),  # U+30FB without Hiragana/Katakana/Han
+        ("xn--ab-m1t.example.com", False),  # U+200D ZWJ without virama
         ("xn--a-bqc.example.com", False),  # mixed L + AN (RFC 5893 Bidi violation)
         ("xn--jos-1ea30a.example.net", False),  # mojibake
         ("xn--1-ymcl5hc6o.example.com", False),  # RTL mixing EN + AN
@@ -581,6 +627,48 @@ def test_domain_validation_matches_vante_normalize_domain_on_idna_edge_cases(
 
     assert vante_accepts is expected
     assert wrapper._is_valid_name(domain) is expected
+
+
+def test_u_label_character_checks_have_zero_false_positives_against_idna() -> None:
+    pvalid = idna.idnadata.codepoint_classes["PVALID"]
+    scripts = idna.idnadata.scripts
+
+    char_false_positives: list[int] = []
+    greek_false_positives: list[int] = []
+    hebrew_false_positives: list[int] = []
+    cjk_false_positives: list[int] = []
+    virama_false_positives: list[int] = []
+
+    for cp in range(0x110000):
+        if 0xD800 <= cp <= 0xDFFF:
+            continue
+        ch = chr(cp)
+        is_arabic_indic_digit = (0x0660 <= cp <= 0x0669) or (0x06F0 <= cp <= 0x06F9)
+        if wrapper._is_valid_u_label_char(ch) and not (
+            idna.intranges.intranges_contain(cp, pvalid) or is_arabic_indic_digit
+        ):
+            char_false_positives.append(cp)
+        if wrapper._is_greek(ch) and not idna.intranges.intranges_contain(cp, scripts["Greek"]):
+            greek_false_positives.append(cp)
+        if wrapper._is_hebrew(ch) and not idna.intranges.intranges_contain(cp, scripts["Hebrew"]):
+            hebrew_false_positives.append(cp)
+        if wrapper._is_hiragana_katakana_han(ch) and not (
+            idna.intranges.intranges_contain(cp, scripts["Hiragana"])
+            or idna.intranges.intranges_contain(cp, scripts["Katakana"])
+            or idna.intranges.intranges_contain(cp, scripts["Han"])
+        ):
+            cjk_false_positives.append(cp)
+        if (
+            unicodedata.combining(ch) == wrapper._VIRAMA_COMBINING_CLASS
+            and idna.core._combining_class(cp) != 9
+        ):
+            virama_false_positives.append(cp)
+
+    assert char_false_positives == []
+    assert greek_false_positives == []
+    assert hebrew_false_positives == []
+    assert cjk_false_positives == []
+    assert virama_false_positives == []
 
 
 def test_dropped_host_with_control_chars_is_repr_escaped_on_stderr(
