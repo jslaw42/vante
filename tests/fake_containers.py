@@ -137,6 +137,8 @@ class FakeContainerCli:
     """The size in bytes of each image reference; any other present image has `DEFAULT_SIZE`."""
     pull_errors: Mapping[str, str] = field(default_factory=dict)
     """The image references whose pull fails, with the message the failure has."""
+    pull_output: Sequence[str] = ()
+    """The progress lines a pull reports."""
 
     runs: list[FakeRun] = field(default_factory=list)
     kills: list[str] = field(default_factory=list)
@@ -145,6 +147,7 @@ class FakeContainerCli:
     log: list[tuple[str, ...]] = field(default_factory=list)
     """Every command vante asked for, in order, as the argv after the CLI binary."""
     pulls: list[str] = field(default_factory=list)
+    pull_platforms: list[str | None] = field(default_factory=list)
     _processes: dict[str, _FakeProcess] = field(default_factory=dict)
 
     async def has_image(self, reference: str) -> bool:
@@ -177,9 +180,19 @@ class FakeContainerCli:
             return None
         return self.sizes.get(reference, DEFAULT_SIZE)
 
-    async def pull(self, reference: str) -> None:
+    async def pull(
+        self,
+        reference: str,
+        *,
+        platform: str | None = None,
+        progress: Callable[[str], None] | None = None,
+    ) -> None:
         self.pulls.append(reference)
+        self.pull_platforms.append(platform)
         self.log.append(("pull", reference))
+        for line in self.pull_output:
+            if progress is not None:
+                progress(line)
         if reference in self.pull_errors:
             raise PullError(self.pull_errors[reference])
         self.missing_images.discard(reference)

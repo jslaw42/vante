@@ -120,10 +120,8 @@ def containers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeContainer
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     image = subfinder_image(tmp_path)
     fake = FakeContainerCli(stdout=image, missing_images={SUBFINDER, FORWARDER})
-    for seam in ("tools_registry", "dev_run_registry"):
-        monkeypatch.setattr(cli, seam, registry)
-    for seam in ("tools_containers", "dev_run_containers"):
-        monkeypatch.setattr(cli, seam, lambda: fake)
+    monkeypatch.setattr(cli, "adapter_registry", registry)
+    monkeypatch.setattr(cli, "container_cli", lambda: fake)
     project = tmp_path / "case"
     project.mkdir()
     monkeypatch.chdir(project)

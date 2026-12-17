@@ -186,8 +186,15 @@ class ContainerCli(Protocol):
         """The size in bytes of the local image `reference`, or `None` if it isn't present."""
         ...
 
-    async def pull(self, reference: str) -> None:
-        """Pull the image `reference` from its registry; `PullError` if that fails."""
+    async def pull(
+        self,
+        reference: str,
+        *,
+        platform: str | None = None,
+        progress: Callable[[str], None] | None = None,
+    ) -> None:
+        """Pull the image `reference` from its registry, for `platform` if one is given, and
+        report each line of the CLI's progress to `progress`. `PullError` if it fails."""
         ...
 
 
@@ -935,11 +942,40 @@ class DockerCli:
         except ValueError:
             return None
 
-    async def pull(self, reference: str) -> None:
-        pulled = await self.call(["pull", reference])
-        if pulled.exit_status != 0:
-            tail = pulled.stderr.splitlines()[-STDERR_TAIL_LINES:]
-            message = f"pulling {reference} failed with status {pulled.exit_status}"
+    async def pull(
+        self,
+        reference: str,
+        *,
+        platform: str | None = None,
+        progress: Callable[[str], None] | None = None,
+    ) -> None:
+        process = await self._start(
+            "pull",
+            *(["--platform", platform] if platform is not None else []),
+            reference,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        if process.stdout is None or process.stderr is None:
+            raise ValueError("the container CLI must be started with stdout and stderr piped")
+
+        async def report(stdout: asyncio.StreamReader) -> None:
+            while line := await stdout.readline():
+                if progress is not None and (text := line.decode(errors="replace").rstrip()):
+                    progress(text)
+
+        try:
+            _, stderr = await asyncio.gather(report(process.stdout), process.stderr.read())
+            exit_status = await process.wait()
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+            raise
+        if exit_status != 0:
+            tail = stderr.decode(errors="replace").splitlines()[-STDERR_TAIL_LINES:]
+            message = f"pulling {reference} failed with status {exit_status}"
             if tail:
                 message += ":\n" + "\n".join(f"  {line}" for line in tail)
             raise PullError(message)

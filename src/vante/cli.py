@@ -38,6 +38,7 @@ from vante.inspect import (
     render_investigations,
 )
 from vante.project import (
+    CONFIG_NAME,
     INVESTIGATIONS_DIR,
     ProjectError,
     choose_investigation,
@@ -392,17 +393,17 @@ def graph(
     _render_output(output)
 
 
-def tools_registry() -> Registry:
-    """The adapters `vante tools` describes and pulls: the ones this release ships.
+def adapter_registry() -> Registry:
+    """The adapters `vante tools` and `vante dev run` know: the ones this release ships.
 
     The seam for tests, which replace it with a fixture registry.
     """
     return bundled_registry()
 
 
-def tools_containers() -> ContainerCli | None:
-    """The container CLI `vante tools` inspects and pulls images with: `None`, the
-    configured `container.cli`.
+def container_cli() -> ContainerCli | None:
+    """The container CLI `vante tools` and `vante dev run` use: `None`, the configured
+    `container.cli`.
 
     The seam for tests, which replace it with a fake that never runs Docker.
     """
@@ -429,7 +430,7 @@ def _tools_config() -> Config:
 
 
 def _containers(config: Config) -> ContainerCli:
-    containers = tools_containers()
+    containers = container_cli()
     return DockerCli(config.container.cli) if containers is None else containers
 
 
@@ -438,7 +439,7 @@ def tools_list() -> None:
     """List every adapter: its kind, scope, entity types and whether its image is pulled."""
     try:
         config = _tools_config()
-        found = asyncio.run(list_tools(tools_registry(), _containers(config)))
+        found = asyncio.run(list_tools(adapter_registry(), _containers(config)))
     except (ManifestError, ImagesLockError, ConfigError, RunnerError, OSError) as error:
         _fail(str(error))
     table = Table(show_edge=False)
@@ -465,7 +466,7 @@ def tools_pull(
     names = names or []
     try:
         config = _tools_config()
-        plan = pull_plan(tools_registry(), names)
+        plan = pull_plan(adapter_registry(), names)
         containers = _containers(config)
     except (ManifestError, ImagesLockError, ConfigError, UnknownToolError, OSError) as error:
         _fail(str(error))
@@ -479,7 +480,9 @@ def tools_pull(
                 pull_image(
                     containers,
                     image,
+                    platform=config.container.platform,
                     pulling=partial(typer.echo, f"{name}: pulling {image.by_digest}"),
+                    progress=lambda line: typer.echo(f"  {line}"),
                 )
             )
         except PullError as error:
@@ -510,11 +513,11 @@ def tools_info(
     name: Annotated[str, typer.Argument(help="The adapter to describe, e.g. subfinder.")],
 ) -> None:
     """Show an adapter's manifest, pinned image, effective limits and hardening exceptions."""
-    project, investigation = _config_dirs()
     try:
+        project, investigation = _config_dirs()
         config = load_config(project_dir=project, investigation_dir=investigation)
         info = tool_info(
-            tools_registry(),
+            adapter_registry(),
             name,
             config,
             lambda key: setting_source(key, project_dir=project, investigation_dir=investigation),
@@ -522,6 +525,19 @@ def tools_info(
     except (ManifestError, ImagesLockError, ConfigError, UnknownAdapterError, OSError) as error:
         _fail(str(error))
     _echo_tool_info(info)
+    if project is not None and investigation is None and (names := _investigations(project)):
+        typer.echo(
+            f"Investigation configs aren't applied here; run it inside {INVESTIGATIONS_DIR}/"
+            f"<name> to include one (investigations: {', '.join(names)})"
+        )
+
+
+def _investigations(project: Path) -> list[str]:
+    """The names of the project's investigations, which have a config of their own."""
+    directory = project / INVESTIGATIONS_DIR
+    if not directory.is_dir():
+        return []
+    return sorted(path.parent.name for path in directory.glob(f"*/{CONFIG_NAME}"))
 
 
 def _echo_tool_info(info: ToolInfo) -> None:
@@ -569,24 +585,7 @@ def _echo_tool_info(info: ToolInfo) -> None:
 def dev_run_transport() -> httpx.AsyncBaseTransport | None:
     """The HTTP transport `vante dev run` gives the runner: `None`, the run's egress.
 
-    This is the one seam for tests, which replace it with a fake transport.
-    """
-    return None
-
-
-def dev_run_registry() -> Registry:
-    """The adapters `vante dev run` looks the adapter up in: the ones this release ships.
-
-    The seam for tests, which replace it with a fixture registry.
-    """
-    return bundled_registry()
-
-
-def dev_run_containers() -> ContainerCli | None:
-    """The container CLI `vante dev run` runs container adapters through: `None`, the
-    configured `container.cli`.
-
-    The seam for tests, which replace it with a fake that never runs Docker.
+    The seam for tests, which replace it with a fake transport.
     """
     return None
 
@@ -618,8 +617,8 @@ def dev_run(
                 entity_id,
                 name,
                 transport=dev_run_transport(),
-                registry=dev_run_registry(),
-                containers=dev_run_containers(),
+                registry=adapter_registry(),
+                containers=container_cli(),
             )
         )
     except (

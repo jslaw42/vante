@@ -43,6 +43,9 @@ if sys.argv[1] == "image":
         print({KNOWN_SIZE})
     sys.exit(0 if known else 1)
 if sys.argv[1] == "pull":
+    if known:
+        print("ab12: Pulling fs layer", flush=True)
+        print("ab12: Pull complete", flush=True)
     if not known:
         print("Error response from daemon: manifest unknown", file=sys.stderr)
     sys.exit(0 if known else 1)
@@ -150,6 +153,20 @@ async def test_pull_pulls_the_reference_it_is_given(cli: Path) -> None:
     await DockerCli(str(cli)).pull(KNOWN_IMAGE)
 
     assert calls(cli) == [{"argv": ["pull", KNOWN_IMAGE], "stdin": ""}]
+
+
+async def test_pull_reports_the_clis_progress_line_by_line(cli: Path) -> None:
+    lines: list[str] = []
+
+    await DockerCli(str(cli)).pull(KNOWN_IMAGE, progress=lines.append)
+
+    assert lines == ["ab12: Pulling fs layer", "ab12: Pull complete"]
+
+
+async def test_pull_for_a_platform_passes_it_to_the_cli(cli: Path) -> None:
+    await DockerCli(str(cli)).pull(KNOWN_IMAGE, platform="linux/amd64")
+
+    assert calls(cli) == [{"argv": ["pull", "--platform", "linux/amd64", KNOWN_IMAGE], "stdin": ""}]
 
 
 async def test_a_failed_pull_is_an_error_with_the_cli_s_message(cli: Path) -> None:

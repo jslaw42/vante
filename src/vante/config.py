@@ -113,6 +113,20 @@ class ContainerSettings(_Section):
             _check_extra_arg_value(flag, value)
         return args
 
+    @property
+    def platform(self) -> str | None:
+        """The ``--platform`` `extra_args` gives container runs, which their image must be
+        pulled for; `None` for the host's own."""
+        platform = None
+        remaining = list(self.extra_args)
+        while remaining:
+            flag, has_value, value = remaining.pop(0).partition("=")
+            if not has_value:
+                value = remaining.pop(0) if remaining else ""
+            if flag == "--platform":
+                platform = value
+        return platform
+
 
 EXTRA_ARGS_ALLOWED = ("--runtime", "--platform", "--security-opt", "--ulimit", "--label")
 """The ``docker run`` flags `ContainerSettings.extra_args` accepts: none can weaken the hardening

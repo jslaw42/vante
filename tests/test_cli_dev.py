@@ -226,7 +226,7 @@ REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 def use_registry(monkeypatch: pytest.MonkeyPatch, adapters_dir: Path) -> None:
     lock = REGISTRY_FIXTURES / "images.lock"
     monkeypatch.setattr(
-        cli, "dev_run_registry", lambda: load_registry(adapters_dir=adapters_dir, lock=lock)
+        cli, "adapter_registry", lambda: load_registry(adapters_dir=adapters_dir, lock=lock)
     )
 
 
@@ -252,7 +252,7 @@ def test_dev_run_runs_a_container_adapter_and_prints_what_it_found(
 ) -> None:
     use_registry(monkeypatch, REGISTRY_FIXTURES / "adapters")
     containers = FakeContainerCli(stdout=FOUND_WWW, stderr=b"[INF] Found 1 subdomain\n")
-    monkeypatch.setattr(cli, "dev_run_containers", lambda: containers)
+    monkeypatch.setattr(cli, "container_cli", lambda: containers)
     new_investigation("acme", "domain:example.com")
 
     result = runner.invoke(app, ["dev", "run", "subfinder", "e1"])

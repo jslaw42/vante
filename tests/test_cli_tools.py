@@ -34,7 +34,7 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(
         cli,
-        "tools_registry",
+        "adapter_registry",
         lambda: load_registry(
             adapters_dir=REGISTRY_FIXTURES / "adapters", lock=REGISTRY_FIXTURES / "images.lock"
         ),
@@ -45,7 +45,7 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def containers(monkeypatch: pytest.MonkeyPatch) -> FakeContainerCli:
     """A container CLI that has none of the pinned images yet."""
     fake = FakeContainerCli(missing_images={SUBFINDER, FORWARDER})
-    monkeypatch.setattr(cli, "tools_containers", lambda: fake)
+    monkeypatch.setattr(cli, "container_cli", lambda: fake)
     return fake
 
 
@@ -109,6 +109,47 @@ def test_pull_pulls_every_pinned_image_by_digest_and_shows_sizes(
         "holehe: images.lock pins no image for it yet, so there is nothing to pull\n"
         "2 images, 54.1 MB in total\n"
     )
+
+
+def test_pull_shows_the_container_clis_progress_indented(
+    containers: FakeContainerCli,
+) -> None:
+    containers.pull_output = ("ab12: Pulling fs layer", "ab12: Pull complete")
+
+    result = runner.invoke(app, ["tools", "pull", "subfinder"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == (
+        f"subfinder: pulling {SUBFINDER}\n"
+        "  ab12: Pulling fs layer\n"
+        "  ab12: Pull complete\n"
+        "subfinder: pulled, 100.0 MB\n"
+        "1 image, 100.0 MB in total\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "extra_args", ['["--platform", "linux/amd64"]', '["--label", "x=y", "--platform=linux/amd64"]']
+)
+def test_pull_uses_the_platform_container_runs_ask_for(
+    containers: FakeContainerCli, monkeypatch: pytest.MonkeyPatch, extra_args: str
+) -> None:
+    # A pull for the host's platform would leave `docker run --platform` without its image.
+    monkeypatch.setenv("VANTE_CONTAINER__EXTRA_ARGS", extra_args)
+
+    result = runner.invoke(app, ["tools", "pull", "subfinder"])
+
+    assert result.exit_code == 0, result.output
+    assert containers.pull_platforms == ["linux/amd64"]
+
+
+def test_pull_without_a_platform_leaves_it_to_the_container_cli(
+    containers: FakeContainerCli,
+) -> None:
+    result = runner.invoke(app, ["tools", "pull", "subfinder"])
+
+    assert result.exit_code == 0, result.output
+    assert containers.pull_platforms == [None]
 
 
 def test_pull_leaves_an_image_that_is_already_pulled_alone(
@@ -244,6 +285,50 @@ def test_info_shows_an_egress_pin_and_the_layer_that_set_it(project: Path) -> No
 
     assert result.exit_code == 0, result.output
     assert f"  egress         direct, pinned by project config {config}\n" in result.stdout
+
+
+def test_info_inside_an_investigation_applies_its_config(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"]).exit_code == 0
+    config = project / "investigations" / "acme" / "vante.toml"
+    config.write_text(config.read_text() + '\n[adapters.subfinder.limits]\nmemory = "2g"\n')
+
+    outside = runner.invoke(app, ["tools", "info", "subfinder"])
+    monkeypatch.chdir(config.parent)
+    inside = runner.invoke(app, ["tools", "info", "subfinder"])
+
+    assert outside.exit_code == 0, outside.output
+    assert "  memory      512m   manifest default\n" in outside.stdout
+    # `dev run` from the project root may use an investigation's config: say it isn't shown.
+    assert outside.stdout.endswith(
+        "Investigation configs aren't applied here; run it inside investigations/<name> "
+        "to include one (investigations: acme)\n"
+    )
+    assert inside.exit_code == 0, inside.output
+    assert f"  memory      2g     set by investigation config {config}\n" in inside.stdout
+    assert "Investigation configs aren't applied here" not in inside.stdout
+
+
+def test_info_in_a_project_without_investigations_says_nothing_about_them(project: Path) -> None:
+    result = runner.invoke(app, ["tools", "info", "subfinder"])
+
+    assert result.exit_code == 0, result.output
+    assert "Investigation configs" not in result.stdout
+
+
+def test_info_from_a_directory_that_no_longer_exists_is_an_error_not_a_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    monkeypatch.chdir(gone)
+    gone.rmdir()
+
+    result = runner.invoke(app, ["tools", "info", "subfinder"])
+
+    assert result.exit_code == 1
+    assert result.stderr.startswith("error: ")
 
 
 def test_info_on_an_adapter_without_a_pin_says_it_cant_run_and_still_shows_its_limits() -> None:

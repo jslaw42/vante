@@ -257,9 +257,15 @@ class PulledImage:
 
 
 async def pull_image(
-    cli: ContainerCli, image: PinnedImage, *, pulling: Callable[[], None] = lambda: None
+    cli: ContainerCli,
+    image: PinnedImage,
+    *,
+    platform: str | None = None,
+    pulling: Callable[[], None] = lambda: None,
+    progress: Callable[[str], None] | None = None,
 ) -> PulledImage:
-    """Pull `image` by digest unless it is present already; `pulling` is called before a pull.
+    """Pull `image` by digest for `platform` unless it is present already; `pulling` is
+    called before a pull, and `progress` with each line of the container CLI's progress.
 
     The digest fixes the image's content, so an image that is present is never pulled again.
     Raises `PullError` when the pull fails.
@@ -268,7 +274,7 @@ async def pull_image(
     if size is not None:
         return PulledImage(size=size, already_pulled=True)
     pulling()
-    await cli.pull(image.by_digest)
+    await cli.pull(image.by_digest, platform=platform, progress=progress)
     return PulledImage(size=await cli.image_size(image.by_digest), already_pulled=False)
 
 
