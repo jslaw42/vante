@@ -111,9 +111,9 @@ async def test_requests_name_only_vante_and_its_version(project: Path) -> None:
 
 
 async def test_an_unknown_adapter_is_refused_naming_the_known_ones(project: Path) -> None:
-    message = await refused(project, "whois", E1, "acme")
+    message = await refused_with_fixture_registry(project, "whois")
 
-    assert message == "no adapter named 'whois'; known adapters: dns, subfinder"
+    assert message == "no adapter named 'whois'; known adapters: dns, holehe, subfinder"
 
 
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"

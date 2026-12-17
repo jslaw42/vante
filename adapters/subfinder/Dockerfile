@@ -9,6 +9,13 @@ ARG TOOL_VERSION=v2.17.0
 # checksum database verifies the module's source, so the build is pinned by TOOL_VERSION.
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:d34389256c71ba781b9caf896befc399bc5327885fe91de8d3edf449a6c04b2c AS tool
 ARG TOOL_VERSION TARGETOS TARGETARCH
+ENV GOTOOLCHAIN=local \
+    GOPROXY=https://proxy.golang.org,direct \
+    GOSUMDB=sum.golang.org \
+    GOFLAGS="" \
+    GONOSUMDB="" \
+    GOPRIVATE="" \
+    GOINSECURE=""
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
       go install -trimpath -ldflags="-s -w" \
       "github.com/projectdiscovery/subfinder/v2/cmd/subfinder@${TOOL_VERSION}" \

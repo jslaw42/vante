@@ -11,8 +11,20 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 from jsonschema import Draft202012Validator
+
+SUPPORTED_CONTRACT_MAJOR = "1"
+"""The adapter contract major version vante supports (ADR-0016)."""
+
+
+def _reject_constant(constant: str) -> NoReturn:
+    raise ValueError(f"non-standard JSON constant {constant!r}")
+
+
+def _loads_strict(text: str) -> object:
+    return json.loads(text, parse_constant=_reject_constant)
 
 
 def problems(
@@ -30,32 +42,49 @@ def problems(
     records: list[dict[str, object]] = []
     for number, line in enumerate(lines, start=1):
         try:
-            value = json.loads(line)
+            value = _loads_strict(line)
         except ValueError as error:
             found.append(f"line {number}: not JSON: {error}")
             continue
         errors = [error.message for error in record.iter_errors(value)]
         found += [f"line {number}: {error}" for error in errors]
-        if not errors:
+        if not errors and isinstance(value, dict):
             records.append(value)
     header = {"name": name, "version": version}
     if not records or records[0].get("kind") != "header" or records[0].get("adapter") != header:
         found.append(f"the first record must be a header for {header}")
+    else:
+        contract_version = str(records[0].get("contract_version", ""))
+        if contract_version.partition(".")[0] != SUPPORTED_CONTRACT_MAJOR:
+            found.append(
+                f"contract version {contract_version!r} isn't supported; "
+                f"expected {SUPPORTED_CONTRACT_MAJOR}.x"
+            )
     if not any(r.get("kind") == "entity" for r in records):
         found.append("no entity records")
+    root = artifacts.resolve()
     for r in records:
         if r.get("kind") == "artifact":
-            file = artifacts / str(r["path"])
-            if not file.is_file() or hashlib.sha256(file.read_bytes()).hexdigest() != r["sha256"]:
+            file = (root / str(r["path"])).resolve()
+            if (
+                not file.is_relative_to(root)
+                or not file.is_file()
+                or hashlib.sha256(file.read_bytes()).hexdigest() != r["sha256"]
+            ):
                 found.append(f"artifact {r['path']} is missing or doesn't match its sha256")
     return found
 
 
 def main(argv: list[str]) -> int:
     schema_path, input_path, records_path, artifacts, name, version = argv
+    try:
+        stdin = _loads_strict(Path(input_path).read_text())
+    except ValueError as error:
+        print(f"::error::input: not JSON: {error}")
+        return 1
     found = problems(
         json.loads(Path(schema_path).read_text()),
-        json.loads(Path(input_path).read_text()),
+        stdin,
         Path(records_path).read_text().splitlines(),
         Path(artifacts),
         name,

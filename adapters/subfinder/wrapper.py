@@ -11,7 +11,9 @@ effects: host pytest imports it as `adapters.subfinder.wrapper` for the golden t
 """
 
 import hashlib
+import ipaddress
 import json
+import math
 import os
 import re
 import subprocess
@@ -21,6 +23,7 @@ import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TextIO
+from urllib.parse import urlsplit
 
 CONTRACT_VERSION = "1.1"
 """The adapter contract version this wrapper writes. vante takes any 1.x minor up to its own."""
@@ -28,23 +31,42 @@ CONTRACT_VERSION = "1.1"
 NAME = "subfinder"
 SUBFINDER = "/usr/local/bin/subfinder"
 RAW_OUTPUT = "subfinder.jsonl"
-"""subfinder's `-oJ` output, as kept in the artifact directory."""
+"""subfinder's `-oJ` output, as kept in `/artifacts`."""
+
+DEFAULT_TIMEOUT_SECONDS = 540.0
+"""Default subfinder budget, leaving headroom under the 600 s manifest timeout."""
+
+_DEFAULT_CONCURRENCY = 10
+_PROXY_SCHEMES = frozenset({"http", "https", "socks5", "socks5h"})
 
 type Record = dict[str, object]
 
-type Subfinder = Callable[[Sequence[str]], subprocess.CompletedProcess[bytes]]
-"""Runs subfinder with an argv and returns its exit status and stdout."""
+type Subfinder = Callable[[Sequence[str], float], subprocess.CompletedProcess[bytes]]
+"""Runs subfinder with an argv and timeout (seconds), returning its exit status and stderr."""
 
-# What vante takes as a domain (vante.schema.normalize_domain), as near as the stdlib can
-# tell: ASCII labels of letters, digits, `-` and `_`, and A-labels whose Unicode form uses
-# the character categories IDNA 2008 allows, roughly lowercase and other letters, combining
-# marks and digits. On subfinder's output for example.com (25,315 hosts) the two agree.
+# What vante takes as a domain (vante.schema.normalize_domain), checked with the stdlib:
+# ASCII labels of letters, digits, `-` and `_`, and A-labels whose decoded U-label satisfies
+# RFC 5891 (NFC, hyphen restrictions, no initial combiner), RFC 5892 (allowed categories,
+# NFKC/casefold stability with §2.6 exceptions ß and ς, no mixed Arabic-Indic digit sets)
+# and RFC 5893 (Bidi rule).
 _LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
 _MAX_NAME_LENGTH = 253
 _U_LABEL_CATEGORIES = frozenset({"Ll", "Lm", "Lo", "Mn", "Mc", "Nd"})
-_COMBINING_MARKS = frozenset({"Mn", "Mc"})
-# What IDNA 2003, Python's codec, maps away and IDNA 2008 keeps: ß, final sigma, ZWNJ, ZWJ.
-_IDNA_DEVIATIONS = frozenset("ßς‌‍")
+_IDNA_STABILITY_EXCEPTIONS = frozenset({"\u00df", "\u03c2"})  # ß, final sigma (RFC 5892 §2.6)
+_BIDI_RTL_CATEGORIES = frozenset({"AL", "AN", "R"})
+_BIDI_RTL_FIRST = frozenset({"AL", "R"})
+_BIDI_RTL_ALLOWED = frozenset({"AL", "AN", "EN", "ET", "R", "CS", "NSM", "BN", "ON", "ES"})
+_BIDI_RTL_VALID_ENDING = frozenset({"AL", "AN", "EN", "R"})
+_BIDI_LTR_ALLOWED = frozenset({"EN", "L", "ET", "CS", "NSM", "BN", "ON", "ES"})
+_BIDI_LTR_VALID_ENDING = frozenset({"L", "EN"})
+
+_STATS_HEADER = re.compile(r"\bSource\s+Duration\s+Results\s+Requests\s+Errors\b")
+_STATS_ROW = re.compile(
+    r"^\s*(?P<source>[A-Za-z0-9_-]+)\s+\S+\s+(?P<results>\d+)\s+(?P<requests>\d+)\s+(?P<errors>\d+)\s*$"
+)
+_FINISHED_DOMAIN = re.compile(
+    r"\[INF\]\s+(?:Found \d+ subdomains for|Printing source statistics for)\s+(\S+)"
+)
 
 
 class WrapperError(Exception):
@@ -62,26 +84,41 @@ def run(
 ) -> None:
     """One adapter run: read an `AdapterInput` from `stdin` and write JSONL to `stdout`.
 
-    The raw output goes to `artifacts`, subfinder's domain list and config to a scratch
-    directory in `tmp`. From `env` it takes `ADAPTER_VERSION` for the header, and, when set,
-    `ADAPTER_PROXY`, the proxy subfinder must use, and `ADAPTER_REPLAY`, a file of recorded
-    `-oJ` output to use instead of running subfinder (for the image's smoke test).
-    `subfinder` replaces the real binary in tests.
+    The raw output goes to `artifacts` (the container's `/artifacts` run directory), and
+    subfinder's domain list, config and output file live in a temporary directory under `tmp`.
+    From `env` it takes `ADAPTER_VERSION` for the header, and, when set, `ADAPTER_PROXY`, the
+    proxy subfinder must use, and `ADAPTER_REPLAY`, a file of recorded `-oJ` output to use
+    instead of running subfinder (for the image's smoke test). `subfinder` replaces the real
+    binary in tests.
 
     Raises `WrapperError`, having written no records, when the run can't be done.
     """
     version = env.get("ADAPTER_VERSION", "")
     if not version:
         raise WrapperError("ADAPTER_VERSION isn't set")
-    inputs = _read_input(stdin)
+    inputs, timeout_seconds = _read_input(stdin)
     replay = env.get("ADAPTER_REPLAY")
     if replay is not None:
-        raw = Path(replay).read_bytes()
+        try:
+            raw = Path(replay).read_bytes()
+        except OSError as error:
+            raise WrapperError(f"could not read ADAPTER_REPLAY {replay!r}: {error}") from None
     else:
         proxy = env.get("ADAPTER_PROXY", "")
-        raw = _enumerate(list(inputs), proxy, tmp, subfinder or _subfinder)
+        if proxy:
+            _validate_proxy(proxy)
+        raw = _run_subfinder(
+            list(inputs),
+            proxy,
+            timeout_seconds,
+            tmp,
+            subfinder or _exec_subfinder,
+        )
     records = list(_records(raw, inputs))
-    (artifacts / RAW_OUTPUT).write_bytes(raw)
+    try:
+        (artifacts / RAW_OUTPUT).write_bytes(raw)
+    except OSError as error:
+        raise WrapperError(f"could not write {RAW_OUTPUT} to /artifacts: {error}") from None
     header: Record = {
         "kind": "header",
         "contract_version": CONTRACT_VERSION,
@@ -97,17 +134,19 @@ def run(
         stdout.write(json.dumps(record, separators=(",", ":")) + "\n")
 
 
-def _read_input(stdin: TextIO) -> dict[str, str]:
-    """The input domains as subfinder gets them, each with its vante ID."""
+def _read_input(stdin: TextIO) -> tuple[dict[str, str], float]:
+    """The input domains as subfinder gets them (with vante IDs) and the run timeout."""
     try:
         data = json.load(stdin)
     except ValueError as error:
         raise WrapperError(f"stdin is not an AdapterInput: {error}") from None
     version = data.get("contract_version") if isinstance(data, dict) else None
     entities = data.get("inputs") if isinstance(data, dict) else None
+    settings = data.get("settings", {}) if isinstance(data, dict) else None
     if (
         not isinstance(version, str)
         or not isinstance(entities, list)
+        or not isinstance(settings, dict)
         or not all(_is_input_entity(entity) for entity in entities)
     ):
         raise WrapperError("stdin is not an AdapterInput")
@@ -115,16 +154,32 @@ def _read_input(stdin: TextIO) -> dict[str, str]:
         raise WrapperError(
             f"contract version {version} isn't supported; this wrapper speaks {CONTRACT_VERSION}"
         )
+    timeout_seconds = _parse_timeout(settings)
     inputs: dict[str, str] = {}
     for entity in entities:
         if entity["type"] != "domain":
             raise WrapperError(f"subfinder takes domains, not {entity['type']}")
-        name = _a_labels(entity["value"])
-        if name is None:
-            _note(f"left out {entity['value']!r}: Python can't encode it the way vante does")
-        else:
-            inputs[name] = entity["id"]
-    return inputs
+        # Vante sends stored normalized ASCII domain values (A-labels for IDNs); refuse
+        # anything that isn't a valid ASCII domain rather than silently dropping inputs.
+        name = entity["value"].lower().removesuffix(".")
+        if not _is_valid_name(name):
+            raise WrapperError(f"invalid input domain {entity['value']!r}")
+        inputs[name] = entity["id"]
+    return inputs, timeout_seconds
+
+
+def _parse_timeout(settings: Mapping[str, object]) -> float:
+    if "timeout_seconds" not in settings:
+        return DEFAULT_TIMEOUT_SECONDS
+    raw = settings["timeout_seconds"]
+    if (
+        isinstance(raw, bool)
+        or not isinstance(raw, (int, float))
+        or not math.isfinite(raw)
+        or raw <= 0
+    ):
+        raise WrapperError("settings.timeout_seconds must be a positive number")
+    return float(raw)
 
 
 def _is_input_entity(entity: object) -> bool:
@@ -133,48 +188,164 @@ def _is_input_entity(entity: object) -> bool:
     )
 
 
-def _a_labels(value: str) -> str | None:
-    """`value` in lowercase ASCII as vante normalizes it, or `None` if the stdlib can't tell.
+def _validate_proxy(proxy: str) -> None:
+    """Validate `ADAPTER_PROXY` before writing it to subfinder's YAML config.
 
-    Python's codec is IDNA 2003 and vante's IDNA 2008. They agree on a name that encodes
-    without an error and has none of the characters IDNA 2008 maps differently.
+    Subfinder silently ignores a proxy URL that Go's `url.Parse` rejects, so invalid
+    values must fail fast here without echoing credentials in the error message.
     """
-    name = value.lower().removesuffix(".")
-    if name.isascii():
-        return name
-    if _IDNA_DEVIATIONS & set(name):
-        return None
+    if any(ch.isspace() or not ch.isprintable() for ch in proxy):
+        raise WrapperError("ADAPTER_PROXY is not a valid proxy URL")
     try:
-        return name.encode("idna").decode("ascii")
-    except UnicodeError:
-        return None
+        parts = urlsplit(proxy)
+        _ = parts.port
+    except ValueError:
+        raise WrapperError("ADAPTER_PROXY is not a valid proxy URL") from None
+    if parts.scheme not in _PROXY_SCHEMES or parts.hostname is None or parts.hostname == "":
+        raise WrapperError("ADAPTER_PROXY is not a valid proxy URL")
 
 
-def _enumerate(domains: list[str], proxy: str, tmp: Path, subfinder: Subfinder) -> bytes:
-    """subfinder's `-oJ` output for `domains`, all in one run, through `proxy` unless empty."""
+def _run_subfinder(
+    domains: list[str],
+    proxy: str,
+    timeout_seconds: float,
+    tmp: Path,
+    subfinder: Subfinder,
+) -> bytes:
+    """Run subfinder for `domains` into a temp `-oJ` file, enforcing `timeout_seconds`."""
     if not domains:
         return b""
-    with tempfile.TemporaryDirectory(dir=tmp) as work:
-        domain_list = Path(work) / "domains.txt"
-        domain_list.write_text("".join(f"{domain}\n" for domain in domains))
-        # -duc: no update check, which would call ProjectDiscovery from the subject's run.
-        argv = [SUBFINDER, "-dL", str(domain_list), "-oJ", "-silent", "-nc", "-duc"]
-        if proxy:
-            # The proxy URL may carry credentials, so it goes in subfinder's flag config
-            # file, not argv, which the host's process list shows (ADR-0020). A JSON string
-            # is a YAML string too.
-            config = Path(work) / "config.yaml"
-            config.write_text(f"proxy: {json.dumps(proxy)}\n")
-            argv += ["-config", str(config)]
-        result = subfinder(argv)
-    if result.returncode != 0:
-        raise WrapperError(f"subfinder exited with status {result.returncode}")
-    return result.stdout
+    waves = math.ceil(len(domains) / _DEFAULT_CONCURRENCY)
+    max_time_minutes = max(1, int(timeout_seconds // (60 * waves)))
+    try:
+        with tempfile.TemporaryDirectory(dir=tmp) as work:
+            work_dir = Path(work)
+            domain_list = work_dir / "domains.txt"
+            output_file = work_dir / RAW_OUTPUT
+            domain_list.write_text("".join(f"{domain}\n" for domain in domains))
+            # -duc: no update check, which would call ProjectDiscovery from the subject's run.
+            # -stats: prints per-source request/error tables to stderr (without leaking proxy
+            # credentials) so we can distinguish "every source failed" from a real empty result.
+            # -o <file>: persists JSONL as it streams so partial results survive a timeout.
+            argv = [
+                SUBFINDER,
+                "-dL",
+                str(domain_list),
+                "-oJ",
+                "-o",
+                str(output_file),
+                "-stats",
+                "-nc",
+                "-duc",
+                "-max-time",
+                str(max_time_minutes),
+            ]
+            if proxy:
+                # The proxy URL may carry credentials, so it goes in subfinder's flag config
+                # file, not argv, which the host's process list shows (ADR-0020). A JSON string
+                # is a YAML string too.
+                # Note: subfinder's `crtsh` source tries a direct Postgres connection before
+                # falling back to HTTP through the proxy — safe because ADR-0021 isolates
+                # proxied containers on `--network internal` with `--dns 127.0.0.1`. Also note
+                # that upstream subfinder sets `InsecureSkipVerify: true` on its HTTP client.
+                config = work_dir / "config.yaml"
+                config.write_text(f"proxy: {json.dumps(proxy)}\n")
+                argv += ["-config", str(config)]
+            try:
+                result = subfinder(argv, timeout_seconds)
+            except subprocess.TimeoutExpired as exc:
+                stderr_text = _decode_stderr(exc.stderr)
+                if stderr_text:
+                    sys.stderr.write(stderr_text)
+                partial = _complete_lines(output_file.read_bytes() if output_file.exists() else b"")
+                if not partial.strip():
+                    raise WrapperError(
+                        f"subfinder timed out after {timeout_seconds:g}s with no results"
+                    ) from None
+                unfinished = _unfinished_domains(domains, stderr_text)
+                if unfinished:
+                    _note(
+                        f"subfinder timed out after {timeout_seconds:g}s; keeping partial output; "
+                        f"unfinished domains: {', '.join(unfinished)}"
+                    )
+                else:
+                    _note(f"subfinder timed out after {timeout_seconds:g}s; keeping partial output")
+                return partial
+            stderr_text = _decode_stderr(result.stderr)
+            if stderr_text:
+                sys.stderr.write(stderr_text)
+            if result.returncode != 0:
+                raise WrapperError(f"subfinder exited with status {result.returncode}")
+            raw = output_file.read_bytes() if output_file.exists() else b""
+    except OSError as error:
+        raise WrapperError(f"subfinder execution failed: {error}") from None
+    if not raw.strip() and _all_sources_failed(stderr_text):
+        raise WrapperError("subfinder returned no results and every source failed")
+    return raw
 
 
-def _subfinder(argv: Sequence[str]) -> subprocess.CompletedProcess[bytes]:
-    # stderr goes to the wrapper's, which vante keeps as an artifact.
-    return subprocess.run(argv, stdout=subprocess.PIPE, check=False)  # noqa: S603
+def _exec_subfinder(argv: Sequence[str], timeout: float) -> subprocess.CompletedProcess[bytes]:
+    # Capture stderr so we can relay it to the wrapper's stderr (which vante stores as an
+    # artifact) and inspect `-stats` tables; discard stdout so subfinder never pollutes our
+    # JSONL contract stream.
+    return subprocess.run(  # noqa: S603
+        argv,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _decode_stderr(stderr: bytes | str | None) -> str:
+    if isinstance(stderr, bytes):
+        return stderr.decode(errors="replace")
+    return stderr or ""
+
+
+def _complete_lines(raw: bytes) -> bytes:
+    """Keep only complete newline-terminated lines, dropping a truncated trailing fragment."""
+    if not raw or raw.endswith(b"\n"):
+        return raw
+    last_newline = raw.rfind(b"\n")
+    return b"" if last_newline == -1 else raw[: last_newline + 1]
+
+
+def _unfinished_domains(domains: Sequence[str], stderr: str) -> list[str]:
+    finished = {
+        match.group(1).lower().removesuffix(".") for match in _FINISHED_DOMAIN.finditer(stderr)
+    }
+    return [domain for domain in domains if domain not in finished]
+
+
+def _all_sources_failed(stderr: str) -> bool:
+    """True when subfinder's `-stats` tables show every active source errored."""
+    attempted = 0
+    failed = 0
+    in_table = False
+    for line in stderr.splitlines():
+        if _STATS_HEADER.search(line):
+            in_table = True
+            continue
+        if not in_table:
+            continue
+        stripped = line.strip()
+        if not stripped:
+            in_table = False
+            continue
+        if set(stripped) <= {"─", "-"}:
+            continue
+        match = _STATS_ROW.match(line)
+        if match is None:
+            in_table = False
+            continue
+        requests = int(match["requests"])
+        errors = int(match["errors"])
+        if requests > 0 or errors > 0:
+            attempted += 1
+            if errors >= requests:
+                failed += 1
+    return attempted > 0 and failed == attempted
 
 
 def _records(raw: bytes, inputs: Mapping[str, str]) -> Iterator[Record]:
@@ -195,7 +366,7 @@ def _records(raw: bytes, inputs: Mapping[str, str]) -> Iterator[Record]:
             continue
         related.add((host, parent))
         if not _is_valid_name(host):
-            _note(f"left out {host}: vante wouldn't take it as a domain name")
+            _note(f"left out {host!r}: vante wouldn't take it as a domain name")
             continue
         if host not in refs:
             refs[host] = f"d{len(refs) + 1}"
@@ -222,11 +393,15 @@ def _result(line: str, number: int) -> tuple[str, str]:
 
 
 def _is_valid_name(name: str) -> bool:
-    return (
-        name.isascii()
-        and len(name) <= _MAX_NAME_LENGTH
-        and all(_is_valid_label(label) for label in name.split("."))
-    )
+    if not name or not name.isascii() or len(name) > _MAX_NAME_LENGTH:
+        return False
+    if not all(_is_valid_label(label) for label in name.split(".")):
+        return False
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return True
+    return False
 
 
 def _is_valid_label(label: str) -> bool:
@@ -238,13 +413,63 @@ def _is_valid_label(label: str) -> bool:
         decoded = label[4:].encode("ascii").decode("punycode")
     except UnicodeError:
         return False
-    return (
-        not decoded.isascii()
-        and unicodedata.normalize("NFC", decoded) == decoded
-        and unicodedata.category(decoded[0]) not in _COMBINING_MARKS
-        and all(c == "-" or unicodedata.category(c) in _U_LABEL_CATEGORIES for c in decoded)
-        and decoded.encode("punycode").decode("ascii") == label[4:]
-    )
+    if (
+        not decoded
+        or decoded.isascii()
+        or unicodedata.normalize("NFC", decoded) != decoded
+        or decoded.startswith("-")
+        or decoded.endswith("-")
+        or decoded[2:4] == "--"
+        or unicodedata.category(decoded[0]).startswith("M")
+        or not all(_is_valid_u_label_char(ch) for ch in decoded)
+        or not _check_arabic_indic_digits(decoded)
+        or not _check_bidi(decoded)
+    ):
+        return False
+    return decoded.encode("punycode").decode("ascii") == label[4:]
+
+
+def _is_valid_u_label_char(ch: str) -> bool:
+    if ch == "-":
+        return True
+    if unicodedata.category(ch) not in _U_LABEL_CATEGORIES:
+        return False
+    if ch in _IDNA_STABILITY_EXCEPTIONS:
+        return True
+    return unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", ch).casefold()) == ch
+
+
+def _check_arabic_indic_digits(label: str) -> bool:
+    """RFC 5892 Appendix A.8/A.9: Arabic-Indic and Extended Arabic-Indic digits cannot mix."""
+    has_arabic_indic = any(0x0660 <= ord(ch) <= 0x0669 for ch in label)
+    has_extended = any(0x06F0 <= ord(ch) <= 0x06F9 for ch in label)
+    return not (has_arabic_indic and has_extended)
+
+
+def _check_bidi(label: str) -> bool:
+    """RFC 5893 Bidi rule for a decoded U-label."""
+    directions = [unicodedata.bidirectional(ch) for ch in label]
+    if any(direction == "" for direction in directions):
+        return False
+    if not any(direction in _BIDI_RTL_CATEGORIES for direction in directions):
+        return True
+    # Rule 1: first character must be L, R or AL.
+    first = directions[0]
+    if first in _BIDI_RTL_FIRST:
+        # Rules 2, 3, 4 for RTL labels.
+        if not all(direction in _BIDI_RTL_ALLOWED for direction in directions):
+            return False
+        if "EN" in directions and "AN" in directions:
+            return False
+        last_non_nsm = next((d for d in reversed(directions) if d != "NSM"), "")
+        return last_non_nsm in _BIDI_RTL_VALID_ENDING
+    if first == "L":
+        # Rules 5, 6 for LTR labels in a Bidi context.
+        if not all(direction in _BIDI_LTR_ALLOWED for direction in directions):
+            return False
+        last_non_nsm = next((d for d in reversed(directions) if d != "NSM"), "")
+        return last_non_nsm in _BIDI_LTR_VALID_ENDING
+    return False
 
 
 def _note(message: str) -> None:

@@ -35,6 +35,7 @@ from vante.schema import (
     RelationType,
     parse_record,
 )
+from vante.schema.entities import InvalidIdentifierError, normalize_domain
 from vante.store import AnalystInput, Store
 
 FIXTURES = Path(__file__).parent / "fixtures" / "subfinder"
@@ -49,13 +50,44 @@ IMAGE = PinnedImage(
     digest="sha256:" + "ab" * 32,
 )
 
+ALL_SOURCES_FAILED_STDERR = (
+    "[INF] Enumerating subdomains for example.invalid\n"
+    "[INF] Found 0 subdomains for example.invalid in 4 milliseconds 551 microseconds\n"
+    "[INF] Printing source statistics for example.invalid\n"
+    "\n"
+    " Source               Duration      Results   Requests     Errors\n"
+    "────────────────────────────────────────────────────────────────────\n"
+    " anubis               2ms                 0          1          1\n"
+    " builtwith            0s                  0          0          0\n"
+    " crtname              3ms                 0          1          1\n"
+    " crtsh                3ms                 0          1          2\n"
+    " driftnet             3ms                 0          4          4\n"
+    " virustotal           0s                  0          0          0\n"
+    "\n"
+    "\n"
+    " The following sources were included but skipped...\n"
+)
 
-def adapter_input(*inputs: tuple[str, str]) -> str:
+GENUINE_EMPTY_STDERR = (
+    "[INF] Enumerating subdomains for quiet.example\n"
+    "[INF] Found 0 subdomains for quiet.example in 420 milliseconds\n"
+    "[INF] Printing source statistics for quiet.example\n"
+    "\n"
+    " Source               Duration      Results   Requests     Errors\n"
+    "────────────────────────────────────────────────────────────────────\n"
+    " anubis               120ms               0          1          0\n"
+    " builtwith            0s                  0          0          0\n"
+    " crtsh                300ms               0          1          2\n"
+    " virustotal           0s                  0          0          0\n"
+)
+
+
+def adapter_input(*inputs: tuple[str, str], settings: dict[str, object] | None = None) -> str:
     return json.dumps(
         {
             "contract_version": CONTRACT_VERSION,
             "inputs": [{"id": id_, "type": "domain", "value": value} for id_, value in inputs],
-            "settings": {},
+            "settings": {} if settings is None else settings,
         }
     )
 
@@ -79,21 +111,36 @@ def found(records: list[ContractRecord]) -> list[tuple[str, str]]:
 
 
 class FakeSubfinder:
-    """Stands in for the subfinder binary: records each call and replays canned output."""
+    """Stands in for the subfinder binary: records each call and writes canned `-o` output."""
 
-    def __init__(self, stdout: bytes = b"", returncode: int = 0) -> None:
-        self.stdout = stdout
+    def __init__(
+        self,
+        output_bytes: bytes = b"",
+        *,
+        returncode: int = 0,
+        stderr: bytes = b"",
+        timed_out: bool = False,
+    ) -> None:
+        self.output_bytes = output_bytes
         self.returncode = returncode
+        self.stderr = stderr
+        self.timed_out = timed_out
         self.argv: list[str] = []
+        self.timeout: float | None = None
         self.files: dict[str, str] = {}
 
-    def __call__(self, argv: Sequence[str]) -> subprocess.CompletedProcess[bytes]:
+    def __call__(self, argv: Sequence[str], timeout: float) -> subprocess.CompletedProcess[bytes]:
         self.argv = list(argv)
+        self.timeout = timeout
         # Files the wrapper passes by path only exist during the call.
         for flag in ("-dL", "-config"):
             if flag in argv:
                 self.files[flag] = Path(argv[argv.index(flag) + 1]).read_text()
-        return subprocess.CompletedProcess(argv, self.returncode, self.stdout)
+        if "-o" in argv:
+            Path(argv[argv.index("-o") + 1]).write_bytes(self.output_bytes)
+        if self.timed_out:
+            raise subprocess.TimeoutExpired(argv, timeout, stderr=self.stderr)
+        return subprocess.CompletedProcess(argv, self.returncode, b"", self.stderr)
 
 
 def output(stdin: str, tmp_path: Path, subfinder: FakeSubfinder | None = None, **env: str) -> str:
@@ -169,7 +216,7 @@ def test_each_host_is_a_domain_that_is_a_subdomain_of_the_input_it_was_found_und
         ("webdisk.demo.example.net", "e2"),
         ("www.example.net", "e2"),
     ]
-    assert "left out xn--jos-1ea30a.example.net" in capsys.readouterr().err
+    assert "left out 'xn--jos-1ea30a.example.net'" in capsys.readouterr().err
 
 
 @pytest.fixture
@@ -239,21 +286,50 @@ def test_subfinder_gets_every_input_domain_at_once_with_its_default_sources(
 
     assert subfinder.files["-dL"] == "example.com\nexample.net\n"
     flags = [arg for arg in subfinder.argv[1:] if arg.startswith("-")]
-    assert sorted(flags) == ["-dL", "-duc", "-nc", "-oJ", "-silent"]
+    assert sorted(flags) == ["-dL", "-duc", "-max-time", "-nc", "-o", "-oJ", "-stats"]
+    assert subfinder.timeout == 540
+    assert subfinder.argv[subfinder.argv.index("-max-time") + 1] == "9"
     assert len(found(records)) == 12
 
 
 def test_the_proxy_reaches_subfinder_through_its_config_file_never_its_argv(
     tmp_path: Path,
 ) -> None:
-    proxy = "socks5h://user:p%40ss@172.30.0.2:1080"
+    proxy = "socks5h://proxyuser:p%40ss@172.30.0.2:1080"
     subfinder = FakeSubfinder()
 
     run_wrapper(adapter_input(("e1", "example.com")), tmp_path, subfinder, ADAPTER_PROXY=proxy)
 
     # subfinder's -config file is YAML; a JSON string is a YAML string too.
     assert subfinder.files["-config"] == f"proxy: {json.dumps(proxy)}\n"
-    assert not any("user" in arg for arg in subfinder.argv)
+    for secret in ("proxyuser", "p%40ss", "172.30.0.2"):
+        assert not any(secret in arg for arg in subfinder.argv)
+
+
+@pytest.mark.parametrize(
+    "bad_proxy",
+    [
+        "ftp://proxy.example:21",
+        "http://",
+        "socks5h://:1080",
+        "http://proxy.example:99999",
+        "http://secretuser:s3cret@proxy.example:8080\nextra: 1",
+        "not a url",
+    ],
+)
+def test_invalid_adapter_proxy_is_refused_without_leaking_credentials(
+    tmp_path: Path, bad_proxy: str
+) -> None:
+    subfinder = FakeSubfinder()
+
+    with pytest.raises(wrapper.WrapperError, match="ADAPTER_PROXY") as caught:
+        run_wrapper(
+            adapter_input(("e1", "example.com")), tmp_path, subfinder, ADAPTER_PROXY=bad_proxy
+        )
+
+    assert subfinder.argv == []
+    assert "s3cret" not in str(caught.value)
+    assert "secretuser" not in str(caught.value)
 
 
 def subfinder_output(*results: tuple[str, str]) -> bytes:
@@ -289,6 +365,118 @@ def test_a_failed_subfinder_run_fails_the_wrapper(tmp_path: Path) -> None:
         run_wrapper(adapter_input(("e1", "example.com")), tmp_path, subfinder)
 
 
+def test_exit_zero_with_zero_results_and_every_source_failing_fails_the_wrapper(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    subfinder = FakeSubfinder(b"", stderr=ALL_SOURCES_FAILED_STDERR.encode())
+
+    with pytest.raises(wrapper.WrapperError, match="every source failed"):
+        run_wrapper(adapter_input(("e1", "example.invalid")), tmp_path, subfinder)
+
+    assert "Printing source statistics for example.invalid" in capsys.readouterr().err
+
+
+def test_exit_zero_with_zero_results_succeeds_when_at_least_one_source_succeeded(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    subfinder = FakeSubfinder(b"", stderr=GENUINE_EMPTY_STDERR.encode())
+
+    records = run_wrapper(adapter_input(("e1", "quiet.example")), tmp_path, subfinder)
+
+    assert found(records) == []
+    assert "Printing source statistics for quiet.example" in capsys.readouterr().err
+
+
+def test_timeout_seconds_setting_sets_subprocess_timeout_and_max_time(tmp_path: Path) -> None:
+    subfinder = FakeSubfinder()
+
+    run_wrapper(
+        adapter_input(("e1", "example.com"), settings={"timeout_seconds": 180}),
+        tmp_path,
+        subfinder,
+    )
+
+    assert subfinder.timeout == 180
+    assert subfinder.argv[subfinder.argv.index("-max-time") + 1] == "3"
+
+
+def test_max_time_accounts_for_ten_domain_waves_and_clamps_to_at_least_one_minute(
+    tmp_path: Path,
+) -> None:
+    many = [(f"e{i}", f"d{i}.example.com") for i in range(1, 16)]
+    subfinder = FakeSubfinder()
+
+    run_wrapper(adapter_input(*many), tmp_path, subfinder)
+
+    # 15 domains = 2 waves of 10; 540s / 2 waves = 270s -> 4 minutes per wave.
+    assert subfinder.timeout == 540
+    assert subfinder.argv[subfinder.argv.index("-max-time") + 1] == "4"
+
+    tight = FakeSubfinder()
+    run_wrapper(
+        adapter_input(("e1", "example.com"), settings={"timeout_seconds": 30.5}),
+        tmp_path,
+        tight,
+    )
+    assert tight.timeout == 30.5
+    assert tight.argv[tight.argv.index("-max-time") + 1] == "1"
+
+
+@pytest.mark.parametrize("bad_timeout", [0, -10, "60", True, False, None, []])
+def test_invalid_timeout_seconds_is_refused_before_subfinder_runs(
+    tmp_path: Path, bad_timeout: object
+) -> None:
+    subfinder = FakeSubfinder()
+
+    with pytest.raises(wrapper.WrapperError, match="timeout_seconds"):
+        run_wrapper(
+            adapter_input(("e1", "example.com"), settings={"timeout_seconds": bad_timeout}),
+            tmp_path,
+            subfinder,
+        )
+
+    assert subfinder.argv == []
+
+
+def test_timeout_with_partial_output_preserves_complete_lines_and_notes_unfinished_domains(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    complete = subfinder_output(("www.example.com", "example.com"))
+    truncated = complete + b'{"host":"cut.example.net","input":"exam'
+    stderr = b"[INF] Found 1 subdomains for example.com in 500 milliseconds\n"
+    subfinder = FakeSubfinder(truncated, stderr=stderr, timed_out=True)
+
+    records = run_wrapper(
+        adapter_input(
+            ("e1", "example.com"), ("e2", "example.net"), settings={"timeout_seconds": 5}
+        ),
+        tmp_path,
+        subfinder,
+    )
+
+    assert found(records) == [("www.example.com", "e1")]
+    [artifact] = [r for r in records if isinstance(r, ArtifactRecord)]
+    assert artifact.sha256 == hashlib.sha256(complete).hexdigest()
+    assert (tmp_path / "artifacts" / "subfinder.jsonl").read_bytes() == complete
+    err = capsys.readouterr().err
+    assert "timed out" in err
+    assert "example.net" in err
+
+
+@pytest.mark.parametrize("partial", [b"", b'{"host":"cut.example.com","input":"exam'])
+def test_timeout_with_no_complete_output_fails_with_wrapper_error(
+    tmp_path: Path, partial: bytes
+) -> None:
+    subfinder = FakeSubfinder(partial, timed_out=True)
+
+    with pytest.raises(wrapper.WrapperError, match="timed out"):
+        run_wrapper(
+            adapter_input(("e1", "example.com"), settings={"timeout_seconds": 5}),
+            tmp_path,
+            subfinder,
+        )
+
+
 @pytest.mark.parametrize(
     ("stdin", "problem"),
     [
@@ -308,6 +496,22 @@ def test_a_failed_subfinder_run_fails_the_wrapper(tmp_path: Path) -> None:
             ),
             "takes domains, not email",
         ),
+        (
+            adapter_input(("e1", "straße.example")),
+            "invalid input domain",
+        ),
+        (
+            adapter_input(("e1", "example.com\nevil.com")),
+            "invalid input domain",
+        ),
+        (
+            adapter_input(("e1", "-bad.example.com")),
+            "invalid input domain",
+        ),
+        (
+            adapter_input(("e1", "1.2.3.4")),
+            "invalid input domain",
+        ),
     ],
 )
 def test_input_the_wrapper_cant_take_is_refused_before_subfinder_runs(
@@ -320,27 +524,107 @@ def test_input_the_wrapper_cant_take_is_refused_before_subfinder_runs(
     assert subfinder.argv == []
 
 
-def test_an_internationalized_input_is_searched_by_its_a_label(tmp_path: Path) -> None:
+def test_valid_a_label_inputs_are_passed_to_subfinder(tmp_path: Path) -> None:
     subfinder = FakeSubfinder(
-        subfinder_output(("www.xn--bcher-kva.example", "xn--bcher-kva.example"))
+        subfinder_output(
+            ("www.xn--strae-oqa.example", "xn--strae-oqa.example"),
+            ("www.xn--bcher-kva.example", "xn--bcher-kva.example"),
+        )
     )
 
-    records = run_wrapper(adapter_input(("e1", "Bücher.example")), tmp_path, subfinder)
+    records = run_wrapper(
+        adapter_input(("e1", "xn--strae-oqa.example"), ("e2", "xn--bcher-kva.example")),
+        tmp_path,
+        subfinder,
+    )
 
-    assert subfinder.files["-dL"] == "xn--bcher-kva.example\n"
-    assert found(records) == [("www.xn--bcher-kva.example", "e1")]
+    assert subfinder.files["-dL"] == "xn--strae-oqa.example\nxn--bcher-kva.example\n"
+    assert found(records) == [
+        ("www.xn--strae-oqa.example", "e1"),
+        ("www.xn--bcher-kva.example", "e2"),
+    ]
 
 
-def test_an_input_the_stdlib_would_encode_differently_from_vante_is_left_out(
+@pytest.mark.parametrize(
+    ("domain", "expected"),
+    [
+        ("xn--strae-oqa.example.com", True),  # German sharp s
+        ("xn--mnchen-3ya.example.com", True),  # German u-umlaut
+        ("xn--bcher-kva.example", True),  # German u-umlaut
+        ("xn--mgbh0fb.example.com", True),  # Arabic RTL
+        ("xn--5dbqzzl.example.com", True),  # Hebrew RTL
+        ("xn--1-ymcl5hc.example.com", True),  # Arabic RTL + European digit
+        ("xn--mgbh0fb7l.example.com", True),  # Arabic RTL + Arabic-Indic digit
+        ("_dmarc.example.com", True),  # service label with underscore
+        ("xn--a-bqc.example.com", False),  # mixed L + AN (RFC 5893 Bidi violation)
+        ("xn--jos-1ea30a.example.net", False),  # mojibake
+        ("xn--1-ymcl5hc6o.example.com", False),  # RTL mixing EN + AN
+        ("xn--ab--cd-gua.example.com", False),  # hyphens in 3rd/4th position
+        ("xn--9hb20a.example.com", False),  # mixed Arabic-Indic + Extended Arabic-Indic
+        ("xn--1-zmcl5hc.example.com", False),  # RTL starting with EN
+        ("xn----ymcl5hc.example.com", False),  # U-label starting with hyphen
+        ("xn--a-ymcl5hc.example.com", False),  # RTL containing L
+        ("xn--le-1b1n.example.com", False),  # NFKC-unstable fi ligature
+        ("1.2.3.4", False),  # IPv4 address
+    ],
+)
+def test_domain_validation_matches_vante_normalize_domain_on_idna_edge_cases(
+    domain: str, expected: bool
+) -> None:
+    try:
+        normalize_domain(domain)
+        vante_accepts = True
+    except InvalidIdentifierError:
+        vante_accepts = False
+
+    assert vante_accepts is expected
+    assert wrapper._is_valid_name(domain) is expected
+
+
+def test_dropped_host_with_control_chars_is_repr_escaped_on_stderr(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Python's IDNA 2003 codec maps ß to ss; vante (IDNA 2008) keeps it as xn--strae-oqa.
-    subfinder = FakeSubfinder()
+    bad_host = "\x1b[31mevil\x1b[0m.example.com"
+    subfinder = FakeSubfinder(
+        subfinder_output(
+            (bad_host, "example.com"),
+            ("xn--a-bqc.example.com", "example.com"),
+            ("xn--strae-oqa.example.com", "example.com"),
+        )
+    )
 
-    run_wrapper(adapter_input(("e1", "straße.example"), ("e2", "example.com")), tmp_path, subfinder)
+    records = run_wrapper(adapter_input(("e1", "example.com")), tmp_path, subfinder)
 
-    assert subfinder.files["-dL"] == "example.com\n"
-    assert "straße.example" in capsys.readouterr().err
+    assert found(records) == [("xn--strae-oqa.example.com", "e1")]
+    err = capsys.readouterr().err
+    assert "\x1b" not in err
+    assert repr(bad_host) in err
+    assert "'xn--a-bqc.example.com'" in err
+
+
+def test_missing_replay_file_raises_wrapper_error(tmp_path: Path) -> None:
+    missing = tmp_path / "does-not-exist.jsonl"
+
+    with pytest.raises(wrapper.WrapperError, match="ADAPTER_REPLAY"):
+        output(
+            adapter_input(("e1", "example.com")),
+            tmp_path,
+            ADAPTER_REPLAY=str(missing),
+        )
+
+
+def test_unwritable_artifacts_path_raises_wrapper_error(tmp_path: Path) -> None:
+    not_a_dir = tmp_path / "artifacts-file"
+    not_a_dir.write_text("occupied")
+
+    with pytest.raises(wrapper.WrapperError, match="/artifacts"):
+        wrapper.run(
+            io.StringIO(adapter_input(("e1", "example.com"), ("e2", "example.net"))),
+            io.StringIO(),
+            env={"ADAPTER_VERSION": VERSION, "ADAPTER_REPLAY": str(RECORDED)},
+            artifacts=not_a_dir,
+            tmp=tmp_path,
+        )
 
 
 @pytest.mark.parametrize(
