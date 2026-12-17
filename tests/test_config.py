@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from vante.config import Config, ConfigError, load_config
+from vante.config import Config, ConfigError, load_config, setting_source
 
 QUAD9 = "https://dns.quad9.net/dns-query"
 
@@ -824,3 +824,59 @@ def test_cli_overrides_refuse_provider_secrets(env: dict[str, str]) -> None:
     assert "command line" in message
     assert "providers.anthropic.api_key" in message
     assert "sk-cli-leaked" not in message
+
+
+def test_setting_source_is_none_for_a_setting_no_layer_sets(env: dict[str, str]) -> None:
+    assert setting_source("adapters.subfinder.limits.memory", env=env) is None
+
+
+@pytest.mark.parametrize("layer", ["global", "project", "investigation"])
+def test_setting_source_names_the_config_file_that_sets_a_setting(
+    env: dict[str, str], tmp_path: Path, layer: str
+) -> None:
+    path = write(layer_file(env, tmp_path, layer), '[adapters.subfinder.limits]\nmemory = "1g"\n')
+
+    source = setting_source(
+        "adapters.subfinder.limits.memory",
+        project_dir=tmp_path / "project",
+        investigation_dir=tmp_path / "investigation",
+        env=env,
+    )
+
+    assert source == f"{layer} config {path}"
+
+
+def test_setting_source_names_the_highest_layer_that_sets_a_setting(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    write(global_config(env), '[adapters.subfinder.limits]\nmemory = "1g"\n')
+    project = write(tmp_path / "project" / "vante.toml", "[adapters.subfinder.limits]\ncpus = 2\n")
+    sources = {
+        key: setting_source(
+            f"adapters.subfinder.limits.{key}",
+            project_dir=project.parent,
+            env={**env, "VANTE_ADAPTERS__SUBFINDER__LIMITS__CPUS": "3"},
+            overrides={
+                "adapters.subfinder.limits.memory": "2g",
+                "adapters.subfinder.limits.pids": None,
+            },
+        )
+        for key in ("memory", "cpus", "pids")
+    }
+
+    assert sources == {
+        "memory": "command line",
+        "cpus": "VANTE_ADAPTERS__SUBFINDER__LIMITS__CPUS",
+        "pids": None,
+    }
+
+
+def test_setting_source_names_the_variable_that_sets_an_egress_pin(
+    env: dict[str, str],
+) -> None:
+    source = setting_source(
+        "egress.adapters.subfinder",
+        env={**env, "VANTE_EGRESS__ADAPTERS__SUBFINDER": "direct"},
+    )
+
+    assert source == "VANTE_EGRESS__ADAPTERS__SUBFINDER"

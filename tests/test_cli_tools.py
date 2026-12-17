@@ -1,0 +1,300 @@
+"""`vante tools pull|list|info`: the analyst's view of adapters and their images (ADR-0020).
+
+The commands run against the fixture registry, and the container CLI is a fake that never
+runs Docker.
+"""
+
+import os
+from pathlib import Path
+
+import pytest
+from fake_containers import FakeContainerCli
+from typer.testing import CliRunner
+
+import vante
+from vante import cli
+from vante.adapters.registry import load_registry
+from vante.cli import app
+
+runner = CliRunner()
+
+REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
+SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
+FORWARDER = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "1" * 64
+
+
+@pytest.fixture(autouse=True)
+def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No real global config or `VANTE_*` variables, the fixture registry and a wide table."""
+    for name in list(os.environ):
+        if name.startswith("VANTE_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("COLUMNS", "200")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        cli,
+        "tools_registry",
+        lambda: load_registry(
+            adapters_dir=REGISTRY_FIXTURES / "adapters", lock=REGISTRY_FIXTURES / "images.lock"
+        ),
+    )
+
+
+@pytest.fixture
+def containers(monkeypatch: pytest.MonkeyPatch) -> FakeContainerCli:
+    """A container CLI that has none of the pinned images yet."""
+    fake = FakeContainerCli(missing_images={SUBFINDER, FORWARDER})
+    monkeypatch.setattr(cli, "tools_containers", lambda: fake)
+    return fake
+
+
+def rows(output: str) -> dict[str, list[str]]:
+    """A table's rows by their first cell, split into words without the column rules."""
+    lines = [[word for word in line.split() if word not in "│┃"] for line in output.splitlines()]
+    return {words[0]: words for words in lines if words}
+
+
+def test_list_shows_each_adapter_its_kind_scope_types_and_whether_it_is_pulled(
+    containers: FakeContainerCli,
+) -> None:
+    containers.missing_images.discard(SUBFINDER)
+
+    result = runner.invoke(app, ["tools", "list"])
+
+    assert result.exit_code == 0, result.output
+    table = rows(result.stdout)
+    assert table["Name"] == ["Name", "Kind", "Scope", "Accepts", "→", "Produces", "Pulled"]
+    assert table["dns"] == [
+        "dns",
+        "native",
+        "passive",
+        "domain",
+        "→",
+        "domain,",
+        "ip",
+        "built",
+        "in",
+    ]
+    assert table["holehe"] == [
+        "holehe", "container", "passive", "email", "→", "account", "not", "pinned"
+    ]  # fmt: skip
+    assert table["subfinder"] == [
+        "subfinder", "container", "passive", "domain", "→", "domain,", "ip", "yes"
+    ]  # fmt: skip
+    assert containers.pulls == []
+
+
+def test_list_says_no_for_an_image_that_isnt_pulled(containers: FakeContainerCli) -> None:
+    result = runner.invoke(app, ["tools", "list"])
+
+    assert result.exit_code == 0, result.output
+    assert rows(result.stdout)["subfinder"][-1] == "no"
+
+
+def test_pull_pulls_every_pinned_image_by_digest_and_shows_sizes(
+    containers: FakeContainerCli,
+) -> None:
+    containers.sizes = {SUBFINDER: 42_100_000, FORWARDER: 12_000_000}
+
+    result = runner.invoke(app, ["tools", "pull"])
+
+    assert result.exit_code == 0, result.output
+    assert containers.pulls == [FORWARDER, SUBFINDER]
+    assert result.stdout == (
+        f"egress-forwarder: pulling {FORWARDER}\n"
+        "egress-forwarder: pulled, 12.0 MB\n"
+        f"subfinder: pulling {SUBFINDER}\n"
+        "subfinder: pulled, 42.1 MB\n"
+        "holehe: images.lock pins no image for it yet, so there is nothing to pull\n"
+        "2 images, 54.1 MB in total\n"
+    )
+
+
+def test_pull_leaves_an_image_that_is_already_pulled_alone(
+    containers: FakeContainerCli,
+) -> None:
+    containers.missing_images.discard(FORWARDER)
+    containers.sizes = {FORWARDER: 1_500_000_000}
+
+    result = runner.invoke(app, ["tools", "pull"])
+
+    assert result.exit_code == 0, result.output
+    assert containers.pulls == [SUBFINDER]
+    assert "egress-forwarder: already pulled, 1.5 GB\n" in result.stdout
+    assert result.stdout.endswith("2 images, 1.6 GB in total\n")
+
+
+def test_pull_with_names_pulls_only_those(containers: FakeContainerCli) -> None:
+    result = runner.invoke(app, ["tools", "pull", "subfinder"])
+
+    assert result.exit_code == 0, result.output
+    assert containers.pulls == [SUBFINDER]
+    assert result.stdout == (
+        f"subfinder: pulling {SUBFINDER}\nsubfinder: pulled, 100.0 MB\n1 image, 100.0 MB in total\n"
+    )
+
+
+def test_pull_can_name_the_egress_forwarder_which_isnt_an_adapter(
+    containers: FakeContainerCli,
+) -> None:
+    result = runner.invoke(app, ["tools", "pull", "egress-forwarder"])
+
+    assert result.exit_code == 0, result.output
+    assert containers.pulls == [FORWARDER]
+
+
+def test_pulling_a_native_adapter_says_there_is_nothing_to_pull(
+    containers: FakeContainerCli,
+) -> None:
+    result = runner.invoke(app, ["tools", "pull", "dns"])
+
+    assert result.exit_code == 0, result.output
+    assert containers.pulls == []
+    assert result.stdout == "dns: a native adapter, built into vante, so there is nothing to pull\n"
+
+
+def test_pulling_an_adapter_without_a_pin_is_an_error_naming_it(
+    containers: FakeContainerCli,
+) -> None:
+    result = runner.invoke(app, ["tools", "pull", "holehe", "subfinder"])
+
+    assert result.exit_code == 1
+    assert containers.pulls == [SUBFINDER]
+    assert result.stderr == (
+        "error: holehe: images.lock pins no image for it yet, so there is nothing to pull\n"
+    )
+
+
+def test_pulling_an_unknown_name_is_an_error_and_pulls_nothing(
+    containers: FakeContainerCli,
+) -> None:
+    result = runner.invoke(app, ["tools", "pull", "subfinder", "whois"])
+
+    assert result.exit_code == 1
+    assert containers.pulls == []
+    assert result.stderr == (
+        "error: no adapter or image named 'whois'; "
+        "known: dns, egress-forwarder, holehe, subfinder\n"
+    )
+
+
+def test_a_failed_pull_is_reported_and_the_other_images_are_still_pulled(
+    containers: FakeContainerCli,
+) -> None:
+    containers.pull_errors = {FORWARDER: f"pulling {FORWARDER} failed with status 1"}
+
+    result = runner.invoke(app, ["tools", "pull"])
+
+    assert result.exit_code == 1
+    assert containers.pulls == [FORWARDER, SUBFINDER]
+    assert result.stderr == f"error: egress-forwarder: pulling {FORWARDER} failed with status 1\n"
+    assert "subfinder: pulled, 100.0 MB\n" in result.stdout
+    assert result.stdout.endswith("\n1 image, 100.0 MB in total\n")
+
+
+@pytest.fixture
+def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    directory = tmp_path / "case"
+    directory.mkdir()
+    monkeypatch.chdir(directory)
+    assert runner.invoke(app, ["init"]).exit_code == 0
+    return directory
+
+
+def test_info_shows_the_manifest_image_limits_with_their_layer_and_hardening_exceptions(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = project / "vante.toml"
+    config.write_text(
+        config.read_text() + '\n[adapters.subfinder.limits]\ncpus = 2\nmemory = "1.5g"\n'
+    )
+    monkeypatch.setenv("VANTE_ADAPTERS__SUBFINDER__LIMITS__TIMEOUT", "120")
+
+    result = runner.invoke(app, ["tools", "info", "subfinder"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == (
+        "subfinder: a container adapter\n"
+        "  version        2.6.7\n"
+        "  scope          passive\n"
+        "  accepts        domain\n"
+        "  produces       domain, ip\n"
+        "  batch          yes\n"
+        "  proxy          yes\n"
+        "  required keys  none\n"
+        "  image          ghcr.io/jslaw42/vante-adapter-subfinder:2.6.7-0123456789ab"
+        f"@sha256:{'ab' * 32}\n"
+        "  egress         direct, the default\n"
+        "Limits:\n"
+        f"  memory      1.5g   set by project config {config}\n"
+        f"  cpus        2      set by project config {config}\n"
+        "  pids        128    manifest default\n"
+        "  tmpfs_size  64m    manifest default\n"
+        "  timeout     120 s  set by VANTE_ADAPTERS__SUBFINDER__LIMITS__TIMEOUT\n"
+        "Hardening exceptions: none\n"
+    )
+
+
+def test_info_shows_an_egress_pin_and_the_layer_that_set_it(project: Path) -> None:
+    config = project / "vante.toml"
+    config.write_text(config.read_text() + '\n[egress.adapters]\nsubfinder = "direct"\n')
+
+    result = runner.invoke(app, ["tools", "info", "subfinder"])
+
+    assert result.exit_code == 0, result.output
+    assert f"  egress         direct, pinned by project config {config}\n" in result.stdout
+
+
+def test_info_on_an_adapter_without_a_pin_says_it_cant_run_and_still_shows_its_limits() -> None:
+    result = runner.invoke(app, ["tools", "info", "holehe"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == (
+        "holehe: a container adapter\n"
+        "  version        unknown\n"
+        "  scope          passive\n"
+        "  accepts        email\n"
+        "  produces       account\n"
+        "  batch          no\n"
+        "  proxy          no\n"
+        "  required keys  hibp\n"
+        "  image          none: images.lock pins no image for it yet, so it can't run\n"
+        "  egress         direct, the default\n"
+        "Limits:\n"
+        "  memory      1g     manifest default\n"
+        "  cpus        2      manifest default\n"
+        "  pids        256    manifest default\n"
+        "  tmpfs_size  128m   manifest default\n"
+        "  timeout     600 s  manifest default\n"
+        "Hardening exceptions: none\n"
+    )
+
+
+def test_info_on_a_native_adapter_shows_its_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VANTE_EGRESS__ADAPTERS__DNS", "direct")
+
+    result = runner.invoke(app, ["tools", "info", "dns"])
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == (
+        "dns: a native adapter, built into vante\n"
+        f"  version        {vante.__version__}\n"
+        "  scope          passive\n"
+        "  accepts        domain\n"
+        "  produces       domain, ip\n"
+        "  batch          yes\n"
+        "  proxy          yes\n"
+        "  required keys  none\n"
+        "  timeout        120 s\n"
+        "  egress         direct, pinned by VANTE_EGRESS__ADAPTERS__DNS\n"
+    )
+
+
+def test_info_on_an_unknown_name_is_an_error_naming_the_known_adapters() -> None:
+    result = runner.invoke(app, ["tools", "info", "whois"])
+
+    assert result.exit_code == 1
+    assert (
+        result.stderr == "error: no adapter named 'whois'; known adapters: dns, holehe, subfinder\n"
+    )

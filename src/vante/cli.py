@@ -1,27 +1,31 @@
 """Command-line entry point. It parses arguments and prints; other modules do the work.
 
 `vante.project` creates and finds projects and investigations, `vante.runner`
-runs adapters, `vante.inspect` builds read-only inspection views and
-`vante.export` writes the knowledge base out.
+runs adapters, `vante.tools` describes adapters and pulls their images,
+`vante.inspect` builds read-only inspection views and `vante.export` writes the
+knowledge base out.
 """
 
 import asyncio
 from collections.abc import Callable, Coroutine, Sequence
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import Annotated, NoReturn
 
 import httpx
 import typer
 from rich.console import Console
+from rich.table import Table
+from rich.text import Text
 
 from vante import __version__
 from vante.adapters.base import AdapterRunError
 from vante.adapters.images import ImagesLockError
 from vante.adapters.manifest import ManifestError
-from vante.adapters.registry import Registry, bundled_registry
-from vante.config import ConfigError
-from vante.container_runner import ContainerCli
+from vante.adapters.registry import Registry, UnknownAdapterError, bundled_registry
+from vante.config import Config, ConfigError, load_config, setting_source
+from vante.container_runner import ContainerCli, DockerCli, PullError
 from vante.export import export_graphml, export_json
 from vante.ingest import IngestError
 from vante.inspect import (
@@ -34,22 +38,35 @@ from vante.inspect import (
     render_investigations,
 )
 from vante.project import (
+    INVESTIGATIONS_DIR,
     ProjectError,
     choose_investigation,
     find_project,
     init_project,
+    investigation_containing,
     new_investigation,
 )
 from vante.runner import RunnerError, run_adapter
 from vante.schema import EntityType, IdKind, RelationType, VanteId
 from vante.store import ClaimStatus, Direction, EvidenceKind, StoredEntity, StoreError
 from vante.telemetry import apply_process_tracing
+from vante.tools import (
+    ToolInfo,
+    UnknownToolError,
+    format_size,
+    list_tools,
+    pull_image,
+    pull_plan,
+    tool_info,
+)
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 inv = typer.Typer(no_args_is_help=True, help="Create and manage investigations.")
 app.add_typer(inv, name="inv")
 ls = typer.Typer(help="Inspect entities, investigations, claims and evidence.")
 app.add_typer(ls, name="ls")
+tools = typer.Typer(no_args_is_help=True, help="List adapters, pull their images, show details.")
+app.add_typer(tools, name="tools")
 dev = typer.Typer(no_args_is_help=True, help="Commands for developing vante.")
 app.add_typer(dev, name="dev", hidden=True)
 
@@ -373,6 +390,180 @@ def graph(
     except (ProjectError, StoreError, ValueError, OSError) as error:
         _fail(str(error))
     _render_output(output)
+
+
+def tools_registry() -> Registry:
+    """The adapters `vante tools` describes and pulls: the ones this release ships.
+
+    The seam for tests, which replace it with a fixture registry.
+    """
+    return bundled_registry()
+
+
+def tools_containers() -> ContainerCli | None:
+    """The container CLI `vante tools` inspects and pulls images with: `None`, the
+    configured `container.cli`.
+
+    The seam for tests, which replace it with a fake that never runs Docker.
+    """
+    return None
+
+
+def _config_dirs() -> tuple[Path | None, Path | None]:
+    """The project and investigation directories whose config applies here, if any: the
+    project the current directory is in, and the investigation directory it is in."""
+    cwd = Path.cwd()
+    try:
+        project = find_project(cwd)
+    except ProjectError:
+        return None, None
+    investigation = investigation_containing(project, cwd)
+    if investigation is None:
+        return project, None
+    return project, project / INVESTIGATIONS_DIR / investigation
+
+
+def _tools_config() -> Config:
+    project, investigation = _config_dirs()
+    return load_config(project_dir=project, investigation_dir=investigation)
+
+
+def _containers(config: Config) -> ContainerCli:
+    containers = tools_containers()
+    return DockerCli(config.container.cli) if containers is None else containers
+
+
+@tools.command("list")
+def tools_list() -> None:
+    """List every adapter: its kind, scope, entity types and whether its image is pulled."""
+    try:
+        config = _tools_config()
+        found = asyncio.run(list_tools(tools_registry(), _containers(config)))
+    except (ManifestError, ImagesLockError, ConfigError, RunnerError, OSError) as error:
+        _fail(str(error))
+    table = Table(show_edge=False)
+    for column in ("Name", "Kind", "Scope", "Accepts → Produces", "Pulled"):
+        table.add_column(column, no_wrap=column != "Accepts → Produces")
+    for row in found:
+        types = f"{', '.join(row.accepts)} → {', '.join(row.produces)}"
+        table.add_row(
+            Text(row.name), Text(row.kind), Text(row.scope), Text(types), Text(row.pulled)
+        )
+    Console().print(table)
+
+
+@tools.command("pull")
+def tools_pull(
+    names: Annotated[
+        list[str] | None,
+        typer.Argument(
+            help="The adapters or images to pull, e.g. subfinder. Defaults to every pinned image."
+        ),
+    ] = None,
+) -> None:
+    """Pull adapter images by their pinned digest. Only this command touches the registry."""
+    names = names or []
+    try:
+        config = _tools_config()
+        plan = pull_plan(tools_registry(), names)
+        containers = _containers(config)
+    except (ManifestError, ImagesLockError, ConfigError, UnknownToolError, OSError) as error:
+        _fail(str(error))
+    failed = False
+    for name in plan.native:
+        typer.echo(f"{name}: a native adapter, built into vante, so there is nothing to pull")
+    count, total = 0, 0
+    for name, image in plan.images:
+        try:
+            pulled = asyncio.run(
+                pull_image(
+                    containers,
+                    image,
+                    pulling=partial(typer.echo, f"{name}: pulling {image.by_digest}"),
+                )
+            )
+        except PullError as error:
+            typer.echo(f"error: {name}: {error}", err=True)
+            failed = True
+            continue
+        except RunnerError as error:
+            _fail(str(error))
+        size = "size unknown" if pulled.size is None else format_size(pulled.size)
+        typer.echo(f"{name}: {'already pulled' if pulled.already_pulled else 'pulled'}, {size}")
+        count += 1
+        total += pulled.size or 0
+    for name in plan.unpinned:
+        message = f"{name}: images.lock pins no image for it yet, so there is nothing to pull"
+        if names:
+            typer.echo(f"error: {message}", err=True)
+            failed = True
+        else:
+            typer.echo(message)
+    if count:
+        typer.echo(f"{count} image{'s' if count > 1 else ''}, {format_size(total)} in total")
+    if failed:
+        raise typer.Exit(1)
+
+
+@tools.command("info")
+def tools_info(
+    name: Annotated[str, typer.Argument(help="The adapter to describe, e.g. subfinder.")],
+) -> None:
+    """Show an adapter's manifest, pinned image, effective limits and hardening exceptions."""
+    project, investigation = _config_dirs()
+    try:
+        config = load_config(project_dir=project, investigation_dir=investigation)
+        info = tool_info(
+            tools_registry(),
+            name,
+            config,
+            lambda key: setting_source(key, project_dir=project, investigation_dir=investigation),
+        )
+    except (ManifestError, ImagesLockError, ConfigError, UnknownAdapterError, OSError) as error:
+        _fail(str(error))
+    _echo_tool_info(info)
+
+
+def _echo_tool_info(info: ToolInfo) -> None:
+    def names(items: Sequence[str]) -> str:
+        return ", ".join(items) or "none"
+
+    kind = "a container adapter" if info.container else "a native adapter, built into vante"
+    fields = {
+        "version": info.version or "unknown",
+        "scope": info.scope,
+        "accepts": names(info.accepts),
+        "produces": names(info.produces),
+        "batch": "yes" if info.batch else "no",
+        "proxy": "yes" if info.proxy else "no",
+        "required keys": names(info.required_keys),
+    }
+    if info.container:
+        fields["image"] = (
+            str(info.image)
+            if info.image is not None
+            else "none: images.lock pins no image for it yet, so it can't run"
+        )
+    else:
+        fields["timeout"] = f"{info.timeout.total_seconds():g} s"
+    if info.egress_source is None:
+        fields["egress"] = f"{info.egress}, the default"
+    else:
+        how = "pinned" if info.egress_pinned else "selected"
+        fields["egress"] = f"{info.egress}, {how} by {info.egress_source}"
+    typer.echo(f"{info.name}: {kind}")
+    width = max(len(label) for label in fields)
+    for label, value in fields.items():
+        typer.echo(f"  {label:<{width}}  {value}")
+    if not info.container:
+        return
+    typer.echo("Limits:")
+    name_width = max(len(limit.name) for limit in info.limits)
+    value_width = max(len(limit.value) for limit in info.limits)
+    for limit in info.limits:
+        source = "manifest default" if limit.source is None else f"set by {limit.source}"
+        typer.echo(f"  {limit.name:<{name_width}}  {limit.value:<{value_width}}  {source}")
+    typer.echo(f"Hardening exceptions: {names(info.hardening_exceptions)}")
 
 
 def dev_run_transport() -> httpx.AsyncBaseTransport | None:

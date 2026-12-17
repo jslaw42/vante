@@ -1,9 +1,9 @@
 """`DockerCli`, the real `ContainerCli`, against a stand-in CLI script: pytest never runs Docker.
 
-The stand-in records its argv and stdin, answers `image inspect` for one known image, for
-`run` prints its stdin back on stdout, and on stderr each `-e NAME`'s value and a line, before
-exiting with status 3, and
-for `printenv NAME` prints that variable and a line on stderr before exiting with status 4.
+The stand-in records its argv and stdin, answers `image inspect` and `pull` for one known image
+only, for `run` prints its stdin back on stdout, and on stderr each `-e NAME`'s value and a
+line, before exiting with status 3, and for `printenv NAME` prints that variable and a line on
+stderr before exiting with status 4.
 """
 
 import asyncio
@@ -18,10 +18,12 @@ from pathlib import Path
 import pytest
 
 from vante.adapters.base import RunnerError
-from vante.container_runner import Completed, DockerCli, _Subprocess
+from vante.container_runner import Completed, DockerCli, PullError, _Subprocess
 
 REAL_START = DockerCli._start
 KNOWN_IMAGE = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
+KNOWN_SIZE = 42_123_456
+UNKNOWN_IMAGE = KNOWN_IMAGE.replace("ab", "cd")
 
 STAND_IN = f"""#!{sys.executable}
 import json, os, sys
@@ -35,8 +37,15 @@ if sys.argv[1] == "printenv":
     print(os.environ.get(sys.argv[2], "<unset>"))
     sys.stderr.write("[INF] printed\\n")
     sys.exit(4)
+known = sys.argv[-1] == {KNOWN_IMAGE!r}
 if sys.argv[1] == "image":
-    sys.exit(0 if sys.argv[-1] == {KNOWN_IMAGE!r} else 1)
+    if known and "{{{{.Size}}}}" in sys.argv:
+        print({KNOWN_SIZE})
+    sys.exit(0 if known else 1)
+if sys.argv[1] == "pull":
+    if not known:
+        print("Error response from daemon: manifest unknown", file=sys.stderr)
+    sys.exit(0 if known else 1)
 if sys.argv[1] == "run":
     sys.stdout.write(stdin)
     for flag, name in zip(sys.argv, sys.argv[1:]):
@@ -124,6 +133,33 @@ async def test_run_passes_variables_by_name_through_the_environment_not_argv(
     assert calls(cli)[0]["argv"] == ["run", "-e", "ADAPTER_PROXY", "image"]
     # Only that run's environment had it: vante's own is left alone.
     assert unset.stdout == "<unset>\n"
+
+
+async def test_image_size_inspects_the_local_image_without_pulling(cli: Path) -> None:
+    docker = DockerCli(str(cli))
+
+    assert await docker.image_size(KNOWN_IMAGE) == KNOWN_SIZE
+    assert await docker.image_size(UNKNOWN_IMAGE) is None
+    assert [call["argv"] for call in calls(cli)] == [
+        ["image", "inspect", "--format", "{{.Size}}", KNOWN_IMAGE],
+        ["image", "inspect", "--format", "{{.Size}}", UNKNOWN_IMAGE],
+    ]
+
+
+async def test_pull_pulls_the_reference_it_is_given(cli: Path) -> None:
+    await DockerCli(str(cli)).pull(KNOWN_IMAGE)
+
+    assert calls(cli) == [{"argv": ["pull", KNOWN_IMAGE], "stdin": ""}]
+
+
+async def test_a_failed_pull_is_an_error_with_the_cli_s_message(cli: Path) -> None:
+    with pytest.raises(PullError) as error:
+        await DockerCli(str(cli)).pull(UNKNOWN_IMAGE)
+
+    assert str(error.value) == (
+        f"pulling {UNKNOWN_IMAGE} failed with status 1:\n"
+        "  Error response from daemon: manifest unknown"
+    )
 
 
 async def test_kill_names_the_container(cli: Path) -> None:

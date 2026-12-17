@@ -79,11 +79,20 @@ def test_a_pinned_image_without_a_manifest_is_not_an_adapter() -> None:
 
 
 def test_the_registry_keeps_the_egress_forwarders_pin_apart_from_the_adapters() -> None:
+    assert "egress-forwarder" not in fixture_registry().adapters
     assert fixture_registry().egress_forwarder == PinnedImage(
         repository="ghcr.io/jslaw42/vante-adapter-egress-forwarder",
         tag="1.0.0-aaaaaaaaaaaa",
         digest="sha256:" + "11" * 32,
     )
+
+
+def test_the_registry_knows_every_pinned_image_adapter_or_not() -> None:
+    images = fixture_registry().images
+
+    assert sorted(images) == ["egress-forwarder", "subfinder"]
+    assert images["subfinder"] == SUBFINDER_IMAGE
+    assert images["egress-forwarder"] == fixture_registry().egress_forwarder
 
 
 GOOD_MANIFEST = (FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()

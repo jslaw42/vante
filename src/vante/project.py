@@ -157,7 +157,7 @@ async def choose_investigation(project: Path, cwd: Path, name: str | None) -> st
                 f"create it with `vante inv new {name}`"
             )
         return name
-    inside = _investigation_containing(project, cwd)
+    inside = investigation_containing(project, cwd)
     if inside in names:
         return inside
     if len(names) == 1:
@@ -173,7 +173,7 @@ async def choose_investigation(project: Path, cwd: Path, name: str | None) -> st
     )
 
 
-def _investigation_containing(project: Path, cwd: Path) -> str | None:
+def investigation_containing(project: Path, cwd: Path) -> str | None:
     """The name of the investigation directory `cwd` is in or under, if any."""
     try:
         parts = cwd.resolve().relative_to(project / INVESTIGATIONS_DIR).parts

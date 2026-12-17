@@ -141,6 +141,10 @@ class ContainerProcess(Protocol):
         ...
 
 
+class PullError(Exception):
+    """The container CLI couldn't pull an image."""
+
+
 @dataclass(frozen=True, kw_only=True)
 class Completed:
     """A container CLI command that ran to its end: its exit status and output."""
@@ -151,8 +155,11 @@ class Completed:
 
 
 class ContainerCli(Protocol):
-    """The container CLI, as the container runner uses it: run, kill and image inspection,
-    and `call` for every other command (networks, the egress forwarder, cleanup)."""
+    """The container CLI, as vante uses it: run, kill, image inspection and pulls, and
+    `call` for every other command (networks, the egress forwarder, cleanup).
+
+    Only `vante tools pull` pulls; the container runner never does (ADR-0020).
+    """
 
     async def run(
         self, args: Sequence[str], *, stdin: bytes, env: Mapping[str, str] | None = None
@@ -175,6 +182,14 @@ class ContainerCli(Protocol):
         """Whether the image `reference` is present locally, without pulling it."""
         ...
 
+    async def image_size(self, reference: str) -> int | None:
+        """The size in bytes of the local image `reference`, or `None` if it isn't present."""
+        ...
+
+    async def pull(self, reference: str) -> None:
+        """Pull the image `reference` from its registry; `PullError` if that fails."""
+        ...
+
 
 @dataclass(frozen=True, kw_only=True)
 class Limits:
@@ -188,12 +203,18 @@ def effective_limits(manifest: AdapterManifest, config: Config) -> Limits:
     """The manifest's resources and timeout, each overridden by `[adapters.<name>.limits]`."""
     if manifest.resources is None:
         raise ValueError(f"{manifest.name} isn't a container adapter")
-    settings = config.adapters.get(manifest.name)
+    defaults = Limits(resources=manifest.resources, timeout=manifest.timeout)
+    return override_limits(manifest.name, defaults, config)
+
+
+def override_limits(adapter: str, defaults: Limits, config: Config) -> Limits:
+    """`defaults`, each overridden by `[adapters.<adapter>.limits]` where config sets it."""
+    settings = config.adapters.get(adapter)
     if settings is None:
-        return Limits(resources=manifest.resources, timeout=manifest.timeout)
+        return defaults
     overrides = settings.limits.model_dump(exclude_none=True)
-    timeout = overrides.pop("timeout", manifest.timeout)
-    return Limits(resources=replace(manifest.resources, **overrides), timeout=timeout)
+    timeout = overrides.pop("timeout", defaults.timeout)
+    return Limits(resources=replace(defaults.resources, **overrides), timeout=timeout)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -904,6 +925,24 @@ class DockerCli:
             stderr=asyncio.subprocess.DEVNULL,
         )
         return await process.wait() == 0
+
+    async def image_size(self, reference: str) -> int | None:
+        inspected = await self.call(["image", "inspect", "--format", "{{.Size}}", reference])
+        if inspected.exit_status != 0:
+            return None
+        try:
+            return int(inspected.stdout.strip())
+        except ValueError:
+            return None
+
+    async def pull(self, reference: str) -> None:
+        pulled = await self.call(["pull", reference])
+        if pulled.exit_status != 0:
+            tail = pulled.stderr.splitlines()[-STDERR_TAIL_LINES:]
+            message = f"pulling {reference} failed with status {pulled.exit_status}"
+            if tail:
+                message += ":\n" + "\n".join(f"  {line}" for line in tail)
+            raise PullError(message)
 
     async def _start(
         self, *args: str, env: Mapping[str, str] | None = None, **streams: int

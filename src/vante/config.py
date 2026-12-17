@@ -424,6 +424,54 @@ def load_config(
     `ConfigError` naming the source and key when any layer holds an unknown, disallowed or
     invalid key.
     """
+    layers = _layers(project_dir, investigation_dir, env, overrides)
+    for layer in layers:
+        layer.check()
+    merged = _deep_merge([layer.data for layer in layers])
+    profiles = {DIRECT, *_table(_table(merged, "egress"), "profiles")}
+    for layer in layers:
+        layer.check_profile_names(profiles)
+    return Config.model_validate(merged)
+
+
+def setting_source(
+    key: str,
+    *,
+    project_dir: Path | None = None,
+    investigation_dir: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    overrides: Mapping[str, object] | None = None,
+) -> str | None:
+    """Which layer the effective value of the dotted `key` comes from, or `None` for none.
+
+    The layer is the highest one that sets `key`: ``<kind> config <path>`` for a config file,
+    the variable's name for ``VANTE_*``, or ``command line``. `None` means no layer sets it, so
+    the default applies. Takes the same layers as `load_config`, which is what checks them.
+    """
+    path = tuple(key.split("."))
+    for layer in reversed(_layers(project_dir, investigation_dir, env, overrides)):
+        if _is_set(layer.data, path):
+            if layer.file_kind is not None:
+                return f"{layer.file_kind} config {layer.source}"
+            # Only the environment spells its keys its own way.
+            return layer.spell(path) if layer.spellings else layer.source
+    return None
+
+
+def _is_set(data: Mapping[str, Any], path: tuple[str, ...]) -> bool:
+    head, *rest = path
+    if head not in data:
+        return False
+    return not rest or _is_set(_table(data, head), tuple(rest))
+
+
+def _layers(
+    project_dir: Path | None,
+    investigation_dir: Path | None,
+    env: Mapping[str, str] | None,
+    overrides: Mapping[str, object] | None,
+) -> list["_Layer"]:
+    """Every config source, lowest precedence first."""
     if env is None:
         env = os.environ
     files = {"global": _global_config_path(env)}
@@ -434,13 +482,7 @@ def load_config(
     layers = [_file_layer(path, kind) for kind, path in files.items()]
     layers.append(_env_layer(env))
     layers.append(_overrides_layer(overrides or {}))
-    for layer in layers:
-        layer.check()
-    merged = _deep_merge([layer.data for layer in layers])
-    profiles = {DIRECT, *_table(_table(merged, "egress"), "profiles")}
-    for layer in layers:
-        layer.check_profile_names(profiles)
-    return Config.model_validate(merged)
+    return layers
 
 
 @dataclass(frozen=True)
@@ -471,7 +513,7 @@ class _Layer:
         ]
         choices += [(("egress", "adapters", k), v) for k, v in _table(egress, "adapters").items()]
         problems = [
-            _unknown_profile(self._spell(loc), name)
+            _unknown_profile(self.spell(loc), name)
             for loc, name in choices
             if name is not None and name not in defined
         ]
@@ -481,11 +523,11 @@ class _Layer:
 
     def _describe(self, error: ErrorDetails) -> list[str]:
         if error["type"] != "extra_forbidden":
-            return [f"{self._spell(error['loc'])}: {error['msg']}"]
+            return [f"{self.spell(error['loc'])}: {error['msg']}"]
         return [self._describe_forbidden(loc) for loc in _leaf_keys(error["loc"], error["input"])]
 
     def _describe_forbidden(self, loc: tuple[int | str, ...]) -> str:
-        key = self._spell(loc)
+        key = self.spell(loc)
         allowed = [kind for kind, model in _FILE_LAYERS.items() if _is_setting(model, loc)]
         if not allowed:
             return f"{key} is not a known setting"
@@ -497,7 +539,7 @@ class _Layer:
             f"{key} can't be set in {article} {self.file_kind} config; set it in the {where} config"
         )
 
-    def _spell(self, loc: tuple[int | str, ...]) -> str:
+    def spell(self, loc: tuple[int | str, ...]) -> str:
         parts = tuple(str(part) for part in loc)
         for end in range(len(parts), 0, -1):
             if parts[:end] in self.spellings:

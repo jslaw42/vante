@@ -8,7 +8,7 @@ known, but can't run.
 """
 
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, ClassVar
@@ -119,11 +119,17 @@ class UnknownAdapterError(LookupError):
 
 @dataclass(frozen=True)
 class Registry:
-    """Every known adapter, by name."""
+    """Every known adapter, by name, and every image `images.lock` pins."""
 
     adapters: Mapping[str, RegisteredAdapter]
-    egress_forwarder: PinnedImage | None = None
-    """The egress forwarder's image, or `None` while `images.lock` doesn't pin it (ADR-0021)."""
+    images: Mapping[str, PinnedImage] = field(default_factory=dict)
+    """Every pinned image by name: the container adapters' and ones that aren't adapters,
+    such as the egress forwarder's (ADR-0021)."""
+
+    @property
+    def egress_forwarder(self) -> PinnedImage | None:
+        """The egress forwarder's image, or `None` while `images.lock` doesn't pin it."""
+        return self.images.get(EGRESS_FORWARDER)
 
     def get(self, name: str) -> RegisteredAdapter:
         """The adapter called `name`; `UnknownAdapterError` names the known ones."""
@@ -159,7 +165,7 @@ def load_registry(*, adapters_dir: Path, lock: Path) -> Registry:
         image = images.get(name)
         manifest = None if image is None else manifest_file.adapter_manifest(name, image)
         adapters[name] = ContainerAdapter(name=name, manifest_file=manifest_file, manifest=manifest)
-    return Registry(adapters, egress_forwarder=images.get(EGRESS_FORWARDER))
+    return Registry(adapters, images)
 
 
 def bundled_registry() -> Registry:
