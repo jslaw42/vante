@@ -12,6 +12,7 @@ names. Errors and evidence never show the proxy's credentials, and evidence neve
 host or port either (`Egress.label`).
 """
 
+import logging
 import os
 import re
 import ssl
@@ -36,6 +37,17 @@ REACHABILITY_TIMEOUT = 10.0
 _DEFAULT_PORTS = {"http": 80, "https": 443, "socks5h": 1080}
 _LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20)
 """httpx's own default connection limits."""
+
+
+def _hide_socks_credentials(record: logging.LogRecord) -> bool:
+    # httpcore's DEBUG trace of the SOCKS5 handshake ends with the proxy's credentials.
+    if isinstance(record.msg, str):
+        record.msg = _SOCKS_AUTH.sub("auth=***", record.msg)
+    return True
+
+
+_SOCKS_AUTH = re.compile(r"auth=(?!None$).*$", re.DOTALL)
+logging.getLogger("httpcore.socks").addFilter(_hide_socks_credentials)
 
 
 class EgressError(Exception):

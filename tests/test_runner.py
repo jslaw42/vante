@@ -1,6 +1,7 @@
 """The native adapter runner: one adapter run against a stored entity, through ingest."""
 
 import asyncio
+import logging
 import os
 from collections.abc import AsyncIterator
 from datetime import timedelta
@@ -443,3 +444,20 @@ async def test_the_projects_direct_pin_wins_over_the_investigations_proxy(
     assert isinstance(evidence.record, AdapterRun)
     assert evidence.record.egress == "direct"
     assert proxy.tcp_connects == []
+
+
+async def test_debug_logs_of_a_proxied_run_never_show_the_proxy_credentials(
+    project: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    global_config(
+        tmp_path,
+        '[egress]\nprofile = "tor"\n'
+        '[egress.profiles.tor]\nurl = "socks5h://analyst:pr0xy-pa55@127.0.0.1:9050"\n',
+    )
+    caplog.set_level(logging.DEBUG)
+
+    await run_native_adapter(project, "dns", E1, "acme", network=FakeProxy(replay_fixtures))
+
+    assert "setup_socks5_connection" in caplog.text
+    assert "pr0xy-pa55" not in caplog.text
+    assert "analyst" not in caplog.text
