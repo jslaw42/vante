@@ -5,3 +5,4 @@
 # <adapter> = "ghcr.io/jslaw42/vante-adapter-<adapter>:<tool-version>-<tree>@sha256:<digest>"
 
 [images]
+subfinder = "ghcr.io/jslaw42/vante-adapter-subfinder:v2.17.0-634680db4274@sha256:ca7bc649310fb239724a62edb13556905cf64b9635667f36ce186717df0f32df"
