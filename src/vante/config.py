@@ -365,10 +365,8 @@ underscores: `VANTE_KEYS__<NAME>` would read a double one as nesting."""
 AdapterKeys = dict[KeyName, Annotated[SecretStr, AfterValidator(_non_empty_secret)]]
 """The API keys adapters need, by name (`[keys] <name> = "…"`): global-only (ADR-0014)."""
 
-SPECIALIST_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
-"""How a specialist is named: a lowercase slug, matching `specialists/<name>.md` (ADR-0024)."""
-
 SpecialistName = Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9-]*$")]
+"""How a specialist is named: a lowercase slug, matching `specialists/<name>.md` (ADR-0024)."""
 
 
 def _parse_json_list(value: object) -> object:
