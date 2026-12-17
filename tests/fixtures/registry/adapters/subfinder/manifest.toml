@@ -1,0 +1,14 @@
+# A container adapter pinned in ../../images.lock.
+accepts = ["domain"]
+produces = ["domain", "ip"]
+scope = "passive"
+batch = true
+timeout = 300
+proxy = true
+required_keys = []
+
+[resources]
+memory = "512m"
+cpus = 1.5
+pids = 128
+tmpfs_size = "64m"

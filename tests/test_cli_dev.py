@@ -10,6 +10,7 @@ from test_adapters_dns import RESOLVER, replay_fixtures
 from typer.testing import CliRunner
 
 from vante import cli
+from vante.adapters.registry import load_registry
 from vante.cli import app
 from vante.store import Snapshot, Store
 
@@ -141,7 +142,7 @@ def test_without_investigations_it_says_how_to_create_one(project: Path) -> None
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        (["whois", "e1"], "no native adapter named 'whois'; known adapters: dns"),
+        (["whois", "e1"], "no adapter named 'whois'; known adapters: dns"),
         (["dns", "e99"], "no entity e99"),
         (["dns", "e2"], "the dns adapter accepts domain entities, not email (e2)"),
         (["dns", "v1"], "'v1' is not an entity ID; entity IDs look like e42"),
@@ -213,3 +214,52 @@ def test_a_run_that_finds_nothing_says_so(project: Path) -> None:
         "Ran dns on e1 (domain missing.test) in investigation acme: evidence v2\n"
         "It found no entities.\n"
     )
+
+
+REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
+
+
+def use_registry(monkeypatch: pytest.MonkeyPatch, adapters_dir: Path) -> None:
+    lock = REGISTRY_FIXTURES / "images.lock"
+    monkeypatch.setattr(
+        cli, "dev_run_registry", lambda: load_registry(adapters_dir=adapters_dir, lock=lock)
+    )
+
+
+@pytest.mark.parametrize(
+    ("adapter", "message"),
+    [
+        ("subfinder", "subfinder is a container adapter, and vante can't run those yet"),
+        (
+            "holehe",
+            "holehe is a container adapter, but images.lock pins no image for it, so it can't run",
+        ),
+    ],
+)
+def test_a_container_adapter_is_known_but_not_runnable_yet(
+    project: Path, monkeypatch: pytest.MonkeyPatch, adapter: str, message: str
+) -> None:
+    use_registry(monkeypatch, REGISTRY_FIXTURES / "adapters")
+    new_investigation("acme", "domain:example.com")
+    before = snapshot(project)
+
+    result = runner.invoke(app, ["dev", "run", adapter, "e1"])
+
+    assert result.exit_code == 1
+    assert result.stderr == f"error: {message}\n"
+    assert snapshot(project) == before
+
+
+def test_a_broken_adapter_manifest_is_an_error_naming_the_file(
+    project: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    manifest = tmp_path / "adapters" / "broken" / "manifest.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text("accepts = []\n")
+    use_registry(monkeypatch, tmp_path / "adapters")
+    new_investigation("acme", "domain:example.com")
+
+    result = runner.invoke(app, ["dev", "run", "dns", "e1"])
+
+    assert result.exit_code == 1
+    assert result.stderr.startswith(f"error: {manifest}:\n  - accepts: ")

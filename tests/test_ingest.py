@@ -55,6 +55,8 @@ MANIFEST = AdapterManifest(
     scope=Scope.PASSIVE,
     batch=True,
     timeout=timedelta(minutes=1),
+    proxy=True,
+    required_keys=frozenset(),
 )
 
 

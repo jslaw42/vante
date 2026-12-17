@@ -15,6 +15,9 @@ import typer
 
 from vante import __version__
 from vante.adapters.base import AdapterRunError
+from vante.adapters.images import ImagesLockError
+from vante.adapters.manifest import ManifestError
+from vante.adapters.registry import Registry, bundled_registry
 from vante.config import ConfigError
 from vante.export import export_json
 from vante.ingest import IngestError
@@ -147,6 +150,14 @@ def dev_run_transport() -> httpx.AsyncBaseTransport | None:
     return None
 
 
+def dev_run_registry() -> Registry:
+    """The adapters `vante dev run` looks the adapter up in: the ones this release ships.
+
+    The seam for tests, which replace it with a fixture registry.
+    """
+    return bundled_registry()
+
+
 @dev.command("run")
 def dev_run(
     adapter: Annotated[str, typer.Argument(help="The native adapter to run, e.g. dns.")],
@@ -168,9 +179,18 @@ def dev_run(
         project = find_project(Path.cwd())
         name = asyncio.run(choose_investigation(project, Path.cwd(), investigation))
         result = asyncio.run(
-            run_native_adapter(project, adapter, entity_id, name, transport=dev_run_transport())
+            run_native_adapter(
+                project,
+                adapter,
+                entity_id,
+                name,
+                transport=dev_run_transport(),
+                registry=dev_run_registry(),
+            )
         )
     except (
+        ManifestError,
+        ImagesLockError,
         ProjectError,
         RunnerError,
         AdapterRunError,

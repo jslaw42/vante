@@ -1,12 +1,29 @@
-"""The built-in native adapters, by name, and where each one's settings come from."""
+"""Every adapter vante knows, native and container, by name (ADR-0020).
 
-from collections.abc import Callable, Mapping
+Native adapters are built in. Container adapters are known from their `manifest.toml` in the
+adapters directory, and their image and version from `images.lock`. A directory in the
+adapters directory without a manifest, such as the egress forwarder's, is an image but not an
+adapter. A container adapter that has a manifest but no pin is known, but can't run.
+"""
+
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import Any
+from enum import StrEnum
+from pathlib import Path
+from typing import Any, ClassVar
 
-from vante.adapters.base import Adapter
+from vante.adapters.base import Adapter, AdapterManifest
 from vante.adapters.dns import DnsAdapter
+from vante.adapters.images import ADAPTER_NAME, read_images_lock
+from vante.adapters.manifest import MANIFEST_FILE, ManifestError, read_manifest_file
 from vante.config import Config, DnsSettings
+
+
+class AdapterKind(StrEnum):
+    """How an adapter runs: inside vante, or as a tool in a container."""
+
+    NATIVE = "native"
+    CONTAINER = "container"
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -18,9 +35,43 @@ class NativeAdapter[S]:
     queries, which goes into the adapter run's evidence (ingest redacts it).
     """
 
+    kind: ClassVar[AdapterKind] = AdapterKind.NATIVE
+
     adapter: Adapter[S]
     settings: Callable[[Config], S]
     endpoint: Callable[[S], str | None]
+
+    @property
+    def name(self) -> str:
+        return self.adapter.manifest.name
+
+    @property
+    def manifest(self) -> AdapterManifest:
+        return self.adapter.manifest
+
+    @property
+    def runnable(self) -> bool:
+        return True
+
+
+@dataclass(frozen=True, kw_only=True)
+class ContainerAdapter:
+    """A container adapter as its manifest file and `images.lock` describe it."""
+
+    kind: ClassVar[AdapterKind] = AdapterKind.CONTAINER
+
+    name: str
+    manifest: AdapterManifest | None
+    """Its full manifest, or `None` while `images.lock` doesn't pin its image: then it can't
+    run, because only the image tag says which version it is."""
+
+    @property
+    def runnable(self) -> bool:
+        """Whether its image is pinned, so a run of it can start."""
+        return self.manifest is not None
+
+
+type RegisteredAdapter = NativeAdapter[Any] | ContainerAdapter
 
 
 def _dns_settings(config: Config) -> DnsSettings:
@@ -35,3 +86,74 @@ NATIVE_ADAPTERS: Mapping[str, NativeAdapter[Any]] = {
     "dns": NativeAdapter(adapter=DnsAdapter(), settings=_dns_settings, endpoint=_dns_endpoint),
 }
 """Every built-in native adapter, keyed by its manifest name."""
+
+
+_PACKAGE = Path(__file__).resolve().parents[1]
+
+
+def bundled_adapters_dir() -> Path:
+    """Where the container adapters' manifests are: in vante's wheel, `vante/_adapters/`.
+
+    The wheel copies each `adapters/<name>/manifest.toml` there (see `pyproject.toml`). In a
+    source checkout, where vante runs from `src/`, they are read from `adapters/` directly.
+    """
+    source = _PACKAGE.parents[1] / "adapters"
+    if _PACKAGE.parent.name == "src" and source.is_dir():
+        return source
+    return _PACKAGE / "_adapters"
+
+
+IMAGES_LOCK = _PACKAGE / "images.lock"
+"""The images this vante release pins."""
+
+
+class UnknownAdapterError(LookupError):
+    """No adapter has the name that was asked for."""
+
+
+@dataclass(frozen=True)
+class Registry:
+    """Every known adapter, by name."""
+
+    adapters: Mapping[str, RegisteredAdapter]
+
+    def get(self, name: str) -> RegisteredAdapter:
+        """The adapter called `name`; `UnknownAdapterError` names the known ones."""
+        adapter = self.adapters.get(name)
+        if adapter is None:
+            known = ", ".join(sorted(self.adapters))
+            raise UnknownAdapterError(f"no adapter named {name!r}; known adapters: {known}")
+        return adapter
+
+    def __iter__(self) -> Iterator[RegisteredAdapter]:
+        """The adapters in name order."""
+        return iter([self.adapters[name] for name in sorted(self.adapters)])
+
+
+def load_registry(*, adapters_dir: Path, lock: Path) -> Registry:
+    """The native adapters plus the container adapters in `adapters_dir`, pinned by `lock`.
+
+    Raises `ManifestError` for an invalid manifest or adapter name, and `ImagesLockError`
+    for an invalid lock.
+    """
+    images = read_images_lock(lock)
+    adapters: dict[str, RegisteredAdapter] = dict(NATIVE_ADAPTERS)
+    for path in sorted(adapters_dir.glob(f"*/{MANIFEST_FILE}")):
+        name = path.parent.name
+        if not ADAPTER_NAME.fullmatch(name):
+            raise ManifestError(
+                f"{path}:\n  - {name!r} isn't a valid adapter name; names match "
+                f"{ADAPTER_NAME.pattern}"
+            )
+        if name in NATIVE_ADAPTERS:
+            raise ManifestError(f"{path}:\n  - a native adapter is already called {name!r}")
+        manifest_file = read_manifest_file(path)
+        image = images.get(name)
+        manifest = None if image is None else manifest_file.adapter_manifest(name, image)
+        adapters[name] = ContainerAdapter(name=name, manifest=manifest)
+    return Registry(adapters)
+
+
+def bundled_registry() -> Registry:
+    """The adapters this vante release ships: its manifests, pinned by its `images.lock`."""
+    return load_registry(adapters_dir=bundled_adapters_dir(), lock=IMAGES_LOCK)

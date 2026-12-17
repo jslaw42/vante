@@ -12,7 +12,7 @@ from test_adapters_dns import RESOLVER, replay_fixtures
 
 import vante
 from vante.adapters.base import AdapterManifest, AdapterRunError, RunContext, Scope
-from vante.adapters.registry import NATIVE_ADAPTERS, NativeAdapter
+from vante.adapters.registry import NATIVE_ADAPTERS, NativeAdapter, load_registry
 from vante.project import init_project, new_investigation
 from vante.runner import RunnerError, run_native_adapter
 from vante.schema import ContractRecord, EntityType, VanteId
@@ -97,7 +97,50 @@ async def test_requests_name_only_vante_and_its_version(project: Path) -> None:
 async def test_an_unknown_adapter_is_refused_naming_the_known_ones(project: Path) -> None:
     message = await refused(project, "whois", E1, "acme")
 
-    assert message == "no native adapter named 'whois'; known adapters: dns"
+    assert message == "no adapter named 'whois'; known adapters: dns"
+
+
+REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
+
+
+async def refused_with_fixture_registry(project: Path, adapter: str) -> str:
+    """Run `adapter` from the fixture registry, which the runner must refuse; the message."""
+    registry = load_registry(
+        adapters_dir=REGISTRY_FIXTURES / "adapters", lock=REGISTRY_FIXTURES / "images.lock"
+    )
+    before = await snapshot(project)
+    with pytest.raises(RunnerError) as caught:
+        await run_native_adapter(
+            project, adapter, E1, "acme", transport=replay(), registry=registry
+        )
+    assert await snapshot(project) == before
+    return str(caught.value)
+
+
+async def test_a_pinned_container_adapter_is_refused_as_not_runnable_yet(project: Path) -> None:
+    message = await refused_with_fixture_registry(project, "subfinder")
+
+    assert message == "subfinder is a container adapter, and vante can't run those yet"
+
+
+async def test_an_unpinned_container_adapter_is_refused_as_not_runnable(project: Path) -> None:
+    message = await refused_with_fixture_registry(project, "holehe")
+
+    assert message == (
+        "holehe is a container adapter, but images.lock pins no image for it, so it can't run"
+    )
+
+
+async def test_the_fixture_registry_still_runs_native_adapters(project: Path) -> None:
+    registry = load_registry(
+        adapters_dir=REGISTRY_FIXTURES / "adapters", lock=REGISTRY_FIXTURES / "images.lock"
+    )
+
+    result = await run_native_adapter(
+        project, "dns", E1, "acme", transport=replay(), registry=registry
+    )
+
+    assert result.summary.new_entities
 
 
 async def test_an_unknown_entity_is_refused(project: Path) -> None:
@@ -177,6 +220,8 @@ class _Stalls:
         scope=Scope.PASSIVE,
         batch=False,
         timeout=timedelta(milliseconds=50),
+        proxy=True,
+        required_keys=frozenset(),
     )
 
     async def run(self, context: RunContext[None]) -> AsyncIterator[ContractRecord]:

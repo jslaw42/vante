@@ -22,12 +22,18 @@ import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import httpx
 
 from vante import __version__
 from vante.adapters.base import Adapter, AdapterManifest, AdapterRunError, InputEntity, RunContext
-from vante.adapters.registry import NATIVE_ADAPTERS, NativeAdapter
+from vante.adapters.registry import (
+    NativeAdapter,
+    Registry,
+    UnknownAdapterError,
+    bundled_registry,
+)
 from vante.config import DIRECT, Config, load_config
 from vante.ingest import AdapterRunMetadata, AdapterRunSummary, ingest
 from vante.project import INVESTIGATIONS_DIR
@@ -83,16 +89,16 @@ async def run_native_adapter(
     investigation: str,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
+    registry: Registry | None = None,
 ) -> NativeRunResult:
     """Run the built-in native adapter named `adapter` against `entity` in `investigation`.
 
     `transport` replaces the HTTP client's network transport; `None` is the real network.
+    `registry` is where `adapter` is looked up; `None` is the adapters this release ships.
+    Container adapters are known there but refused: running them comes later (ADR-0020).
     """
+    native = _native_adapter(bundled_registry() if registry is None else registry, adapter)
     _refuse_environment_proxy()
-    native = NATIVE_ADAPTERS.get(adapter)
-    if native is None:
-        known = ", ".join(sorted(NATIVE_ADAPTERS))
-        raise RunnerError(f"no native adapter named {adapter!r}; known adapters: {known}")
     async with await Store.open(project) as store:
         # Checked first: the name becomes a path when the investigation's config is read.
         if investigation not in {i.name for i in await store.investigations()}:
@@ -119,6 +125,20 @@ async def run_native_adapter(
             new_entities=tuple([await store.get_entity(e) for e in summary.new_entities]),
             merged_entities=tuple([await store.get_entity(e) for e in summary.merged_entities]),
         )
+
+
+def _native_adapter(registry: Registry, name: str) -> NativeAdapter[Any]:
+    try:
+        adapter = registry.get(name)
+    except UnknownAdapterError as error:
+        raise RunnerError(str(error)) from None
+    if isinstance(adapter, NativeAdapter):
+        return adapter
+    if not adapter.runnable:
+        raise RunnerError(
+            f"{name} is a container adapter, but images.lock pins no image for it, so it can't run"
+        )
+    raise RunnerError(f"{name} is a container adapter, and vante can't run those yet")
 
 
 async def _run[S](

@@ -1,0 +1,184 @@
+"""The adapter registry: native and container adapters by name, before anything runs."""
+
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+from vante.adapters.base import AdapterManifest, Resources, Scope
+from vante.adapters.images import PinnedImage
+from vante.adapters.manifest import ManifestError
+from vante.adapters.registry import AdapterKind, Registry, UnknownAdapterError, load_registry
+from vante.schema import EntityType
+
+FIXTURES = Path(__file__).parent / "fixtures" / "registry"
+SUBFINDER_IMAGE = PinnedImage(
+    repository="ghcr.io/jslaw42/vante-adapter-subfinder",
+    tag="2.6.7-0123456789ab",
+    digest="sha256:" + "ab" * 32,
+)
+
+
+def fixture_registry() -> Registry:
+    return load_registry(adapters_dir=FIXTURES / "adapters", lock=FIXTURES / "images.lock")
+
+
+def test_a_pinned_container_adapter_has_a_full_manifest_with_the_version_from_its_tag() -> None:
+    adapter = fixture_registry().get("subfinder")
+
+    assert adapter.kind is AdapterKind.CONTAINER
+    assert adapter.manifest == AdapterManifest(
+        name="subfinder",
+        version="2.6.7",
+        accepts=frozenset({EntityType.DOMAIN}),
+        produces=frozenset({EntityType.DOMAIN, EntityType.IP}),
+        scope=Scope.PASSIVE,
+        batch=True,
+        timeout=timedelta(seconds=300),
+        proxy=True,
+        required_keys=frozenset(),
+        image=SUBFINDER_IMAGE,
+        resources=Resources(memory="512m", cpus=1.5, pids=128, tmpfs_size="64m"),
+    )
+
+
+def test_the_registry_lists_native_and_container_adapters_each_with_its_kind() -> None:
+    listed = [(adapter.name, adapter.kind) for adapter in fixture_registry()]
+
+    assert listed == [
+        ("dns", AdapterKind.NATIVE),
+        ("holehe", AdapterKind.CONTAINER),
+        ("subfinder", AdapterKind.CONTAINER),
+    ]
+
+
+def test_a_container_adapter_without_a_pin_is_known_but_not_runnable() -> None:
+    adapter = fixture_registry().get("holehe")
+
+    assert adapter.kind is AdapterKind.CONTAINER
+    assert not adapter.runnable
+
+
+def test_pinned_container_adapters_and_native_adapters_are_runnable() -> None:
+    registry = fixture_registry()
+
+    assert registry.get("subfinder").runnable
+    assert registry.get("dns").runnable
+
+
+def test_looking_up_an_unknown_name_lists_the_known_ones() -> None:
+    with pytest.raises(UnknownAdapterError) as caught:
+        fixture_registry().get("whois")
+
+    assert str(caught.value) == ("no adapter named 'whois'; known adapters: dns, holehe, subfinder")
+
+
+def test_a_pinned_image_without_a_manifest_is_not_an_adapter() -> None:
+    with pytest.raises(UnknownAdapterError):
+        fixture_registry().get("egress-forwarder")
+
+
+GOOD_MANIFEST = (FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
+
+
+def registry_with_manifest(tmp_path: Path, name: str, content: str) -> Registry:
+    manifest = tmp_path / "adapters" / name / "manifest.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_text(content)
+    return load_registry(adapters_dir=tmp_path / "adapters", lock=FIXTURES / "images.lock")
+
+
+def refused_manifest(tmp_path: Path, content: str, name: str = "subfinder") -> str:
+    """Load a registry whose one container adapter has `content` as its manifest; the error."""
+    with pytest.raises(ManifestError) as caught:
+        registry_with_manifest(tmp_path, name, content)
+    message = str(caught.value)
+    assert message.startswith(f"{tmp_path / 'adapters' / name / 'manifest.toml'}:\n  - ")
+    return message
+
+
+def test_a_manifest_with_an_unknown_key_is_refused_naming_the_file_and_the_key(
+    tmp_path: Path,
+) -> None:
+    message = refused_manifest(tmp_path, 'version = "1.0"\n' + GOOD_MANIFEST)
+
+    assert message.endswith("\n  - version: unknown key")
+
+
+def test_an_unknown_key_in_resources_is_named_with_its_table(tmp_path: Path) -> None:
+    message = refused_manifest(tmp_path, GOOD_MANIFEST + "swap = '1g'\n")
+
+    assert message.endswith("\n  - resources.swap: unknown key")
+
+
+def test_a_manifest_with_an_unknown_entity_type_is_refused_naming_the_key(
+    tmp_path: Path,
+) -> None:
+    content = GOOD_MANIFEST.replace('produces = ["domain", "ip"]', 'produces = ["domain", "host"]')
+
+    message = refused_manifest(tmp_path, content)
+
+    assert "\n  - produces[1]: 'host' isn't one of " in message
+
+
+def test_a_manifest_missing_a_key_is_refused_naming_the_key(tmp_path: Path) -> None:
+    content = GOOD_MANIFEST.replace("proxy = true\n", "")
+
+    message = refused_manifest(tmp_path, content)
+
+    assert message.endswith("\n  - proxy: missing key")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "key"),
+    [
+        ("timeout = 300", 'timeout = "300"', "timeout"),
+        ("timeout = 300", "timeout = 0", "timeout"),
+        ("batch = true", 'batch = "yes"', "batch"),
+        ('scope = "passive"', 'scope = "loud"', "scope"),
+        ('accepts = ["domain"]', "accepts = []", "accepts"),
+        ('memory = "512m"', 'memory = "512MB"', "resources.memory"),
+        ("cpus = 1.5", "cpus = 0", "resources.cpus"),
+        ("pids = 128", "pids = 12.5", "resources.pids"),
+        ("required_keys = []", 'required_keys = ["Shodan Key"]', "required_keys[0]"),
+        (
+            "required_keys = []",
+            'required_keys = []\nhardening_exceptions = ["privileged"]',
+            "hardening_exceptions",
+        ),
+    ],
+)
+def test_a_manifest_with_an_invalid_value_is_refused_naming_the_key(
+    tmp_path: Path, old: str, new: str, key: str
+) -> None:
+    message = refused_manifest(tmp_path, GOOD_MANIFEST.replace(old, new))
+
+    assert f"\n  - {key}: " in message
+
+
+def test_a_manifest_that_isnt_toml_is_refused_naming_the_file(tmp_path: Path) -> None:
+    message = refused_manifest(tmp_path, "accepts = [")
+
+    assert "not valid TOML" in message
+
+
+def test_an_adapter_directory_with_an_invalid_name_is_refused(tmp_path: Path) -> None:
+    message = refused_manifest(tmp_path, GOOD_MANIFEST, name="Sub_Finder")
+
+    assert "'Sub_Finder' isn't a valid adapter name" in message
+
+
+def test_a_container_adapter_cant_take_a_native_adapters_name(tmp_path: Path) -> None:
+    message = refused_manifest(tmp_path, GOOD_MANIFEST, name="dns")
+
+    assert "a native adapter is already called 'dns'" in message
+
+
+def test_an_explicitly_empty_list_of_hardening_exceptions_is_allowed(tmp_path: Path) -> None:
+    registry = registry_with_manifest(
+        tmp_path,
+        "subfinder",
+        GOOD_MANIFEST.replace("[resources]", "hardening_exceptions = []\n\n[resources]"),
+    )
+
+    assert registry.get("subfinder").runnable

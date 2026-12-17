@@ -19,6 +19,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
+from vante.adapters.images import PinnedImage
 from vante.schema import CONTRACT_VERSION, AdapterInfo, ContractRecord, EntityType, HeaderRecord
 from vante.schema.ids import VanteId
 
@@ -28,6 +29,21 @@ class Scope(StrEnum):
 
     PASSIVE = "passive"
     ACTIVE = "active"
+
+
+@dataclass(frozen=True, kw_only=True)
+class Resources:
+    """The limits a container adapter run gets: the defaults its manifest sets (ADR-0020).
+
+    Sizes are in the container CLI's notation: a whole number with a `b`, `k`, `m` or `g`
+    suffix, such as `512m`.
+    """
+
+    memory: str
+    cpus: float
+    pids: int
+    tmpfs_size: str
+    """The size of the writable `/tmp` on the otherwise read-only root filesystem."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -45,6 +61,14 @@ class AdapterManifest:
     """Whether one adapter run takes many input entities."""
     timeout: timedelta
     """How long one adapter run may take before the runner stops it."""
+    proxy: bool
+    """Whether the adapter can run behind a proxy egress profile (ADR-0021)."""
+    required_keys: frozenset[str]
+    """The API keys, by their name in the global config, it can't run without."""
+    image: PinnedImage | None = None
+    """The pinned image a container adapter runs; `None` for a native adapter."""
+    resources: Resources | None = None
+    """A container adapter's default limits; `None` for a native adapter."""
 
     def header(self) -> HeaderRecord:
         """The header record that starts every adapter run's output."""

@@ -2,6 +2,7 @@
 
 Each container adapter lives in `adapters/<name>/`, where `<name>` matches `[a-z0-9][a-z0-9-]*`:
 
+- `manifest.toml`: the adapter manifest, the single source of truth for what the adapter accepts and produces, its scope, batching, timeout, proxy support, required keys and default `[resources]`. The format and its strict checks are documented in `src/vante/adapters/manifest.py`. It has no `version`; vante takes that from the image tag in `src/vante/images.lock` (ADR-0020). Each manifest ships in vante's wheel. A directory without one, such as `egress-forwarder/`, is an image but not an adapter.
 - `Dockerfile`: the wrapped tool plus its wrapper, hardened as described in [docs/design.md](../docs/design.md) §5 "Containers". The image runs as a non-root user and works with a read-only root filesystem and all capabilities dropped. Pin base images by digest.
 - The wrapped tool's version is declared once in the `Dockerfile`, directly under a Renovate comment so the version gets updated automatically:
 

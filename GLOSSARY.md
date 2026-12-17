@@ -175,3 +175,7 @@ _Avoid_: Temp ID, local ID
 **Ingest**:
 Checking one adapter run's contract records and storing them with the run's evidence, all or nothing. It is the one path every adapter's output takes into the knowledge base, so the provenance rule is enforced there.
 _Avoid_: Import, load, parse
+
+**Adapter registry**:
+Every adapter vante knows, native and container, by name and kind. A container adapter whose image `images.lock` doesn't pin is listed but can't run.
+_Avoid_: Catalog, plugin list

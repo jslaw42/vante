@@ -1,0 +1,5 @@
+# A fixture lock in the format .github/workflows/images.yml writes.
+
+[images]
+egress-forwarder = "ghcr.io/jslaw42/vante-adapter-egress-forwarder:1.0.0-aaaaaaaaaaaa@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+subfinder = "ghcr.io/jslaw42/vante-adapter-subfinder:2.6.7-0123456789ab@sha256:abababababababababababababababababababababababababababababababab"

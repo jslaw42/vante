@@ -1,0 +1,15 @@
+# A container adapter with a manifest but no pin in ../../images.lock yet.
+accepts = ["email"]
+produces = ["account"]
+scope = "passive"
+batch = false
+timeout = 600
+proxy = false
+required_keys = ["hibp"]
+hardening_exceptions = []
+
+[resources]
+memory = "1g"
+cpus = 2
+pids = 256
+tmpfs_size = "128m"

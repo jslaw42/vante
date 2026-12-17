@@ -83,6 +83,8 @@ class DnsAdapter:
         scope=Scope.PASSIVE,
         batch=True,
         timeout=timedelta(minutes=2),
+        proxy=True,
+        required_keys=frozenset(),
     )
 
     async def run(self, context: RunContext[DnsSettings]) -> AsyncIterator[ContractRecord]:
