@@ -1,0 +1,14 @@
+# subfinder: subdomains of a domain from passive sources that need no API key.
+accepts = ["domain"]
+produces = ["domain"]
+scope = "passive"
+batch = true
+timeout = 600
+proxy = true
+required_keys = []
+
+[resources]
+memory = "512m"
+cpus = 1
+pids = 128
+tmpfs_size = "64m"

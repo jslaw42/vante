@@ -164,6 +164,14 @@ _Avoid_: Temp dir, scratch dir, artifact directory
 A departure from the fixed container hardening (read-only root, dropped capabilities, the analyst's UID, the mounts, the network) that an adapter declares in its manifest. Config can't create one; `vante doctor` and `vante tools info` show it.
 _Avoid_: Override, privilege, escape hatch
 
+**Wrapper**:
+The stdlib-only Python program in a container adapter's image that turns the adapter input into the tool's arguments and the tool's output into contract records.
+_Avoid_: Shim, glue script, entrypoint
+
+**Replay**:
+Running a wrapper over recorded tool output instead of the tool, so golden tests and an image's smoke test need no network.
+_Avoid_: Dry run, mock run
+
 **Native adapter**:
 An adapter that queries a plain HTTP API (for example RDAP or crt.sh) inside vante itself.
 _Avoid_: Built-in tool, API plugin

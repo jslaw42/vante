@@ -1,0 +1,12 @@
+{
+  "replay": "example.jsonl",
+  "input": {
+    "contract_version": "1.1",
+    "inputs": [
+      {"id": "e1", "type": "domain", "value": "example.com"},
+      {"id": "e2", "type": "domain", "value": "example.net"}
+    ],
+    "settings": {}
+  },
+  "tool": ["subfinder", "-version"]
+}

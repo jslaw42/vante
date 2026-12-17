@@ -1,20 +1,22 @@
 # Adapter images
 
-Each container adapter lives in `adapters/<name>/`, where `<name>` matches `[a-z0-9][a-z0-9-]*`:
+Each container adapter lives in `adapters/<name>/`, where `<name>` matches `[a-z0-9][a-z0-9-]*`. How vante runs the image (flags, mounts, stdin and stdout) is ADR-0020; `subfinder/` is the reference adapter.
 
 - `manifest.toml`: the adapter manifest, the single source of truth for what the adapter accepts and produces, its scope, batching, timeout, proxy support, required keys and default `[resources]`. The format and its strict checks are documented in `src/vante/adapters/manifest.py`. It has no `version`; vante takes that from the image tag in `src/vante/images.lock` (ADR-0020). Each manifest ships in vante's wheel. A directory without one, such as `egress-forwarder/`, is an image but not an adapter.
-- `Dockerfile`: the wrapped tool plus its wrapper, hardened as described in [docs/design.md](../docs/design.md) §5 "Containers". The image runs as a non-root user and works with a read-only root filesystem and all capabilities dropped. Pin base images by digest.
-- The wrapped tool's version is declared once in the `Dockerfile`, directly under a Renovate comment so the version gets updated automatically:
+- `Dockerfile`: a multi-stage build that copies the wrapped tool onto the shared Python base, `python:<version>-slim` pinned by digest, in the same version and digest as every other adapter, so Renovate moves them together. Pin every base image by digest. The image must work as any UID with a read-only root, all capabilities dropped and only `/tmp` writable: set `ENV HOME=/tmp`, and make the default `USER` non-root (vante passes the analyst's UID).
+- The wrapped tool's version is declared once, as a global `ARG` before the first `FROM`, directly under a Renovate comment so the version gets updated automatically. `images.yml` reads exactly one `ARG TOOL_VERSION=` line, so stages that need it redeclare it without a value (`ARG TOOL_VERSION`). The final stage exposes it as `ENV ADAPTER_VERSION=$TOOL_VERSION` for the wrapper's header.
 
   ```dockerfile
-  # renovate: datasource=pypi depName=holehe
-  ARG TOOL_VERSION=1.61
+  # renovate: datasource=go depName=github.com/projectdiscovery/subfinder/v2
+  ARG TOOL_VERSION=v2.17.0
   ```
 
-- The wrapper reads input entities as JSON on stdin, writes JSONL in vante's entity/relation/evidence schema to stdout, and writes raw tool output to the mounted artifact directory (ADR-0002).
+- `wrapper.py`: the wrapper, stdlib-only Python. It reads an `AdapterInput` on stdin, writes contract records as JSONL on stdout (header first) and writes the raw tool output to `/artifacts`, declared with an artifact record (ADR-0002, ADR-0016). It maps `ADAPTER_PROXY`, when set, to the tool's own proxy option, keeping it out of argv because the URL may carry credentials. When `ADAPTER_REPLAY` names a file of recorded tool output, it uses that instead of running the tool. Importing it has no side effects: host pytest imports it as `adapters.<name>.wrapper`, and ruff and ty check it like vante's code.
+
+Every adapter has tests in `tests/test_adapter_<name>.py`: golden tests that replay recorded tool output from `tests/fixtures/<name>/` through the wrapper and check the records against vante's contract models and ingest. `tests/fixtures/<name>/smoke.json` drives the image's smoke test in `images.yml`; its format is described above the `smoke` job there.
 
 Image tags are computed, never written by hand: `<TOOL_VERSION>-<tree>`. `TOOL_VERSION` may use letters, digits, `.`, `_` and `-`, and `<tree>` is the first 12 characters of the git tree hash of `adapters/<name>/`. Any change to the directory gives a new tag, so a published tag never changes content.
 
-Before adding an adapter, confirm the wrapped tool's license allows redistributing it in an image.
+Before adding an adapter, confirm the wrapped tool's license allows redistributing it in an image, and ship the license file in the image.
 
-`.github/workflows/images.yml` builds every adapter whose tag isn't published yet. On PRs it only builds. On `main` it pushes to GHCR, signs the image with cosign and opens a PR that regenerates `src/vante/images.lock` from `adapters/`. Each run reconciles all adapters, so a cancelled run is caught up by the next one; run the workflow manually to force that.
+`.github/workflows/images.yml` builds every adapter whose tag isn't published yet, and first smoke-tests it: it runs the image hardened and without a network over its replay fixture and checks the output against the contract's JSON Schema. On PRs it only builds. On `main` it pushes to GHCR, signs the image with cosign and opens a PR that regenerates `src/vante/images.lock` from `adapters/`. Each run reconciles all adapters, so a cancelled run is caught up by the next one; run the workflow manually to force that.

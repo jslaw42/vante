@@ -1,0 +1,13 @@
+{"host":"elgatovsky14.example.com","input":"example.com","source":"anubis"}
+{"host":"it-resource.example.com","input":"example.com","source":"anubis"}
+{"host":"india20.example.com","input":"example.com","source":"crtname"}
+{"host":"test-invalid-ssl.example.com","input":"example.com","source":"crtname"}
+{"host":"m.m.m.example.com","input":"example.com","source":"crtname"}
+{"host":"xn--90arkcabltj6b.example.com","input":"example.com","source":"anubis"}
+{"host":"www.example.com","input":"example.com","source":"scanmalware"}
+{"host":"hpanel.xn--80ajkfspp.xn--p1ai.example.com","input":"example.com","source":"crtname"}
+{"host":"mail.example.com","input":"example.com","source":"scanmalware"}
+{"host":"de06.example.net","input":"example.net","source":"crtname"}
+{"host":"webdisk.demo.example.net","input":"example.net","source":"crtname"}
+{"host":"xn--jos-1ea30a.example.net","input":"example.net","source":"crtname"}
+{"host":"www.example.net","input":"example.net","source":"scanmalware"}

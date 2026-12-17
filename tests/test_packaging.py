@@ -2,8 +2,8 @@
 
 The wheel is built in-process with the build backend from `pyproject.toml`, the way `uv build`
 builds it: an sdist first, then the wheel from the unpacked sdist. The source tree is a copy of
-this checkout with the fixture adapters and lock in place of the real ones, which have no
-manifests yet.
+this checkout with the fixture adapters and lock in place of the real ones, so the checks
+don't depend on which adapters exist and what is pinned.
 """
 
 import shutil

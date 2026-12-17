@@ -96,8 +96,78 @@ jobs:
           echo "adapters=$adapters" >> "$GITHUB_OUTPUT"
           echo "build=$build" >> "$GITHUB_OUTPUT"
 
-  build:
+  # Runs each image to be built the way vante runs it, hardened and here also without a
+  # network, against a recorded fixture before anything is published. An adapter (a
+  # directory with a manifest.toml) must have tests/fixtures/<name>/smoke.json:
+  #   {"replay": "<recorded tool output, next to it>", "input": <AdapterInput>,
+  #    "tool": [<optional argv that checks the wrapped tool runs, e.g. its -version>]}
+  # The wrapper replays the recorded output when ADAPTER_REPLAY names it.
+  smoke:
     needs: plan
+    if: needs.plan.outputs.build != '[]'
+    name: smoke (${{ matrix.adapter.name }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        adapter: ${{ fromJSON(needs.plan.outputs.build) }}
+    env:
+      NAME: ${{ matrix.adapter.name }}
+      TAG: ${{ matrix.adapter.tag }}
+      SMOKE_IMAGE: vante-smoke/${{ matrix.adapter.name }}:${{ matrix.adapter.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # The runner's own platform only, so the image can be loaded into its Docker.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: adapters/${{ matrix.adapter.name }}
+          load: true
+          push: false
+          tags: ${{ env.SMOKE_IMAGE }}
+          provenance: false
+          sbom: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: |
+          fixtures=tests/fixtures/$NAME
+          if [[ ! -f adapters/$NAME/manifest.toml ]]; then
+            echo "$NAME has no manifest.toml, so it isn't an adapter; nothing to run"
+            exit 0
+          fi
+          if [[ ! -f $fixtures/smoke.json ]]; then
+            echo "::error file=adapters/$NAME/manifest.toml::adapter $NAME has no $fixtures/smoke.json"
+            exit 1
+          fi
+          # ADR-0020's run, with --network none instead of a network.
+          hardened=(
+            --rm --network none --read-only --tmpfs '/tmp:rw,nosuid,nodev,size=64m'
+            --cap-drop ALL --security-opt no-new-privileges --user 12345:12345
+          )
+          mapfile -t tool < <(jq -r '.tool // [] | .[]' "$fixtures/smoke.json")
+          if (( ${#tool[@]} )); then
+            docker run "${hardened[@]}" --entrypoint "${tool[0]}" "$SMOKE_IMAGE" "${tool[@]:1}"
+          fi
+          work=$(mktemp -d)
+          mkdir "$work/artifacts"
+          chmod 777 "$work/artifacts"
+          jq -c .input "$fixtures/smoke.json" > "$work/input.json"
+          replay=$(jq -er .replay "$fixtures/smoke.json")
+          docker run -i "${hardened[@]}" \
+            --mount "type=bind,src=$PWD/$fixtures,dst=/fixtures,readonly" \
+            --mount "type=bind,src=$work/artifacts,dst=/artifacts" \
+            -e "ADAPTER_REPLAY=/fixtures/$replay" \
+            "$SMOKE_IMAGE" < "$work/input.json" > "$work/records.jsonl"
+          uv run --locked --only-group dev python .github/scripts/check_adapter_output.py \
+            src/vante/schema/contract.schema.json "$work/input.json" "$work/records.jsonl" \
+            "$work/artifacts" "$NAME" "${TAG%-*}"
+          echo "$NAME: $(wc -l < "$work/records.jsonl") valid records"
+
+  build:
+    needs: [plan, smoke]
     if: needs.plan.outputs.build != '[]'
     name: build (${{ matrix.adapter.name }})
     runs-on: ubuntu-latest
@@ -144,7 +214,7 @@ jobs:
         run: cosign sign --yes "$IMAGE@$DIGEST"
 
   update-lock:
-    needs: [plan, build]
+    needs: [plan, smoke, build]
     # Also runs when nothing needed a build, so pins that a cancelled run never
     # wrote still land.
     if: >-
@@ -152,6 +222,7 @@ jobs:
       && github.event_name != 'pull_request'
       && github.ref == 'refs/heads/main'
       && needs.plan.result == 'success'
+      && contains(fromJSON('["success", "skipped"]'), needs.smoke.result)
       && contains(fromJSON('["success", "skipped"]'), needs.build.result)
     runs-on: ubuntu-latest
     permissions:
