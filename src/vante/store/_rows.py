@@ -19,6 +19,7 @@ from vante.store.models import (
     Evidence,
     EvidenceKind,
     EvidenceRecord,
+    GraphSnapshot,
     Investigation,
     Relation,
     Snapshot,
@@ -183,7 +184,7 @@ def find_entities(
 
 
 def _check_positive(name: str, value: int) -> int:
-    if isinstance(value, bool) or value < 1:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f"{name} must be a positive integer, got {value!r}")
     return value
 
@@ -451,6 +452,29 @@ def claims(conn: sqlite3.Connection, status: ClaimStatus | None) -> list[Claim]:
             "SELECT id FROM claims WHERE status = ? ORDER BY id", (status.value,)
         ).fetchall()
     return [claim(conn, row["id"]) for row in rows]
+
+
+def graph_snapshot(
+    conn: sqlite3.Connection, *, relation_types: Collection[RelationType] | None = None
+) -> GraphSnapshot:
+    entity_rows = conn.execute(
+        "SELECT id FROM entities WHERE merged_into IS NULL ORDER BY id"
+    ).fetchall()
+    entities = tuple(entity(conn, row_id(row)) for row in entity_rows)
+    if relation_types is None:
+        rel_rows = conn.execute("SELECT id FROM relations ORDER BY id").fetchall()
+    else:
+        allowed = tuple(dict.fromkeys(relation_types))
+        if not allowed:
+            rel_rows = []
+        else:
+            placeholders = ", ".join("?" for _ in allowed)
+            rel_rows = conn.execute(
+                f"SELECT id FROM relations WHERE type IN ({placeholders}) ORDER BY id",  # noqa: S608 - fixed placeholders
+                [t.value for t in allowed],
+            ).fetchall()
+    relations = tuple(relation(conn, row_id(row)) for row in rel_rows)
+    return GraphSnapshot(entities=entities, relations=relations)
 
 
 def snapshot(conn: sqlite3.Connection) -> Snapshot:

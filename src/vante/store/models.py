@@ -177,7 +177,15 @@ class Subgraph:
 
     root: StoredEntity
     entities: tuple[StoredEntity, ...]
-    distances: dict[VanteId, int]
+    distances: dict[VanteId, int] = field(hash=False)
+    relations: tuple[StoredRelation, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class GraphSnapshot:
+    """Current entities and confirmed relations at one moment, oldest first (ADR-0003)."""
+
+    entities: tuple[StoredEntity, ...]
     relations: tuple[StoredRelation, ...]
 
 

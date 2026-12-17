@@ -20,6 +20,7 @@ from vante.store.models import (
     Evidence,
     EvidenceKind,
     EvidenceRecord,
+    GraphSnapshot,
     Investigation,
     Relation,
     Snapshot,
@@ -340,6 +341,14 @@ class Store:
     async def claims(self, status: ClaimStatus | None = None) -> list[Claim]:
         """The claims with this status, or all of them, oldest first."""
         return await self._read(lambda conn: _rows.claims(conn, status))
+
+    async def graph_snapshot(
+        self, *, relation_types: Collection[RelationType] | None = None
+    ) -> GraphSnapshot:
+        """Current entities and confirmed relations in one snapshot, without evidence or claims."""
+        return await self._read(
+            lambda conn: _rows.graph_snapshot(conn, relation_types=relation_types)
+        )
 
     async def snapshot(self) -> Snapshot:
         """Everything in the knowledge base, read in one consistent snapshot, for export."""

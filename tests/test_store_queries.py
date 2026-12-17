@@ -72,11 +72,19 @@ async def test_list_entities_filters_by_type_query_investigation_and_limit(
         acme_domain = await tx.upsert_entity(
             Entity(type=EntityType.DOMAIN, value="Acme_Corp.example"), evidence=v_acme
         )
+        # Decoy whose `X` would match `_` if SQL LIKE wildcards were not literal.
+        decoy_domain = await tx.upsert_entity(
+            Entity(type=EntityType.DOMAIN, value="AcmeXCorp.example"), evidence=v_acme
+        )
         other_domain = await tx.upsert_entity(
             Entity(type=EntityType.DOMAIN, value="other.example"), evidence=v_other
         )
         acme_email = await tx.upsert_entity(
             Entity(type=EntityType.EMAIL, value="jane%ops@acme_corp.example"), evidence=v_acme
+        )
+        # Decoy whose `X` would match `%` if SQL LIKE wildcards were not literal.
+        decoy_email = await tx.upsert_entity(
+            Entity(type=EntityType.EMAIL, value="janeXops@acme_corp.example"), evidence=v_acme
         )
         ipv6 = await tx.upsert_entity(
             Entity(type=EntityType.IP, value="2001:0db8:0000:0000:0000:0000:0000:0001"),
@@ -89,26 +97,30 @@ async def test_list_entities_filters_by_type_query_investigation_and_limit(
 
     assert [e.id for e in await store.list_entities(entity_type=EntityType.DOMAIN)] == [
         acme_domain.id,
+        decoy_domain.id,
         other_domain.id,
     ]
     assert [e.id for e in await store.list_entities(investigation="other")] == [other_domain.id]
     assert [e.id for e in await store.list_entities(investigation=INVESTIGATION)] == [
         acme_domain.id,
+        decoy_domain.id,
         other_domain.id,
         acme_email.id,
+        decoy_email.id,
         ipv6.id,
     ]
     # Literal substring match: `_` and `%` are not SQL wildcards, case-insensitive,
-    # matching both raw value and normalized_key.
+    # matching both raw value and normalized_key (and excluding X decoys).
     assert [e.id for e in await store.list_entities(query="ACME_CORP")] == [
         acme_domain.id,
         acme_email.id,
+        decoy_email.id,
     ]
     assert [e.id for e in await store.list_entities(query="jane%ops")] == [acme_email.id]
     assert [e.id for e in await store.list_entities(query="2001:db8::1")] == [ipv6.id]
     assert [e.id for e in await store.list_entities(limit=2)] == [
         acme_domain.id,
-        other_domain.id,
+        decoy_domain.id,
     ]
 
 
@@ -121,6 +133,8 @@ async def test_list_entities_rejects_unknown_investigation_and_non_positive_limi
         await store.list_entities(limit=0)
     with pytest.raises(ValueError, match="limit"):
         await store.list_entities(limit=-1)
+    with pytest.raises(ValueError, match="limit"):
+        await store.list_entities(limit=1.5)  # ty: ignore[invalid-argument-type]
 
 
 async def test_neighbors_traverses_bfs_by_depth_and_excludes_frontier_to_frontier_relations(
@@ -157,6 +171,7 @@ async def test_neighbors_traverses_bfs_by_depth_and_excludes_frontier_to_frontie
     assert hop1.root == a
     assert [e.id for e in hop1.entities] == [a.id, b.id, c.id]
     assert hop1.distances == {a.id: 0, b.id: 1, c.id: 1}
+    assert isinstance(hash(hop1), int)
     # Frontier-to-frontier relation b -> c is NOT traversed when depth=1.
     assert hop1.relations == (r_ab, r_ac)
 
@@ -272,6 +287,59 @@ async def test_neighbors_rejects_unknown_entity_and_invalid_depth(store: Store) 
         await store.neighbors(a.id, depth=0)
     with pytest.raises(ValueError, match="depth"):
         await store.neighbors(a.id, depth=True)
+    with pytest.raises(ValueError, match="depth"):
+        await store.neighbors(a.id, depth=1.5)  # ty: ignore[invalid-argument-type]
+
+
+async def test_graph_snapshot_returns_current_entities_and_filtered_relations(
+    store: Store,
+) -> None:
+    evidence = await analyst_input(store)
+    async with store.write() as tx:
+        d = await tx.upsert_entity(
+            Entity(type=EntityType.DOMAIN, value="example.com"), evidence=evidence
+        )
+        ip = await tx.upsert_entity(
+            Entity(type=EntityType.IP, value="192.0.2.1"), evidence=evidence
+        )
+        p1 = await tx.upsert_entity(
+            Entity(type=EntityType.PERSON, value="Jane Doe"), evidence=evidence
+        )
+        p2 = await tx.upsert_entity(
+            Entity(type=EntityType.PERSON, value="J. Doe"), evidence=evidence
+        )
+        rel_ip = await tx.upsert_relation(
+            Relation(RelationType.RESOLVES_TO, d.id, ip.id), evidence=evidence
+        )
+        rel_owns = await tx.upsert_relation(
+            Relation(RelationType.OWNS, p1.id, d.id), evidence=evidence
+        )
+        merge = await tx.propose_claim(
+            Relation(RelationType.SAME_AS, p1.id, p2.id),
+            confidence=0.95,
+            rationale="same",
+            evidence=[evidence],
+        )
+        await tx.confirm_claim(merge.id, investigation=INVESTIGATION)
+        # Unconfirmed claim must not appear in graph_snapshot.
+        await tx.propose_claim(
+            Relation(RelationType.ALIAS_OF, d.id, d.id),
+            confidence=0.5,
+            rationale="guess",
+            evidence=[evidence],
+        )
+
+    full = await store.graph_snapshot()
+    assert [e.id for e in full.entities] == [d.id, ip.id, p1.id]
+    assert full.relations == (rel_ip, rel_owns)
+
+    filtered = await store.graph_snapshot(relation_types=[RelationType.RESOLVES_TO])
+    assert [e.id for e in filtered.entities] == [d.id, ip.id, p1.id]
+    assert filtered.relations == (rel_ip,)
+
+    empty = await store.graph_snapshot(relation_types=[])
+    assert [e.id for e in empty.entities] == [d.id, ip.id, p1.id]
+    assert empty.relations == ()
 
 
 async def test_list_evidence_filters_by_investigation_kind_and_limit(store: Store) -> None:
@@ -308,3 +376,5 @@ async def test_list_evidence_filters_by_investigation_kind_and_limit(store: Stor
         await store.list_evidence(investigation="missing")
     with pytest.raises(ValueError, match="limit"):
         await store.list_evidence(limit=0)
+    with pytest.raises(ValueError, match="limit"):
+        await store.list_evidence(limit=1.5)  # ty: ignore[invalid-argument-type]

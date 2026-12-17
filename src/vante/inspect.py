@@ -1,7 +1,7 @@
 """Read-only inspection views of the knowledge base, for `vante ls` and `vante graph`."""
 
-from collections import defaultdict
-from collections.abc import Collection
+from collections import defaultdict, deque
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -188,23 +188,17 @@ async def render_graph(
     """
     async with await Store.open(project) as store:
         if entity is None:
-            snapshot = await store.snapshot()
-            allowed = None if relation_types is None else set(relation_types)
-            relations = (
-                snapshot.relations
-                if allowed is None
-                else [r for r in snapshot.relations if r.type in allowed]
-            )
+            graph = await store.graph_snapshot(relation_types=relation_types)
             if as_json:
                 return JsonOutput(
                     dump_json(
                         {
-                            "entities": [serialize_entity(e) for e in snapshot.entities],
-                            "relations": [serialize_relation(r) for r in relations],
+                            "entities": [serialize_entity(e) for e in graph.entities],
+                            "relations": [serialize_relation(r) for r in graph.relations],
                         }
                     )
                 )
-            return _project_graph_tree(project.name, snapshot.entities, relations)
+            return _project_graph_tree(project.name, graph.entities, graph.relations)
 
         subgraph = await store.neighbors(
             entity,
@@ -246,8 +240,8 @@ def _relation_label(
 
 def _project_graph_tree(
     project_name: str,
-    entities: list[StoredEntity],
-    relations: list[StoredRelation],
+    entities: Sequence[StoredEntity],
+    relations: Sequence[StoredRelation],
 ) -> str | Tree:
     if not entities:
         return "No entities in this project."
@@ -283,30 +277,27 @@ def _neighborhood_tree(subgraph: Subgraph, *, depth: int, direction: Direction) 
             adjacency[rel.target].append((rel, rel.source, False))
 
     tree = Tree(Text(_entity_label(subgraph.root)))
-    expanded: set[VanteId] = {subgraph.root.id}
-
-    def add_children(
-        branch: Tree,
-        current: VanteId,
-        current_depth: int,
-        via: tuple[RelationType, VanteId, VanteId] | None,
-    ) -> None:
+    seen: set[VanteId] = {subgraph.root.id}
+    queue: deque[tuple[Tree, VanteId, int, tuple[RelationType, VanteId, VanteId] | None]] = deque(
+        [(tree, subgraph.root.id, 0, None)]
+    )
+    while queue:
+        branch, current, current_depth, via = queue.popleft()
         if current_depth >= depth:
-            return
+            continue
         next_depth = current_depth + 1
         for rel, other_id, outgoing in adjacency[current]:
             relation_key = (rel.type, rel.source, rel.target)
             if relation_key == via:
                 continue
-            already_seen = other_id in expanded or subgraph.distances[other_id] < next_depth
+            already_seen = other_id in seen
             child = branch.add(
                 Text(_relation_label(rel, by_id[other_id], outgoing=outgoing, seen=already_seen))
             )
-            if not already_seen and next_depth < depth:
-                expanded.add(other_id)
-                add_children(child, other_id, next_depth, relation_key)
-
-    add_children(tree, subgraph.root.id, 0, None)
+            if not already_seen:
+                seen.add(other_id)
+                if next_depth < depth:
+                    queue.append((child, other_id, next_depth, relation_key))
     return tree
 
 

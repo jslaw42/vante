@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -9,8 +10,19 @@ import pytest
 from typer.testing import CliRunner
 
 from vante.cli import app
-from vante.schema import Entity, EntityType, RelationType
-from vante.store import AdapterRun, AnalystInput, ArtifactRef, Relation, Store
+from vante.inspect import _neighborhood_tree
+from vante.schema import Entity, EntityType, IdKind, RelationType, VanteId
+from vante.store import (
+    AdapterRun,
+    AnalystInput,
+    ArtifactRef,
+    Direction,
+    Relation,
+    Store,
+    StoredEntity,
+    StoredRelation,
+    Subgraph,
+)
 
 runner = CliRunner()
 
@@ -316,6 +328,16 @@ def test_graph_neighborhood_supports_depth_direction_relation_and_json(project: 
         ("resolves_to", "e3", "e4"),
     ]
 
+    rel_filtered = runner.invoke(
+        app, ["graph", "e2", "--depth", "2", "--relation", "name_server", "--json"]
+    )
+    assert rel_filtered.exit_code == 0, rel_filtered.output
+    filtered_doc = json.loads(rel_filtered.stdout)
+    assert [e["id"] for e in filtered_doc["entities"]] == ["e2", "e3"]
+    assert [(r["type"], r["source"], r["target"]) for r in filtered_doc["relations"]] == [
+        ("name_server", "e2", "e3")
+    ]
+
 
 def test_graph_handles_cycles_and_merged_entity_redirects(project: Path) -> None:
     async def seed_cycle_and_merge() -> None:
@@ -442,3 +464,75 @@ def test_graph_renders_self_loop_for_both_in_and_out_directions(project: Path) -
     outgoing = runner.invoke(app, ["graph", "e1", "--direction", "out"])
     assert outgoing.exit_code == 0, outgoing.output
     assert "─[name_server]→ e1 (domain) ns1.example [v1] (seen)" in outgoing.stdout
+
+
+def test_graph_marks_diamond_entity_at_depth_cutoff_as_seen(project: Path) -> None:
+    async def seed_diamond() -> None:
+        async with await Store.open(project) as store, store.write() as tx:
+            await tx.add_investigation("acme")
+            v1 = await tx.record_evidence(AnalystInput("acme", "seed"))
+            a = await tx.upsert_entity(
+                Entity(type=EntityType.DOMAIN, value="a.example"), evidence=v1
+            )
+            b = await tx.upsert_entity(
+                Entity(type=EntityType.DOMAIN, value="b.example"), evidence=v1
+            )
+            c = await tx.upsert_entity(
+                Entity(type=EntityType.DOMAIN, value="c.example"), evidence=v1
+            )
+            d = await tx.upsert_entity(Entity(type=EntityType.IP, value="192.0.2.88"), evidence=v1)
+            await tx.upsert_relation(Relation(RelationType.ALIAS_OF, a.id, b.id), evidence=v1)
+            await tx.upsert_relation(Relation(RelationType.ALIAS_OF, a.id, c.id), evidence=v1)
+            await tx.upsert_relation(Relation(RelationType.RESOLVES_TO, b.id, d.id), evidence=v1)
+            await tx.upsert_relation(Relation(RelationType.RESOLVES_TO, c.id, d.id), evidence=v1)
+
+    asyncio.run(seed_diamond())
+
+    result = runner.invoke(app, ["graph", "e1", "--depth", "2", "--direction", "out"])
+    assert result.exit_code == 0, result.output
+    # First branch at depth 2 prints d cleanly; second branch at depth 2 marks d (seen).
+    lines = [line for line in result.stdout.splitlines() if "192.0.2.88" in line]
+    assert len(lines) == 2
+    assert "(seen)" not in lines[0]
+    assert "(seen)" in lines[1]
+
+
+def test_neighborhood_tree_handles_depth_beyond_python_recursion_limit() -> None:
+    hops = sys.getrecursionlimit() + 50
+    ev = (VanteId(IdKind.EVIDENCE, 1),)
+    entities = tuple(
+        StoredEntity(
+            id=VanteId(IdKind.ENTITY, i + 1),
+            type=EntityType.DOMAIN,
+            value=f"h{i}.example",
+            normalized_key=f"h{i}.example",
+            attributes={},
+            evidence=ev,
+        )
+        for i in range(hops + 1)
+    )
+    relations = tuple(
+        StoredRelation(
+            type=RelationType.ALIAS_OF,
+            source=entities[i].id,
+            target=entities[i + 1].id,
+            attributes={},
+            evidence=ev,
+        )
+        for i in range(hops)
+    )
+    subgraph = Subgraph(
+        root=entities[0],
+        entities=entities,
+        distances={e.id: idx for idx, e in enumerate(entities)},
+        relations=relations,
+    )
+
+    tree = _neighborhood_tree(subgraph, depth=hops, direction=Direction.OUT)
+
+    depth_reached = 0
+    cursor = tree
+    while cursor.children:
+        cursor = cursor.children[0]
+        depth_reached += 1
+    assert depth_reached == hops
