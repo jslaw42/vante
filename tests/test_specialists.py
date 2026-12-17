@@ -264,3 +264,66 @@ def test_load_specialists_refuses_filename_that_disagrees_with_name(tmp_path: Pa
     message = str(caught.value)
     assert str(path) in message
     assert "name" in message
+
+
+def test_unknown_adapter_and_uncovered_accepts_type_are_reported_together(tmp_path: Path) -> None:
+    content = GOOD_SPECIALIST.replace('accepts = ["domain"]', 'accepts = ["domain", "ip"]').replace(
+        'adapters = ["dns", "subfinder"]', 'adapters = ["dns", "shodan"]'
+    )
+    path = write_specialist(tmp_path, "infra-mapper.md", content)
+
+    with pytest.raises(SpecialistError) as caught:
+        read_specialist_file(path, fixture_registry())
+
+    lines = str(caught.value).splitlines()
+    assert lines[0] == f"{path}:"
+    assert lines[1].startswith("  - adapters[1]: unknown adapter 'shodan'; known adapters: ")
+    assert lines[2:] == [
+        "  - accepts[1]: entity type 'ip' is not accepted by any allowlisted adapter (dns)"
+    ]
+
+
+def test_front_matter_registry_and_prompt_errors_are_reported_together(tmp_path: Path) -> None:
+    content = """\
++++
+name = "infra-mapper"
+description = "Maps domains"
+accepts = ["domain"]
+adapters = ["dns", "shodan"]
+max_steps = 0
+priority = 1
++++
+
+"""
+    path = write_specialist(tmp_path, "infra-mapper.md", content)
+
+    with pytest.raises(SpecialistError) as caught:
+        read_specialist_file(path, fixture_registry())
+
+    message = str(caught.value)
+    assert message.startswith(f"{path}:\n")
+    assert "  - max_steps: " in message
+    assert "  - priority: unknown key" in message
+    assert "  - adapters[1]: unknown adapter 'shodan'" in message
+    assert "  - prompt: must not be empty" in message
+
+
+def test_load_specialists_reports_every_invalid_file(tmp_path: Path) -> None:
+    unknown_key = write_specialist(
+        tmp_path,
+        "a-mapper.md",
+        GOOD_SPECIALIST.replace('name = "infra-mapper"', 'name = "a-mapper"\npriority = 1'),
+    )
+    wrong_name = write_specialist(tmp_path, "b-mapper.md", GOOD_SPECIALIST)
+    write_specialist(
+        tmp_path,
+        "infra-mapper.md",
+        GOOD_SPECIALIST,
+    )
+
+    with pytest.raises(SpecialistError) as caught:
+        load_specialists(tmp_path, fixture_registry())
+
+    message = str(caught.value)
+    assert f"{unknown_key}:\n  - priority: unknown key" in message
+    assert f"{wrong_name}:\n  - name: 'infra-mapper' does not match filename 'b-mapper'" in message

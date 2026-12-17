@@ -19,7 +19,7 @@ that name the file and the offending key or type.
 """
 
 import tomllib
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
@@ -101,17 +101,24 @@ def read_specialist_file(path: Path, registry: Registry) -> Specialist:
     except tomllib.TOMLDecodeError as error:
         raise SpecialistError(f"{path}:\n  - not valid TOML: {error}") from None
 
+    problems: list[str] = []
+    front: _FrontMatter | None = None
     try:
         front = _FrontMatter.model_validate(data)
     except ValidationError as error:
-        lines = "\n".join(f"  - {_describe(e)}" for e in error.errors())
-        raise SpecialistError(f"{path}:\n{lines}") from None
-
-    problems = _validate_against_registry(front, registry)
+        problems.extend(_describe(e) for e in error.errors())
+    # Even when other keys failed, check what did validate, so one pass reports everything.
+    problems.extend(
+        _validate_against_registry(
+            front.adapters if front else _strings(data.get("adapters")),
+            front.accepts if front else _entity_types(data.get("accepts")),
+            registry,
+        )
+    )
     prompt = body.strip()
     if not prompt:
         problems.append("prompt: must not be empty")
-    if problems:
+    if problems or front is None:
         lines = "\n".join(f"  - {problem}" for problem in problems)
         raise SpecialistError(f"{path}:\n{lines}")
 
@@ -130,15 +137,24 @@ def load_specialists(specialists_dir: Path, registry: Registry) -> Mapping[str, 
     """Load every ``<name>.md`` specialist definition in `specialists_dir`, keyed by name.
 
     Each file's stem must match its ``name`` field so files and names can't drift apart.
+    Raises one `SpecialistError` listing every invalid file and each of its problems.
     """
     specialists: dict[str, Specialist] = {}
+    errors: list[str] = []
     for path in sorted(specialists_dir.glob("*.md")):
-        specialist = read_specialist_file(path, registry)
+        try:
+            specialist = read_specialist_file(path, registry)
+        except SpecialistError as error:
+            errors.append(str(error))
+            continue
         if specialist.name != path.stem:
-            raise SpecialistError(
+            errors.append(
                 f"{path}:\n  - name: {specialist.name!r} does not match filename {path.stem!r}"
             )
+            continue
         specialists[specialist.name] = specialist
+    if errors:
+        raise SpecialistError("\n".join(errors))
     return specialists
 
 
@@ -169,25 +185,55 @@ def _split_front_matter(path: Path, text: str) -> tuple[str, str]:
     return "\n".join(lines[1:closing]), "\n".join(lines[closing + 1 :])
 
 
-def _validate_against_registry(front: _FrontMatter, registry: Registry) -> list[str]:
+def _validate_against_registry(
+    adapters: Sequence[str] | None,
+    accepts: Sequence[EntityType] | None,
+    registry: Registry,
+) -> list[str]:
+    """Unknown adapters, and `accepts` types no known allowlisted adapter takes.
+
+    `None` stands for a key that failed validation itself, so there's nothing to check.
+    """
+    if adapters is None:
+        return []
     known = ", ".join(sorted(registry.adapters))
-    unknown = [
+    problems = [
         f"adapters[{index}]: unknown adapter {name!r}; known adapters: {known}"
-        for index, name in enumerate(front.adapters)
+        for index, name in enumerate(adapters)
         if name not in registry.adapters
     ]
-    if unknown:
-        return unknown
+    allowlisted = [name for name in dict.fromkeys(adapters) if name in registry.adapters]
+    if accepts is None or not allowlisted:
+        return problems
     covered: set[EntityType] = set()
-    for name in front.adapters:
+    for name in allowlisted:
         covered.update(adapter_accepts(registry.adapters[name]))
-    allowlist = ", ".join(dict.fromkeys(front.adapters))
-    return [
+    allowlist = ", ".join(allowlisted)
+    problems.extend(
         f"accepts[{index}]: entity type {entity_type.value!r} is not accepted by any "
         f"allowlisted adapter ({allowlist})"
-        for index, entity_type in enumerate(front.accepts)
+        for index, entity_type in enumerate(accepts)
         if entity_type not in covered
-    ]
+    )
+    return problems
+
+
+def _strings(value: object) -> list[str] | None:
+    """`value` if it is a list of strings, as the front matter's `adapters` must be."""
+    if not isinstance(value, list):
+        return None
+    strings: list[str] = [item for item in value if isinstance(item, str)]
+    return strings if len(strings) == len(value) else None
+
+
+def _entity_types(value: object) -> list[EntityType] | None:
+    """`value` as entity types, if it is a list of valid ones."""
+    if not isinstance(value, list):
+        return None
+    try:
+        return [EntityType(item) for item in value]
+    except ValueError:
+        return None
 
 
 def _describe(error: ErrorDetails) -> str:
