@@ -294,18 +294,21 @@ class _AdapterChecker:
             required_keys = adapter.manifest.required_keys
             image = None
 
+        container = isinstance(adapter, ContainerAdapter)
         if egress.proxy is not None and not proxy_ok:
             reasons.append(
                 f"can't run behind proxy egress profile {egress.profile}; "
                 f'pin it to {DIRECT} in [egress.adapters] {adapter.name} = "{DIRECT}"'
             )
-
-        if (
-            isinstance(adapter, ContainerAdapter)
-            and egress.proxy is not None
-            and proxy_ok
-            and self._registry.egress_forwarder is None
-        ):
+        elif container and egress.proxy is not None and egress.proxy.scheme == "https":
+            # The egress forwarder relays TCP, so a tool checking an https:// proxy's
+            # certificate would see the forwarder's address; `container_run` refuses it (ADR-0021).
+            reasons.append(
+                f"container adapters can't use the https:// proxy of egress profile "
+                f"{egress.profile} yet; pin it to an http:// or socks5h:// profile, or to "
+                f'{DIRECT}: [egress.adapters] {adapter.name} = "{DIRECT}"'
+            )
+        elif container and egress.proxy is not None and self._registry.egress_forwarder is None:
             reasons.append(
                 f"images.lock pins no image for {EGRESS_FORWARDER}, needed for proxy egress "
                 f"profile {egress.profile}"
@@ -339,6 +342,18 @@ class _AdapterChecker:
                 name=adapter.name,
                 state=AdapterState.UNAVAILABLE,
                 reason=runtime.error,
+                accepts=accepts,
+            )
+        if runtime.podman and egress.proxy is not None:
+            # Podman's default network isn't `bridge` and the gateway options are Docker's, so
+            # a proxied container run fails closed at setup (ADR-0021).
+            return AdapterCapability(
+                name=adapter.name,
+                state=AdapterState.UNAVAILABLE,
+                reason=(
+                    "vante doesn't support proxied container runs on Podman yet; pin it to "
+                    f'{DIRECT}: [egress.adapters] {adapter.name} = "{DIRECT}"'
+                ),
                 accepts=accepts,
             )
 

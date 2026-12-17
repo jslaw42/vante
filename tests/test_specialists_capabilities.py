@@ -9,7 +9,7 @@ from keyring.backend import KeyringBackend
 from pydantic import SecretStr
 
 from vante.adapters.registry import Registry, load_registry
-from vante.config import Config, EgressProfile, EgressSettings
+from vante.config import Config, ContainerSettings, EgressProfile, EgressSettings
 from vante.container_runner import Completed
 from vante.schema import EntityType
 from vante.specialists import (
@@ -420,3 +420,59 @@ async def test_dead_container_daemon_makes_container_adapters_unavailable_not_pu
         "unix:///var/run/docker.sock. Is the docker daemon running?"
     )
     assert [a.name for a in mapper.effective_allowlist(AllowlistPurpose.PROPOSING)] == ["dns"]
+
+
+async def test_https_proxy_makes_container_adapters_unavailable_but_keeps_native() -> None:
+    registry = fixture_registry()
+    specialists = bundled_specialists(registry)
+    config = Config(
+        egress=EgressSettings(
+            profile="corp", profiles={"corp": EgressProfile(url="https://proxy.example:8443")}
+        )
+    )
+
+    [mapper] = await specialist_capabilities(
+        config, registry, FakeContainerCli(), specialists=specialists
+    )
+
+    by_name = {a.name: a for a in mapper.adapters}
+    assert by_name["dns"].state is AdapterState.RUNNABLE
+    assert by_name["subfinder"].state is AdapterState.UNAVAILABLE
+    assert by_name["subfinder"].reason == (
+        "container adapters can't use the https:// proxy of egress profile corp yet; pin it to "
+        'an http:// or socks5h:// profile, or to direct: [egress.adapters] subfinder = "direct"'
+    )
+
+
+PODMAN_INFO = {
+    "host": {"os": "linux", "security": {"rootless": True}},
+    "version": {"Version": "5.6.1"},
+}
+
+
+@pytest.mark.parametrize("binary", ["podman", "/usr/local/bin/docker"])
+async def test_proxy_profile_under_podman_makes_container_adapters_unavailable(
+    binary: str,
+) -> None:
+    registry = fixture_registry()
+    specialists = bundled_specialists(registry)
+    cli = FakeContainerCli(info=PODMAN_INFO)
+    proxied = proxied_config().model_copy(
+        update={"container": ContainerSettings(cli=binary)}, deep=True
+    )
+
+    [mapper] = await specialist_capabilities(proxied, registry, cli, specialists=specialists)
+
+    by_name = {a.name: a for a in mapper.adapters}
+    assert by_name["dns"].state is AdapterState.RUNNABLE
+    assert by_name["subfinder"].state is AdapterState.UNAVAILABLE
+    assert by_name["subfinder"].reason == (
+        "vante doesn't support proxied container runs on Podman yet; pin it to direct: "
+        '[egress.adapters] subfinder = "direct"'
+    )
+
+    pinned = proxied_config(pins={"subfinder": "direct"}).model_copy(
+        update={"container": ContainerSettings(cli=binary)}, deep=True
+    )
+    [direct] = await specialist_capabilities(pinned, registry, cli, specialists=specialists)
+    assert {a.name: a.state for a in direct.adapters}["subfinder"] is AdapterState.RUNNABLE
