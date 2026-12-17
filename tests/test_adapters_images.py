@@ -61,6 +61,9 @@ def test_the_shipped_lock_is_readable() -> None:
         f"ghcr.io/x/vante-adapter-subfinder:2.6.7-0123456789AB@{DIGEST}",  # tree not hex
         f"ghcr.io/x/vante-adapter-subfinder:-0123456789ab@{DIGEST}",  # empty version
         f":2.6.7-0123456789ab@{DIGEST}",  # no repository
+        f"r/x:junk:2.6.7-0123456789ab@{DIGEST}",  # a colon inside the repository
+        f"ghcr.io/x/vante-adapter-subfinder:2.6.7-0123456789ab@sha512:{'0' * 128}",  # not sha256
+        f"ghcr.io/x/vante-adapter-subfinder:2.6.7-0123456789ab@{DIGEST.upper()}",  # uppercase
     ],
 )
 def test_a_malformed_pin_is_refused_naming_the_file_and_the_adapter(
@@ -96,3 +99,12 @@ def test_a_malformed_lock_is_refused_naming_the_file_and_the_key(
         read_images_lock(lock)
 
     assert str(caught.value).startswith(f"{lock}:\n  - {problem}")
+
+
+def test_a_pin_may_name_a_registry_with_a_port(tmp_path: Path) -> None:
+    lock = write_lock(
+        tmp_path / "images.lock",
+        f'subfinder = "localhost:5000/x/subfinder:2.6.7-0123456789ab@{DIGEST}"',
+    )
+
+    assert read_images_lock(lock)["subfinder"].repository == "localhost:5000/x/subfinder"

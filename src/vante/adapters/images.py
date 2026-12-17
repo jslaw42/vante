@@ -21,7 +21,8 @@ ADAPTER_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 """What an adapter or image name in `adapters/` may look like (adapters/AGENTS.md)."""
 
 _PIN = re.compile(
-    r"(?P<repository>[a-z0-9][a-z0-9._/:-]*)"
+    # A colon only as a registry port, in the first path segment.
+    r"(?P<repository>(?:[a-z0-9.-]+(?::[0-9]+)?/)?[a-z0-9][a-z0-9._/-]*)"
     r":(?P<tag>[A-Za-z0-9_][A-Za-z0-9_.-]*-[0-9a-f]{12})"
     r"@(?P<digest>sha256:[0-9a-f]{64})"
 )

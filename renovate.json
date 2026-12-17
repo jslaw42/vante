@@ -35,7 +35,7 @@
     },
     {
       "description": "One PR for the astral toolchain so ruff and ty move together",
-      "matchPackageNames": ["ruff", "ty", "uv", "uv_build", "astral-sh/setup-uv"],
+      "matchPackageNames": ["ruff", "ty", "uv", "astral-sh/setup-uv"],
       "groupName": "astral toolchain"
     }
   ]

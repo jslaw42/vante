@@ -129,20 +129,32 @@ def _check_extra_arg_value(flag: str, value: str) -> None:
         raise ValueError(f"--label {value} is not allowed; vante.* labels are vante's own")
 
 
-_BYTE_SIZE = re.compile(r"[0-9]+(\.[0-9]+)?[kmg]", re.IGNORECASE)
+_BYTE_SIZE = re.compile(r"([0-9]+(?:\.[0-9]+)?)([kmg])", re.IGNORECASE)
+_UNITS = {"k": 2**10, "m": 2**20, "g": 2**30}
 
 
-def _byte_size(value: str) -> str:
-    if not _BYTE_SIZE.fullmatch(value):
+def _byte_size(value: object) -> object:
+    """``512m`` or ``1.5g`` as a whole number of bytes, which both ``--memory`` and tmpfs take."""
+    # A bare number is refused too: without a unit it's ambiguous, and Docker reads it as bytes.
+    match = _BYTE_SIZE.fullmatch(value) if isinstance(value, str) else None
+    if match is None:
         raise ValueError("must be a size with a unit of k, m or g, such as 512m or 1.5g")
-    if float(value[:-1]) == 0:
+    size = int(float(match[1]) * _UNITS[match[2].lower()])
+    if size <= 0:
         # Docker reads a zero memory or tmpfs size as "no limit".
         raise ValueError("must be larger than zero")
-    return value
+    return size
 
 
-ByteSize = Annotated[str, AfterValidator(_byte_size)]
-"""A size as ``docker run`` spells it, with a unit: ``512m``, ``1.5g``."""
+ByteSize = Annotated[int, BeforeValidator(_byte_size), Field(gt=0)]
+"""A size written with a unit (``512m``, ``1.5g``), held as a whole number of bytes.
+
+Container adapter manifests and config limits share it (ADR-0020)."""
+
+Cpus = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+"""A number of CPUs for ``docker run --cpus``: positive and finite."""
+
+MAX_TIMEOUT = timedelta(days=1)
 
 
 def _seconds(value: object) -> object:
@@ -150,7 +162,7 @@ def _seconds(value: object) -> object:
     if isinstance(value, str):
         try:
             return timedelta(seconds=float(value))
-        except ValueError:
+        except (ValueError, OverflowError):
             return value
     return value
 
@@ -158,18 +170,20 @@ def _seconds(value: object) -> object:
 def _positive(value: timedelta) -> timedelta:
     if value <= timedelta(0):
         raise ValueError("must be longer than zero")
+    if value > MAX_TIMEOUT:
+        raise ValueError("must be at most a day")
     return value
 
 
 Seconds = Annotated[timedelta, BeforeValidator(_seconds), AfterValidator(_positive)]
-"""A positive duration, written as a number of seconds (``30``, ``1.5``)."""
+"""A positive duration of at most a day, written as a number of seconds (``30``, ``1.5``)."""
 
 
 class AdapterLimits(_Section):
     """Resource limits for one adapter's runs. A limit left unset keeps the manifest's default."""
 
     memory: ByteSize | None = None
-    cpus: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
+    cpus: Cpus | None = None
     pids: PositiveInt | None = None
     tmpfs_size: ByteSize | None = None
     timeout: Seconds | None = None

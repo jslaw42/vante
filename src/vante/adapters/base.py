@@ -35,14 +35,14 @@ class Scope(StrEnum):
 class Resources:
     """The limits a container adapter run gets: the defaults its manifest sets (ADR-0020).
 
-    Sizes are in the container CLI's notation: a whole number with a `b`, `k`, `m` or `g`
-    suffix, such as `512m`.
+    Sizes are whole numbers of bytes; manifests and config write them with a unit
+    (`512m`, `1.5g`), see `vante.config.ByteSize`.
     """
 
-    memory: str
+    memory: int
     cpus: float
     pids: int
-    tmpfs_size: str
+    tmpfs_size: int
     """The size of the writable `/tmp` on the otherwise read-only root filesystem."""
 
 

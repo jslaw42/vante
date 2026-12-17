@@ -373,10 +373,10 @@ def test_adapter_limits_merge_key_by_key_across_every_layer(
     config = load_config(project_dir=project, investigation_dir=investigation, env=env)
 
     limits = config.adapters["subfinder"].limits
-    assert limits.memory == "1g"
+    assert limits.memory == 2**30
     assert limits.cpus == 0.5
     assert limits.pids == 128
-    assert limits.tmpfs_size == "64m"
+    assert limits.tmpfs_size == 64 * 2**20
     assert limits.timeout == timedelta(minutes=10)
 
 
@@ -397,6 +397,8 @@ def test_adapter_limits_left_unset_fall_back_to_the_manifest(env: dict[str, str]
         ("tmpfs_size", '"-1m"'),
         ("cpus", "0"),
         ("cpus", "inf"),
+        ("timeout", "100000000"),
+        ("tmpfs_size", '"64b"'),
         ("memory", '"0m"'),
         ("tmpfs_size", '"0.0k"'),
         ("pids", "-1"),

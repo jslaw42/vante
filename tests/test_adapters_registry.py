@@ -38,7 +38,7 @@ def test_a_pinned_container_adapter_has_a_full_manifest_with_the_version_from_it
         proxy=True,
         required_keys=frozenset(),
         image=SUBFINDER_IMAGE,
-        resources=Resources(memory="512m", cpus=1.5, pids=128, tmpfs_size="64m"),
+        resources=Resources(memory=512 * 2**20, cpus=1.5, pids=128, tmpfs_size=64 * 2**20),
     )
 
 
@@ -134,11 +134,15 @@ def test_a_manifest_missing_a_key_is_refused_naming_the_key(tmp_path: Path) -> N
     [
         ("timeout = 300", 'timeout = "300"', "timeout"),
         ("timeout = 300", "timeout = 0", "timeout"),
+        ("timeout = 300", "timeout = 1000000000000000", "timeout"),
         ("batch = true", 'batch = "yes"', "batch"),
         ('scope = "passive"', 'scope = "loud"', "scope"),
         ('accepts = ["domain"]', "accepts = []", "accepts"),
         ('memory = "512m"', 'memory = "512MB"', "resources.memory"),
         ("cpus = 1.5", "cpus = 0", "resources.cpus"),
+        ("cpus = 1.5", "cpus = inf", "resources.cpus"),
+        ('memory = "512m"', 'memory = "0m"', "resources.memory"),
+        ('tmpfs_size = "64m"', 'tmpfs_size = "64b"', "resources.tmpfs_size"),
         ("pids = 128", "pids = 12.5", "resources.pids"),
         ("required_keys = []", 'required_keys = ["Shodan Key"]', "required_keys[0]"),
         (
@@ -154,6 +158,19 @@ def test_a_manifest_with_an_invalid_value_is_refused_naming_the_key(
     message = refused_manifest(tmp_path, GOOD_MANIFEST.replace(old, new))
 
     assert f"\n  - {key}: " in message
+
+
+@pytest.mark.parametrize(("memory", "size"), [('"1.5g"', 3 * 2**29), ('"512M"', 512 * 2**20)])
+def test_manifest_sizes_are_read_as_bytes_like_config_limits(
+    tmp_path: Path, memory: str, size: int
+) -> None:
+    content = GOOD_MANIFEST.replace('memory = "512m"', f"memory = {memory}")
+
+    manifest = registry_with_manifest(tmp_path, "subfinder", content).get("subfinder").manifest
+
+    assert manifest is not None
+    assert manifest.resources is not None
+    assert manifest.resources.memory == size
 
 
 def test_a_manifest_that_isnt_toml_is_refused_naming_the_file(tmp_path: Path) -> None:

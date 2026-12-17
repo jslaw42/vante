@@ -20,14 +20,12 @@ image tag in `images.lock`, so the manifest alone isn't a full `AdapterManifest`
 required except `hardening_exceptions`, and unknown keys are errors.
 """
 
-import re
 import tomllib
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
 from pydantic import (
-    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -39,24 +37,11 @@ from pydantic_core import ErrorDetails, PydanticCustomError
 
 from vante.adapters.base import AdapterManifest, Resources, Scope
 from vante.adapters.images import PinnedImage
+from vante.config import MAX_TIMEOUT, ByteSize, Cpus
 from vante.schema import EntityType
 
 MANIFEST_FILE = "manifest.toml"
 
-_SIZE = re.compile(r"[1-9][0-9]*[bkmg]")
-
-
-def _size(value: str) -> str:
-    if not _SIZE.fullmatch(value):
-        raise PydanticCustomError(
-            "size",
-            "{value!r} isn't a size such as '512m': digits, then b, k, m or g",
-            {"value": value},
-        )
-    return value
-
-
-_Size = Annotated[str, AfterValidator(_size)]
 # Enums are matched by value, which strict mode would refuse for a plain string.
 _EntityTypes = Annotated[list[Annotated[EntityType, Strict(False)]], Field(min_length=1)]
 
@@ -70,10 +55,10 @@ class _Model(BaseModel):
 
 
 class _Resources(_Model):
-    memory: _Size
-    cpus: Annotated[float, Field(gt=0)]
+    memory: ByteSize
+    cpus: Cpus
     pids: Annotated[int, Field(gt=0)]
-    tmpfs_size: _Size
+    tmpfs_size: ByteSize
 
 
 class ManifestFile(_Model):
@@ -83,7 +68,7 @@ class ManifestFile(_Model):
     produces: _EntityTypes
     scope: Annotated[Scope, Strict(False)]
     batch: bool
-    timeout: Annotated[int, Field(gt=0)]
+    timeout: Annotated[int, Field(gt=0, le=MAX_TIMEOUT.total_seconds())]
     proxy: bool
     required_keys: list[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")]]
     hardening_exceptions: list[str] = []

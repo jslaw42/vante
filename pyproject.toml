@@ -50,7 +50,7 @@ dev = [
 ]
 
 [build-system]
-requires = ["hatchling>=1.33.0"]
+requires = ["hatchling>=1.33.0,<2"]
 build-backend = "hatchling.build"
 
 # The wheel holds `src/vante` plus each container adapter's `adapters/<name>/manifest.toml`,

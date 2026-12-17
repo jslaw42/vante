@@ -15,7 +15,7 @@ from typing import Any, ClassVar
 from vante.adapters.base import Adapter, AdapterManifest
 from vante.adapters.dns import DnsAdapter
 from vante.adapters.images import ADAPTER_NAME, read_images_lock
-from vante.adapters.manifest import MANIFEST_FILE, ManifestError, read_manifest_file
+from vante.adapters.manifest import MANIFEST_FILE, ManifestError, ManifestFile, read_manifest_file
 from vante.config import Config, DnsSettings
 
 
@@ -61,6 +61,8 @@ class ContainerAdapter:
     kind: ClassVar[AdapterKind] = AdapterKind.CONTAINER
 
     name: str
+    manifest_file: ManifestFile
+    """What its `manifest.toml` says, so it can be described even before its image is pinned."""
     manifest: AdapterManifest | None
     """Its full manifest, or `None` while `images.lock` doesn't pin its image: then it can't
     run, because only the image tag says which version it is."""
@@ -150,7 +152,7 @@ def load_registry(*, adapters_dir: Path, lock: Path) -> Registry:
         manifest_file = read_manifest_file(path)
         image = images.get(name)
         manifest = None if image is None else manifest_file.adapter_manifest(name, image)
-        adapters[name] = ContainerAdapter(name=name, manifest=manifest)
+        adapters[name] = ContainerAdapter(name=name, manifest_file=manifest_file, manifest=manifest)
     return Registry(adapters)
 
 
