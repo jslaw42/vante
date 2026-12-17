@@ -28,9 +28,9 @@ The scenario crosses all three domains on purpose. The point of the harness is c
 
 ## 2. CLI and interaction
 
-- `vante setup`: one-time global step. Checks the container runtime, pulls adapter images after showing their total size (`--minimal` skips this), and configures LLM providers and API keys. It lands with M3; until then `vante tools pull` fetches images.
+- `vante setup`: one-time global step, safe to run again. Checks the container runtime, pulls adapter images after showing their total size (`--minimal` skips this), stores the LLM provider's API key in the OS keychain and writes default models to the global config (ADR-0025). It lands with M3; until then `vante tools pull` fetches images. Inside a session, a lead that needs an image that isn't pulled asks before pulling it.
 - `vante init`: creates a project in the current directory, like `git init`, and offers to run `setup` first if needed.
-- `vante inv new <name> --seed type:value …`, `vante open <investigation>`: create an investigation and open its session.
+- `vante inv new <name> --seed type:value … [--purpose TEXT]`, `vante open <investigation>`: create an investigation, optionally recording its purpose (ADR-0001), and open its session.
 - Inspection and scripting subcommands: `vante ls`, `vante export`, `vante graph`, `vante doctor`, `vante tools pull|list|info` (`update` and `prune` come later).
 
 ### The session (REPL)
@@ -40,12 +40,14 @@ The main way of working is an interactive, line-based session. The analyst chats
 | Command | Purpose |
 |---|---|
 | `/leads`, `/approve <ids>`, `/dismiss <ids>`, `/auto <policy>` | Work the lead backlog and set the auto-approve policy |
-| `/run <specialist> <entity>` | Manual dispatch that skips the lead agent |
+| `/run <specialist> <entities>` | Manual dispatch that skips the lead agent: an approved lead proposed by the analyst |
 | `/jobs`, `/cancel <id>` | Running specialist and adapter work |
 | `/entity <id>`, `/graph [query]` | Inspect the knowledge base |
 | `/claims`, `/confirm <id>`, `/reject <id>` | Review claims |
 | `/seed <type:value>` | Add a seed |
 | `/report`, `/budget`, `/status` | Report, spend, overview |
+
+M3 brings chat and the lead backlog, `/run`, `/jobs`, `/cancel`, `/entity` and `/status`; the claims, seed, graph, report and budget commands arrive with M4 and M5. `/auto` changes the policy for the current session only; the lasting policy is set in config (ADR-0023).
 
 There is no daemon. If the analyst exits while jobs are running, vante asks first. Running containers are then killed and their leads go back to *approved*, so they re-run in the next session.
 
@@ -65,7 +67,9 @@ A **project** is a case workspace holding several **investigations** that share 
 <project>/
   vante.toml                 # project config (no secrets)
   vante.db                   # one SQLite DB: entities, relations, evidence, claims, leads,
-                             # audit log, LangGraph checkpoints, FTS index
+                             # audit log, briefs, LLM usage, FTS index
+  checkpoints.db             # LangGraph checkpoints: agent conversations (ADR-0004)
+  .vante.lock                # held by the one command writing the project
   artifacts/<hash>           # content-addressed raw captures
   investigations/<name>/
     vante.toml               # investigation config (no secrets)
@@ -74,7 +78,8 @@ A **project** is a case workspace holding several **investigations** that share 
 ```
 
 - Entities, relations, evidence and claims are **project-level and shared**. Each evidence record notes which investigation produced it.
-- Seeds, leads, agent sessions and reports belong to an **investigation**. An investigation can see the whole project graph but works its own lead backlog.
+- Seeds, the purpose, leads, the brief, agent sessions and reports belong to an **investigation**. An investigation can see the whole project graph but works its own lead backlog.
+- Only one command writes a project at a time; a second one fails at once, while read-only commands such as `vante export` still work. A project nobody has open is a consistent copy and can be zipped and handed over, with or without `checkpoints.db` (ADR-0004).
 
 ### Data model
 
@@ -90,48 +95,53 @@ A **project** is a case workspace holding several **investigations** that share 
 ### Topology (ADR-0006)
 
 - One **lead agent**. It talks with the analyst, keeps the **brief**, triages leads and delegates. It never calls collection adapters itself.
-- **Specialists** defined declaratively in files (prompt, accepted entity types, adapter allowlist, optional model override). v1 ships built-in specialists only, in the same file format a project directory could use later:
+- **Specialists** defined declaratively in Markdown files with TOML front matter (accepted entity types, adapter allowlist, optional model override and step limit, then the prompt; ADR-0024). v1 ships built-in specialists only, in the same file format a project directory could use later. A specialist runs only with the adapters on its allowlist that can run right now, and one with none is disabled:
   - `email-recon`: holehe, HIBP. Accepts Email.
   - `username-hunter`: maigret. Accepts Username.
   - `infra-mapper`: subfinder, DNS, crt.sh, RDAP, Shodan. Accepts Domain, IP.
   - `corp-registry`: OpenCorporates and registries. Accepts Organization, Person.
   - `web-researcher`: web_search, fetch_page. Accepts anything and works from a brief.
-- **Blackboard:** when an entity of a type a specialist accepts enters the knowledge base, that specialist gets a cheap, rule-based chance to propose a lead. The lead agent and the analyst decide what runs.
-- **Recursion-ready delegation:** "spawn a subagent" is one general primitive, so a specialist could later spawn sub-specialists (a hierarchical topology). v1 caps the depth at 1 in config.
+- **Blackboard:** when entities of a type a specialist accepts enter the knowledge base, that specialist gets a cheap, rule-based chance to propose a lead. The new entities of one adapter run become one lead, and proposals stop a configured number of hops from the seeds (ADR-0023). The lead agent and the analyst decide what runs.
+- **Delegation is proposing a lead** (ADR-0022). The lead agent, specialists, the blackboard and the analyst all propose leads the same way, and only the **lead dispatcher** runs them, once approved. Because "spawn a subagent" is this one primitive, a specialist could later spawn sub-specialists (a hierarchical topology). v1 caps the depth at 1 in config.
 
 ### Leads (ADR-0007)
 
-Leads are persistent objects in the knowledge base. Each records the subject entity, the proposed specialist or adapter, a rationale, an estimated cost and a scope (passive or active). Lifecycle: proposed → approved → running → done or dismissed. Supervised autonomy happens here: an **auto-approve policy** (for example "passive leads under 0.10 USD") approves routine work, and everything else waits for the analyst.
+Leads are persistent objects in the knowledge base. Each records one or more subject entities, the specialist to run, a rationale, an estimated cost, a scope (passive or active), who proposed it and how many hops it is from a seed (ADR-0023). Lifecycle: proposed → approved → running → done or failed, or dismissed before it runs; a failed lead can be approved again. Supervised autonomy happens here: an **auto-approve policy** approves routine work, and everything else waits for the analyst. In M3 the policy is `off` or `passive`; cost thresholds (for example "passive leads under 0.10 USD") arrive with budgets. Every lead state change goes into the audit log.
+
+The **lead dispatcher** runs approved leads, within the concurrency caps, and nothing else starts work (ADR-0022). A specialist ends with a report stored on its lead. The lead agent then takes a **report turn**: it reads the new reports, updates the brief, may propose leads and tells the analyst what changed. If the analyst is mid-conversation, the report turn waits for the reply to finish; reports from a session that ended are delivered when the investigation is next opened.
 
 ### Framework boundary (ADR-0005)
 
-Agents run on **LangGraph** behind a thin internal seam.
+Agents run on **LangGraph** behind a thin internal seam: only `vante.agents`, `vante.llm` and `vante.telemetry` import LangChain or LangGraph.
 
-- **LangGraph owns execution state:** agent loops, conversation history, `interrupt()` for approvals, checkpoints (stored in the project's SQLite via the SQLite checkpointer). Specialists are subgraphs.
-- **The vante store owns domain truth:** entities, relations, evidence, claims, leads. Agents read and write domain data only through vante tools, never through graph state.
+- **LangGraph owns execution state:** agent loops, conversation history and checkpoints, stored in `checkpoints.db` through the SQLite checkpointer. Each investigation has one lead agent thread, and each lead run its own specialist thread. Specialists are subgraphs. Lead approvals are lead state in the store, not `interrupt()`; `interrupt()` is kept for pausing a running agent, for example when a budget runs out (ADR-0022).
+- **The vante store owns domain truth:** entities, relations, evidence, claims, leads and the brief. Agents read and write domain data only through vante tools, never through graph state.
 
-If a checkpoint is lost, conversations are lost, never findings.
+If a checkpoint is lost, conversations are lost, never findings: the next session starts a fresh conversation from the stored brief.
 
 ### Lead agent context (ADR-0012)
 
-- The **brief**: a rolling summary regenerated after each specialist reports back.
+- The **purpose**, if the analyst gave one, and the enabled specialists with the adapters they can use right now.
+- The **brief**: a rolling summary regenerated in each report turn and stored in `vante.db`. With it, the lead agent gets only the most recent messages of its conversation (40 by default); the brief is its long-term memory.
 - **Graph query tools:** `find_entities`, `neighbors`, `evidence_for`, `open_leads`.
 - **`search_evidence`:** full-text search over all artifact text and notes using SQLite FTS5.
 - Later: semantic search with `sqlite-vec` and a **local** embedding model, so no text goes to an embedding API.
 
 ### Models
 
-Models are configured per role (lead agent, each specialist, report writer). By default the lead agent gets a strong model and specialists a cheaper, faster one. The default provider is Anthropic; others are reachable through LangChain chat-model integrations. Exact default model IDs are settled during implementation.
+Models are configured per role (`[models] lead`, `specialist`, `report`), and a specialist definition can override its own. By default the lead agent gets a strong model and specialists a cheaper, faster one. The default provider is Anthropic, and in v1 so far the only one; others can come later through LangChain chat-model integrations. Exact default model IDs are settled during implementation.
+
+The provider's API key comes only from a `VANTE_*` variable, the global config or the OS keychain; `ANTHROPIC_API_KEY` and the provider SDK's other variables are ignored. LLM calls use their own global `llm.egress` profile, `direct` by default, not the investigation's adapter egress (ADR-0025).
 
 ### Budgets and concurrency
 
 - Cost = LLM tokens + paid API calls + adapter runs.
-- Budgets per investigation, with an optional cap per lead. When a budget runs out, agents pause and ask the analyst.
+- Budgets per investigation, with an optional cap per lead. When a budget runs out, agents pause and ask the analyst. Budgets are enforced from M4; from M3 on, every LLM call's model and token counts are recorded per investigation, role and lead.
 - Concurrency caps: 3 parallel specialists and 4 parallel containers by default.
 
 ### Telemetry (ADR-0010)
 
-LangSmith/LangChain tracing is forced off unless it is explicitly enabled in vante's own config, whatever the `LANGCHAIN_*`/`LANGSMITH_*` environment variables say. vante sends no telemetry of its own. Observability comes from local logs or an optional self-hosted tracing backend.
+LangSmith/LangChain tracing is forced off at process start unless it is explicitly enabled in vante's own config (`tracing.langsmith`), whatever the `LANGCHAIN_*`/`LANGSMITH_*` environment variables say. vante sends no telemetry of its own. Observability comes from local logs or an optional self-hosted tracing backend.
 
 ## 5. Adapters and tool execution
 
@@ -186,11 +196,11 @@ built-in defaults < global ~/.config/vante/config.toml < project vante.toml
   < investigation vante.toml < VANTE_* env < CLI flags
 ```
 
-- **Global:** LLM providers and models, API keys (or OS keychain references), container CLI and extra arguments, egress profile definitions and the default egress selection.
-- **Project:** enabled specialists, the egress profile and per-adapter egress pins (which win over every layer's `egress.profile` selection, ADR-0021), auto-approve policy, budgets.
+- **Global:** LLM providers and their API keys (`[providers.anthropic] api_key`, or the OS keychain), models per role (`[models]`), the LLM egress (`llm.egress`, global only; ADR-0025), container CLI and extra arguments, egress profile definitions and the default egress selection.
+- **Project:** enabled specialists (`specialists`), the egress profile and per-adapter egress pins (which win over every layer's `egress.profile` selection, ADR-0021), the auto-approve policy (`auto_approve`), the blackboard's depth cap (`[blackboard] max_depth`), concurrency caps (`[concurrency] specialists`, `containers`), model overrides, budgets.
 - **Investigation:** description, seeds, model overrides, the egress profile, its own auto-approve policy.
 
-vante **refuses to load secrets** from project or investigation configs, so a project directory can be zipped and handed over safely. The refusal is structural: each config file has its own model listing exactly the keys allowed at that layer, secret fields exist only in the global model, and unknown keys are errors. A secret or other disallowed key in a `vante.toml` stops vante with an error that names the file and the key.
+vante **refuses to load secrets** from project or investigation configs, so a project directory can be zipped and handed over safely. Every configured secret is also redacted from anything vante stores, in case a tool or API echoes it back (ADR-0014). The refusal is structural: each config file has its own model listing exactly the keys allowed at that layer, secret fields exist only in the global model, and unknown keys are errors. A secret or other disallowed key in a `vante.toml` stops vante with an error that names the file and the key.
 
 The global config lives at `$XDG_CONFIG_HOME/vante/config.toml`, which is `~/.config/vante/config.toml` when `XDG_CONFIG_HOME` is unset. Environment variables are spelled `VANTE_<SECTION>__<KEY>`, with `__` between nesting levels: `dns.resolver` is `VANTE_DNS__RESOLVER`. Any key of the effective config, secrets included, may come from the environment, and an unknown `VANTE_*` variable is an error. `vante.config` is the only module that reads config files or `VANTE_*` variables.
 

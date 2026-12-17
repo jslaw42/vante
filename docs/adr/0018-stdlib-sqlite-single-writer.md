@@ -8,3 +8,7 @@ vante is asyncio throughout, because specialists and container runs execute in p
 
 - SQLAlchemy Core with Alembic, or SQLModel: heavier, with no help for the queries that matter.
 - Synchronous code with threads: cancelling running specialist and container work is harder to get right.
+
+## Amendment (2026-12-17): the checkpointer has its own file
+
+LangGraph's checkpointer no longer shares `vante.db`; it writes `checkpoints.db` (see the amendment to ADR-0004). The single serialized writer is then the only writer to `vante.db`.

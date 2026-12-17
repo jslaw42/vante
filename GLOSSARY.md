@@ -12,6 +12,10 @@ _Avoid_: Workspace, case file, engagement
 A scoped line of inquiry inside a project, with its own seeds, leads, sessions and reports, that sees the whole project's knowledge.
 _Avoid_: Run, job, task, scan
 
+**Purpose**:
+The analyst's stated reason for an investigation, recorded with it. It informs the lead agent and the audit log and never gates anything.
+_Avoid_: Justification, authorization, mandate
+
 **Seed**:
 A typed starting entity given to an investigation by the analyst, such as `email:jane@acme.com`.
 _Avoid_: Target, input, query
@@ -66,6 +70,10 @@ _Avoid_: Dedupe, link, resolve
 What a merge leaves behind: the merged-away entity's vante ID keeps resolving to the surviving entity, so earlier citations of it still work.
 _Avoid_: Alias, tombstone, forward
 
+**Audit log**:
+The append-only record of who did what in a project and when: an analyst, an auto-approve policy, the lead agent, the blackboard or vante itself, creating investigations, changing leads and changing policies.
+_Avoid_: History, event log, journal
+
 **Hard identifier**:
 A value that identifies exactly one thing of its type once normalized, such as an email address, a domain, an IP, a bare username handle, or a platform plus its account ID. Entities with the same hard identifier are the same entity.
 _Avoid_: Unique key, selector, strong identifier
@@ -73,8 +81,12 @@ _Avoid_: Unique key, selector, strong identifier
 ## Work
 
 **Lead**:
-A proposed next step: a specialist or adapter to run against an entity, with a rationale, an estimated cost and a scope. Lifecycle: proposed → approved → running → done or dismissed.
+A proposed next step: a specialist to run against one or more subject entities, with a rationale, an estimated cost and a scope. Lifecycle: proposed → approved → running → done or failed, or dismissed before it runs.
 _Avoid_: Task, suggestion, next step, pivot
+
+**Lead dispatcher**:
+The part of vante that runs approved leads, and the only thing that does: it starts each lead's specialist and marks the lead done or failed. It involves no LLM.
+_Avoid_: Scheduler, executor, job queue
 
 **Auto-approve policy**:
 A rule that approves leads matching certain conditions (for example passive and below a cost threshold) without asking the analyst.
@@ -95,12 +107,20 @@ The one agent that talks with the analyst, keeps the brief, triages leads and de
 _Avoid_: Orchestrator, main agent, supervisor
 
 **Specialist**:
-A subagent defined in a config file, with a prompt, the entity types it accepts and the adapters it may use (for example `email-recon` or `infra-mapper`).
+A subagent described by a specialist definition, with a prompt, the entity types it accepts and the adapters it may use (for example `email-recon` or `infra-mapper`).
 _Avoid_: Worker, tool agent, subagent (when a defined role is meant)
+
+**Specialist definition**:
+The file that declares a specialist: its name, the entity types it accepts, its adapter allowlist and optional model, followed by its prompt.
+_Avoid_: Specialist config, agent spec, manifest
 
 **Brief**:
 The lead agent's rolling summary of an investigation: key entities, open questions and the state of the lead backlog.
 _Avoid_: Memory, context, summary
+
+**Report turn**:
+A turn the lead agent takes on its own when specialists have reported back: it reads their reports, updates the brief, may propose leads and tells the analyst what changed.
+_Avoid_: Callback, notification, update
 
 **Blackboard**:
 The project knowledge base in its role as the coordination medium. Specialists watch it for entity types they accept and propose leads.

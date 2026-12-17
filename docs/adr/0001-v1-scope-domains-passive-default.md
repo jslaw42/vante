@@ -1,3 +1,7 @@
 # v1 scope: infra, corporate and people; passive by default; no guardrails
 
 v1 covers infrastructure, corporate and people/SOCMINT investigations, because cross-domain pivoting (email → accounts → domain → organization) is what the harness adds over running tools by hand. Collection is passive by default; active techniques that touch systems the subject owns must be enabled explicitly per investigation. People-focused collection deliberately has no purpose or authorization gate: that responsibility sits with the analyst, not the tool.
+
+## Amendment (2026-12-17): a recorded purpose, and the audit log
+
+An investigation can record a purpose: free text the analyst gives when creating it (`vante inv new --purpose`). It gates nothing and vante doesn't judge it. It goes into the audit log and into the lead agent's instructions, so the record shows why data was collected and the model works from stated context instead of guessing at an unexplained people search. The audit log is an append-only table in `vante.db` of who did what and when: the investigation, the actor (`analyst`, `auto_approve`, `lead_agent`, `blackboard` or `system`), the action, the vante ID it concerns and its details. It records, among other things, creating an investigation, adding seeds, every lead state change and changes to the auto-approve policy. The analyst stays responsible for the law that applies to them and for the usage policy of the LLM provider they configure. Purging an entity was drafted with this and is left for a later decision.

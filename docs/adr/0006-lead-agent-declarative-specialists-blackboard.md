@@ -5,3 +5,7 @@ A single lead agent talks with the analyst, keeps the brief and delegates; it ne
 ## Considered Options
 
 A single agent with all tools; generic workers given ad-hoc tool subsets; SpiderFoot-style deterministic module chains; a hierarchical topology right away.
+
+## Amendment (2026-12-17): how this is carried out
+
+The spawn primitive is proposing a lead, and only the lead dispatcher runs leads (ADR-0022). Leads have subject sets, and the blackboard groups and caps its proposals (ADR-0023). The specialist file format is ADR-0024.
