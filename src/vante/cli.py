@@ -1,7 +1,8 @@
 """Command-line entry point. It parses arguments and prints; other modules do the work.
 
 `vante.project` creates and finds projects and investigations, `vante.runner`
-runs adapters and `vante.export` writes the knowledge base out.
+runs adapters, `vante.inspect` builds read-only inspection views and
+`vante.export` writes the knowledge base out.
 """
 
 import asyncio
@@ -12,6 +13,7 @@ from typing import Annotated, NoReturn
 
 import httpx
 import typer
+from rich.console import Console
 
 from vante import __version__
 from vante.adapters.base import AdapterRunError
@@ -21,6 +23,15 @@ from vante.adapters.registry import Registry, bundled_registry
 from vante.config import ConfigError
 from vante.export import export_graphml, export_json
 from vante.ingest import IngestError
+from vante.inspect import (
+    InspectOutput,
+    JsonOutput,
+    render_claims,
+    render_entities,
+    render_evidence,
+    render_graph,
+    render_investigations,
+)
 from vante.project import (
     ProjectError,
     choose_investigation,
@@ -29,12 +40,14 @@ from vante.project import (
     new_investigation,
 )
 from vante.runner import RunnerError, run_native_adapter
-from vante.schema import IdKind, VanteId
-from vante.store import StoredEntity, StoreError
+from vante.schema import EntityType, IdKind, RelationType, VanteId
+from vante.store import ClaimStatus, Direction, EvidenceKind, StoredEntity, StoreError
 
 app = typer.Typer(no_args_is_help=True, add_completion=False)
 inv = typer.Typer(no_args_is_help=True, help="Create and manage investigations.")
 app.add_typer(inv, name="inv")
+ls = typer.Typer(help="Inspect entities, investigations, claims and evidence.")
+app.add_typer(ls, name="ls")
 dev = typer.Typer(no_args_is_help=True, help="Commands for developing vante.")
 app.add_typer(dev, name="dev", hidden=True)
 
@@ -142,6 +155,221 @@ def export(
     except OSError as error:
         _fail(f"can't write {output}: {error.strerror}")
     typer.echo(f"Exported the knowledge base to {output}")
+
+
+EntityTypeOpt = Annotated[
+    EntityType | None,
+    typer.Option("--type", help="Filter entities by type, e.g. domain."),
+]
+EntityInvOpt = Annotated[
+    str | None,
+    typer.Option("--inv", help="Only entities backed by evidence in this investigation."),
+]
+EntityQueryOpt = Annotated[
+    str | None,
+    typer.Option("--query", "-q", help="Case-insensitive substring match on entity value."),
+]
+EntityLimitOpt = Annotated[
+    int | None,
+    typer.Option("--limit", "-n", min=1, help="Show at most this many entities."),
+]
+JsonTableOpt = Annotated[
+    bool,
+    typer.Option("--json", help="Write deterministic JSON instead of a table."),
+]
+
+
+def _render_output(output: InspectOutput) -> None:
+    if isinstance(output, JsonOutput):
+        typer.echo(output.text, nl=False)
+    else:
+        Console().print(output)
+
+
+def _run_ls_entities(
+    *,
+    entity_type: EntityType | None,
+    investigation: str | None,
+    query: str | None,
+    limit: int | None,
+    as_json: bool,
+) -> None:
+    try:
+        project = find_project(Path.cwd())
+        output = asyncio.run(
+            render_entities(
+                project,
+                entity_type=entity_type,
+                investigation=investigation,
+                query=query,
+                limit=limit,
+                as_json=as_json,
+            )
+        )
+    except (ProjectError, StoreError, ValueError, OSError) as error:
+        _fail(str(error))
+    _render_output(output)
+
+
+@ls.callback(invoke_without_command=True)
+def ls_main(
+    ctx: typer.Context,
+    entity_type: EntityTypeOpt = None,
+    investigation: EntityInvOpt = None,
+    query: EntityQueryOpt = None,
+    limit: EntityLimitOpt = None,
+    as_json: JsonTableOpt = False,
+) -> None:
+    """List entities in the project (or use a subcommand: entities, inv, claims, evidence)."""
+    if ctx.invoked_subcommand is not None:
+        if any(opt is not None for opt in (entity_type, investigation, query, limit)) or as_json:
+            _fail(
+                "options before a subcommand are only for bare `vante ls`; "
+                f"pass options after `vante ls {ctx.invoked_subcommand}`"
+            )
+        return
+    _run_ls_entities(
+        entity_type=entity_type,
+        investigation=investigation,
+        query=query,
+        limit=limit,
+        as_json=as_json,
+    )
+
+
+@ls.command("entities")
+def ls_entities(
+    entity_type: EntityTypeOpt = None,
+    investigation: EntityInvOpt = None,
+    query: EntityQueryOpt = None,
+    limit: EntityLimitOpt = None,
+    as_json: JsonTableOpt = False,
+) -> None:
+    """List entities in the project's knowledge base."""
+    _run_ls_entities(
+        entity_type=entity_type,
+        investigation=investigation,
+        query=query,
+        limit=limit,
+        as_json=as_json,
+    )
+
+
+@ls.command("inv")
+def ls_inv(as_json: JsonTableOpt = False) -> None:
+    """List investigations in the project."""
+    try:
+        project = find_project(Path.cwd())
+        output = asyncio.run(render_investigations(project, as_json=as_json))
+    except (ProjectError, StoreError, OSError) as error:
+        _fail(str(error))
+    _render_output(output)
+
+
+@ls.command("claims")
+def ls_claims(
+    status: Annotated[
+        ClaimStatus | None,
+        typer.Option("--status", help="Filter claims by status."),
+    ] = None,
+    as_json: JsonTableOpt = False,
+) -> None:
+    """List claims in the project's knowledge base."""
+    try:
+        project = find_project(Path.cwd())
+        output = asyncio.run(render_claims(project, status=status, as_json=as_json))
+    except (ProjectError, StoreError, OSError) as error:
+        _fail(str(error))
+    _render_output(output)
+
+
+@ls.command("evidence")
+def ls_evidence(
+    investigation: Annotated[
+        str | None,
+        typer.Option("--inv", help="Filter evidence to one investigation."),
+    ] = None,
+    kind: Annotated[
+        EvidenceKind | None,
+        typer.Option("--kind", help="Filter evidence by kind."),
+    ] = None,
+    limit: Annotated[
+        int | None,
+        typer.Option("--limit", "-n", min=1, help="Show at most this many records."),
+    ] = None,
+    as_json: JsonTableOpt = False,
+) -> None:
+    """List evidence records in the project's knowledge base."""
+    try:
+        project = find_project(Path.cwd())
+        output = asyncio.run(
+            render_evidence(
+                project,
+                investigation=investigation,
+                kind=kind,
+                limit=limit,
+                as_json=as_json,
+            )
+        )
+    except (ProjectError, StoreError, ValueError, OSError) as error:
+        _fail(str(error))
+    _render_output(output)
+
+
+@app.command()
+def graph(
+    entity: Annotated[
+        str | None,
+        typer.Argument(
+            help="Optional entity ID (e.g. e1) to inspect its neighborhood. "
+            "Omit to view the whole project graph."
+        ),
+    ] = None,
+    depth: Annotated[
+        int | None,
+        typer.Option("--depth", "-d", min=1, help="Maximum hops from the entity (default: 1)."),
+    ] = None,
+    direction: Annotated[
+        Direction | None,
+        typer.Option(
+            "--direction",
+            help="Which relation directions to follow from the entity (default: both).",
+        ),
+    ] = None,
+    relations: Annotated[
+        list[RelationType] | None,
+        typer.Option(
+            "--relation",
+            "-r",
+            help="Filter to these relation types. Repeat for more.",
+        ),
+    ] = None,
+    as_json: Annotated[
+        bool,
+        typer.Option("--json", help="Write deterministic JSON instead of a tree."),
+    ] = False,
+) -> None:
+    """Inspect confirmed entities and relations as a graph or neighborhood."""
+    entity_id: VanteId | None = None
+    if entity is not None:
+        entity_id = _entity_id(entity)
+    elif depth is not None or direction is not None:
+        _fail("--depth and --direction require an entity ID, e.g. `vante graph e1 --depth 2`")
+    try:
+        project = find_project(Path.cwd())
+        output = asyncio.run(
+            render_graph(
+                project,
+                entity=entity_id,
+                depth=1 if depth is None else depth,
+                direction=Direction.BOTH if direction is None else direction,
+                relation_types=relations,
+                as_json=as_json,
+            )
+        )
+    except (ProjectError, StoreError, ValueError, OSError) as error:
+        _fail(str(error))
+    _render_output(output)
 
 
 def dev_run_transport() -> httpx.AsyncBaseTransport | None:

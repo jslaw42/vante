@@ -110,7 +110,7 @@ async def _snapshot(project: Path) -> Snapshot:
 async def export_json(project: Path) -> str:
     """The project's knowledge base as JSON text, ending in a newline."""
     snapshot = await _snapshot(project)
-    return json.dumps(_document(snapshot), indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    return dump_json(_document(snapshot))
 
 
 async def export_graphml(project: Path) -> str:
@@ -224,20 +224,25 @@ def _document(snapshot: Snapshot) -> dict[str, object]:
         "investigations": [
             {
                 "name": investigation.name,
-                "created_at": _time(investigation.created_at),
+                "created_at": format_timestamp(investigation.created_at),
                 "seeds": [str(seed) for seed in snapshot.seeds[investigation.name]],
             }
             for investigation in snapshot.investigations
         ],
-        "entities": [_entity(entity) for entity in snapshot.entities],
+        "entities": [serialize_entity(entity) for entity in snapshot.entities],
         "redirects": {str(old): str(new) for old, new in snapshot.redirects.items()},
-        "relations": [_relation(relation) for relation in snapshot.relations],
-        "evidence": [_evidence(evidence) for evidence in snapshot.evidence],
-        "claims": [_claim(claim) for claim in snapshot.claims],
+        "relations": [serialize_relation(relation) for relation in snapshot.relations],
+        "evidence": [serialize_evidence(evidence) for evidence in snapshot.evidence],
+        "claims": [serialize_claim(claim) for claim in snapshot.claims],
     }
 
 
-def _time(moment: datetime) -> str:
+def dump_json(payload: object) -> str:
+    """Serialize `payload` as deterministic pretty JSON ending in a newline."""
+    return json.dumps(payload, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+
+
+def format_timestamp(moment: datetime) -> str:
     """ISO 8601 in UTC, written with a `Z`."""
     return moment.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
@@ -246,7 +251,8 @@ def _ids(ids: Iterable[VanteId]) -> list[str]:
     return [str(i) for i in ids]
 
 
-def _entity(entity: StoredEntity) -> dict[str, object]:
+def serialize_entity(entity: StoredEntity) -> dict[str, object]:
+    """Serialize a stored entity to its JSON dict representation."""
     return {
         "id": str(entity.id),
         "type": entity.type.value,
@@ -257,12 +263,13 @@ def _entity(entity: StoredEntity) -> dict[str, object]:
     }
 
 
-def _evidence(evidence: Evidence) -> dict[str, object]:
+def serialize_evidence(evidence: Evidence) -> dict[str, object]:
+    """Serialize an evidence record to its JSON dict representation, redacting endpoints."""
     record = evidence.record
     common = {
         "id": str(evidence.id),
-        "kind": evidence.kind,
-        "recorded_at": _time(evidence.recorded_at),
+        "kind": evidence.kind.value,
+        "recorded_at": format_timestamp(evidence.recorded_at),
     }
     if isinstance(record, AnalystInput):
         return common | {"investigation": record.investigation, "description": record.description}
@@ -273,8 +280,8 @@ def _evidence(evidence: Evidence) -> dict[str, object]:
         "contract_version": record.contract_version,
         "image_digest": record.image_digest,
         "command": record.command,
-        "started_at": _time(record.started_at),
-        "ended_at": _time(record.ended_at),
+        "started_at": format_timestamp(record.started_at),
+        "ended_at": format_timestamp(record.ended_at),
         "egress": record.egress,
         # Ingest already redacts, but evidence can reach the store another way.
         "endpoint": None if record.endpoint is None else redact_url(record.endpoint),
@@ -286,7 +293,8 @@ def _evidence(evidence: Evidence) -> dict[str, object]:
     }
 
 
-def _relation(relation: StoredRelation) -> dict[str, object]:
+def serialize_relation(relation: StoredRelation) -> dict[str, object]:
+    """Serialize a stored relation to its JSON dict representation."""
     return {
         "type": relation.type.value,
         "source": str(relation.source),
@@ -296,7 +304,8 @@ def _relation(relation: StoredRelation) -> dict[str, object]:
     }
 
 
-def _claim(claim: Claim) -> dict[str, object]:
+def serialize_claim(claim: Claim) -> dict[str, object]:
+    """Serialize a claim to its JSON dict representation."""
     asserts = claim.asserts
     fact = claim.fact
     return {
@@ -326,6 +335,6 @@ def _claim(claim: Claim) -> dict[str, object]:
             if fact is None
             else {"entity": str(fact)}
             if isinstance(fact, VanteId)
-            else {"relation": _relation(fact)}
+            else {"relation": serialize_relation(fact)}
         ),
     }

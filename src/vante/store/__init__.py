@@ -7,7 +7,9 @@ from vante.store.models import (
     ArtifactRef,
     Claim,
     ClaimStatus,
+    Direction,
     Evidence,
+    EvidenceKind,
     EvidenceRecord,
     Investigation,
     Relation,
@@ -15,6 +17,7 @@ from vante.store.models import (
     StoredEntity,
     StoredRelation,
     StoreError,
+    Subgraph,
     UnknownIdError,
 )
 from vante.store.store import Store, Transaction
@@ -25,7 +28,9 @@ __all__ = [
     "ArtifactRef",
     "Claim",
     "ClaimStatus",
+    "Direction",
     "Evidence",
+    "EvidenceKind",
     "EvidenceRecord",
     "Investigation",
     "Relation",
@@ -35,6 +40,7 @@ __all__ = [
     "StoreVersionError",
     "StoredEntity",
     "StoredRelation",
+    "Subgraph",
     "Transaction",
     "UnknownIdError",
 ]

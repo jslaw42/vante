@@ -2,6 +2,8 @@
 
 import json
 import sqlite3
+from collections import deque
+from collections.abc import Collection
 from datetime import UTC, datetime
 
 from pydantic import JsonValue, TypeAdapter
@@ -13,7 +15,9 @@ from vante.store.models import (
     ArtifactRef,
     Claim,
     ClaimStatus,
+    Direction,
     Evidence,
+    EvidenceKind,
     EvidenceRecord,
     Investigation,
     Relation,
@@ -21,6 +25,7 @@ from vante.store.models import (
     StoredEntity,
     StoredRelation,
     StoreError,
+    Subgraph,
     UnknownIdError,
 )
 
@@ -177,6 +182,89 @@ def find_entities(
     return [entity(conn, row["id"]) for row in rows]
 
 
+def _check_positive(name: str, value: int) -> int:
+    if isinstance(value, bool) or value < 1:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    return value
+
+
+def list_entities(
+    conn: sqlite3.Connection,
+    *,
+    entity_type: EntityType | None = None,
+    query: str | None = None,
+    investigation: str | None = None,
+    limit: int | None = None,
+) -> list[StoredEntity]:
+    if limit is not None:
+        _check_positive("limit", limit)
+    clauses = ["entities.merged_into IS NULL"]
+    params: list[object] = []
+    if entity_type is not None:
+        clauses.append("entities.type = ?")
+        params.append(entity_type.value)
+    if investigation is not None:
+        inv_id = investigation_number(conn, investigation)
+        clauses.append(
+            "EXISTS ("
+            "SELECT 1 FROM entity_evidence ee "
+            "JOIN evidence ev ON ev.id = ee.evidence_id "
+            "WHERE ee.entity_id = entities.id AND ev.investigation_id = ?"
+            ")"
+        )
+        params.append(inv_id)
+    where = " AND ".join(clauses)
+    sql = (
+        "SELECT entities.id, entities.value, entities.normalized_key "  # noqa: S608 - fixed clauses
+        f"FROM entities WHERE {where} ORDER BY entities.id"
+    )
+    if query is None and limit is not None:
+        sql += " LIMIT ?"
+        params.append(limit)
+    rows = conn.execute(sql, params).fetchall()
+    if query is not None:
+        needle = query.casefold()
+        matched_ids = [
+            row_id(row)
+            for row in rows
+            if needle in row["value"].casefold()
+            or (row["normalized_key"] is not None and needle in row["normalized_key"].casefold())
+        ]
+        if limit is not None:
+            matched_ids = matched_ids[:limit]
+    else:
+        matched_ids = [row_id(row) for row in rows]
+    return [entity(conn, n) for n in matched_ids]
+
+
+def list_evidence(
+    conn: sqlite3.Connection,
+    *,
+    investigation: str | None = None,
+    kind: EvidenceKind | None = None,
+    limit: int | None = None,
+) -> list[Evidence]:
+    if limit is not None:
+        _check_positive("limit", limit)
+    clauses: list[str] = []
+    params: list[object] = []
+    if investigation is not None:
+        clauses.append("investigation_id = ?")
+        params.append(investigation_number(conn, investigation))
+    if kind is not None:
+        clauses.append("kind = ?")
+        params.append(EvidenceKind(kind).value)
+    sql = "SELECT id FROM evidence"
+    if clauses:
+        sql += " WHERE " + " AND ".join(clauses)
+    sql += " ORDER BY id"
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(limit)
+    rows = conn.execute(sql, params).fetchall()
+    return [evidence(conn, row_id(row)) for row in rows]
+
+
 def investigations(conn: sqlite3.Connection) -> list[Investigation]:
     return [
         Investigation(row["name"], from_text(row["created_at"]))
@@ -218,6 +306,68 @@ def relations_of(conn: sqlite3.Connection, entity_number: int) -> list[StoredRel
         {"entity": resolve(conn, entity_number)},
     ).fetchall()
     return [relation(conn, row["id"]) for row in rows]
+
+
+def neighbors(
+    conn: sqlite3.Connection,
+    entity_number: int,
+    *,
+    depth: int = 1,
+    direction: Direction = Direction.BOTH,
+    relation_types: Collection[RelationType] | None = None,
+) -> Subgraph:
+    _check_positive("depth", depth)
+    root_id = resolve(conn, entity_number)
+    allowed_types = None if relation_types is None else tuple(dict.fromkeys(relation_types))
+    distances_by_row: dict[int, int] = {root_id: 0}
+    traversed_relations: set[int] = set()
+    if allowed_types is None or allowed_types:
+        queue: deque[tuple[int, int]] = deque([(root_id, 0)])
+        while queue:
+            current, dist = queue.popleft()
+            if dist >= depth:
+                continue
+            for rel_id, source_id, target_id in _incident_relations(
+                conn, current, direction, allowed_types
+            ):
+                traversed_relations.add(rel_id)
+                other = target_id if source_id == current else source_id
+                if other not in distances_by_row:
+                    distances_by_row[other] = dist + 1
+                    if dist + 1 < depth:
+                        queue.append((other, dist + 1))
+    entities = tuple(entity(conn, n) for n in sorted(distances_by_row))
+    root = next(e for e in entities if e.id.number == root_id)
+    distances = {VanteId(IdKind.ENTITY, n): d for n, d in sorted(distances_by_row.items())}
+    relations = tuple(relation(conn, rel_id) for rel_id in sorted(traversed_relations))
+    return Subgraph(root=root, entities=entities, distances=distances, relations=relations)
+
+
+def _incident_relations(
+    conn: sqlite3.Connection,
+    entity_number: int,
+    direction: Direction,
+    relation_types: tuple[RelationType, ...] | None,
+) -> list[tuple[int, int, int]]:
+    params: list[object]
+    if direction is Direction.OUT:
+        where = "source_id = ?"
+        params = [entity_number]
+    elif direction is Direction.IN:
+        where = "target_id = ?"
+        params = [entity_number]
+    else:
+        where = "(source_id = ? OR target_id = ?)"
+        params = [entity_number, entity_number]
+    if relation_types is not None:
+        placeholders = ", ".join("?" for _ in relation_types)
+        where += f" AND type IN ({placeholders})"
+        params.extend(t.value for t in relation_types)
+    rows = conn.execute(
+        f"SELECT id, source_id, target_id FROM relations WHERE {where} ORDER BY id",  # noqa: S608 - fixed structure
+        params,
+    ).fetchall()
+    return [(row_id(r), row_id(r, "source_id"), row_id(r, "target_id")) for r in rows]
 
 
 def relation_number(conn: sqlite3.Connection, relation: Relation | StoredRelation) -> int:

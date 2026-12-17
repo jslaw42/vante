@@ -3,7 +3,6 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Literal
 
 from pydantic import JsonValue
 
@@ -70,7 +69,12 @@ class AdapterRun:
 type EvidenceRecord = AdapterRun | AnalystInput
 """What a piece of evidence records. A third kind, the note, comes later."""
 
-EvidenceKind = Literal["adapter_run", "analyst_input"]
+
+class EvidenceKind(StrEnum):
+    """The kinds of evidence record stored in the knowledge base."""
+
+    ADAPTER_RUN = "adapter_run"
+    ANALYST_INPUT = "analyst_input"
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +88,11 @@ class Evidence:
     @property
     def kind(self) -> EvidenceKind:
         """`adapter_run` or `analyst_input`."""
-        return "adapter_run" if isinstance(self.record, AdapterRun) else "analyst_input"
+        return (
+            EvidenceKind.ADAPTER_RUN
+            if isinstance(self.record, AdapterRun)
+            else EvidenceKind.ANALYST_INPUT
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,6 +156,29 @@ class Claim:
     evidence: tuple[VanteId, ...]
     status: ClaimStatus
     fact: VanteId | StoredRelation | None
+
+
+class Direction(StrEnum):
+    """Which way a neighborhood traversal follows directed relations."""
+
+    OUT = "out"
+    IN = "in"
+    BOTH = "both"
+
+
+@dataclass(frozen=True, slots=True)
+class Subgraph:
+    """The neighborhood reached around one entity (ADR-0012).
+
+    `root` is the resolved starting entity. `entities` and `relations` are
+    oldest first; `distances` maps each entity in `entities` to its shortest
+    hop count from `root` (`distances[root.id] == 0`).
+    """
+
+    root: StoredEntity
+    entities: tuple[StoredEntity, ...]
+    distances: dict[VanteId, int]
+    relations: tuple[StoredRelation, ...]
 
 
 @dataclass(frozen=True, slots=True)
