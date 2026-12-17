@@ -7,7 +7,7 @@ ARG TOOL_VERSION=v2.17.0
 
 # subfinder is built from the tagged module, cross-compiled on the build platform. The Go
 # checksum database verifies the module's source, so the build is pinned by TOOL_VERSION.
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:d34389256c71ba781b9caf896befc399bc5327885fe91de8d3edf449a6c04b2c AS tool
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS tool
 ARG TOOL_VERSION TARGETOS TARGETARCH
 ENV GOTOOLCHAIN=local \
     GOPROXY=https://proxy.golang.org,direct \
