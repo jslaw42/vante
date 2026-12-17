@@ -269,15 +269,15 @@ def test_resolve_llm_egress_ignores_adapter_project_and_investigation_egress(
 
     assert resolve_llm_egress(config) == Egress(profile="direct")
 
-    xdg.write_text('[llm]\negress = "pin"\n' + PROFILES, encoding="utf-8")
+    xdg.write_text('[llm]\negress = "glob"\n' + PROFILES, encoding="utf-8")
     proxied_config = load_config(
         project_dir=project,
         investigation_dir=inv,
         env={"XDG_CONFIG_HOME": str(tmp_path / "xdg")},
     )
     llm_egress = resolve_llm_egress(proxied_config)
-    assert llm_egress.profile == "pin"
-    assert llm_egress.label == "pin (http)"
+    assert llm_egress.profile == "glob"
+    assert llm_egress.label == "glob (socks5h)"
 
 
 class _SyncStream(httpcore.NetworkStream):

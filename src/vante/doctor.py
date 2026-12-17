@@ -115,7 +115,6 @@ async def diagnose(
     """
     runtime = await _runtime(cli, Path(config.container.cli).name)
     egress = {adapter.name: resolve_egress(config, adapter.name) for adapter in registry}
-    llm_egress = resolve_llm_egress(config)
     proxied = any(
         isinstance(adapter, ContainerAdapter) and egress[adapter.name].proxy is not None
         for adapter in registry
@@ -136,7 +135,7 @@ async def diagnose(
     leftovers = await _leftovers(cli) if runtime.usable else ()
     mount = await _mount_check(cli, config, project, runtime, registry, present)
     selected = {config.egress.profile, *config.egress.adapters.values()}
-    used = {chosen.profile for chosen in egress.values()} | {llm_egress.profile}
+    used = {chosen.profile for chosen in egress.values()} | {config.llm.egress}
     used_by_containers = {
         egress[adapter.name].profile
         for adapter in registry
@@ -171,13 +170,18 @@ async def diagnose(
         images=images,
         egress=tuple(profile.check for profile in profiles),
         leftovers=leftovers,
-        llm=(_llm_egress(found.profiles[llm_egress.profile]),),
+        llm=(_llm_egress(found),),
         adapters=adapters,
     )
 
 
-def _llm_egress(profile: "_Profile") -> Check:
+def _llm_egress(found: "_Found") -> Check:
     """Whether the configured LLM egress profile can be used from the host."""
+    try:
+        route = resolve_llm_egress(found.config)
+    except EgressError as error:
+        return Check(name="egress", status=Status.FAILED, detail=str(error))
+    profile = found.profiles[route.profile]
     if profile.host_error is not None:
         return Check(
             name="egress", status=Status.FAILED, detail=f"{profile.name}: {profile.host_error}"

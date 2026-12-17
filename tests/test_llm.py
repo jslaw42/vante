@@ -312,31 +312,6 @@ async def test_socks5h_llm_egress_routes_sync_and_async_calls_through_fake_proxy
     assert "analyst" not in caplog.text
 
 
-async def test_http_llm_egress_tunnels_sync_and_async_calls_with_connect_auth(
-    tmp_path: Path,
-) -> None:
-    config = _config_with_key(
-        tmp_path,
-        env_key="sk-vante-key",
-        global_toml=(
-            '[llm]\negress = "corp"\n'
-            '[egress.profiles.corp]\nurl = "http://analyst:s3cret@proxy.example:3128"\n'
-        ),
-    )
-    proxy = FakeProxy(_ok_proxy_response, protocol="http")
-
-    model = chat_model("lead", config, network=proxy.sync_backend())
-    sync_reply = model.invoke("ping sync")
-    async_reply = await model.ainvoke("ping async")
-
-    assert sync_reply.content == "ok"
-    assert async_reply.content == "ok"
-    assert set(proxy.tcp_connects) == {("proxy.example", 3128)}
-    assert set(proxy.tunnels) == {Tunnel(host="api.anthropic.com", port=443, by_name=True)}
-    assert set(proxy.authorizations) == {"Basic YW5hbHlzdDpzM2NyZXQ="}
-    assert len(proxy.requests) == 2
-
-
 def test_unreachable_llm_proxy_refuses_to_start_with_no_fallback_and_redacts_credentials(
     tmp_path: Path,
 ) -> None:
@@ -420,11 +395,11 @@ async def test_llm_egress_uses_its_own_proxy_even_when_investigation_selects_ano
         global_toml=(
             '[llm]\negress = "corp"\n'
             '[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n'
-            '[egress.profiles.corp]\nurl = "http://proxy.corp.example:3128"\n'
+            '[egress.profiles.corp]\nurl = "socks5h://proxy.corp.example:3128"\n'
         ),
         investigation_toml='[egress]\nprofile = "tor"\n',
     )
-    proxy = FakeProxy(_ok_proxy_response, protocol="http")
+    proxy = FakeProxy(_ok_proxy_response, protocol="socks5")
 
     model = chat_model("lead", config, network=proxy.sync_backend())
     reply = await model.ainvoke("ping")
@@ -438,8 +413,6 @@ async def test_llm_egress_uses_its_own_proxy_even_when_investigation_selects_ano
     [
         (None, httpcore2.ConnectionPool, httpcore2.AsyncConnectionPool),
         ("socks5h://127.0.0.1:9050", httpcore2.SOCKSProxy, httpcore2.AsyncSOCKSProxy),
-        ("http://proxy.example:3128", httpcore2.HTTPProxy, httpcore2.AsyncHTTPProxy),
-        ("https://proxy.example:8443", httpcore2.HTTPProxy, httpcore2.AsyncHTTPProxy),
     ],
 )
 def test_real_httpx2_transports_are_built_for_llm_egress(

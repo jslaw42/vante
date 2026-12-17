@@ -32,7 +32,7 @@ import json
 import os
 import re
 import tomllib
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
 from decimal import Decimal
@@ -227,6 +227,11 @@ class EgressProfile(_Section):
 
     url: ProxyUrl = Field(repr=False)
     """The proxy, credentials included. Kept out of the repr so it doesn't end up in logs."""
+
+    def llm_error(self, name: str) -> str | None:
+        if self.url.scheme != "socks5h":
+            return f"profile {name} uses {self.url.scheme}; LLM proxies require socks5h"
+        return None
 
     @field_validator("url", mode="before")
     @classmethod
@@ -443,7 +448,6 @@ class _OverridesLayer(_Section):
     container: ContainerSettings = ContainerSettings()
     adapters: dict[str, AdapterSettings] = {}
     egress: _ProjectEgress = _ProjectEgress()
-    llm: LlmSettings = LlmSettings()
     models: ModelsSettings = ModelsSettings()
 
 
@@ -476,10 +480,10 @@ def load_config(
     for layer in layers:
         layer.check()
     merged = _deep_merge([layer.data for layer in layers])
-    profiles = {DIRECT, *_table(_table(merged, "egress"), "profiles")}
+    config = Config.model_validate(merged)
     for layer in layers:
-        layer.check_profile_names(profiles)
-    return Config.model_validate(merged)
+        layer.check_profiles(config.egress.profiles)
+    return config
 
 
 def setting_source(
@@ -553,8 +557,8 @@ class _Layer:
             lines = "\n".join(f"  - {problem}" for problem in problems)
             raise ConfigError(f"{self.source}:\n{lines}") from None
 
-    def check_profile_names(self, defined: Collection[str]) -> None:
-        """Refuse an egress selection or pin that names a profile no layer defines."""
+    def check_profiles(self, defined: Mapping[str, EgressProfile]) -> None:
+        """Check selections and pins against the merged profiles."""
         egress = _table(self.data, "egress")
         llm = _table(self.data, "llm")
         choices: list[tuple[tuple[str, ...], object]] = [
@@ -565,8 +569,15 @@ class _Layer:
         problems = [
             _unknown_profile(self.spell(loc), name)
             for loc, name in choices
-            if name is not None and name not in defined
+            if name is not None and name != DIRECT and name not in defined
         ]
+        name = llm.get("egress")
+        if (
+            isinstance(name, str)
+            and name in defined
+            and (error := defined[name].llm_error(name)) is not None
+        ):
+            problems.append(f"{self.spell(('llm', 'egress'))}: {error}")
         if problems:
             lines = "\n".join(f"  - {problem}" for problem in problems)
             raise ConfigError(f"{self.source}:\n{lines}")

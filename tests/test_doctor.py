@@ -824,10 +824,9 @@ async def test_doctor_reports_direct_llm_egress_by_default_even_when_adapters_us
 async def test_doctor_reports_reachable_llm_proxy_independent_of_container_proxy_support(
     pinned: Registry, project: Path
 ) -> None:
-    # Adapters stay direct; LLM uses an https proxy (which containers can't use) without forwarder.
     config = Config.model_validate(
         {
-            "egress": {"profiles": {"corp": {"url": "https://analyst:s3cret@proxy.corp:8443"}}},
+            "egress": {"profiles": {"corp": {"url": "socks5h://analyst:s3cret@proxy.corp:8443"}}},
             "llm": {"egress": "corp"},
         }
     )
@@ -837,7 +836,7 @@ async def test_doctor_reports_reachable_llm_proxy_independent_of_container_proxy
 
     llm_egress = check(report.llm, "egress")
     assert llm_egress.status is Status.OK
-    assert llm_egress.detail == "corp: https://***@proxy.corp:8443 is reachable from the host"
+    assert llm_egress.detail == "corp: socks5h://***@proxy.corp:8443 is reachable from the host"
     assert "s3cret" not in llm_egress.detail
     assert check(report.egress, "corp").status is Status.WARNING
     assert report.ok
@@ -848,7 +847,9 @@ async def test_doctor_fails_when_llm_egress_proxy_is_unreachable(
 ) -> None:
     config = Config.model_validate(
         {
-            "egress": {"profiles": {"corp": {"url": LOCAL_PROXY}}},
+            "egress": {
+                "profiles": {"corp": {"url": "socks5h://analyst:s3cret-pass@127.0.0.1:3128"}}
+            },
             "llm": {"egress": "corp"},
         }
     )
@@ -860,7 +861,7 @@ async def test_doctor_fails_when_llm_egress_proxy_is_unreachable(
     llm_egress = check(report.llm, "egress")
     assert llm_egress.status is Status.FAILED
     assert llm_egress.detail == (
-        "corp: the egress profile corp can't reach its proxy http://***@127.0.0.1:3128 "
+        "corp: the egress profile corp can't reach its proxy socks5h://***@127.0.0.1:3128 "
         "([Errno 61] Connection refused); the run is refused rather than sent direct"
     )
     assert "s3cret-pass" not in llm_egress.detail
@@ -884,4 +885,26 @@ async def test_doctor_fails_direct_llm_egress_when_https_proxy_env_is_set_even_f
     assert check(report.egress, "direct").status is Status.FAILED
     # Adapters use the `local` profile, which ignores HTTPS_PROXY.
     assert statuses(report.adapters) == {"dns": Status.OK, "subfinder": Status.OK}
+    assert not report.ok
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+async def test_doctor_rejects_reachable_non_socks_llm_proxy(
+    pinned: Registry, project: Path, scheme: str
+) -> None:
+    config = Config.model_validate(
+        {
+            "egress": {"profiles": {"corp": {"url": f"{scheme}://user:s3cret@proxy.corp:8443"}}},
+            "llm": {"egress": "corp"},
+        }
+    )
+    report = await diagnose(
+        pinned, FakeContainerCli(), config, project=project, network=proxy(), env={}
+    )
+
+    result = check(report.llm, "egress")
+    assert result.status is Status.FAILED
+    assert "corp" in result.detail
+    assert "socks5h" in result.detail
+    assert "s3cret" not in result.detail
     assert not report.ok

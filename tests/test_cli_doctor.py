@@ -144,14 +144,14 @@ def test_doctor_shows_llm_egress_profile_and_exits_1_when_unreachable(
     global_toml.parent.mkdir(parents=True)
     global_toml.write_text(
         '[llm]\negress = "corp"\n'
-        '[egress.profiles.corp]\nurl = "http://analyst:s3cret-pass@127.0.0.1:3128"\n'
+        '[egress.profiles.corp]\nurl = "socks5h://analyst:s3cret-pass@127.0.0.1:3128"\n'
     )
 
     ok_result = runner.invoke(app, ["doctor"])
     assert ok_result.exit_code == 0, ok_result.output
     ok_shown = lines(ok_result.stdout)
     assert "LLM" in ok_shown
-    assert "✓ egress corp: http://***@127.0.0.1:3128 is reachable from the host" in ok_shown
+    assert "✓ egress corp: socks5h://***@127.0.0.1:3128 is reachable from the host" in ok_shown
     assert "s3cret-pass" not in ok_result.output
 
     network.reachable = False

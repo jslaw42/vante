@@ -1049,7 +1049,26 @@ def test_llm_egress_refuses_a_url_without_echoing_credentials(env: dict[str, str
 
 
 def test_llm_egress_can_select_a_profile_defined_in_the_environment(env: dict[str, str]) -> None:
-    env["VANTE_EGRESS__PROFILES__CORP__URL"] = "http://proxy.example:3128"
+    env["VANTE_EGRESS__PROFILES__CORP__URL"] = TOR
     write(global_config(env), '[llm]\negress = "corp"\n')
 
     assert load_config(env=env).llm.egress == "corp"
+
+
+def test_llm_egress_refuses_command_line_overrides(env: dict[str, str]) -> None:
+    write(global_config(env), '[llm]\negress = "tor"\n' + profiles_toml("tor"))
+
+    with pytest.raises(ConfigError, match=r"llm\.egress can't be set on the command line"):
+        load_config(env=env, overrides={"llm.egress": "direct"})
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_llm_egress_requires_socks5h_after_merging_profiles(
+    env: dict[str, str], scheme: str
+) -> None:
+    write(global_config(env), '[llm]\negress = "corp"\n' + profiles_toml("corp"))
+    env["VANTE_EGRESS__PROFILES__CORP__URL"] = f"{scheme}://user:hunter2@proxy.example"
+
+    with pytest.raises(ConfigError, match=r"llm\.egress.*corp.*socks5h") as error:
+        load_config(env=env)
+    assert "hunter2" not in str(error.value)

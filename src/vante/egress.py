@@ -138,7 +138,10 @@ def resolve_egress(config: Config, adapter: str) -> Egress:
 
 def resolve_llm_egress(config: Config) -> Egress:
     """The egress LLM provider calls take under `config`, independent of adapter egress."""
-    return _profile_egress(config, config.llm.egress)
+    name = config.llm.egress
+    if name != DIRECT and (error := config.egress.profiles[name].llm_error(name)) is not None:
+        raise EgressError(f"llm.egress: {error}")
+    return _profile_egress(config, name)
 
 
 def refuse_unproxyable(egress: Egress, manifest: AdapterManifest) -> None:

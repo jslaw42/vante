@@ -128,8 +128,8 @@ def chat_model(
     if api_key is None:
         raise LlmError(_missing_key_message(provider))
 
-    egress = resolve_llm_egress(config)
     try:
+        egress = resolve_llm_egress(config)
         refuse_environment_proxy(egress)
         check_reachable_sync(egress, None if network is None else _HttpcoreSyncAdapter(network))
     except EgressError as error:
@@ -216,15 +216,12 @@ def _build_anthropic_model(
     )
 
 
-def _httpx2_proxy(egress: Egress, ssl_context: ssl.SSLContext) -> httpx2.Proxy:
+def _httpx2_proxy(egress: Egress) -> httpx2.Proxy:
     url = egress.proxy
     if url is None:
         raise ValueError(f"the egress profile {egress.profile} has no proxy")
     _, port = proxy_address(egress)
-    return httpx2.Proxy(
-        httpx2.URL(str(url)).copy_with(port=port),
-        ssl_context=ssl_context if url.scheme == "https" else None,
-    )
+    return httpx2.Proxy(httpx2.URL(str(url)).copy_with(port=port))
 
 
 def _egress_sync_transport(
@@ -232,7 +229,7 @@ def _egress_sync_transport(
 ) -> httpx2.HTTPTransport:
     ssl_context = httpx2.create_ssl_context(trust_env=False)
     limits = anthropic.DEFAULT_CONNECTION_LIMITS
-    proxy = None if egress.proxy is None else _httpx2_proxy(egress, ssl_context)
+    proxy = None if egress.proxy is None else _httpx2_proxy(egress)
     transport = httpx2.HTTPTransport(
         verify=ssl_context,
         http2=True,
@@ -253,7 +250,7 @@ def _egress_async_transport(
 ) -> httpx2.AsyncHTTPTransport:
     ssl_context = httpx2.create_ssl_context(trust_env=False)
     limits = anthropic.DEFAULT_CONNECTION_LIMITS
-    proxy = None if egress.proxy is None else _httpx2_proxy(egress, ssl_context)
+    proxy = None if egress.proxy is None else _httpx2_proxy(egress)
     transport = httpx2.AsyncHTTPTransport(
         verify=ssl_context,
         http2=True,
@@ -284,7 +281,7 @@ def _sync_pool(
             max_keepalive_connections=limits.max_keepalive_connections,
             keepalive_expiry=limits.keepalive_expiry,
         )
-    proxy = _httpx2_proxy(egress, ssl_context)
+    proxy = _httpx2_proxy(egress)
     _, port = proxy_address(egress)
     proxy_url = httpcore2.URL(
         scheme=proxy.url.raw_scheme,
@@ -292,29 +289,17 @@ def _sync_pool(
         port=port,
         target=b"/",
     )
-    if proxy.url.scheme == "socks5h":
-        pool = httpcore2.SOCKSProxy(
-            proxy_url=proxy_url,
-            proxy_auth=proxy.raw_auth,
-            ssl_context=ssl_context,
-            http2=True,
-            network_backend=network,
-            max_connections=limits.max_connections,
-            max_keepalive_connections=limits.max_keepalive_connections,
-            keepalive_expiry=limits.keepalive_expiry,
-        )
-        return cast(httpcore2.ConnectionPool, pool)
-    return httpcore2.HTTPProxy(
+    pool = httpcore2.SOCKSProxy(
         proxy_url=proxy_url,
         proxy_auth=proxy.raw_auth,
         ssl_context=ssl_context,
-        proxy_ssl_context=proxy.ssl_context,
         http2=True,
         network_backend=network,
         max_connections=limits.max_connections,
         max_keepalive_connections=limits.max_keepalive_connections,
         keepalive_expiry=limits.keepalive_expiry,
     )
+    return cast(httpcore2.ConnectionPool, pool)
 
 
 def _async_pool(
@@ -332,7 +317,7 @@ def _async_pool(
             max_keepalive_connections=limits.max_keepalive_connections,
             keepalive_expiry=limits.keepalive_expiry,
         )
-    proxy = _httpx2_proxy(egress, ssl_context)
+    proxy = _httpx2_proxy(egress)
     _, port = proxy_address(egress)
     proxy_url = httpcore2.URL(
         scheme=proxy.url.raw_scheme,
@@ -340,29 +325,17 @@ def _async_pool(
         port=port,
         target=b"/",
     )
-    if proxy.url.scheme == "socks5h":
-        pool = httpcore2.AsyncSOCKSProxy(
-            proxy_url=proxy_url,
-            proxy_auth=proxy.raw_auth,
-            ssl_context=ssl_context,
-            http2=True,
-            network_backend=network,
-            max_connections=limits.max_connections,
-            max_keepalive_connections=limits.max_keepalive_connections,
-            keepalive_expiry=limits.keepalive_expiry,
-        )
-        return cast(httpcore2.AsyncConnectionPool, pool)
-    return httpcore2.AsyncHTTPProxy(
+    pool = httpcore2.AsyncSOCKSProxy(
         proxy_url=proxy_url,
         proxy_auth=proxy.raw_auth,
         ssl_context=ssl_context,
-        proxy_ssl_context=proxy.ssl_context,
         http2=True,
         network_backend=network,
         max_connections=limits.max_connections,
         max_keepalive_connections=limits.max_keepalive_connections,
         keepalive_expiry=limits.keepalive_expiry,
     )
+    return cast(httpcore2.AsyncConnectionPool, pool)
 
 
 class _HttpcoreSyncAdapter(httpcore.NetworkBackend):
