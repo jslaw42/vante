@@ -123,7 +123,7 @@ If a checkpoint is lost, conversations are lost, never findings: the next sessio
 
 - The **purpose**, if the analyst gave one, and the enabled specialists with the adapters they can use right now.
 - The **brief**: a rolling summary regenerated in each report turn and stored in `vante.db`. With it, the lead agent gets only the most recent messages of its conversation (40 by default); the brief is its long-term memory.
-- **Graph query tools:** `find_entities`, `neighbors`, `evidence_for`, `open_leads`.
+- **Graph query tools:** `find_entities`, `neighbors`, `evidence_for`, `open_leads`, `get_lead`. They answer in compact JSON that cites vante IDs, follow redirects and say when they truncated a result.
 - **`search_evidence`:** full-text search over all artifact text and notes using SQLite FTS5.
 - Later: semantic search with `sqlite-vec` and a **local** embedding model, so no text goes to an embedding API.
 

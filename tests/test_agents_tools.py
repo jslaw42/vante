@@ -1,0 +1,119 @@
+"""`vante.agents` wraps `AgentTools` as LangChain tools the agents can call."""
+
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from langchain_core.tools import BaseTool
+from langchain_core.utils.function_calling import convert_to_openai_tool
+
+from vante.agent_tools import AgentTools
+from vante.agents import langchain_tools
+from vante.schema import Entity, EntityType, RelationType
+from vante.store import AnalystInput, Relation, Store
+
+INVESTIGATION = "acme"
+
+
+@pytest.fixture
+async def store(tmp_path: Path) -> AsyncIterator[Store]:
+    async with await Store.open(tmp_path) as store:
+        async with store.write() as tx:
+            await tx.add_investigation(INVESTIGATION)
+        yield store
+
+
+def parameters(tool: BaseTool) -> dict[str, Any]:
+    """The JSON schema of the arguments, as a model bound to the tool sees it."""
+    return convert_to_openai_tool(tool)["function"]["parameters"]
+
+
+def by_name(tools: list[BaseTool]) -> dict[str, BaseTool]:
+    return {tool.name: tool for tool in tools}
+
+
+async def test_every_agent_tool_becomes_a_described_langchain_tool(store: Store) -> None:
+    tools = by_name(langchain_tools(AgentTools(store, INVESTIGATION, max_results=25)))
+
+    assert list(tools) == ["find_entities", "neighbors", "evidence_for", "open_leads", "get_lead"]
+    for name in ("find_entities", "neighbors", "evidence_for", "open_leads"):
+        assert "at most 25" in tools[name].description, name
+        assert "truncated" in tools[name].description, name
+    find = parameters(tools["find_entities"])
+    assert set(find["properties"]) == {"type", "text"}
+    assert "required" not in find
+
+
+async def test_a_tool_answers_in_compact_json_and_says_when_it_truncated(store: Store) -> None:
+    async with store.write() as tx:
+        evidence = await tx.record_evidence(AnalystInput(INVESTIGATION, "seed"))
+        for value in ("a.acme.example", "b.acme.example"):
+            await tx.upsert_entity(Entity(type=EntityType.DOMAIN, value=value), evidence=evidence)
+    find = by_name(langchain_tools(AgentTools(store, INVESTIGATION, max_results=1)))[
+        "find_entities"
+    ]
+
+    answer = await find.ainvoke({"type": "domain", "text": "ACME"})
+
+    assert isinstance(answer, str)
+    assert "\n" not in answer
+    assert json.loads(answer) == {
+        "entities": [{"id": "e1", "type": "domain", "value": "a.acme.example", "evidence": ["v1"]}],
+        "truncated": (
+            "Showing the first 1 entities; more match. Narrow the search with type or text."
+        ),
+    }
+
+
+async def test_a_tool_answers_for_the_surviving_entity_after_a_merge(store: Store) -> None:
+    async with store.write() as tx:
+        evidence = await tx.record_evidence(AnalystInput(INVESTIGATION, "seed"))
+        jane = await tx.upsert_entity(
+            Entity(type=EntityType.PERSON, value="Jane Doe"), evidence=evidence
+        )
+        j_doe = await tx.upsert_entity(
+            Entity(type=EntityType.PERSON, value="J. Doe"), evidence=evidence
+        )
+        acme = await tx.upsert_entity(
+            Entity(type=EntityType.ORGANIZATION, value="Acme Corp"), evidence=evidence
+        )
+        await tx.upsert_relation(
+            Relation(RelationType.EMPLOYED_BY, j_doe.id, acme.id), evidence=evidence
+        )
+        claim = await tx.propose_claim(
+            Relation(RelationType.SAME_AS, jane.id, j_doe.id),
+            confidence=0.9,
+            rationale="same person",
+            evidence=[evidence],
+        )
+        await tx.confirm_claim(claim.id, investigation=INVESTIGATION)
+    neighbors = by_name(langchain_tools(AgentTools(store, INVESTIGATION)))["neighbors"]
+
+    answer = json.loads(
+        await neighbors.ainvoke({"entity_id": str(j_doe.id), "relation": "employed_by"})
+    )
+
+    survivor = jane.id
+    assert answer["entity"]["id"] == str(survivor)
+    assert answer["redirected"] == (
+        f"{j_doe.id} was merged into {survivor}; this answers for {survivor}."
+    )
+    assert [r["relation"] for r in answer["relations"]] == [f"{jane.id} -[employed_by]-> {acme.id}"]
+
+
+async def test_a_tool_tells_the_agent_what_it_could_not_answer(store: Store) -> None:
+    tools = by_name(langchain_tools(AgentTools(store, INVESTIGATION)))
+
+    answer = await tools["get_lead"].ainvoke({"lead_id": "l7"})
+
+    assert answer == "no lead l7"
+
+
+async def test_the_lead_tools_need_no_arguments_but_a_lead_id(store: Store) -> None:
+    tools = by_name(langchain_tools(AgentTools(store, INVESTIGATION)))
+
+    assert json.loads(await tools["open_leads"].ainvoke({})) == {"leads": []}
+    schema = parameters(tools["get_lead"])
+    assert schema["required"] == ["lead_id"]

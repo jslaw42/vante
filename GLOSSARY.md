@@ -84,6 +84,10 @@ _Avoid_: Unique key, selector, strong identifier
 A proposed next step: a specialist to run against one or more subject entities, with a rationale, an estimated cost and a scope. Lifecycle: proposed → approved → running → done or failed, or dismissed before it runs.
 _Avoid_: Task, suggestion, next step, pivot
 
+**Open lead**:
+A **lead** that is proposed, approved, running or failed: not yet done or dismissed. An investigation's open leads are its lead backlog.
+_Avoid_: Pending lead, active lead, queue
+
 **Lead dispatcher**:
 The part of vante that runs approved leads, and the only thing that does: it starts each lead's specialist and marks the lead done or failed. It involves no LLM.
 _Avoid_: Scheduler, executor, job queue
@@ -129,6 +133,10 @@ _Avoid_: Specialist config, agent spec, manifest
 **Effective allowlist**:
 The adapters on a specialist's allowlist that it can use right now. For proposing leads it holds the runnable and pullable adapters; for starting a lead, the runnable ones plus, in a session, the pullable ones the analyst agreed to pull. A specialist is enabled exactly when its effective allowlist for proposing isn't empty.
 _Avoid_: Available tools, available adapters, active adapters
+
+**Agent tools**:
+The read-only queries agents reach the knowledge base through, bound to one investigation: finding entities, their neighbors, the evidence behind an entity or relation, the **open leads** and one lead. They cite vante IDs, follow **redirects** and say when they truncated a result.
+_Avoid_: Retrieval, RAG, memory
 
 **Brief**:
 The lead agent's rolling summary of an investigation: key entities, open questions and the state of the lead backlog.
