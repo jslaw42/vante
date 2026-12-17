@@ -44,10 +44,10 @@ The main way of working is an interactive, line-based session. The analyst chats
 | `/jobs`, `/cancel <id>` | Running specialist and adapter work |
 | `/entity <id>`, `/graph [query]` | Inspect the knowledge base |
 | `/claims`, `/confirm <id>`, `/reject <id>` | Review claims |
-| `/seed <type:value>` | Add a seed |
+| `/seed <type:value>`, `/seed <entity-id>` | Add a seed |
 | `/report`, `/budget`, `/status` | Report, spend, overview |
 
-M3 brings chat and the lead backlog, `/run`, `/jobs`, `/cancel`, `/entity` and `/status`; the claims, seed, graph, report and budget commands arrive with M4 and M5. `/auto` changes the policy for the current session only; the lasting policy is set in config (ADR-0023).
+M3 brings chat and the lead backlog, `/run`, `/jobs`, `/cancel`, `/entity` and `/status`. [M4: Analyst control and budgets](m4.md) adds claim review, proposed entities from chat, `/seed`, `/budget` and cost thresholds for `/auto`. M5 brings `/graph`, `vante graph`, GraphML export and `/report`. `/auto` changes the policy for the current session only; the lasting policy is set in config (ADR-0023).
 
 There is no daemon. If the analyst exits while jobs are running, vante asks first. Running containers are then killed and their leads go back to *approved*, so they re-run in the next session.
 
@@ -56,7 +56,7 @@ Stack: Typer (subcommands), prompt_toolkit (REPL input, history, completion of c
 ### Starting data
 
 - **Typed seeds** (CLI flag or `/seed`) enter the knowledge base directly, with analyst-supplied evidence.
-- **Free text** in the session is turned by the lead agent into **proposed entities**. They only count once the analyst confirms them.
+- **Free text** in the session is turned by the lead agent into **proposed entities**. Confirmation establishes a fact without starting work. Adding it as a seed is a separate choice, even when the project already knows the entity (ADR-0027).
 - File import is not part of v1.
 
 ## 3. Projects, investigations and storage (ADR-0004, ADR-0018)
@@ -136,7 +136,7 @@ The provider's API key comes only from a `VANTE_*` variable, the global config o
 ### Budgets and concurrency
 
 - Cost = LLM tokens + paid API calls + adapter runs.
-- Budgets per investigation, with an optional cap per lead. When a budget runs out, agents pause and ask the analyst. Budgets are enforced from M4; from M3 on, every LLM call's model and token counts are recorded per investigation, role and lead.
+- Budgets are optional per investigation and per lead. From M4, vante reserves the maximum cost before billable work and pauses for the analyst if it won't fit (ADR-0026). Accounting runs even without a budget. M3 records every LLM call's model and token counts per investigation, role and lead.
 - Concurrency caps: 3 parallel specialists and 4 parallel containers by default.
 
 ### Telemetry (ADR-0010)

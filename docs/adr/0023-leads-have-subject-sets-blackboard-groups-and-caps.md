@@ -29,3 +29,7 @@ One subfinder run can return hundreds of hosts. If every new Domain proposed its
 **A lead's new entities** are those whose first evidence is a run from any attempt of that lead: the entity's lowest evidence ID in the store is one of the lead's runs. An interrupted lead that runs again re-finds what its first attempt stored, and ingest sees those entities as merges; counting every attempt keeps them from being lost. The duplicate rule above still prevents a second proposal.
 
 **What a specialist accepts for proposals** is narrowed to the entity types at least one of its adapters available for proposals takes (ADR-0024). An adapter whose image isn't pulled counts as available for proposals everywhere, so seeds added by `vante inv new` get their proposals even before any image is pulled.
+
+## M4 amendment: new seeds
+
+[ADR-0027](0027-confirming-a-claim-does-not-start-work.md) changes the seed trigger from a new project entity to a new seed in the investigation. The adapter rule is unchanged.

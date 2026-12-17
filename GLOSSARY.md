@@ -21,7 +21,7 @@ A typed starting entity given to an investigation by the analyst, such as `email
 _Avoid_: Target, input, query
 
 **Proposed entity**:
-An entity the lead agent pulled out of the analyst's free text, which only counts as data once the analyst confirms it.
+An entity **claim** the **lead agent** extracted from the **analyst**'s free text. Confirming it establishes a fact, not a **seed**.
 _Avoid_: Draft seed, suggestion
 
 **Analyst**:
@@ -93,8 +93,20 @@ A rule that approves leads matching certain conditions (for example passive and 
 _Avoid_: Autopilot, auto mode
 
 **Budget**:
-The maximum cost an investigation or lead may spend. Cost means LLM tokens plus paid API calls plus adapter runs.
+The maximum cumulative cost of an **investigation** or **lead**, counting LLM tokens, paid API calls and **adapter runs**.
 _Avoid_: Quota, limit
+
+**Estimated cost**:
+The forecast cost of a **lead** used by the **analyst** and the **auto-approve policy**. It does not set a **budget** or put money aside.
+_Avoid_: Price, spending limit
+
+**Reservation**:
+The amount of a **budget** set aside to cover one operation until its cost is known. A **lead**'s reservation also counts against its **investigation**.
+_Avoid_: Estimate, charge
+
+**Available budget**:
+The amount left after deducting recorded spend and outstanding **reservations** from a **budget**.
+_Avoid_: Balance, unspent amount
 
 **Scope**:
 Whether a lead is passive (only queries third-party sources) or active (touches systems the subject owns). Active scope must be enabled explicitly.
@@ -127,7 +139,7 @@ A turn the lead agent takes on its own when specialists have reported back: it r
 _Avoid_: Callback, notification, update
 
 **Blackboard**:
-The project knowledge base in its role as the coordination medium. When a lead finishes or seeds are added, the new entities propose leads for the specialists that accept them, by a fixed rule.
+The project knowledge base in its role as the coordination medium. It proposes **leads** by a fixed rule for new **entities** found by adapters and for newly added **seeds** in an **investigation**, even when the project already knows those seeds.
 _Avoid_: Event bus, queue
 
 ## Collection
