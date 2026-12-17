@@ -3,7 +3,7 @@
 from vante.specialists.capabilities import (
     AdapterCapability,
     AdapterState,
-    AllowlistPurpose,
+    SessionPulls,
     SpecialistCapabilities,
     specialist_capabilities,
 )
@@ -22,7 +22,7 @@ __all__ = [
     "DEFAULT_MAX_STEPS",
     "AdapterCapability",
     "AdapterState",
-    "AllowlistPurpose",
+    "SessionPulls",
     "Specialist",
     "SpecialistCapabilities",
     "SpecialistError",

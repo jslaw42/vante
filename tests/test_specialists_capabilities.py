@@ -2,19 +2,21 @@
 
 from pathlib import Path
 from types import ModuleType
+from typing import override
 
 import pytest
 from fake_containers import FakeContainerCli
 from keyring.backend import KeyringBackend
 from pydantic import SecretStr
 
+from vante.adapters.base import RunnerError
 from vante.adapters.registry import Registry, load_registry
 from vante.config import Config, ContainerSettings, EgressProfile, EgressSettings
 from vante.container_runner import Completed
 from vante.schema import EntityType
 from vante.specialists import (
     AdapterState,
-    AllowlistPurpose,
+    SessionPulls,
     Specialist,
     UnknownSpecialistError,
     bundled_specialists,
@@ -97,18 +99,18 @@ async def test_all_adapters_runnable_when_images_are_pulled() -> None:
         ("dns", AdapterState.RUNNABLE),
         ("subfinder", AdapterState.RUNNABLE),
     ]
-    assert [a.name for a in mapper.effective_allowlist(AllowlistPurpose.PROPOSING)] == [
+    assert [a.name for a in mapper.proposing_allowlist] == [
         "dns",
         "subfinder",
     ]
-    assert [a.name for a in mapper.effective_allowlist(AllowlistPurpose.OUTSIDE_SESSION)] == [
+    assert [a.name for a in mapper.starting_allowlist] == [
         "dns",
         "subfinder",
     ]
-    assert [a.name for a in mapper.effective_allowlist(AllowlistPurpose.SESSION)] == [
-        "dns",
-        "subfinder",
-    ]
+    [in_session] = await specialist_capabilities(
+        Config(), registry, cli, specialists=specialists, session=SessionPulls()
+    )
+    assert [a.name for a in in_session.starting_allowlist] == ["dns", "subfinder"]
 
 
 async def test_missing_pinned_image_is_pullable_on_proposing_and_off_outside_session() -> None:
@@ -124,25 +126,31 @@ async def test_missing_pinned_image_is_pullable_on_proposing_and_off_outside_ses
         ("subfinder", AdapterState.PULLABLE),
     ]
 
-    proposing = mapper.effective_allowlist(AllowlistPurpose.PROPOSING)
+    proposing = mapper.proposing_allowlist
     assert [(a.name, a.state, a.pullable) for a in proposing] == [
         ("dns", AdapterState.RUNNABLE, False),
         ("subfinder", AdapterState.PULLABLE, True),
     ]
 
-    outside = mapper.effective_allowlist(AllowlistPurpose.OUTSIDE_SESSION)
+    outside = mapper.starting_allowlist
     assert [a.name for a in outside] == ["dns"]
 
-    session_unapproved = mapper.effective_allowlist(AllowlistPurpose.SESSION)
-    assert [a.name for a in session_unapproved] == ["dns"]
-
-    session_approved = mapper.effective_allowlist(AllowlistPurpose.SESSION, approved={"subfinder"})
-    assert [a.name for a in session_approved] == ["dns", "subfinder"]
-
-    session_declined = mapper.effective_allowlist(
-        AllowlistPurpose.SESSION, approved={"subfinder"}, declined={"subfinder"}
+    [unapproved] = await specialist_capabilities(
+        Config(), registry, cli, specialists=specialists, session=SessionPulls()
     )
-    assert [a.name for a in session_declined] == ["dns"]
+    assert [a.name for a in unapproved.starting_allowlist] == ["dns"]
+
+    [approved] = await specialist_capabilities(
+        Config(),
+        registry,
+        cli,
+        specialists=specialists,
+        session=SessionPulls(approved=frozenset({"subfinder"})),
+    )
+    assert [(a.name, a.state) for a in approved.starting_allowlist] == [
+        ("dns", AdapterState.RUNNABLE),
+        ("subfinder", AdapterState.PULLABLE),
+    ]
     assert cli.pulls == []
 
 
@@ -150,26 +158,51 @@ async def test_declined_pullable_adapter_is_unavailable_until_pulled() -> None:
     registry = fixture_registry()
     specialists = bundled_specialists(registry)
     cli = FakeContainerCli(missing_images={SUBFINDER})
+    declined = SessionPulls(declined=frozenset({"subfinder"}))
 
     [declined_cap] = await specialist_capabilities(
-        Config(), registry, cli, specialists=specialists, declined={"subfinder"}
+        Config(), registry, cli, specialists=specialists, session=declined
     )
     by_name = {a.name: a for a in declined_cap.adapters}
     assert by_name["subfinder"].state is AdapterState.UNAVAILABLE
-    assert by_name["subfinder"].reason is not None
-    assert [a.name for a in declined_cap.effective_allowlist(AllowlistPurpose.PROPOSING)] == ["dns"]
-    assert [
-        a.name
-        for a in declined_cap.effective_allowlist(AllowlistPurpose.SESSION, approved={"subfinder"})
-    ] == ["dns"]
+    assert by_name["subfinder"].reason == "the analyst declined to pull it this session"
+    assert [a.name for a in declined_cap.proposing_allowlist] == ["dns"]
+    assert [a.name for a in declined_cap.starting_allowlist] == ["dns"]
 
     # If the image was pulled meanwhile (e.g. via `vante tools pull`), a fresh check sees it
     # as runnable.
     cli.missing_images.discard(SUBFINDER)
     [pulled_cap] = await specialist_capabilities(
-        Config(), registry, cli, specialists=specialists, declined={"subfinder"}
+        Config(), registry, cli, specialists=specialists, session=declined
     )
     assert {a.name: a.state for a in pulled_cap.adapters}["subfinder"] is AdapterState.RUNNABLE
+
+
+async def test_declining_the_only_pullable_adapter_disables_the_specialist() -> None:
+    registry = fixture_registry()
+    subfinder_only = make_specialist("sub-only", {EntityType.DOMAIN}, ("subfinder",))
+    cli = FakeContainerCli(missing_images={SUBFINDER})
+
+    [cap] = await specialist_capabilities(
+        Config(),
+        registry,
+        cli,
+        specialists={"sub-only": subfinder_only},
+        session=SessionPulls(declined=frozenset({"subfinder"})),
+    )
+
+    assert cap.enabled is False
+    assert cap.disabled_reason == (
+        "no runnable or pullable adapters (subfinder: the analyst declined to pull it this session)"
+    )
+    assert cap.proposing_allowlist == ()
+    assert cap.starting_allowlist == ()
+    assert cap.effective_accepts == frozenset()
+
+
+def test_session_pulls_refuse_an_adapter_both_approved_and_declined() -> None:
+    with pytest.raises(ValueError, match="subfinder"):
+        SessionPulls(approved=frozenset({"subfinder"}), declined=frozenset({"subfinder"}))
 
 
 async def test_unpinned_container_adapter_is_unavailable(tmp_path: Path) -> None:
@@ -184,8 +217,8 @@ async def test_unpinned_container_adapter_is_unavailable(tmp_path: Path) -> None
     assert by_name["subfinder"].state is AdapterState.UNAVAILABLE
     assert by_name["subfinder"].reason is not None
     assert "images.lock" in by_name["subfinder"].reason
-    assert [a.name for a in mapper.effective_allowlist(AllowlistPurpose.PROPOSING)] == ["dns"]
-    assert [a.name for a in mapper.effective_allowlist(AllowlistPurpose.OUTSIDE_SESSION)] == ["dns"]
+    assert [a.name for a in mapper.proposing_allowlist] == ["dns"]
+    assert [a.name for a in mapper.starting_allowlist] == ["dns"]
 
 
 async def test_specialist_with_no_runnable_or_pullable_adapters_is_disabled_with_reason(
@@ -202,10 +235,9 @@ async def test_specialist_with_no_runnable_or_pullable_adapters_is_disabled_with
     assert mapper.enabled is False
     assert mapper.disabled_reason is not None
     assert "subfinder" in mapper.disabled_reason
-    assert mapper.effective_allowlist(AllowlistPurpose.PROPOSING) == ()
-    assert mapper.effective_allowlist(AllowlistPurpose.SESSION, approved={"subfinder"}) == ()
-    assert mapper.effective_allowlist(AllowlistPurpose.OUTSIDE_SESSION) == ()
-    assert mapper.effective_accepts(AllowlistPurpose.PROPOSING) == frozenset()
+    assert mapper.proposing_allowlist == ()
+    assert mapper.starting_allowlist == ()
+    assert mapper.effective_accepts == frozenset()
 
 
 async def test_specialist_with_only_pullable_adapter_is_still_enabled_for_proposing() -> None:
@@ -219,12 +251,11 @@ async def test_specialist_with_only_pullable_adapter_is_still_enabled_for_propos
 
     assert cap.enabled is True
     assert cap.disabled_reason is None
-    assert [(a.name, a.state) for a in cap.effective_allowlist(AllowlistPurpose.PROPOSING)] == [
+    assert [(a.name, a.state) for a in cap.proposing_allowlist] == [
         ("subfinder", AdapterState.PULLABLE)
     ]
-    assert cap.effective_allowlist(AllowlistPurpose.OUTSIDE_SESSION) == ()
-    assert cap.effective_accepts(AllowlistPurpose.PROPOSING) == frozenset({EntityType.DOMAIN})
-    assert cap.effective_accepts(AllowlistPurpose.OUTSIDE_SESSION) == frozenset()
+    assert cap.starting_allowlist == ()
+    assert cap.effective_accepts == frozenset({EntityType.DOMAIN})
 
 
 async def test_missing_required_key_makes_adapter_unavailable_until_provided(
@@ -346,8 +377,8 @@ async def test_project_config_specialists_list_selects_enabled_specialists() -> 
     assert by_name["sub-only"].enabled is False
     assert by_name["sub-only"].disabled_reason is not None
     assert "config" in by_name["sub-only"].disabled_reason
-    assert by_name["sub-only"].effective_allowlist(AllowlistPurpose.PROPOSING) == ()
-    assert by_name["sub-only"].effective_accepts(AllowlistPurpose.PROPOSING) == frozenset()
+    assert by_name["sub-only"].proposing_allowlist == ()
+    assert by_name["sub-only"].effective_accepts == frozenset()
 
     none_caps = await specialist_capabilities(
         Config(specialists=()),
@@ -358,24 +389,42 @@ async def test_project_config_specialists_list_selects_enabled_specialists() -> 
     assert all(not c.enabled for c in none_caps)
 
 
-async def test_unknown_specialist_in_project_config_is_refused() -> None:
+async def test_unknown_specialists_in_config_are_all_refused_naming_their_source() -> None:
     registry = fixture_registry()
     specialists = bundled_specialists(registry)
 
     with pytest.raises(UnknownSpecialistError) as caught:
         await specialist_capabilities(
-            Config(specialists=("infra-maper",)),
+            Config(specialists=("infra-maper", "infra-mapper", "email-recon")),
             registry,
             FakeContainerCli(),
             specialists=specialists,
+            source=lambda key: "project config /case/vante.toml" if key == "specialists" else None,
         )
 
-    message = str(caught.value)
-    assert "infra-maper" in message
-    assert "infra-mapper" in message
+    assert str(caught.value) == (
+        "specialists in project config /case/vante.toml names unknown specialists "
+        "'infra-maper', 'email-recon'; known specialists: infra-mapper"
+    )
 
 
-async def test_effective_accepts_narrows_to_available_adapters_types() -> None:
+async def test_deselected_specialist_names_the_config_source_that_left_it_out() -> None:
+    registry = fixture_registry()
+    specialists = bundled_specialists(registry)
+
+    [mapper] = await specialist_capabilities(
+        Config(specialists=()),
+        registry,
+        FakeContainerCli(),
+        specialists=specialists,
+        source=lambda key: "VANTE_SPECIALISTS" if key == "specialists" else None,
+    )
+
+    assert mapper.enabled is False
+    assert mapper.disabled_reason == "not selected by specialists in VANTE_SPECIALISTS"
+
+
+async def test_effective_accepts_narrows_to_types_an_adapter_for_proposing_takes() -> None:
     registry = fixture_registry()
     mixed = make_specialist(
         "mixed",
@@ -388,7 +437,7 @@ async def test_effective_accepts_narrows_to_available_adapters_types() -> None:
     )
 
     assert cap.enabled is True
-    assert cap.effective_accepts(AllowlistPurpose.PROPOSING) == frozenset({EntityType.DOMAIN})
+    assert cap.effective_accepts == frozenset({EntityType.DOMAIN})
 
 
 def test_capabilities_submodule_stays_importable_as_a_module() -> None:
@@ -419,7 +468,7 @@ async def test_dead_container_daemon_makes_container_adapters_unavailable_not_pu
         "docker's daemon doesn't answer: Cannot connect to the Docker daemon at "
         "unix:///var/run/docker.sock. Is the docker daemon running?"
     )
-    assert [a.name for a in mapper.effective_allowlist(AllowlistPurpose.PROPOSING)] == ["dns"]
+    assert [a.name for a in mapper.proposing_allowlist] == ["dns"]
 
 
 async def test_https_proxy_makes_container_adapters_unavailable_but_keeps_native() -> None:
@@ -476,3 +525,103 @@ async def test_proxy_profile_under_podman_makes_container_adapters_unavailable(
     )
     [direct] = await specialist_capabilities(pinned, registry, cli, specialists=specialists)
     assert {a.name: a.state for a in direct.adapters}["subfinder"] is AdapterState.RUNNABLE
+
+
+async def test_proxy_variable_under_direct_egress_makes_every_adapter_unavailable() -> None:
+    registry = fixture_registry()
+    specialists = bundled_specialists(registry)
+    env = {"HTTPS_PROXY": "http://corp:3128"}
+    refusal = (
+        "HTTPS_PROXY is set, but the egress is direct: the run would bypass that proxy and "
+        "expose your address. Unset it, or define an egress profile for the proxy and select it."
+    )
+
+    [mapper] = await specialist_capabilities(
+        Config(), registry, FakeContainerCli(), specialists=specialists, env=env
+    )
+
+    assert [(a.name, a.state, a.reason) for a in mapper.adapters] == [
+        ("dns", AdapterState.UNAVAILABLE, refusal),
+        ("subfinder", AdapterState.UNAVAILABLE, refusal),
+    ]
+    assert mapper.enabled is False
+
+    # A proxy profile ignores the variables, as `run_adapter` does.
+    [proxied] = await specialist_capabilities(
+        proxied_config(), registry, FakeContainerCli(), specialists=specialists, env=env
+    )
+    assert [a.state for a in proxied.adapters] == [AdapterState.RUNNABLE] * 2
+
+
+async def test_running_as_root_makes_container_adapters_unavailable_but_keeps_native() -> None:
+    registry = fixture_registry()
+    specialists = bundled_specialists(registry)
+
+    [mapper] = await specialist_capabilities(
+        Config(), registry, FakeContainerCli(), specialists=specialists, uid=0
+    )
+
+    assert [(a.name, a.state, a.reason) for a in mapper.adapters] == [
+        ("dns", AdapterState.RUNNABLE, None),
+        (
+            "subfinder",
+            AdapterState.UNAVAILABLE,
+            "vante won't run the subfinder container as root (UID 0); run vante as your own user",
+        ),
+    ]
+
+
+DAEMON_DOWN = (
+    "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
+    "Is the docker daemon running?"
+)
+
+
+@pytest.mark.parametrize(
+    ("info", "reason"),
+    [
+        (
+            {"ServerErrors": [DAEMON_DOWN], "ServerVersion": ""},
+            f"docker's daemon doesn't answer: {DAEMON_DOWN}",
+        ),
+        ({"ServerVersion": ""}, "docker's daemon doesn't answer: docker info names no version"),
+    ],
+)
+async def test_daemon_errors_in_docker_info_make_container_adapters_unavailable(
+    info: dict[str, object], reason: str
+) -> None:
+    registry = fixture_registry()
+    specialists = bundled_specialists(registry)
+    # Older Docker CLIs report a dead daemon inside `info`'s JSON and still exit 0.
+    cli = FakeContainerCli(info=info, missing_images={SUBFINDER})
+
+    [mapper] = await specialist_capabilities(Config(), registry, cli, specialists=specialists)
+
+    assert [(a.name, a.state, a.reason) for a in mapper.adapters] == [
+        ("dns", AdapterState.RUNNABLE, None),
+        ("subfinder", AdapterState.UNAVAILABLE, reason),
+    ]
+
+
+async def test_container_cli_failing_partway_makes_the_rest_unavailable(tmp_path: Path) -> None:
+    registry = pinned_holehe_registry(tmp_path, required_keys="[]")
+    mixed = make_specialist(
+        "mixed", {EntityType.DOMAIN, EntityType.EMAIL}, ("dns", "subfinder", "holehe")
+    )
+
+    class FailingOnHolehe(FakeContainerCli):
+        @override
+        async def has_image(self, reference: str) -> bool:
+            if reference == HOLEHE:
+                raise RunnerError("docker stopped answering")
+            return await super().has_image(reference)
+
+    [cap] = await specialist_capabilities(
+        Config(), registry, FailingOnHolehe(), specialists={"mixed": mixed}
+    )
+
+    assert [(a.name, a.state, a.reason) for a in cap.adapters] == [
+        ("dns", AdapterState.RUNNABLE, None),
+        ("subfinder", AdapterState.RUNNABLE, None),
+        ("holehe", AdapterState.UNAVAILABLE, "docker stopped answering"),
+    ]

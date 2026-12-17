@@ -252,6 +252,17 @@ class ContainerRun:
     ended_at: datetime
 
 
+def refuse_root(adapter: str, uid: int | None = None) -> None:
+    """Refuse to run the container adapter `adapter` as root (UID 0).
+
+    `uid` is the user vante runs as; `None` is the current process's.
+    """
+    if (os.getuid() if uid is None else uid) == 0:
+        raise RunnerError(
+            f"vante won't run the {adapter} container as root (UID 0); run vante as your own user"
+        )
+
+
 @contextlib.asynccontextmanager
 async def container_run(
     cli: ContainerCli,
@@ -274,11 +285,7 @@ async def container_run(
     if image is None:
         raise ValueError(f"{manifest.name} isn't a container adapter")
     uid, gid = os.getuid(), os.getgid()
-    if uid == 0:
-        raise RunnerError(
-            f"vante won't run the {manifest.name} container as root (UID 0); "
-            "run vante as your own user"
-        )
+    refuse_root(manifest.name, uid)
     if _https(egress):
         raise RunnerError(
             f"{_HTTPS_PROXY.format(profile=egress.profile)}. Pin {manifest.name} to an http:// "

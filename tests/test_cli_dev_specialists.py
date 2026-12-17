@@ -141,13 +141,27 @@ def test_dev_specialists_respects_project_config_specialists_list(
     monkeypatch.chdir(project)
     assert runner.invoke(app, ["init"]).exit_code == 0
     (project / "vante.toml").write_text("specialists = []\n", encoding="utf-8")
+    monkeypatch.setenv("COLUMNS", "500")  # room for the path on one line
 
     result = runner.invoke(app, ["dev", "specialists"])
 
     assert result.exit_code == 0, result.output
-    assert "infra-mapper" in result.stdout
-    assert "disabled" in result.stdout
-    assert "project config" in result.stdout
+    assert cells(result.stdout, "infra-mapper")[1] == (
+        f"disabled (not selected by specialists in project config {project / 'vante.toml'})"
+    )
+
+
+def test_dev_specialists_names_the_environment_variable_that_deselects_a_specialist(
+    monkeypatch: pytest.MonkeyPatch, containers: FakeContainerCli
+) -> None:
+    monkeypatch.setenv("VANTE_SPECIALISTS", "[]")
+
+    result = runner.invoke(app, ["dev", "specialists"])
+
+    assert result.exit_code == 0, result.output
+    assert cells(result.stdout, "infra-mapper")[1] == (
+        "disabled (not selected by specialists in VANTE_SPECIALISTS)"
+    )
 
 
 def test_dev_specialists_fails_on_unknown_specialist_in_project_config(

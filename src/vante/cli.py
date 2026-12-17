@@ -53,7 +53,6 @@ from vante.runner import RunnerError, run_adapter
 from vante.schema import EntityType, IdKind, RelationType, VanteId
 from vante.specialists import (
     AdapterState,
-    AllowlistPurpose,
     SpecialistError,
     UnknownSpecialistError,
     bundled_specialists_dir,
@@ -764,11 +763,20 @@ def specialists_dir() -> Path:
 def dev_specialists() -> None:
     """Print each specialist's status, effective allowlists and unavailable adapters."""
     try:
-        config = _tools_config()
+        project, investigation = _config_dirs()
+        config = load_config(project_dir=project, investigation_dir=investigation)
         registry = adapter_registry()
         loaded = load_specialists(specialists_dir(), registry)
         found = asyncio.run(
-            specialist_capabilities(config, registry, _containers(config), specialists=loaded)
+            specialist_capabilities(
+                config,
+                registry,
+                _containers(config),
+                specialists=loaded,
+                source=lambda key: setting_source(
+                    key, project_dir=project, investigation_dir=investigation
+                ),
+            )
         )
     except (
         SpecialistError,
@@ -789,18 +797,16 @@ def dev_specialists() -> None:
         status = (
             "enabled" if entry.enabled else f"disabled ({entry.disabled_reason or 'unavailable'})"
         )
-        accepts = ", ".join(sorted(t.value for t in entry.effective_accepts())) or "-"
+        accepts = ", ".join(sorted(t.value for t in entry.effective_accepts)) or "-"
         proposing = (
             ", ".join(
                 f"{a.name} (not pulled)" if a.state is AdapterState.PULLABLE else a.name
-                for a in entry.effective_allowlist(AllowlistPurpose.PROPOSING)
+                for a in entry.proposing_allowlist
             )
             or "-"
         )
-        runnable = (
-            ", ".join(a.name for a in entry.effective_allowlist(AllowlistPurpose.OUTSIDE_SESSION))
-            or "-"
-        )
+        # Outside a session, the allowlist for starting is the runnable adapters.
+        runnable = ", ".join(a.name for a in entry.starting_allowlist) or "-"
         unavailable = (
             "; ".join(
                 f"{a.name} ({a.reason})"
