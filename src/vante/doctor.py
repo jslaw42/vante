@@ -580,14 +580,18 @@ def ignored_variables(provider: str, env: Mapping[str, str] | None = None) -> tu
 
 
 def api_key_check(provider: str, config: Config, env: Mapping[str, str] | None = None) -> Check:
-    """Whether `provider`'s API key resolves under `config`, and from where; never the key."""
+    """Whether `provider`'s API key resolves under `config`, and from where; never the key.
+
+    A missing key is a warning, not a failure: adapters and the ``dev`` commands run without
+    one, and only sessions need it.
+    """
     source = provider_key_source(provider, config, env=env)
     if source is None:
         return Check(
             name=provider,
-            status=Status.FAILED,
-            detail="no key is configured; run `vante setup` to store one in the OS keychain, "
-            f"or set {provider_key_variable(provider)}",
+            status=Status.WARNING,
+            detail="no key is configured, so sessions can't start; run `vante setup` to store "
+            f"one in the OS keychain, or set {provider_key_variable(provider)}",
         )
     return Check(name=provider, status=Status.OK, detail=f"a key is configured, from {source}")
 

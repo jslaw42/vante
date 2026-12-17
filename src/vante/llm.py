@@ -26,7 +26,13 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import HumanMessage
 from pydantic import SecretStr
 
-from vante.config import AnthropicProviderSettings, Config, ModelRole, parse_model_id
+from vante.config import (
+    DIRECT,
+    AnthropicProviderSettings,
+    Config,
+    ModelRole,
+    parse_model_id,
+)
 from vante.egress import (
     Egress,
     EgressError,
@@ -148,8 +154,13 @@ def check_api_key(provider: str, key: str, config: Config) -> str | None:
             answer += "; try again later, or run `vante setup --no-verify` to store it unchecked"
         return _redact(answer, key, provider)
     except anthropic.APIConnectionError:
+        route = (
+            ""
+            if config.llm.egress == DIRECT
+            else f" through the egress profile {config.llm.egress}"
+        )
         return (
-            f"couldn't reach {ANTHROPIC_BASE_URL}; check your connection, or run "
+            f"couldn't reach {ANTHROPIC_BASE_URL}{route}; check your connection, or run "
             "`vante setup --no-verify` to store the key without checking it"
         )
     except LlmError as error:

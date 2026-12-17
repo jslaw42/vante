@@ -8,7 +8,6 @@ import logging
 import os
 import tomllib
 from pathlib import Path
-
 from typing import Any
 
 import httpx
@@ -284,7 +283,7 @@ def test_verification_goes_through_the_llm_egress_proxy(
     assert [(r.url.host, r.url.path) for r in llm_proxy.requests] == [
         ("api.anthropic.com", "/v1/messages/count_tokens")
     ]
-    assert llm_proxy.requests[0].headers["x-api-key"] == KEY
+    assert llm_proxy.requests[0].headers["authorization"] == f"Bearer {KEY}"
     assert keyring.get_password("vante", ACCOUNT) == KEY
 
 
@@ -307,6 +306,31 @@ def test_verification_fails_closed_when_the_llm_egress_proxy_is_down(
     assert keyring.get_password("vante", ACCOUNT) is None
     assert KEY not in result.output
     assert "pr0xy-pa55" not in result.output
+
+
+def test_verification_names_the_llm_egress_when_the_proxy_drops_after_the_check(
+    containers: FakeContainerCli, llm_proxy: FakeProxy, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    over_the_proxy = llm.chat_model
+
+    def then_the_proxy_drops(role: ModelRole | str, config: Config, **kwargs: Any) -> Any:
+        model = over_the_proxy(role, config, **kwargs)
+        llm_proxy.reachable = False
+        return model
+
+    monkeypatch.setattr(llm, "chat_model", then_the_proxy_drops)
+
+    result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
+
+    assert result.exit_code == 1, result.output
+    assert (
+        "✗ anthropic not stored: couldn't reach https://api.anthropic.com through the egress "
+        "profile tor; check your connection, or run `vante setup --no-verify` to store the key "
+        "without checking it"
+    ) in lines(result.output)
+    assert set(llm_proxy.tcp_connects) == {("127.0.0.1", 9050)}
+    assert llm_proxy.requests == []
+    assert keyring.get_password("vante", ACCOUNT) is None
 
 
 def test_no_verify_stores_the_key_without_asking_the_provider(

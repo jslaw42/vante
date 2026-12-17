@@ -822,9 +822,9 @@ async def test_doctor_reports_direct_llm_egress_by_default_even_when_adapters_us
         pinned, FakeContainerCli(), proxied(), project=project, network=proxy(), env={}
     )
 
-    assert [(c.name, c.status, c.detail) for c in report.llm] == [
-        ("egress", Status.OK, "direct: no proxy")
-    ]
+    assert check(report.llm, "egress") == Check(
+        name="egress", status=Status.OK, detail="direct: no proxy"
+    )
     assert report.ok
 
 
@@ -915,3 +915,18 @@ async def test_doctor_rejects_reachable_non_socks_llm_proxy(
     assert "socks5h" in result.detail
     assert "s3cret" not in result.detail
     assert not report.ok
+
+
+async def test_a_missing_provider_key_is_a_warning_that_points_at_setup(
+    pinned: Registry, project: Path, fake_keyring: MemoryKeyring
+) -> None:
+    fake_keyring.delete_password("vante", "providers.anthropic.api_key")
+
+    report = await diagnose(
+        pinned, FakeContainerCli(), Config(), project=project, network=proxy(), env={}
+    )
+
+    missing = check(report.llm, "anthropic")
+    assert missing.status is Status.WARNING
+    assert "run `vante setup`" in missing.detail
+    assert report.ok
