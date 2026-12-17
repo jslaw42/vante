@@ -47,7 +47,7 @@ The record of where a piece of knowledge came from: an adapter run, an analyst i
 _Avoid_: Source, proof, log entry
 
 **Artifact**:
-A raw, content-addressed capture kept as evidence, such as a tool's raw output, an API response or a page capture.
+A content-addressed capture kept as evidence, such as a tool's output, an API response or a page capture. It is stored redacted (ADR-0014) and addressed by the hash of the stored bytes.
 _Avoid_: Attachment, file, dump
 
 **Fact**:
@@ -193,7 +193,7 @@ The part of vante that executes a container adapter's run: it starts the pinned 
 _Avoid_: Executor, launcher, sandbox
 
 **Run directory**:
-The directory under the project that a container adapter run's container gets mounted at `/artifacts`. The run writes its raw captures there, vante stores them as artifacts, and then removes the directory.
+The directory under the project that a container adapter run's container gets mounted at `/artifacts`. The run writes its raw captures there, vante redacts them and stores them as artifacts, and then removes the directory.
 _Avoid_: Temp dir, scratch dir, artifact directory
 
 **Hardening exception**:
@@ -247,6 +247,10 @@ _Avoid_: Token, credential, secret (for this meaning)
 **Provider key**:
 The API key vante uses for an LLM provider, such as Anthropic. It comes only from `VANTE_PROVIDERS__<PROVIDER>__API_KEY`, `[providers.<provider>] api_key` in the global config or the OS keychain (service `vante`, account `providers.<provider>.api_key`), where `vante setup` stores it. The provider SDK's own variables, such as `ANTHROPIC_API_KEY`, are ignored.
 _Avoid_: API token, LLM credential
+
+**Redaction**:
+Replacing every configured secret of at least 8 characters, an **adapter key** or **provider key** resolved from the keychain included, with `[REDACTED:<config key>]` before vante stores, logs or shows anything. It also catches the secret percent-encoded in a URL (ADR-0014).
+_Avoid_: Masking, scrubbing, sanitizing
 
 **Contract record**:
 One line of an adapter's JSONL output: a header, entity, relation, claim or artifact record.

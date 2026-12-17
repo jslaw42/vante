@@ -1,7 +1,8 @@
 """Redact configured and keychain secrets before storage or output (ADR-0014).
 
 Every secret value of at least `MIN_SECRET_LENGTH` characters is replaced with
-``[REDACTED:<config path>]``, matching longest values first in a single pass.
+``[REDACTED:<config key>]``, matching longest values first in a single pass, also where a
+URL percent-encodes it.
 This module is framework-free (ADR-0005) so the store, runner, logging and future
 LangGraph checkpoint serializer can all share one `Redactor`.
 """
@@ -54,7 +55,7 @@ _EMPTY = _Compiled(pattern=None)
 
 
 class Redactor:
-    """Replaces configured secret values with ``[REDACTED:<config path>]``."""
+    """Replaces configured secret values with ``[REDACTED:<config key>]``."""
 
     def __init__(self, secrets: Mapping[str, str] | None = None) -> None:
         self._lock = threading.Lock()
@@ -77,12 +78,12 @@ class Redactor:
         """Whether this redactor has no secrets to redact."""
         return self._compiled.pattern is None
 
-    def add(self, path: str, value: str) -> None:
-        """Register a secret under `path`. Ignore values under 8 characters."""
+    def add(self, key: str, value: str) -> None:
+        """Register a secret under its config `key`. Ignore values under 8 characters."""
         if len(value) < MIN_SECRET_LENGTH:
             return
         with self._lock:
-            if self._record(path, value):
+            if self._record(key, value):
                 self._recompile()
 
     def add_config(self, config: Config) -> None:
@@ -98,7 +99,7 @@ class Redactor:
                 self._recompile()
 
     def redact_text(self, text: str) -> str:
-        """Return `text` with every registered secret replaced by ``[REDACTED:<config path>]``."""
+        """Return `text` with every registered secret replaced by ``[REDACTED:<config key>]``."""
         compiled = self._compiled
         if compiled.pattern is None or not text:
             return text
@@ -246,7 +247,7 @@ def _longest_match(value: str) -> int:
 
 
 def _config_secrets(value: object, path: tuple[str, ...] = ()) -> Iterator[tuple[str, str]]:
-    """Yield `(config_path, secret_value)` for every `SecretStr` and URL password in `value`."""
+    """Yield `(config_key, secret_value)` for every `SecretStr` and URL password in `value`."""
     if isinstance(value, SecretStr):
         yield ".".join(path), value.get_secret_value()
     elif isinstance(value, AnyUrl):
@@ -495,10 +496,10 @@ def sync_redactor(config: Config) -> Redactor:
     return redactor
 
 
-def register_secret(path: str, value: str) -> None:
+def register_secret(key: str, value: str) -> None:
     """Register a secret resolved during the process (such as from the OS keychain)."""
     install_logging_redaction()
-    _process_redactor.add(path, value)
+    _process_redactor.add(key, value)
 
 
 def reset_redactor() -> None:

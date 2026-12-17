@@ -163,7 +163,7 @@ def _insert_adapter_run(
 
 
 def _redacted_identifier(entity: Entity, redactor: Redactor) -> tuple[str, str | None]:
-    """Derive the merge key from the safe display value, never from a transformed secret."""
+    """Derive the normalized key from the safe display value, never from a transformed secret."""
     value = redactor.redact_text(entity.value)
     normalized = entity.normalized_key
     if value != entity.value:

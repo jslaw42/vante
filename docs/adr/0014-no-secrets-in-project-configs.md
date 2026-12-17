@@ -13,3 +13,7 @@ A key can still reach the project when a tool or API echoes it back, in a URL, a
 ## Amendment (2026-12-17): where adapter keys live
 
 An adapter's manifest names the keys it requires (`required_keys`). Each is a secret field of the global config's `[keys]` table, `[keys] <name> = "…"`, and so also `VANTE_KEYS__<NAME>`; the OS keychain holds it under service `vante`, account `keys.<name>`, the config key path, as with `providers.<provider>.api_key` (ADR-0025). Config and `VANTE_*` win over the keychain. `vante doctor` reports an adapter whose required key none of them has as unable to run.
+
+## Amendment (2026-12-17): redaction applies to binary artifacts too
+
+Redaction replaces a secret's UTF-8 bytes in every artifact, not only in those that decode as text. A key echoed into a binary capture, say a PDF or a zip, would otherwise be stored as is. The placeholder isn't the secret's length, so this can break formats that record byte offsets, such as a PDF's cross-reference table or a zip's central directory. We accept that: an artifact that no longer opens is recoverable by running the adapter again, while a stored key is a leak. Artifacts are addressed by the hash of their redacted bytes.
