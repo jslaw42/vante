@@ -161,7 +161,7 @@ class AdapterInputEntity(_Model):
 
     id: EntityId
     type: EntityType
-    value: str = Field(description="The entity's value as stored, e.g. example.com.")
+    value: str = Field(min_length=1, description="The entity's value as stored, e.g. example.com.")
 
 
 class AdapterInput(_Model):

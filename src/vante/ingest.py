@@ -178,6 +178,8 @@ class _Ref:
     line: int
     type: EntityType
     claimed: bool
+    key: str | None
+    """The entity's normalized key, `None` for a soft type."""
 
 
 @dataclass
@@ -249,20 +251,24 @@ class _Batch:
                 line,
                 f"the {manifest.name} adapter's manifest doesn't produce {entity.type} entities",
             )
-        self.refs[entity.ref] = _Ref(line, entity.type, claimed)
+        self.refs[entity.ref] = _Ref(line, entity.type, claimed, entity.normalized_key)
 
     async def check_relations(self, store: Store) -> None:
         """Check every relation's endpoints and types, now that every ref is known."""
         inputs = {entity.id for entity in self.run.inputs}
 
-        async def endpoint_type(line: int, endpoint: _Endpoint, *, in_claim: bool) -> EntityType:
+        async def endpoint(
+            line: int, endpoint: _Endpoint, *, in_claim: bool
+        ) -> tuple[EntityType, str | None]:
+            """The endpoint's entity type and normalized key."""
             if isinstance(endpoint, IdEndpoint):
                 if endpoint.id not in inputs:
                     raise IngestError(
                         line, f"{endpoint.id} is not an input entity of this adapter run"
                     )
                 try:
-                    return (await store.get_entity(endpoint.id)).type
+                    stored = await store.get_entity(endpoint.id)
+                    return stored.type, stored.normalized_key
                 except UnknownIdError:
                     raise IngestError(
                         line, f"input entity {endpoint.id} is not in the store"
@@ -276,19 +282,22 @@ class _Batch:
                     f"{endpoint.ref!r} is a claimed entity (line {defined.line}); "
                     "a fact can't rest on a claim",
                 )
-            return defined.type
+            return defined.type, defined.key
 
         relations: list[tuple[int, _AnyRelation, bool]] = [
             (line, relation, False) for line, relation in self.relations
         ]
         relations += [(line, relation, True) for line, _, relation in self.relation_claims]
         for line, relation, in_claim in relations:
-            source = await endpoint_type(line, relation.source, in_claim=in_claim)
-            target = await endpoint_type(line, relation.target, in_claim=in_claim)
+            source, source_key = await endpoint(line, relation.source, in_claim=in_claim)
+            target, target_key = await endpoint(line, relation.target, in_claim=in_claim)
             if not is_allowed_relation(relation.type, source, target, in_claim=in_claim):
                 raise IngestError(line, f"{relation.type} is not allowed from {source} to {target}")
             if relation.type is RelationType.SAME_AS and relation.source == relation.target:
                 raise IngestError(line, "same_as needs two different entities")
+            if relation.type is RelationType.SUBDOMAIN_OF and not _is_under(source_key, target_key):
+                # Unlike resolves_to, the meaning is in the names, so check it.
+                raise IngestError(line, f"{source_key} is not a name under {target_key}")
 
     def check_artifacts(self, artifact_dir: Path) -> list[Path]:
         """The file of each artifact record, checked against its declared SHA-256."""
@@ -420,3 +429,8 @@ def _sha256(file: Path) -> str:
 def _version(text: str) -> tuple[int, int]:
     major, _, minor = text.partition(".")
     return int(major), int(minor)
+
+
+def _is_under(name: str | None, parent: str | None) -> bool:
+    """Whether the domain `name` is a strict subdomain of `parent`, at any depth."""
+    return name is not None and parent is not None and name.endswith(f".{parent}")

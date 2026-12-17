@@ -21,8 +21,9 @@ class RelationType(StrEnum):
     - `mail_handled_by`: the target is one of the domain's MX hosts. Domain → Domain.
     - `name_server`: the target is one of the domain's NS hosts. Domain → Domain.
     - `alias_of`: the domain is a CNAME for the target. Domain → Domain.
-    - `subdomain_of`: the source is a name under the target, e.g.
-      `www.acme.com subdomain_of acme.com`. Domain → Domain.
+    - `subdomain_of`: the source is a name anywhere under the target, not
+      only one label below it, e.g. `api.dev.acme.com subdomain_of acme.com`.
+      Ingest checks that the names nest. Domain → Domain.
     - `owns`: the source owns or controls the target. Person or Organization →
       Organization, Domain, Netblock, Email, Phone or Account; Organization →
       Organization is a parent and its subsidiary.

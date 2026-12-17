@@ -24,6 +24,14 @@ def test_contract_schema_is_json_schema_2020_12_naming_the_contract_version() ->
     assert "contract version 1.1." in schema["description"]
 
 
+def test_contract_schema_definitions_keep_their_model_names() -> None:
+    # Pydantic renames a definition to Foo-Input / Foo-Output when a model
+    # differs between validation and serialization; wrappers' $refs would break.
+    schema = json.loads(contract_json_schema())
+
+    assert [name for name in schema["$defs"] if "-" in name] == []
+
+
 def test_every_record_in_the_contract_schema_requires_its_kind() -> None:
     schema = json.loads(contract_json_schema())
     records = [schema["$defs"][ref["$ref"].rsplit("/", 1)[1]] for ref in schema["oneOf"]]

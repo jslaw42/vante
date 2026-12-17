@@ -323,6 +323,36 @@ async def test_a_subdomain_found_for_an_input_domain_is_stored_as_subdomain_of_i
     ]
 
 
+@pytest.mark.parametrize(
+    ("value", "why"),
+    [
+        ("evil.com", "evil.com is not a name under acme.com"),
+        ("acme.com", "acme.com is not a name under acme.com"),
+        ("notacme.com", "notacme.com is not a name under acme.com"),
+    ],
+)
+async def test_subdomain_of_between_names_that_dont_nest_is_refused(
+    store: Store, artifact_dir: Path, value: str, why: str
+) -> None:
+    acme = await seed(store, EntityType.DOMAIN, "acme.com")
+
+    error = await refused(
+        store,
+        metadata((acme,)),
+        [
+            header(),
+            EntityRecord(ref="other", type=EntityType.DOMAIN, value=value),
+            RelationRecord(
+                type=RelationType.SUBDOMAIN_OF, source=ref("other"), target=IdEndpoint(id=acme.id)
+            ),
+        ],
+        artifact_dir,
+    )
+
+    assert error.line == 3
+    assert why in str(error)
+
+
 async def test_subdomain_of_from_a_domain_to_an_ip_is_refused(
     store: Store, artifact_dir: Path
 ) -> None:
