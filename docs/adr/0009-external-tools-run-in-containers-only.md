@@ -7,3 +7,7 @@ The analyst never installs OSINT tools; vante runs each one in a vante-maintaine
 - Tools installed on the host by the analyst: fragile and inconsistent.
 - `uvx` isolated environments for Python tools plus containers for the rest: two execution paths, and it doesn't cover non-Python tools.
 - One big toolbox image that vante runs inside: monolithic, and awkward for host integration.
+
+## Amendment (2026-12-17): pulled by `vante tools pull` until setup lands
+
+Until `vante setup` exists (M3), images are pulled explicitly with `vante tools pull`. The runner never pulls; it runs only the digest pinned in `images.lock` (ADR-0020).
