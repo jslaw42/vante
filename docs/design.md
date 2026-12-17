@@ -187,7 +187,7 @@ built-in defaults < global ~/.config/vante/config.toml < project vante.toml
 ```
 
 - **Global:** LLM providers and models, API keys (or OS keychain references), container CLI and extra arguments, egress profile definitions and the default egress selection.
-- **Project:** enabled specialists, the egress profile and per-adapter egress pins (which win over every layer's `egress` selection, ADR-0021), auto-approve policy, budgets.
+- **Project:** enabled specialists, the egress profile and per-adapter egress pins (which win over every layer's `egress.profile` selection, ADR-0021), auto-approve policy, budgets.
 - **Investigation:** description, seeds, model overrides, the egress profile, its own auto-approve policy.
 
 vante **refuses to load secrets** from project or investigation configs, so a project directory can be zipped and handed over safely. The refusal is structural: each config file has its own model listing exactly the keys allowed at that layer, secret fields exist only in the global model, and unknown keys are errors. A secret or other disallowed key in a `vante.toml` stops vante with an error that names the file and the key.
