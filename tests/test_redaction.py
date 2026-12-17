@@ -1216,3 +1216,134 @@ def test_structured_logging_redacts_path_objects_and_preserves_numeric_fields() 
     assert output.getvalue() == (
         "read folder/[REDACTED:keys.demo] ['folder/[REDACTED:keys.demo]'] 002\n"
     )
+
+
+async def test_store_redacts_investigation_purpose_and_brief_on_write(tmp_path: Path) -> None:
+    from vante.store import Store
+
+    secret = "shodan-brief-secret-77"
+    redactor = Redactor({"keys.shodan": secret, "keys.short": "tiny123"})
+
+    async with await Store.open(tmp_path, redactor=redactor) as store:
+        async with store.write() as tx:
+            created = await tx.add_investigation("case-1", purpose=f"why {secret} tiny123")
+            briefed = await tx.set_brief("case-1", f"so far: key {secret} leaked")
+
+        assert created.purpose == "why [REDACTED:keys.shodan] tiny123"
+        assert briefed.brief == "so far: key [REDACTED:keys.shodan] leaked"
+        stored = await store.get_investigation("case-1")
+        assert stored.purpose == "why [REDACTED:keys.shodan] tiny123"
+        assert stored.brief == "so far: key [REDACTED:keys.shodan] leaked"
+
+    for db_file in tmp_path.glob("vante.db*"):
+        assert secret.encode("utf-8") not in db_file.read_bytes()
+
+
+async def test_store_redacts_lead_rationale_report_error_and_their_audit_entries(
+    tmp_path: Path,
+) -> None:
+    from vante.schema import Entity, EntityType
+    from vante.store import Actor, AnalystInput, LeadState, Store
+
+    secret = "shodan-lead-secret-55"
+    redacted = "[REDACTED:keys.shodan]"
+    redactor = Redactor({"keys.shodan": secret, "keys.short": "tiny123"})
+
+    async with await Store.open(tmp_path, redactor=redactor) as store:
+        async with store.write() as tx:
+            await tx.add_investigation("case-1")
+            ev = await tx.record_evidence(AnalystInput("case-1", "seed"))
+            domain = await tx.upsert_entity(
+                Entity(type=EntityType.DOMAIN, value="example.com"), evidence=ev
+            )
+            done = await tx.create_lead(
+                "case-1",
+                specialist="infra",
+                subjects=[domain.id],
+                rationale=f"try key {secret} (tiny123)",
+                proposed_by=Actor.LEAD_AGENT,
+            )
+            failed = await tx.create_lead(
+                "case-1",
+                specialist="infra",
+                subjects=[domain.id],
+                rationale="second pass",
+                proposed_by=Actor.LEAD_AGENT,
+            )
+            for lead in (done.id, failed.id):
+                await tx.transition_lead(lead, LeadState.APPROVED, actor=Actor.ANALYST)
+                await tx.transition_lead(lead, LeadState.RUNNING, actor=Actor.SYSTEM)
+            await tx.transition_lead(
+                done.id,
+                LeadState.DONE,
+                actor=Actor.SYSTEM,
+                result_summary=f"found {secret} in banner",
+                details={"echo": [secret, "tiny123"]},
+            )
+            await tx.transition_lead(
+                failed.id,
+                LeadState.FAILED,
+                actor=Actor.SYSTEM,
+                error=f"401 for https://api.shodan.io/?key={secret}",
+            )
+
+        stored_done = await store.get_lead(done.id)
+        assert stored_done.rationale == f"try key {redacted} (tiny123)"
+        assert stored_done.result_summary == f"found {redacted} in banner"
+        stored_failed = await store.get_lead(failed.id)
+        assert stored_failed.error == f"401 for https://api.shodan.io/?key={redacted}"
+
+        details = {entry.action: entry.details for entry in await store.audit_log("case-1")}
+        assert details["lead_done"]["result_summary"] == f"found {redacted} in banner"
+        assert details["lead_done"]["echo"] == [redacted, "tiny123"]
+        assert details["lead_failed"]["error"] == f"401 for https://api.shodan.io/?key={redacted}"
+
+    for db_file in tmp_path.glob("vante.db*"):
+        assert secret.encode("utf-8") not in db_file.read_bytes()
+
+
+async def test_store_redacts_appended_audit_details(tmp_path: Path) -> None:
+    from vante.store import Actor, Store
+
+    secret = "shodan-audit-secret-33"
+    redacted = "[REDACTED:keys.shodan]"
+    redactor = Redactor({"keys.shodan": secret, "keys.short": "tiny123"})
+
+    async with await Store.open(tmp_path, redactor=redactor) as store:
+        async with store.write() as tx:
+            await tx.add_investigation("case-1")
+            appended = await tx.append_audit(
+                "case-1",
+                actor=Actor.ANALYST,
+                action="note",
+                details={"text": f"pasted {secret}", f"k_{secret}": {"short": "tiny123"}},
+            )
+
+        expected = {"text": f"pasted {redacted}", f"k_{redacted}": {"short": "tiny123"}}
+        assert appended.details == expected
+        (stored,) = await store.audit_log("case-1")
+        assert stored.details == expected
+
+    for db_file in tmp_path.glob("vante.db*"):
+        assert secret.encode("utf-8") not in db_file.read_bytes()
+
+
+def test_inv_new_stores_and_echoes_a_redacted_purpose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from vante.cli import app
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    runner = CliRunner()
+    assert runner.invoke(app, ["init"]).exit_code == 0
+    secret = "sample-purpose-812"
+    monkeypatch.setenv("VANTE_KEYS__DEMO", secret)
+    result = runner.invoke(app, ["inv", "new", "case", "--purpose", f"check {secret} exposure"])
+    assert result.exit_code == 0, result.output
+    assert secret not in result.output
+    assert "Purpose: check [REDACTED:keys.demo] exposure" in result.output
+    for db_file in tmp_path.glob("vante.db*"):
+        assert secret.encode() not in db_file.read_bytes()

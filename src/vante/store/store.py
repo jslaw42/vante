@@ -72,10 +72,12 @@ class Transaction:
         """Register an investigation, so evidence can name it. Names are unique."""
         if self._redactor.redact_text(name) != name:
             raise StoreError("investigation name contains a configured secret")
+        purpose = self._redactor.redact_text(purpose)
         return await self._run(lambda conn: _writes.add_investigation(conn, name, purpose=purpose))
 
     async def set_brief(self, investigation: str, brief: str) -> Investigation:
         """Set or replace an investigation's rolling brief and timestamp the update."""
+        brief = self._redactor.redact_text(brief)
         return await self._run(lambda conn: _writes.set_brief(conn, investigation, brief))
 
     async def add_seed(self, investigation: str, entity: VanteId) -> bool:
@@ -166,6 +168,7 @@ class Transaction:
         estimated_cost_usd: float | None = None,
     ) -> Lead:
         """Create a proposed lead with its subject entities and audit its proposal."""
+        rationale = self._redactor.redact_text(rationale)
         return await self._run(
             lambda conn: _writes.create_lead(
                 conn,
@@ -195,6 +198,12 @@ class Transaction:
         details: Mapping[str, JsonValue] | None = None,
     ) -> Lead:
         """Apply a valid lifecycle transition to `lead` and audit it in the same transaction."""
+        if result_summary is not None:
+            result_summary = self._redactor.redact_text(result_summary)
+        if error is not None:
+            error = self._redactor.redact_text(error)
+        if details is not None:
+            details = self._redactor.redact_attributes(details)
         return await self._run(
             lambda conn: _writes.transition_lead(
                 conn,
@@ -221,6 +230,8 @@ class Transaction:
         details: Mapping[str, JsonValue] | None = None,
     ) -> AuditEntry:
         """Append one immutable record to `investigation`'s audit log (ADR-0001)."""
+        if details is not None:
+            details = self._redactor.redact_attributes(details)
         return await self._run(
             lambda conn: _writes.append_audit(
                 conn,
