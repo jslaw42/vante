@@ -1252,6 +1252,7 @@ async def test_a_run_cancelled_while_the_forwarder_starts_still_removes_the_netw
     assert no_run_directories(project)
 
 
+@pytest.mark.usefixtures("nonroot_uid")
 async def test_a_proxied_run_cancelled_during_teardown_finishes_rm_and_network_rm_before_reraising(
     project: Path, tmp_path: Path, host: Callable[[str], None]
 ) -> None:
@@ -1291,10 +1292,10 @@ async def test_a_proxied_run_cancelled_during_teardown_finishes_rm_and_network_r
     assert no_run_directories(project)
 
 
+@pytest.mark.usefixtures("nonroot_uid")
 async def test_a_proxied_run_cancelled_during_stalled_teardown_bounds_cleanup_by_its_deadline(
     project: Path, tmp_path: Path, host: Callable[[str], None], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(os, "getuid", lambda: 1000)
     monkeypatch.setattr(container_runner, "_CLEANUP_DEADLINE", 0.05)
     write_config(tmp_path, TOR)
     rm_started = asyncio.Event()
@@ -1324,6 +1325,7 @@ async def test_a_proxied_run_cancelled_during_stalled_teardown_bounds_cleanup_by
     assert no_run_directories(project)
 
 
+@pytest.mark.usefixtures("nonroot_uid")
 async def test_a_keyboard_interrupt_during_proxied_setup_still_tears_down_before_reraising(
     project: Path, tmp_path: Path, host: Callable[[str], None]
 ) -> None:
@@ -1346,6 +1348,7 @@ async def test_a_keyboard_interrupt_during_proxied_setup_still_tears_down_before
     assert no_run_directories(project)
 
 
+@pytest.mark.usefixtures("nonroot_uid")
 async def test_a_run_cancelled_while_killing_its_container_finishes_kill_before_reraising(
     project: Path,
 ) -> None:

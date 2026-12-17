@@ -725,6 +725,7 @@ async def test_a_forwarder_digest_mismatch_is_only_a_warning_when_every_adapter_
     assert report.ok
 
 
+@pytest.mark.usefixtures("nonroot_uid")
 async def test_cancelling_doctor_during_egress_teardown_finishes_rm_and_network_rm(
     pinned: Registry, project: Path
 ) -> None:
@@ -764,6 +765,7 @@ async def test_cancelling_doctor_during_egress_teardown_finishes_rm_and_network_
     assert completed[-2:] == expected
 
 
+@pytest.mark.usefixtures("nonroot_uid")
 async def test_cancelling_doctor_during_mount_check_removes_the_container_and_run_dir(
     pinned: Registry, project: Path
 ) -> None:

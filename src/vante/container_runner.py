@@ -753,44 +753,51 @@ async def _native_linux_daemon(cli: ContainerCli, binary: str) -> bool:
     return "Docker Desktop" not in system and not name.startswith(_VM_DAEMONS)
 
 
-_deferred_sigint_waiters: list[Callable[[], None]] = []
-_previous_sigint_handler: Any = None
+@dataclass
+class _DeferredSigint:
+    previous: Any
+    active: int = 0
+    received: bool = False
+
+    def handle(self, _signum: int, _frame: FrameType | None) -> None:
+        self.received = True
+
+
+_deferred_sigint: _DeferredSigint | None = None
 
 
 @contextlib.contextmanager
-def _defer_sigint(on_sigint: Callable[[], None]) -> Generator[None]:
-    """Defer `SIGINT` on the main thread while teardown finishes, calling `on_sigint` instead
-    of letting `asyncio.Runner` or the default handler raise `KeyboardInterrupt` out of the
-    event loop mid-cleanup."""
+def _defer_sigint() -> Generator[None]:
+    """Only the last concurrent cleanup may raise SIGINT, since KeyboardInterrupt
+    stops the event loop even when raised inside an individual task.
+    """
+    global _deferred_sigint
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    global _previous_sigint_handler
-    if not _deferred_sigint_waiters:
-        current = signal.getsignal(signal.SIGINT)
-        if current is signal.SIG_IGN:
+    guard = _deferred_sigint
+    if guard is None:
+        previous = signal.getsignal(signal.SIGINT)
+        if previous is None or previous is signal.SIG_IGN:
             yield
             return
-        _previous_sigint_handler = current
-
-        def handle(_signum: int, _frame: FrameType | None) -> None:
-            for notify in list(_deferred_sigint_waiters):
-                notify()
-
+        guard = _DeferredSigint(previous)
         try:
-            signal.signal(signal.SIGINT, handle)
+            signal.signal(signal.SIGINT, guard.handle)
         except ValueError:
-            _previous_sigint_handler = None
             yield
             return
-    _deferred_sigint_waiters.append(on_sigint)
+        _deferred_sigint = guard
+    guard.active += 1
     try:
         yield
     finally:
-        _deferred_sigint_waiters.remove(on_sigint)
-        if not _deferred_sigint_waiters and _previous_sigint_handler is not None:
-            signal.signal(signal.SIGINT, _previous_sigint_handler)
-            _previous_sigint_handler = None
+        guard.active -= 1
+        if not guard.active:
+            signal.signal(signal.SIGINT, guard.previous)
+            _deferred_sigint = None
+            if guard.received:
+                raise KeyboardInterrupt
 
 
 async def _uninterruptible(coro: Coroutine[Any, Any, None]) -> None:
@@ -802,11 +809,7 @@ async def _uninterruptible(coro: Coroutine[Any, Any, None]) -> None:
     task = asyncio.create_task(coro)
     interrupted: BaseException | None = None
 
-    def on_sigint() -> None:
-        nonlocal interrupted
-        interrupted = KeyboardInterrupt()
-
-    with _defer_sigint(on_sigint):
+    with _defer_sigint():
         while not task.done():
             try:
                 await asyncio.shield(task)

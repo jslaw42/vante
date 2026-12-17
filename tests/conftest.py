@@ -83,3 +83,9 @@ def no_container_cli(monkeypatch: pytest.MonkeyPatch) -> None:
         raise AssertionError(f"a test tried to run the container CLI: {args}")
 
     monkeypatch.setattr("vante.container_runner.DockerCli._start", refuse)
+
+
+@pytest.fixture
+def nonroot_uid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reach container lifecycle checks even when the test runner is root."""
+    monkeypatch.setattr(os, "getuid", lambda: 1000)

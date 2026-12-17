@@ -319,13 +319,14 @@ async def test_subprocesses_start_in_their_own_session_isolated_from_vantes_proc
         assert record["pgid"] != vante_pgid
 
 
-@pytest.mark.parametrize("sigints", [1, 2])
+@pytest.mark.parametrize(("sigints", "runs"), [(1, 1), (2, 1), (1, 2)])
 async def test_sigint_to_vantes_process_group_during_teardown_still_completes_rm_and_network_rm(
-    tmp_path: Path, sigints: int
+    tmp_path: Path, sigints: int, runs: int
 ) -> None:
     """One SIGINT (direct terminal Ctrl-C) or two (`uv run` forwarding Ctrl-C, or pressing
     Ctrl-C twice) during teardown must still let `rm -f` and `network rm` finish."""
     rm_started = tmp_path / "rm.started"
+    first = tmp_path / "first"
     done_log = tmp_path / "completed.jsonl"
     standin = tmp_path / "teardown-docker"
     standin.write_text(
@@ -340,6 +341,17 @@ async def test_sigint_to_vantes_process_group_during_teardown_still_completes_rm
         "elif args[0] == 'inspect':\n"
         "    print('172.30.0.2')\n"
         "elif args[0] == 'rm':\n"
+        f"    first = Path({str(first)!r})\n"
+        f"    if {runs} == 2:\n"
+        "        try:\n"
+        "            first.touch(exist_ok=False)\n"
+        "        except FileExistsError:\n"
+        "            pass\n"
+        "        else:\n"
+        "            deadline = time.monotonic() + 4\n"
+        "            while not started.exists() and time.monotonic() < deadline:\n"
+        "                time.sleep(0.01)\n"
+        "            time.sleep(0.4)\n"
         "    tmp = started.with_suffix('.tmp')\n"
         "    tmp.write_text('ready', encoding='utf-8')\n"
         "    os.replace(tmp, started)\n"
@@ -367,8 +379,13 @@ async def test_sigint_to_vantes_process_group_during_teardown_still_completes_rm
         f"    digest='sha256:{'11' * 32}',\n"
         ")\n"
         "egress = Egress(profile='tor', proxy=httpx.URL('socks5h://127.0.0.1:9050'))\n"
+        "async def main():\n"
+        "    cli = DockerCli(sys.argv[1])\n"
+        "    checks = [check_egress_path(cli, Config(), egress, forwarder) "
+        f"for _ in range({runs})]\n"
+        "    await asyncio.gather(*checks)\n"
         "try:\n"
-        "    asyncio.run(check_egress_path(DockerCli(sys.argv[1]), Config(), egress, forwarder))\n"
+        "    asyncio.run(main())\n"
         "except KeyboardInterrupt:\n"
         "    sys.exit(130)\n"
     )
@@ -401,6 +418,8 @@ async def test_sigint_to_vantes_process_group_during_teardown_still_completes_rm
 
     assert child.returncode == 130, stderr.decode(errors="replace")
     completed = [json.loads(line) for line in done_log.read_text(encoding="utf-8").splitlines()]
-    assert len(completed) == 2
+    assert len(completed) == 2 * runs
+    assert sum(args[:2] == ["rm", "-f"] for args in completed) == runs
+    assert sum(args[:2] == ["network", "rm"] for args in completed) == runs
     assert completed[0][:2] == ["rm", "-f"]
-    assert completed[1][:2] == ["network", "rm"]
+    assert completed[-1][:2] == ["network", "rm"]
