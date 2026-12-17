@@ -9,16 +9,17 @@ LangGraph checkpoint serializer can all share one `Redactor`.
 import logging
 import re
 import threading
-from collections.abc import Iterable, Iterator, Mapping
+import traceback
+import warnings
+from collections.abc import Generator, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, override
 from urllib.parse import quote, unquote
 
-import keyring
-import keyring.errors
 from pydantic import AnyUrl, BaseModel, JsonValue, SecretStr
 
-from vante.config import KEYRING_SERVICE, KNOWN_PROVIDERS, Config, load_config
+from vante.config import Config
 
 MIN_SECRET_LENGTH = 8
 """Secrets shorter than this aren't redacted, so ordinary text isn't mangled (ADR-0014)."""
@@ -49,16 +50,10 @@ class Redactor:
             self._recompile()
 
     @classmethod
-    def from_config(
-        cls,
-        config: Config,
-        *,
-        keychain: bool = True,
-        key_names: Iterable[str] = (),
-    ) -> "Redactor":
-        """Build a `Redactor` from `config`'s secret fields, URL passwords and keychain keys."""
+    def from_config(cls, config: Config) -> "Redactor":
+        """Build a `Redactor` from `config`'s secret fields and URL passwords."""
         redactor = cls()
-        redactor.add_config(config, keychain=keychain, key_names=key_names)
+        redactor.add_config(config)
         return redactor
 
     @property
@@ -74,20 +69,14 @@ class Redactor:
             if self._record(path, value):
                 self._recompile()
 
-    def add_config(
-        self,
-        config: Config,
-        *,
-        keychain: bool = True,
-        key_names: Iterable[str] = (),
-    ) -> None:
-        """Merge secrets from `config` and optional keychain accounts."""
-        items: list[tuple[str, str]] = list(_config_secrets(config))
-        if keychain:
-            items.extend(_keychain_secrets(config, key_names))
+    def add_config(self, config: Config) -> None:
+        """Merge the secret fields and URL passwords of `config`.
+
+        Keys held in the OS keychain are added by `vante.keys` as it resolves them.
+        """
         with self._lock:
             changed = False
-            for path, value in items:
+            for path, value in _config_secrets(config):
                 changed = self._record(path, value) or changed
             if changed:
                 self._recompile()
@@ -232,31 +221,6 @@ def _config_secrets(value: object, path: tuple[str, ...] = ()) -> Iterator[tuple
             yield from _config_secrets(item, (*path, str(key)))
 
 
-def _keychain_secrets(config: Config, key_names: Iterable[str]) -> Iterator[tuple[str, str]]:
-    """Yield `(config_path, secret_value)` from the OS keychain for unset provider/adapter keys."""
-    accounts: list[str] = []
-    for provider in KNOWN_PROVIDERS:
-        if config.providers.anthropic.api_key is None:
-            accounts.append(f"providers.{provider}.api_key")
-    for name in key_names:
-        if name not in config.keys:
-            accounts.append(f"keys.{name}")
-    for account in accounts:
-        value = _read_keychain(account)
-        if value is not None:
-            yield account, value
-
-
-def _read_keychain(account: str) -> str | None:
-    try:
-        secret = keyring.get_password(KEYRING_SERVICE, account)
-    except keyring.errors.KeyringError:
-        return None
-    if secret is None or not secret.strip():
-        return None
-    return secret
-
-
 _EXC_FORMATTER = logging.Formatter()
 _STANDARD_LOG_ATTRS = frozenset(logging.makeLogRecord({}).__dict__)
 
@@ -323,11 +287,12 @@ class _LogFields(dict[str, Any]):
 
 
 def install_logging_redaction() -> None:
-    """Install process-wide logging redaction (idempotent).
+    """Install process-wide logging and warnings redaction (idempotent).
 
     Wraps the stdlib `LogRecord` factory once so records emitted on any logger — including child
     loggers, third-party libraries and handlers added later — are redacted before any handler
     formats them, and attaches `RedactingFilter` to root handlers for any extra attributes.
+    Also wraps `warnings.formatwarning`, so a printed or logged warning is redacted too.
     """
     global _logging_installed
     with _process_lock:
@@ -347,6 +312,21 @@ def install_logging_redaction() -> None:
                 return record
 
             logging.setLogRecordFactory(_redacting_record_factory)
+            # Both the default `showwarning` and `logging.captureWarnings` format through it.
+            previous_formatwarning = warnings.formatwarning
+
+            def _redacting_formatwarning(
+                message: Warning | str,
+                category: type[Warning],
+                filename: str,
+                lineno: int,
+                line: str | None = None,
+            ) -> str:
+                shown = previous_formatwarning(message, category, filename, lineno, line)
+                return _process_redactor.redact_text(shown)
+
+            # ty types the module attribute as that one function, not as its signature.
+            warnings.formatwarning = _redacting_formatwarning  # ty: ignore[invalid-assignment]
             _logging_installed = True
         root = logging.getLogger()
         if _root_filter not in root.filters:
@@ -356,35 +336,101 @@ def install_logging_redaction() -> None:
                 handler.addFilter(_root_filter)
 
 
+class RedactedError(Exception):
+    """An error whose own message couldn't be redacted in place, replaced by its redacted text."""
+
+
+@contextmanager
+def redacting_errors(redactor: Redactor | None = None) -> Generator[None]:
+    """Redact secrets from any exception raised inside, keeping its type where possible.
+
+    The one boundary for error text shown to the analyst or handed to an agent (ADR-0014):
+    see `redact_exception`.
+    """
+    try:
+        yield
+    except Exception as error:
+        replacement = redact_exception(error, redactor)
+        if replacement is not error:
+            raise replacement from None
+        raise
+
+
+def redact_exception(error: BaseException, redactor: Redactor | None = None) -> BaseException:
+    """Redact secrets from `error`, its notes and the exceptions it chains, in place.
+
+    Returns `error` itself when its text is now clean, else a `RedactedError` with the
+    redacted text, for exceptions whose message is computed from state that can't be
+    rewritten (such as a pydantic `ValidationError`).
+    """
+    redactor = redactor if redactor is not None else process_redactor()
+    if redactor.is_empty:
+        return error
+    seen: set[int] = set()
+    _redact_in_place(error, redactor, seen)
+    shown = _shown(error)
+    safe = redactor.redact_text(shown)
+    if safe != shown:
+        return RedactedError(f"{type(error).__name__}: {safe}")
+    return error
+
+
+def _redact_in_place(error: BaseException, redactor: Redactor, seen: set[int]) -> None:
+    if id(error) in seen:
+        return
+    seen.add(id(error))
+    error.args = tuple(redactor.redact_value(arg) for arg in error.args)
+    for name, value in list(vars(error).items()):
+        if isinstance(value, str):
+            setattr(error, name, redactor.redact_text(value))
+    if isinstance(error, OSError):
+        for name in ("strerror", "filename", "filename2"):
+            value = getattr(error, name)
+            if isinstance(value, str):
+                setattr(error, name, redactor.redact_text(value))
+    notes = getattr(error, "__notes__", None)
+    if isinstance(notes, list):
+        error.__notes__ = [redactor.redact_value(note) for note in notes]
+    if isinstance(error, BaseExceptionGroup):
+        for inner in error.exceptions:
+            _redact_in_place(inner, redactor, seen)
+    for linked in (error.__cause__, error.__context__):
+        if linked is None:
+            continue
+        _redact_in_place(linked, redactor, seen)
+        shown = _shown(linked)
+        if redactor.redact_text(shown) != shown:
+            # A chained exception that still shows a secret is dropped, not shown.
+            error.__cause__ = None
+            error.__suppress_context__ = True
+
+
+def _shown(error: BaseException) -> str:
+    try:
+        return "".join(traceback.format_exception_only(error))
+    except Exception:
+        return repr(error.args)
+
+
 def process_redactor() -> Redactor:
     """The single `Redactor` for this process."""
     return _process_redactor
 
 
-def configure_redactor(
-    config: Config,
-    *,
-    keychain: bool = True,
-    key_names: Iterable[str] = (),
-) -> Redactor:
+def configure_redactor(config: Config) -> Redactor:
     """Build and install the process `Redactor` from `config` and return it."""
     global _process_redactor
-    redactor = Redactor.from_config(config, keychain=keychain, key_names=key_names)
+    redactor = Redactor.from_config(config)
     with _process_lock:
         _process_redactor = redactor
     install_logging_redaction()
     return redactor
 
 
-def sync_redactor(
-    config: Config,
-    *,
-    keychain: bool = True,
-    key_names: Iterable[str] = (),
-) -> Redactor:
-    """Add `config`'s secrets (and any keychain `key_names`) to the process `Redactor`."""
+def sync_redactor(config: Config) -> Redactor:
+    """Add `config`'s secrets to the process `Redactor` and return it."""
     redactor = _process_redactor
-    redactor.add_config(config, keychain=keychain, key_names=key_names)
+    redactor.add_config(config)
     install_logging_redaction()
     return redactor
 
@@ -393,18 +439,6 @@ def register_secret(path: str, value: str) -> None:
     """Register a secret resolved during the process (such as from the OS keychain)."""
     install_logging_redaction()
     _process_redactor.add(path, value)
-
-
-def apply_process_redaction(env: Mapping[str, str] | None = None) -> Redactor:
-    """Build the process `Redactor` once from the global config and ``VANTE_*`` environment.
-
-    Called at CLI process start. Because project and investigation configs can't hold secrets
-    (ADR-0014), the global config plus ``VANTE_*`` plus the OS keychain covers every secret.
-    Refuse to start the command if global settings cannot be validated.
-    """
-    install_logging_redaction()
-    config = load_config(env=env)
-    return configure_redactor(config)
 
 
 def reset_redactor() -> None:

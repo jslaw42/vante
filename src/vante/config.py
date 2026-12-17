@@ -32,13 +32,15 @@ import json
 import os
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import timedelta
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, get_args, get_origin
+from urllib.parse import unquote, urlsplit
 
 from pydantic import (
     AfterValidator,
@@ -685,6 +687,14 @@ def _leaf_keys(loc: tuple[int | str, ...], value: object) -> list[tuple[int | st
 
 
 def _is_setting(model: type[BaseModel], loc: tuple[int | str, ...]) -> bool:
+    return _annotation_at(model, loc) is not _NOT_A_SETTING
+
+
+_NOT_A_SETTING = object()
+
+
+def _annotation_at(model: type[BaseModel], loc: tuple[int | str, ...]) -> object:
+    """The type annotation of the setting at `loc` in `model`, or `_NOT_A_SETTING`."""
     annotation: object = model
     for part in loc:
         if get_origin(annotation) is dict:  # a table of named entries, such as [adapters.<name>]
@@ -692,11 +702,55 @@ def _is_setting(model: type[BaseModel], loc: tuple[int | str, ...]) -> bool:
         elif isinstance(annotation, type) and issubclass(annotation, BaseModel):
             info = annotation.model_fields.get(str(part))
             if info is None:
-                return False
+                return _NOT_A_SETTING
             annotation = info.annotation
         else:
-            return False
-    return True
+            return _NOT_A_SETTING
+    return annotation
+
+
+def unvalidated_secrets(env: Mapping[str, str] | None = None) -> list[tuple[str, str]]:
+    """``(key, value)`` for every secret in the global config and ``VANTE_*``, unvalidated.
+
+    A config that fails validation yields no `Config` to find its secrets in, yet its
+    `ConfigError` must still name the file and the key (ADR-0014). These values let the
+    redactor withhold any secret that error would echo: strings at a secret-typed key, such
+    as ``keys.<name>``, and the password of any URL. Unreadable sources yield nothing.
+    """
+    if env is None:
+        env = os.environ
+    layers: list[Mapping[str, Any]] = []
+    with suppress(ConfigError):  # unreadable TOML names no key, so it echoes no value
+        layers.append(_read_toml(global_config_path(env)))
+    for name, value in env.items():
+        if name.startswith(ENV_PREFIX):
+            layers.append(_nest(tuple(name.removeprefix(ENV_PREFIX).lower().split("__")), value))
+    return [secret for layer in layers for secret in _secret_leaves(layer, ())]
+
+
+def _secret_leaves(data: Mapping[str, Any], path: tuple[str, ...]) -> Iterator[tuple[str, str]]:
+    for key, value in data.items():
+        loc = (*path, str(key))
+        if isinstance(value, dict):
+            yield from _secret_leaves(value, loc)
+        elif isinstance(value, str):
+            if _mentions_secret(_annotation_at(_GlobalLayer, loc)):
+                yield ".".join(loc), value
+            elif (password := _url_password(value)) is not None:
+                yield ".".join(loc), password
+                if unquote(password) != password:
+                    yield ".".join(loc), unquote(password)
+
+
+def _mentions_secret(annotation: object) -> bool:
+    return annotation is SecretStr or any(_mentions_secret(arg) for arg in get_args(annotation))
+
+
+def _url_password(value: str) -> str | None:
+    try:
+        return urlsplit(value).password
+    except ValueError:
+        return None
 
 
 def global_config_path(env: Mapping[str, str] | None = None) -> Path:

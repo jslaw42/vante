@@ -6,8 +6,9 @@ key's config path as the account: ``providers.<provider>.api_key`` for a provide
 ``keys.<name>`` for an adapter key, one an adapter's manifest lists in `required_keys`.
 Project and investigation configs can't hold one.
 
-Nothing here imports LangChain, so `vante doctor`, `vante setup` and `vante init` can say
-where a key comes from without loading it (ADR-0005).
+Every key resolved here is registered with the process redactor, so it is never stored or
+logged unredacted (ADR-0014). Nothing here imports LangChain, so `vante doctor`, `vante setup`
+and `vante init` can say where a key comes from without loading it (ADR-0005).
 """
 
 from collections.abc import Mapping
@@ -15,8 +16,18 @@ from collections.abc import Mapping
 import keyring
 import keyring.errors
 
-from vante.config import KEYRING_SERVICE, Config, ModelRole, parse_model_id, setting_source
-from vante.redaction import register_secret
+from vante.config import (
+    KEYRING_SERVICE,
+    KNOWN_PROVIDERS,
+    Config,
+    ConfigError,
+    ModelRole,
+    load_config,
+    parse_model_id,
+    setting_source,
+    unvalidated_secrets,
+)
+from vante.redaction import configure_redactor, register_secret
 
 PROVIDER_NAMES = {"anthropic": "Anthropic"}
 """Each LLM provider's name as the analyst reads it."""
@@ -90,6 +101,29 @@ def provider_key_source(
 def providers_without_key(config: Config) -> list[str]:
     """The providers of the models `config` selects that no secret source has a key for."""
     return [p for p in configured_providers(config) if provider_key(p, config) is None]
+
+
+def register_process_secrets(env: Mapping[str, str] | None = None) -> None:
+    """Build the process redactor at CLI start: the global config's secrets and provider keys.
+
+    Provider keys are resolved now, the keychain included, because any command may echo one.
+    An adapter key held only in the keychain is registered when something resolves it.
+
+    Re-raises the `ConfigError` of global settings that fail validation, after registering
+    their unvalidated secrets and the keychain's provider keys, so the error can name the
+    file and key without echoing a secret value.
+    """
+    try:
+        config = load_config(env=env)
+    except ConfigError:
+        for path, value in unvalidated_secrets(env):
+            register_secret(path, value)
+        for provider in KNOWN_PROVIDERS:
+            _registered(provider_account(provider), None)
+        raise
+    configure_redactor(config)
+    for provider in KNOWN_PROVIDERS:
+        provider_key(provider, config)
 
 
 def keychain_usable() -> bool:

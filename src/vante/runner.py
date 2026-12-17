@@ -59,8 +59,9 @@ from vante.egress import (
     resolve_egress,
 )
 from vante.ingest import AdapterRunMetadata, AdapterRunSummary, RunnerArtifact, ingest
+from vante.keys import adapter_key
 from vante.project import INVESTIGATIONS_DIR
-from vante.redaction import Redactor, sync_redactor
+from vante.redaction import redacting_errors, sync_redactor
 from vante.schema import ContractRecord, VanteId
 from vante.store import Store, StoredEntity, UnknownIdError
 
@@ -102,6 +103,31 @@ async def run_adapter(
     `containers` is the container CLI a container adapter runs through; `None` is the
     configured `container.cli`.
     """
+    # Its errors reach the analyst and agents: none may show a secret (ADR-0014).
+    with redacting_errors():
+        return await _run_adapter(
+            project,
+            adapter,
+            entity,
+            investigation,
+            transport=transport,
+            network=network,
+            registry=registry,
+            containers=containers,
+        )
+
+
+async def _run_adapter(
+    project: Path,
+    adapter: str,
+    entity: VanteId,
+    investigation: str,
+    *,
+    transport: httpx.AsyncBaseTransport | None,
+    network: httpcore.AsyncNetworkBackend | None,
+    registry: Registry | None,
+    containers: ContainerCli | None,
+) -> AdapterRunResult:
     install_log_scrubbing()
     registry = bundled_registry() if registry is None else registry
     manifest, native = _runnable_adapter(registry, adapter)
@@ -122,7 +148,9 @@ async def run_adapter(
         config = load_config(
             project_dir=project, investigation_dir=project / INVESTIGATIONS_DIR / investigation
         )
-        redactor = sync_redactor(config, key_names=manifest.required_keys)
+        sync_redactor(config)
+        for name in manifest.required_keys:
+            adapter_key(name, config)  # registers a keychain-only key before the run can echo it
         egress = resolve_egress(config, manifest.name)
         inputs = (InputEntity(id=target.id, type=target.type, value=target.value),)
         if native is not None and transport is not None and egress.proxy is not None:
@@ -142,9 +170,7 @@ async def run_adapter(
                 raise RunnerError(str(error)) from None
             if transport is None:
                 transport = egress_transport(egress, network)
-            summary = await _run(
-                native, config, store, inputs, investigation, egress, transport, redactor
-            )
+            summary = await _run(native, config, store, inputs, investigation, egress, transport)
         else:
             cli = DockerCli(config.container.cli) if containers is None else containers
             summary = await _run_container(
@@ -224,7 +250,6 @@ async def _run[S](
     investigation: str,
     egress: Egress,
     transport: httpx.AsyncBaseTransport,
-    redactor: Redactor,
 ) -> AdapterRunSummary:
     manifest = native.adapter.manifest
     settings = native.settings(config)
@@ -242,7 +267,7 @@ async def _run[S](
                 inputs=inputs, artifact_dir=artifact_dir, http=http, settings=settings
             )
             started_at = datetime.now(UTC)
-            records = await _collect(native.adapter, context, manifest, egress, redactor)
+            records = await _collect(native.adapter, context, manifest, egress)
             ended_at = datetime.now(UTC)
         run = AdapterRunMetadata(
             manifest=manifest,
@@ -266,25 +291,21 @@ def _command(manifest: AdapterManifest, inputs: Sequence[InputEntity]) -> str:
 
 
 async def _collect[S](
-    adapter: Adapter[S],
-    context: RunContext[S],
-    manifest: AdapterManifest,
-    egress: Egress,
-    redactor: Redactor,
+    adapter: Adapter[S], context: RunContext[S], manifest: AdapterManifest, egress: Egress
 ) -> list[ContractRecord]:
     """Everything the adapter run returns, within the manifest's timeout.
 
     The run finishes before ingest starts, so the timeout covers the adapter
     run alone and never interrupts the store transaction. A failure's message
-    never shows configured secrets or the egress proxy's credentials, and then
-    doesn't chain the original error, whose text would.
+    never shows the egress proxy's credentials, and then doesn't chain the
+    original error, whose text would.
     """
     seconds = manifest.timeout.total_seconds()
     try:
         async with asyncio.timeout(seconds):
             return [record async for record in adapter.run(context)]
     except AdapterRunError as error:
-        message = redactor.redact_text(egress.redact(str(error)))
+        message = egress.redact(str(error))
         if message == str(error):
             raise
         raise AdapterRunError(message) from None
@@ -293,6 +314,6 @@ async def _collect[S](
             f"the {manifest.name} adapter run timed out after {seconds:g} s"
         ) from None
     except Exception as error:
-        message = redactor.redact_text(egress.redact(str(error)))
+        message = egress.redact(str(error))
         failed = AdapterRunError(f"the {manifest.name} adapter run failed: {message}")
         raise failed from (error if message == str(error) else None)

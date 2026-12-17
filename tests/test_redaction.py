@@ -3,6 +3,7 @@
 # ruff: noqa: S105 -- all keys in these tests are deliberately fake.
 
 import logging
+import traceback
 from pathlib import Path
 from typing import override
 
@@ -15,8 +16,7 @@ from keyring.backend import KeyringBackend
 from pydantic import JsonValue
 
 from vante.config import load_config
-from vante.keys import KEYRING_SERVICE, adapter_key
-from vante.llm import resolve_api_key
+from vante.keys import KEYRING_SERVICE, adapter_key, provider_key, register_process_secrets
 from vante.redaction import (
     MIN_SECRET_LENGTH,
     RedactingFilter,
@@ -142,7 +142,7 @@ def test_redact_attributes_and_value_recurse_through_keys_and_nested_containers(
     )
 
 
-def test_from_config_extracts_secret_fields_url_passwords_and_keychain_keys(
+def test_process_secrets_cover_config_fields_url_passwords_and_keychain_keys(
     tmp_path: Path, fake_keyring: MemoryKeyring
 ) -> None:
     xdg = tmp_path / "xdg"
@@ -159,11 +159,12 @@ def test_from_config_extracts_secret_fields_url_passwords_and_keychain_keys(
         KEYRING_SERVICE, "providers.anthropic.api_key", "sk-ant-keychain-8888"
     )
     fake_keyring.set_password(KEYRING_SERVICE, "keys.hibp", "hibp-keychain-7777")
-    config = load_config(env={"XDG_CONFIG_HOME": str(xdg)})
+    env = {"XDG_CONFIG_HOME": str(xdg)}
 
-    redactor = Redactor.from_config(config, key_names=("hibp",))
+    register_process_secrets(env)
+    adapter_key("hibp", load_config(env=env))
 
-    assert redactor.redact_text(
+    assert process_redactor().redact_text(
         "llm=sk-ant-keychain-8888 shodan=shodan-from-toml-123 hibp=hibp-keychain-7777 "
         "dns=dns-pass-9999 proxy=p@ssword123 enc=p%40ssword123 short=tiny123 sp=s@cret se=s%40cret"
     ) == (
@@ -177,7 +178,7 @@ def test_from_config_extracts_secret_fields_url_passwords_and_keychain_keys(
     )
 
 
-def test_from_config_ignores_unavailable_keychain(tmp_path: Path) -> None:
+def test_process_secrets_ignore_an_unavailable_keychain(tmp_path: Path) -> None:
     class _BrokenKeyring(KeyringBackend):
         priority = 1
 
@@ -189,20 +190,35 @@ def test_from_config_ignores_unavailable_keychain(tmp_path: Path) -> None:
         def set_password(self, service: str, username: str, password: str) -> None:
             raise keyring.errors.NoKeyringError("no backend")
 
-    config = load_config(
-        env={
-            "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
-            "VANTE_KEYS__SHODAN": "shodan-env-secret-1",
-        }
-    )
+    env = {"XDG_CONFIG_HOME": str(tmp_path / "xdg"), "VANTE_KEYS__SHODAN": "shodan-env-secret-1"}
     original = keyring.get_keyring()
     keyring.set_keyring(_BrokenKeyring())
     try:
-        redactor = Redactor.from_config(config, key_names=("hibp",))
+        register_process_secrets(env)
+        assert adapter_key("hibp", load_config(env=env)) is None
     finally:
         keyring.set_keyring(original)
 
-    assert redactor.redact_text("shodan-env-secret-1") == "[REDACTED:keys.shodan]"
+    assert process_redactor().redact_text("shodan-env-secret-1") == "[REDACTED:keys.shodan]"
+
+
+def test_process_secrets_read_each_providers_keychain_key_by_its_own_config(
+    tmp_path: Path, fake_keyring: MemoryKeyring, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vante import keys
+
+    monkeypatch.setattr(keys, "KNOWN_PROVIDERS", ("anthropic", "second"))
+    fake_keyring.set_password(KEYRING_SERVICE, "providers.second.api_key", "second-keychain-42")
+    env = {
+        "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+        "VANTE_PROVIDERS__ANTHROPIC__API_KEY": "sk-ant-env-key-41",
+    }
+
+    register_process_secrets(env)
+
+    assert process_redactor().redact_text("a=sk-ant-env-key-41 b=second-keychain-42") == (
+        "a=[REDACTED:providers.anthropic.api_key] b=[REDACTED:providers.second.api_key]"
+    )
 
 
 def test_keychain_keys_resolved_later_are_registered_on_process_redactor(
@@ -216,7 +232,7 @@ def test_keychain_keys_resolved_later_are_registered_on_process_redactor(
     )
 
     assert adapter_key("shodan", config) == "shodan-late-keychain"
-    assert resolve_api_key("anthropic", config) == "sk-ant-late-keychain"
+    assert provider_key("anthropic", config) == "sk-ant-late-keychain"
 
     assert process_redactor().redact_text("shodan-late-keychain sk-ant-late-keychain") == (
         "[REDACTED:keys.shodan] [REDACTED:providers.anthropic.api_key]"
@@ -935,7 +951,9 @@ async def test_failing_container_and_native_adapters_redact_secrets_from_error_m
     assert "[REDACTED:keys.shodan]" in native_msg
     assert "[REDACTED:keys.hibp]" in native_msg
     assert short_secret in native_msg
-    assert native_err.value.__cause__ is None
+    shown = "".join(traceback.format_exception(native_err.value))
+    assert secret not in shown
+    assert keychain_secret not in shown
 
 
 def test_cli_redacts_secrets_from_error_output(
@@ -1032,7 +1050,7 @@ def test_late_child_handler_receives_redacted_structured_fields() -> None:
 
     # Use only synthetic input and a private logger so even a failed redaction
     # cannot send the test record to application or pytest handlers.
-    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": "fixture-marker"}), keychain=False)
+    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": "fixture-marker"}))
     logger = logging.Logger("vante.test.extra")
     logger.propagate = False
     output = StringIO()
@@ -1096,7 +1114,7 @@ def test_inv_new_refuses_secret_names_and_forbidden_project_keys(
 
 
 def test_structured_logging_cleans_extra_names_and_unused_arguments() -> None:
-    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": "fixture-marker"}), keychain=False)
+    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": "fixture-marker"}))
     records: list[logging.LogRecord] = []
 
     class Capture(logging.Handler):
@@ -1141,7 +1159,7 @@ def test_seed_normalization_cannot_reveal_a_configured_secret(
 def test_log_formatters_cannot_expose_logger_names_or_exception_fields() -> None:
     from io import StringIO
 
-    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": "fixture-marker"}), keychain=False)
+    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": "fixture-marker"}))
     logger = logging.Logger("job.fixture-marker")
     logger.propagate = False
     output = StringIO()
@@ -1183,7 +1201,7 @@ def test_argument_validation_redacts_invalid_choice(
 def test_log_handlers_receive_formatted_tracebacks_without_raw_exception_objects() -> None:
     from io import StringIO
 
-    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": "fixture-marker"}), keychain=False)
+    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": "fixture-marker"}))
     logger = logging.Logger("vante.test.decode")
     logger.propagate = False
     output = StringIO()
@@ -1204,7 +1222,7 @@ def test_log_handlers_receive_formatted_tracebacks_without_raw_exception_objects
 def test_structured_logging_redacts_path_objects_and_preserves_numeric_fields() -> None:
     from io import StringIO
 
-    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": "fixture-marker"}), keychain=False)
+    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": "fixture-marker"}))
     logger = logging.Logger("vante.test.paths")
     logger.propagate = False
     output = StringIO()
@@ -1347,3 +1365,217 @@ def test_inv_new_stores_and_echoes_a_redacted_purpose(
     assert "Purpose: check [REDACTED:keys.demo] exposure" in result.output
     for db_file in tmp_path.glob("vante.db*"):
         assert secret.encode() not in db_file.read_bytes()
+
+
+def _global_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> Path:
+    import os
+
+    for name in list(os.environ):
+        if name.startswith("VANTE_"):
+            monkeypatch.delenv(name)
+    xdg = tmp_path / "xdg"
+    config_file = xdg / "vante" / "config.toml"
+    config_file.parent.mkdir(parents=True)
+    config_file.write_text(text, encoding="utf-8")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    return config_file
+
+
+def test_invalid_global_config_names_the_file_and_every_bad_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from vante.cli import app
+
+    config_file = _global_config(tmp_path, monkeypatch, "[container]\ncli = 42\n[bogus]\nx = 1\n")
+
+    result = CliRunner().invoke(app, ["doctor"])
+
+    assert result.exit_code == 1
+    assert f"error: {config_file}:" in result.output
+    assert "container.cli: Input should be a valid string" in result.output
+    assert "bogus.x is not a known setting" in result.output
+
+
+def test_invalid_global_config_withholds_secret_values_its_errors_would_echo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from vante.cli import app
+
+    secret = "fixture-global-secret-77"
+    _global_config(
+        tmp_path,
+        monkeypatch,
+        f'[keys]\nhibp = "{secret}"\n[container]\nextra_args = ["{secret}"]\n',
+    )
+
+    result = CliRunner().invoke(app, ["doctor"])
+
+    assert result.exit_code == 1
+    assert secret not in result.output
+    assert "container.extra_args: Value error, [REDACTED:keys.hibp] is not allowed" in (
+        result.output
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "usage_error"),
+    [
+        (["tool", "list"], "No such command 'tool'"),
+        (["tools", "lst"], "No such command 'lst'"),
+        (["doctor", "--bogus"], "No such option: --bogus"),
+        (["inv", "new"], "Missing argument"),
+    ],
+)
+def test_usage_errors_win_over_an_invalid_global_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], usage_error: str
+) -> None:
+    from typer.testing import CliRunner
+
+    from vante.cli import app
+
+    _global_config(tmp_path, monkeypatch, "[container]\ncli = 42\n")
+
+    result = CliRunner().invoke(app, args)
+
+    assert result.exit_code == 2
+    assert usage_error in result.output
+    assert "container.cli" not in result.output
+
+
+def test_help_wins_over_an_invalid_global_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from vante.cli import app
+
+    _global_config(tmp_path, monkeypatch, "[container]\ncli = 42\n")
+
+    result = CliRunner().invoke(app, ["tools", "info", "--help"])
+
+    assert result.exit_code == 0
+    assert "Show an adapter's manifest" in result.output
+
+
+def test_usage_errors_redact_secrets_from_an_invalid_global_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from vante.cli import app
+
+    secret = "fixture-global-secret-78"
+    _global_config(tmp_path, monkeypatch, f'[keys]\nhibp = "{secret}"\n[container]\ncli = 42\n')
+
+    result = CliRunner().invoke(app, [secret])
+
+    assert result.exit_code == 2
+    assert secret not in result.output
+    assert "No such command" in result.output
+
+
+def test_unexpected_cli_errors_reach_the_traceback_redacted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import traceback
+
+    from typer.testing import CliRunner
+
+    from vante import cli as cli_module
+
+    secret = "fixture-unexpected-secret-1"
+    _global_config(tmp_path, monkeypatch, f'[keys]\nhibp = "{secret}"\n')
+
+    def explode(*_args: object, **_kwargs: object) -> None:
+        try:
+            raise LookupError(f"inner {secret}")
+        except LookupError as inner:
+            raise ValueError(f"outer {secret}") from inner
+
+    monkeypatch.setattr(cli_module, "diagnose", explode)
+
+    result = CliRunner().invoke(cli_module.app, ["doctor"])
+
+    assert isinstance(result.exception, ValueError)
+    shown = "".join(traceback.format_exception(result.exception))
+    assert secret not in shown
+    assert "outer [REDACTED:keys.hibp]" in shown
+    assert secret not in result.output
+
+
+async def test_run_adapter_redacts_any_error_it_raises(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import traceback
+    from collections.abc import AsyncIterator
+    from datetime import timedelta
+
+    from vante.adapters.base import AdapterManifest, RunContext, Scope
+    from vante.adapters.registry import NativeAdapter, Registry
+    from vante.config import Config
+    from vante.project import init_project, new_investigation
+    from vante.runner import run_adapter
+    from vante.schema import ContractRecord, EntityType, VanteId
+
+    secret = "fixture-settings-secret-2"
+    _global_config(tmp_path, monkeypatch, f'[keys]\nshodan = "{secret}"\n')
+    project = await init_project(tmp_path / "case")
+    await new_investigation(project, "inv-1", ["domain:example.com"])
+
+    class _Native:
+        manifest = AdapterManifest(
+            name="leaky-settings",
+            version="0.1.0",
+            accepts=frozenset({EntityType.DOMAIN}),
+            produces=frozenset({EntityType.DOMAIN}),
+            scope=Scope.PASSIVE,
+            batch=False,
+            timeout=timedelta(seconds=30),
+            proxy=True,
+            required_keys=frozenset({"shodan"}),
+        )
+
+        async def run(self, context: RunContext[Config]) -> AsyncIterator[ContractRecord]:
+            raise AssertionError("its settings fail before it runs")
+            yield  # pragma: no cover
+
+    def settings(config: Config) -> Config:
+        raise OSError(2, f"no such file {secret}", f"/keys/{secret}")
+
+    registry = Registry(
+        adapters={
+            "leaky-settings": NativeAdapter(
+                adapter=_Native(), settings=settings, endpoint=lambda _s: None
+            )
+        }
+    )
+    with pytest.raises(OSError, match="no such file") as error:
+        await run_adapter(
+            project,
+            "leaky-settings",
+            VanteId.parse("e1"),
+            "inv-1",
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200)),
+            registry=registry,
+        )
+
+    shown = "".join(traceback.format_exception(error.value))
+    assert secret not in shown
+    assert "[REDACTED:keys.shodan]" in shown
+
+
+def test_warnings_are_formatted_redacted() -> None:
+    import warnings
+
+    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": "fixture-warning-3"}))
+
+    shown = warnings.formatwarning(
+        "deprecated fixture-warning-3", UserWarning, "fixture-warning-3.py", 7
+    )
+
+    assert "fixture-warning-3" not in shown
+    assert "deprecated [REDACTED:keys.demo]" in shown
