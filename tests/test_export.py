@@ -14,7 +14,7 @@ from test_adapters_dns import RESOLVER, replay_fixtures
 import vante
 from vante.export import export_json
 from vante.project import init_project, new_investigation
-from vante.runner import run_native_adapter
+from vante.runner import run_adapter
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.store import AdapterRun, AnalystInput, Relation, Store
 
@@ -106,7 +106,7 @@ async def test_a_seed_is_exported_as_an_entity_resting_on_analyst_input(project:
 async def dns_run(project: Path) -> None:
     """Seed example.com in investigation acme and run the dns adapter on it."""
     await new_investigation(project, "acme", ["domain:example.com"])
-    await run_native_adapter(
+    await run_adapter(
         project, "dns", VanteId.parse("e1"), "acme", transport=httpx.MockTransport(replay_fixtures)
     )
 

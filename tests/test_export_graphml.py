@@ -12,7 +12,7 @@ from test_adapters_dns import RESOLVER, replay_fixtures
 import vante
 from vante.export import export_graphml
 from vante.project import init_project, new_investigation
-from vante.runner import run_native_adapter
+from vante.runner import run_adapter
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.store import AnalystInput, Relation, Store
 
@@ -343,7 +343,7 @@ async def test_graphml_export_is_deterministic_and_carries_no_secret(
 ) -> None:
     monkeypatch.setenv("VANTE_DNS__RESOLVER", f"{RESOLVER}?key=s3cret")
     await new_investigation(project, "acme", ["domain:example.com"])
-    await run_native_adapter(
+    await run_adapter(
         project,
         "dns",
         VanteId.parse("e1"),
