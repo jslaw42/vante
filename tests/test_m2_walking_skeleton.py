@@ -7,6 +7,10 @@ subfinder wrapper in-process on the stdin vante wrote, over subfinder's recorded
 `tests/fixtures/subfinder/` (the part of it found under example.com, which is what a run over
 example.com alone prints), and writes into the run directory vante mounted. The registry is
 vante's own adapters with the fixture `images.lock`, which pins subfinder.
+
+It runs again under a proxy profile (ADR-0021). There the fake's run executes the wrapper's
+real path, with a stand-in for the subfinder binary that writes the same recorded output and
+keeps the proxy config the wrapper gave it, so `ADAPTER_PROXY` is followed into the tool.
 """
 
 import asyncio
@@ -14,7 +18,8 @@ import hashlib
 import io
 import json
 import os
-from collections.abc import Callable
+import subprocess
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
@@ -67,6 +72,39 @@ def subfinder_image(tmp: Path) -> Callable[[FakeRun], bytes]:
         stdout = io.StringIO()
         wrapper.run(
             io.StringIO(run.stdin.decode()), stdout, env=env, artifacts=run.run_dir, tmp=tmp
+        )
+        return stdout.getvalue().encode()
+
+    return run
+
+
+class Subfinder:
+    """The subfinder binary: writes the recorded output to its `-o` file and keeps the
+    proxy config file the wrapper passed it."""
+
+    def __init__(self) -> None:
+        self.configs: list[str] = []
+
+    def __call__(self, argv: Sequence[str], timeout: float) -> subprocess.CompletedProcess[bytes]:
+        if "-config" in argv:
+            self.configs.append(Path(argv[argv.index("-config") + 1]).read_text())
+        Path(argv[argv.index("-o") + 1]).write_bytes(UNDER_EXAMPLE_COM)
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+
+def subfinder_image_running(tmp: Path, subfinder: Subfinder) -> Callable[[FakeRun], bytes]:
+    """The subfinder image running its tool, with the environment vante gave the container."""
+
+    def run(run: FakeRun) -> bytes:
+        env = {"ADAPTER_VERSION": registry().images["subfinder"].version, **run.env}
+        stdout = io.StringIO()
+        wrapper.run(
+            io.StringIO(run.stdin.decode()),
+            stdout,
+            env=env,
+            artifacts=run.run_dir,
+            tmp=tmp,
+            subfinder=subfinder,
         )
         return stdout.getvalue().encode()
 
@@ -150,6 +188,60 @@ def test_the_m2_walking_skeleton_from_init_through_a_container_adapter_to_export
     assert raw_output["media_type"] == "application/jsonl"
     assert artifact(raw_output["sha256"]) == UNDER_EXAMPLE_COM
     assert hashlib.sha256(UNDER_EXAMPLE_COM).hexdigest() == raw_output["sha256"]
+    evidence_ids = {evidence["id"] for evidence in document["evidence"]}
+    cited = [*document["entities"], *document["relations"]]
+    assert all(item["evidence"] and set(item["evidence"]) <= evidence_ids for item in cited)
+    assert not list((Path.cwd() / "artifacts" / ".runs").iterdir())
+
+
+TOR = (
+    '[egress]\nprofile = "tor"\n'
+    '[egress.profiles.tor]\nurl = "socks5h://tor-user:hunter2@127.0.0.1:9050"\n'
+)
+
+
+def test_the_m2_walking_skeleton_under_a_proxy_profile_goes_through_the_egress_forwarder(
+    containers: FakeContainerCli, tmp_path: Path
+) -> None:
+    global_config = tmp_path / "xdg" / "vante" / "config.toml"
+    global_config.parent.mkdir(parents=True)
+    global_config.write_text(TOR)
+    subfinder = Subfinder()
+    containers.stdout = subfinder_image_running(tmp_path, subfinder)
+    invoke("init")
+    invoke("inv", "new", "acme", "--seed", "domain:example.com")
+
+    pulled = invoke("tools", "pull")
+    invoke("dev", "run", "subfinder", "e1")
+    exported = invoke("export", "--format", "json")
+    document = json.loads(exported)
+
+    assert sorted(containers.pulls) == [FORWARDER, SUBFINDER]
+    assert pulled.endswith("2 images, 200.0 MB in total\n")
+    [container_run] = containers.runs
+    token = container_run.args[container_run.args.index("--name") + 1].removeprefix("vante-")
+    network = f"vante-egress-{token}"
+    # The tool sits on the egress network, with no DNS of its own and the proxy by name only.
+    assert container_run.args[container_run.args.index("--network") + 1] == network
+    assert container_run.args[container_run.args.index("--dns") + 1] == "127.0.0.1"
+    assert container_run.env == {"ADAPTER_PROXY": "socks5h://tor-user:hunter2@172.30.0.2:1080"}
+    # The wrapper handed the forwarder's address, credentials kept, to subfinder's config.
+    assert subfinder.configs == ['proxy: "socks5h://tor-user:hunter2@172.30.0.2:1080"\n']
+    commands = [" ".join(command[:2]) for command in containers.log]
+    assert commands.index("network create") < commands.index("run -d") < len(commands) - 2
+    assert containers.log[-1] == ("network", "rm", network)
+    values = {entity["id"]: entity["value"] for entity in document["entities"]}
+    assert [
+        (relation["type"], values[relation["source"]], values[relation["target"]])
+        for relation in document["relations"]
+    ] == [("subdomain_of", host, "example.com") for host in FOUND_UNDER_EXAMPLE_COM]
+    _, run = document["evidence"]
+    assert run["egress"] == "tor (socks5h)"
+    assert " --network '<egress-network>' --dns 127.0.0.1 " in run["command"]
+    assert run["command"].endswith(f" -e ADAPTER_PROXY {SUBFINDER}")
+    # Neither the proxy's credentials nor its address are anywhere in the project's export.
+    for secret in ("hunter2", "tor-user", "127.0.0.1:9050", "172.30.0.2"):
+        assert secret not in exported
     evidence_ids = {evidence["id"] for evidence in document["evidence"]}
     cited = [*document["entities"], *document["relations"]]
     assert all(item["evidence"] and set(item["evidence"]) <= evidence_ids for item in cited)
