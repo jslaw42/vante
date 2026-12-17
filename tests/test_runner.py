@@ -461,3 +461,15 @@ async def test_debug_logs_of_a_proxied_run_never_show_the_proxy_credentials(
     assert "setup_socks5_connection" in caplog.text
     assert "pr0xy-pa55" not in caplog.text
     assert "analyst" not in caplog.text
+
+
+async def test_a_replacement_transport_is_refused_under_a_proxy_profile(
+    project: Path, tmp_path: Path
+) -> None:
+    # Its traffic would go wherever it sends it, while evidence named the proxy profile.
+    global_config(tmp_path, '[egress]\nprofile = "tor"\n' + TOR)
+
+    with pytest.raises(RunnerError, match="replaces the egress"):
+        await run_native_adapter(
+            project, "dns", E1, "acme", transport=replay(), network=FakeProxy(replay_fixtures)
+        )

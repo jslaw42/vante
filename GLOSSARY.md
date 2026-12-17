@@ -156,6 +156,10 @@ _Avoid_: Network mode, exit
 A named egress defined in the global config: the built-in `direct`, or a proxy URL such as `socks5h://127.0.0.1:9050`. Any config layer selects one by name, and evidence records its name and proxy scheme. A *proxy profile* is any egress profile other than `direct`.
 _Avoid_: Proxy setting, network profile
 
+**Egress pin**:
+A project's choice of egress profile for one adapter (`[egress.adapters] <adapter> = "<profile>"`). It wins over every config layer's selection, for example to keep an adapter that can't use a proxy on `direct`.
+_Avoid_: Egress override, adapter route
+
 **Egress forwarder**:
 A relay container vante starts for each proxied container adapter run. It is the only thing the tool's container can reach, and it passes the traffic on to the egress profile's proxy.
 _Avoid_: Sidecar, proxy container, gateway

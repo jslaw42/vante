@@ -39,7 +39,9 @@ from vante.egress import (
     EgressError,
     check_reachable,
     egress_transport,
+    install_log_scrubbing,
     refuse_environment_proxy,
+    refuse_unproxyable,
     resolve_egress,
 )
 from vante.ingest import AdapterRunMetadata, AdapterRunSummary, ingest
@@ -86,6 +88,7 @@ async def run_native_adapter(
     `registry` is where `adapter` is looked up; `None` is the adapters this release ships.
     Container adapters are known there but refused: running them comes later (ADR-0020).
     """
+    install_log_scrubbing()
     native = _native_adapter(bundled_registry() if registry is None else registry, adapter)
     async with await Store.open(project) as store:
         # Checked first: the name becomes a path when the investigation's config is read.
@@ -106,7 +109,13 @@ async def run_native_adapter(
             project_dir=project, investigation_dir=project / INVESTIGATIONS_DIR / investigation
         )
         egress = resolve_egress(config, manifest.name)
+        if transport is not None and egress.proxy is not None:
+            raise RunnerError(
+                f"a test transport replaces the egress, so it can't be used under the egress "
+                f"profile {egress.profile}"
+            )
         try:
+            refuse_unproxyable(egress, manifest)
             refuse_environment_proxy(egress)
             await check_reachable(egress, network)
         except EgressError as error:

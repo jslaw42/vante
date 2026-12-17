@@ -25,7 +25,7 @@ import httpcore
 import httpx
 from pydantic import AnyUrl
 
-from vante.adapters.base import redact_url
+from vante.adapters.base import AdapterManifest, redact_url
 from vante.config import DIRECT, Config
 
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
@@ -47,7 +47,29 @@ def _hide_socks_credentials(record: logging.LogRecord) -> bool:
 
 
 _SOCKS_AUTH = re.compile(r"auth=(?!None$).*$", re.DOTALL)
-logging.getLogger("httpcore.socks").addFilter(_hide_socks_credentials)
+
+
+def _redact_request_url(record: logging.LogRecord) -> bool:
+    # httpx logs each request's URL as a %s argument at INFO; a URL may carry a key.
+    if isinstance(record.args, tuple):
+        record.args = tuple(
+            redact_url(str(arg)) if isinstance(arg, httpx.URL) else arg for arg in record.args
+        )
+    return True
+
+
+def install_log_scrubbing() -> None:
+    """Keep proxy credentials and URL secrets out of the HTTP libraries' logs. Idempotent."""
+    socks = logging.getLogger("httpcore.socks")
+    if _hide_socks_credentials not in socks.filters:
+        socks.addFilter(_hide_socks_credentials)
+    requests = logging.getLogger("httpx")
+    if _redact_request_url not in requests.filters:
+        requests.addFilter(_redact_request_url)
+    # hpack's DEBUG log of HTTP/2 headers includes the request path, query and all.
+    hpack = logging.getLogger("hpack")
+    if hpack.getEffectiveLevel() < logging.WARNING:
+        hpack.setLevel(logging.WARNING)
 
 
 class EgressError(Exception):
@@ -74,9 +96,11 @@ class Egress:
     def redact(self, text: str) -> str:
         """`text`, such as an error message, without the proxy's credentials."""
         text = _USERINFO.sub(r"\1***@", text)
-        if self.proxy is not None:
-            for secret in filter(None, (self.proxy.username, self.proxy.password)):
-                text = text.replace(secret, "***").replace(unquote(secret), "***")
+        # The username only goes with a URL's userinfo: replacing it everywhere would mangle
+        # messages when it is a common word. The password is hidden wherever it appears.
+        if self.proxy is not None and self.proxy.password is not None:
+            secret = self.proxy.password
+            text = text.replace(secret, "***").replace(unquote(secret), "***")
         return text
 
 
@@ -90,6 +114,16 @@ def resolve_egress(config: Config, adapter: str) -> Egress:
     if profile == DIRECT:
         return Egress(profile=DIRECT)
     return Egress(profile=profile, proxy=config.egress.profiles[profile].url)
+
+
+def refuse_unproxyable(egress: Egress, manifest: AdapterManifest) -> None:
+    """Refuse a proxy profile for an adapter whose manifest says it can't use a proxy."""
+    if egress.proxy is not None and not manifest.proxy:
+        raise EgressError(
+            f"the {manifest.name} adapter can't run behind a proxy, but the egress profile "
+            f"{egress.profile} is selected for it; pin it to {DIRECT} in the project config "
+            f'([egress.adapters] {manifest.name} = "{DIRECT}") to run it'
+        )
 
 
 def refuse_environment_proxy(egress: Egress, env: Mapping[str, str] | None = None) -> None:
@@ -124,7 +158,9 @@ async def check_reachable(
         return
     network = _real_network() if network is None else network
     try:
-        stream = await network.connect_tcp(url.host or "", _port(url), timeout=REACHABILITY_TIMEOUT)
+        stream = await network.connect_tcp(
+            _proxy(url).url.host, _port(url), timeout=REACHABILITY_TIMEOUT
+        )
     except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as error:
         raise EgressError(
             f"the egress profile {egress.profile} can't reach its proxy {_shown(url)} "
@@ -153,11 +189,26 @@ def egress_transport(
     asked to tunnel with ``CONNECT host:port``, which leaves the lookup to the proxy too.
     """
     ssl_context = httpx.create_ssl_context(trust_env=False)
-    transport = httpx.AsyncHTTPTransport(verify=ssl_context, http2=True, trust_env=False)
-    # The pool is the one httpx would build for the same proxy, plus `network`, which
-    # httpx has no parameter for. It is how tests put a fake proxy beneath the transport.
-    transport._pool = _pool(egress, ssl_context, _real_network() if network is None else network)
+    transport = httpx.AsyncHTTPTransport(
+        verify=ssl_context,
+        http2=True,
+        trust_env=False,
+        proxy=None if egress.proxy is None else _proxy(egress.proxy),
+        limits=_LIMITS,
+    )
+    if network is None:
+        return transport
+    # Tests only: swap in the same pool over `network`, which httpx has no parameter for.
+    # If httpx ever moves its pool, fail rather than leave the test network unused.
+    if not isinstance(getattr(transport, "_pool", None), httpcore.AsyncConnectionPool):
+        raise EgressError("vante can't put the test network under this httpx's transport")
+    transport._pool = _pool(egress, ssl_context, network)
     return transport
+
+
+def _proxy(url: AnyUrl) -> httpx.Proxy:
+    """The profile's proxy for httpx, with its port spelled out and its credentials unquoted."""
+    return httpx.Proxy(httpx.URL(str(url)).copy_with(port=_port(url)))
 
 
 def _pool(
@@ -172,7 +223,7 @@ def _pool(
             max_keepalive_connections=_LIMITS.max_keepalive_connections,
             keepalive_expiry=_LIMITS.keepalive_expiry,
         )
-    proxy = httpx.Proxy(str(egress.proxy))  # parses and unquotes the credentials
+    proxy = _proxy(egress.proxy)
     proxy_url = httpcore.URL(
         scheme=proxy.url.raw_scheme,
         host=proxy.url.raw_host,

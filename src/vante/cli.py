@@ -143,7 +143,7 @@ def export(
 
 
 def dev_run_transport() -> httpx.AsyncBaseTransport | None:
-    """The HTTP transport `vante dev run` gives the runner: `None`, the real network.
+    """The HTTP transport `vante dev run` gives the runner: `None`, the run's egress.
 
     This is the one seam for tests, which replace it with a fake transport.
     """
