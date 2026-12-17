@@ -192,6 +192,10 @@ _Avoid_: Egress override, adapter route
 A relay container vante starts for each proxied container adapter run. It is the only thing the tool's container can reach, and it passes the traffic on to the egress profile's proxy.
 _Avoid_: Sidecar, proxy container, gateway
 
+**Egress network**:
+The per-run `--internal` Docker network, `vante-egress-<token>`, that a proxied container adapter run's container joins. Its only other member is the egress forwarder, so the container has no other route out. The recorded command shows it as `<egress-network>`.
+_Avoid_: Proxy network, sandbox network
+
 **Contract record**:
 One line of an adapter's JSONL output: a header, entity, relation, claim or artifact record.
 _Avoid_: Message, event, row

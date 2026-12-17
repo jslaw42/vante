@@ -17,6 +17,9 @@ on:
       - "adapters/**"
       - ".github/workflows/images.yml"
       - ".github/scripts/check_adapter_output.py"
+      - ".github/scripts/connect_proxy.py"
+      - ".github/scripts/egress_leak_probe.py"
+      - ".github/scripts/egress_leak_test.sh"
       - "tests/fixtures/**"
   push:
     branches: [main]
@@ -24,6 +27,9 @@ on:
       - "adapters/**"
       - ".github/workflows/images.yml"
       - ".github/scripts/check_adapter_output.py"
+      - ".github/scripts/connect_proxy.py"
+      - ".github/scripts/egress_leak_probe.py"
+      - ".github/scripts/egress_leak_test.sh"
       - "tests/fixtures/**"
   workflow_dispatch:
 
@@ -188,8 +194,27 @@ jobs:
             "$work/artifacts" "$NAME" "${TAG%-*}"
           echo "$NAME: $(wc -l < "$work/records.jsonl") valid records"
 
+  # The egress leak test (ADR-0021): builds the egress forwarder from this commit and sets up
+  # what vante sets up for a proxied run, with a throwaway test proxy behind the forwarder. A
+  # probe on the --internal network that ignores the proxy must neither resolve a name nor
+  # connect out, and must get out through ADAPTER_PROXY. Needs the network, so it can't be a
+  # pytest test. Gated like smoke: any image to build, the forwarder or an adapter, runs it.
+  leak:
+    needs: plan
+    if: needs.plan.outputs.build != '[]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          docker build -t vante-leak/egress-forwarder adapters/egress-forwarder
+          .github/scripts/egress_leak_test.sh vante-leak/egress-forwarder
+
   build:
-    needs: [plan, smoke]
+    needs: [plan, smoke, leak]
     if: needs.plan.outputs.build != '[]'
     name: build (${{ matrix.adapter.name }})
     runs-on: ubuntu-latest
@@ -236,7 +261,7 @@ jobs:
         run: cosign sign --yes "$IMAGE@$DIGEST"
 
   update-lock:
-    needs: [plan, smoke, build]
+    needs: [plan, smoke, leak, build]
     # Also runs when nothing needed a build, so pins that a cancelled run never
     # wrote still land.
     if: >-
@@ -245,6 +270,7 @@ jobs:
       && github.ref == 'refs/heads/main'
       && needs.plan.result == 'success'
       && contains(fromJSON('["success", "skipped"]'), needs.smoke.result)
+      && contains(fromJSON('["success", "skipped"]'), needs.leak.result)
       && contains(fromJSON('["success", "skipped"]'), needs.build.result)
     runs-on: ubuntu-latest
     permissions:
