@@ -19,7 +19,8 @@ from langchain_anthropic import ChatAnthropic
 
 from vante import llm
 from vante.config import Config, ModelRole, load_config
-from vante.llm import ANTHROPIC_BASE_URL, KEYRING_SERVICE, LlmError, chat_model
+from vante.keys import KEYRING_SERVICE
+from vante.llm import ANTHROPIC_BASE_URL, LlmError, chat_model
 
 _ANTHROPIC_OK_JSON = {
     "id": "msg_test",

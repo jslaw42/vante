@@ -1648,6 +1648,7 @@ dependencies = [
     { name = "langchain-core" },
     { name = "pydantic" },
     { name = "rich" },
+    { name = "tomlkit" },
     { name = "typer" },
 ]
 
@@ -1674,6 +1675,7 @@ requires-dist = [
     { name = "langchain-core", specifier = ">=1.9.5" },
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "rich", specifier = ">=13.8" },
+    { name = "tomlkit", specifier = ">=0.15.3" },
     { name = "typer", specifier = ">=0.29" },
 ]
 

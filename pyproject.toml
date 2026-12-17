@@ -30,6 +30,7 @@ dependencies = [
     "langchain-core>=1.9.5",
     "pydantic>=2.14.4",
     "rich>=13.8",
+    "tomlkit>=0.15.3",
     "typer>=0.29",
 ]
 

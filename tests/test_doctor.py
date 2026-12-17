@@ -12,6 +12,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from conftest import MemoryKeyring
 from fake_containers import DOCKER_INFO, FakeContainerCli
 from fake_proxy import FakeProxy
 from keyring.backend import KeyringBackend
@@ -24,6 +25,12 @@ from vante.doctor import Check, Report, Status, diagnose
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
 FORWARDER = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "1" * 64
+
+
+@pytest.fixture(autouse=True)
+def provider_key(fake_keyring: MemoryKeyring) -> None:
+    """A key in the keychain, so only the tests about the LLM provider find none."""
+    fake_keyring.set_password("vante", "providers.anthropic.api_key", "sk-ant-doctor-test-key")
 
 
 @pytest.fixture

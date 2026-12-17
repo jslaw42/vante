@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from conftest import MemoryKeyring
 from fake_containers import FakeContainerCli
 from fake_proxy import FakeProxy
 from typer.testing import CliRunner
@@ -23,6 +24,12 @@ REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
 
 
+@pytest.fixture(autouse=True)
+def provider_key(fake_keyring: MemoryKeyring) -> None:
+    """A key in the keychain, so only the tests about the LLM provider find none."""
+    fake_keyring.set_password("vante", "providers.anthropic.api_key", "sk-ant-doctor-test-key")
+
+
 def pinned_registry() -> Registry:
     registry = load_registry(
         adapters_dir=REGISTRY_FIXTURES / "adapters", lock=REGISTRY_FIXTURES / "images.lock"
@@ -35,7 +42,7 @@ def pinned_registry() -> Registry:
 def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """No real global config or `VANTE_*` variables, the fixture registry and a wide table."""
     for name in list(os.environ):
-        if name.startswith("VANTE_"):
+        if name.startswith(("VANTE_", "ANTHROPIC_")):
             monkeypatch.delenv(name)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("COLUMNS", "200")
@@ -164,3 +171,53 @@ def test_doctor_shows_llm_egress_profile_and_exits_1_when_unreachable(
     )
     assert "s3cret-pass" not in fail_result.output
     assert "Something selected can't run." in fail_shown
+
+
+def test_doctor_says_where_the_llm_providers_key_comes_from_but_never_shows_it(
+    containers: FakeContainerCli,
+) -> None:
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 0, result.output
+    shown = lines(result.stdout)
+    assert "LLM" in shown
+    assert (
+        "✓ anthropic a key is configured, from the OS keychain "
+        "(service vante, account providers.anthropic.api_key)"
+    ) in shown
+    assert "sk-ant-doctor-test-key" not in result.output
+
+
+def test_doctor_names_the_vante_variable_when_the_key_comes_from_it(
+    containers: FakeContainerCli, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", "sk-ant-from-the-environment")
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 0, result.output
+    assert "✓ anthropic a key is configured, from VANTE_PROVIDERS__ANTHROPIC__API_KEY" in lines(
+        result.stdout
+    )
+    assert "sk-ant-from-the-environment" not in result.output
+
+
+def test_doctor_exits_1_without_a_key_and_warns_that_anthropic_api_key_is_ignored(
+    containers: FakeContainerCli, fake_keyring: MemoryKeyring, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_keyring.delete_password("vante", "providers.anthropic.api_key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-someone-elses-key")
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 1, result.output
+    shown = lines(result.stdout)
+    assert (
+        "! ANTHROPIC_API_KEY is set, but vante ignores it: vante's Anthropic key comes only from "
+        "VANTE_PROVIDERS__ANTHROPIC__API_KEY, the global config or the OS keychain"
+    ) in shown
+    assert (
+        "✗ anthropic no key is configured; run `vante setup` to store one in the OS keychain, "
+        "or set VANTE_PROVIDERS__ANTHROPIC__API_KEY"
+    ) in shown
+    assert "sk-ant-someone-elses-key" not in result.output

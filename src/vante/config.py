@@ -540,7 +540,7 @@ def _layers(
     """Every config source, lowest precedence first."""
     if env is None:
         env = os.environ
-    files = {"global": _global_config_path(env)}
+    files = {"global": global_config_path(env)}
     if project_dir is not None:
         files["project"] = project_dir / "vante.toml"
     if investigation_dir is not None:
@@ -696,7 +696,11 @@ def _is_setting(model: type[BaseModel], loc: tuple[int | str, ...]) -> bool:
     return True
 
 
-def _global_config_path(env: Mapping[str, str]) -> Path:
+def global_config_path(env: Mapping[str, str] | None = None) -> Path:
+    """The global config file, ``$XDG_CONFIG_HOME/vante/config.toml``; `env` defaults to the
+    process environment."""
+    if env is None:
+        env = os.environ
     xdg = Path(env.get("XDG_CONFIG_HOME", ""))
     if not xdg.is_absolute():  # the XDG spec says to ignore an unset, empty or relative value
         home = env.get("HOME", "")

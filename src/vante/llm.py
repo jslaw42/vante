@@ -21,13 +21,12 @@ import anthropic
 import httpcore
 import httpcore2
 import httpx2
-import keyring
-import keyring.errors
 from langchain_anthropic import ChatAnthropic
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import HumanMessage
 from pydantic import SecretStr
 
-from vante.config import Config, ModelRole, parse_model_id
+from vante.config import AnthropicProviderSettings, Config, ModelRole, parse_model_id
 from vante.egress import (
     Egress,
     EgressError,
@@ -37,7 +36,12 @@ from vante.egress import (
     refuse_environment_proxy,
     resolve_llm_egress,
 )
-from vante.keys import KEYRING_SERVICE
+from vante.keys import (
+    IGNORED_PROVIDER_VARIABLES,
+    provider_account,
+    provider_key,
+    provider_key_variable,
+)
 from vante.telemetry import configure_tracing
 
 ANTHROPIC_BASE_URL = "https://api.anthropic.com"
@@ -53,37 +57,12 @@ Also distinct from `anthropic.DEFAULT_TIMEOUT` (5s connect), which otherwise tri
 SDK's non-streaming guard against `langchain-anthropic`'s default 128k `max_tokens`.
 """
 
-_PROVIDER_ENV_VARS = {
-    "anthropic": ("VANTE_PROVIDERS__ANTHROPIC__API_KEY", "ANTHROPIC_API_KEY"),
-}
+_MIN_REDACTED = 8
+"""Secrets shorter than this aren't redacted, since that would mangle ordinary text."""
 
 
 class LlmError(Exception):
     """A chat model couldn't be built (missing key, unknown role, invalid model or bad egress)."""
-
-
-def keyring_account(provider: str) -> str:
-    """The keychain account name for `provider`'s API key (its config key path)."""
-    return f"providers.{provider}.api_key"
-
-
-def resolve_api_key(provider: str, config: Config) -> str | None:
-    """Resolve `provider`'s API key: ``VANTE_*`` env > global config > OS keychain.
-
-    `load_config` already merges ``VANTE_PROVIDERS__<PROVIDER>__API_KEY`` over the global
-    config's ``[providers.<provider>] api_key`` into `config`. When neither sets it, this
-    checks the OS keychain through `keyring` and treats an unavailable keychain as unset.
-    """
-    configured = _configured_api_key(provider, config)
-    if configured is not None:
-        return configured
-    try:
-        from_keychain = keyring.get_password(KEYRING_SERVICE, keyring_account(provider))
-    except keyring.errors.KeyringError:
-        return None
-    if from_keychain is None or not from_keychain.strip():
-        return None
-    return from_keychain
 
 
 def test_chat_model(role: ModelRole, config: Config, model: str) -> BaseChatModel | None:
@@ -124,7 +103,7 @@ def chat_model(
 
     install_log_scrubbing()
 
-    api_key = resolve_api_key(provider, config)
+    api_key = provider_key(provider, config)
     if api_key is None:
         raise LlmError(_missing_key_message(provider))
 
@@ -140,6 +119,49 @@ def chat_model(
     raise LlmError(f"unsupported provider {provider!r}")
 
 
+def check_api_key(provider: str, key: str, config: Config) -> str | None:
+    """Why `provider` doesn't accept `key`, or `None` if it does.
+
+    Sends one authenticated request that costs nothing, counting a prompt's tokens, with the
+    chat model `chat_model` builds for the first role whose model `provider` serves, so it
+    takes the same client and egress as every LLM call. The answer never contains the key.
+    """
+    role = next(
+        role for role in ModelRole if parse_model_id(config.models.for_role(role))[0] == provider
+    )
+    keyed = config.model_copy(
+        update={
+            "providers": config.providers.model_copy(
+                update={provider: AnthropicProviderSettings(api_key=SecretStr(key))}
+            )
+        }
+    )
+    try:
+        chat_model(role, keyed).get_num_tokens_from_messages([HumanMessage("vante setup")])
+    except anthropic.AuthenticationError:
+        return "the provider refused the key"
+    except anthropic.PermissionDeniedError:
+        return f"the key may not use {config.models.for_role(role)}"
+    except anthropic.APIStatusError as error:
+        answer = f"the provider answered with HTTP {error.status_code}: {error.message}"
+        return _redact(answer, key, provider)
+    except anthropic.APIConnectionError:
+        return (
+            f"couldn't reach {ANTHROPIC_BASE_URL}; check your connection, or run "
+            "`vante setup --no-verify` to store the key without checking it"
+        )
+    except LlmError as error:
+        return _redact(str(error), key, provider)
+    return None
+
+
+def _redact(text: str, key: str, provider: str) -> str:
+    # As everywhere else, values too short to be a key aren't redacted (ADR-0014).
+    if len(key) < _MIN_REDACTED:
+        return text
+    return text.replace(key, f"[REDACTED:{provider_account(provider)}]")
+
+
 def _parse_role(role: ModelRole | str) -> ModelRole:
     if isinstance(role, ModelRole):
         return role
@@ -150,15 +172,8 @@ def _parse_role(role: ModelRole | str) -> ModelRole:
         raise LlmError(f"unknown model role {role!r}; expected one of: {allowed}") from None
 
 
-def _configured_api_key(provider: str, config: Config) -> str | None:
-    if provider == "anthropic":
-        secret = config.providers.anthropic.api_key
-        return None if secret is None else secret.get_secret_value()
-    return None
-
-
 def _missing_key_message(provider: str) -> str:
-    vante_var, foreign_var = _PROVIDER_ENV_VARS[provider]
+    foreign_var = IGNORED_PROVIDER_VARIABLES[provider][0]
     note = (
         f" ({foreign_var} is set in the environment, but vante ignores it by design)"
         if os.environ.get(foreign_var, "") != ""
@@ -166,7 +181,7 @@ def _missing_key_message(provider: str) -> str:
     )
     return (
         f"no API key configured for provider {provider!r}{note}; "
-        f"run `vante setup` to store one in your keychain, or set {vante_var}"
+        f"run `vante setup` to store one in your keychain, or set {provider_key_variable(provider)}"
     )
 
 

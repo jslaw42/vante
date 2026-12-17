@@ -1,13 +1,15 @@
 """`vante doctor`: what can run here, and why not (design §5, ADR-0020, ADR-0021).
 
 `diagnose` checks the container runtime, whether the project can be mounted, the pinned
-images, every egress profile and the stale leftovers of earlier runs, and says for each
-adapter whether it can run under the effective config. It never pulls an image and never
+images, every egress profile, the stale leftovers of earlier runs and where each LLM
+provider's key comes from (never the key), and says for each adapter whether it can run under
+the effective config. It never pulls an image and never
 talks to a registry; under a proxy profile it sends nothing direct.
 """
 
 import asyncio
 import json
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -41,7 +43,16 @@ from vante.egress import (
     resolve_llm_egress,
     shown_proxy,
 )
-from vante.keys import KEYRING_SERVICE, adapter_key, keyring_account
+from vante.keys import (
+    IGNORED_PROVIDER_VARIABLES,
+    KEYRING_SERVICE,
+    PROVIDER_NAMES,
+    adapter_key,
+    configured_providers,
+    keyring_account,
+    provider_key_source,
+    provider_key_variable,
+)
 
 _CLEANUP_DEADLINE = 30.0
 """Seconds listing and removing stale leftovers may take."""
@@ -113,7 +124,7 @@ async def diagnose(
     network proxies are checked over, and `env` the process environment; both are the real
     ones when `None`, and tests pass fakes.
     """
-    runtime = await _runtime(cli, Path(config.container.cli).name)
+    runtime = await check_runtime(cli, Path(config.container.cli).name)
     egress = {adapter.name: resolve_egress(config, adapter.name) for adapter in registry}
     proxied = any(
         isinstance(adapter, ContainerAdapter) and egress[adapter.name].proxy is not None
@@ -170,7 +181,17 @@ async def diagnose(
         images=images,
         egress=tuple(profile.check for profile in profiles),
         leftovers=leftovers,
-        llm=(_llm_egress(found),),
+        llm=(
+            _llm_egress(found),
+            *(
+                check
+                for provider in configured_providers(config)
+                for check in (
+                    *ignored_variables(provider, env),
+                    api_key_check(provider, config, env),
+                )
+            ),
+        ),
         adapters=adapters,
     )
 
@@ -200,7 +221,7 @@ class _Found:
     """What the checks found that decides whether an adapter can run."""
 
     config: Config
-    runtime: "_Runtime"
+    runtime: "Runtime"
     present: Mapping[str, bool]
     mount: Check
     profiles: Mapping[str, "_Profile"]
@@ -302,7 +323,7 @@ async def _profile(
     env: Mapping[str, str] | None,
     network: httpcore.AsyncNetworkBackend | None,
     cli: ContainerCli,
-    runtime: "_Runtime",
+    runtime: "Runtime",
     forwarder: PinnedImage | None,
 ) -> _Profile:
     """Check `name` from the host and, for a proxy profile, through the egress forwarder."""
@@ -380,7 +401,7 @@ async def _mount_check(
     cli: ContainerCli,
     config: Config,
     project: Path | None,
-    runtime: "_Runtime",
+    runtime: "Runtime",
     registry: Registry,
     present: Mapping[str, bool],
 ) -> Check:
@@ -407,21 +428,27 @@ async def _mount_check(
 
 
 @dataclass(frozen=True, kw_only=True)
-class _Runtime:
+class Runtime:
+    """What `check_runtime` found out about the container CLI."""
+
     binary: str
     podman: bool = False
     checks: tuple[Check, ...]
 
     @property
     def usable(self) -> bool:
+        """Whether vante can run containers through it: no check failed."""
         return all(check.status is not Status.FAILED for check in self.checks)
 
 
-async def _runtime(cli: ContainerCli, binary: str) -> _Runtime:
-    """The container CLI: on PATH, its daemon answering, and a setup vante supports."""
+async def check_runtime(cli: ContainerCli, binary: str) -> Runtime:
+    """The container CLI `binary`: on PATH, its daemon answering, and a setup vante supports.
 
-    def failed(detail: str) -> _Runtime:
-        return _Runtime(
+    `vante doctor` and `vante setup` both show these checks, so the advice is the same.
+    """
+
+    def failed(detail: str) -> Runtime:
+        return Runtime(
             binary=binary, checks=(Check(name=binary, status=Status.FAILED, detail=detail),)
         )
 
@@ -438,7 +465,7 @@ async def _runtime(cli: ContainerCli, binary: str) -> _Runtime:
                 status=Status.SKIPPED,
                 detail="found; its daemon wasn't asked, since vante doesn't use a remote one",
             )
-            return _Runtime(binary=binary, checks=(skipped, context))
+            return Runtime(binary=binary, checks=(skipped, context))
     try:
         info = await cli.call(["info", "--format", "{{json .}}"])
     except RunnerError as error:
@@ -459,7 +486,7 @@ async def _runtime(cli: ContainerCli, binary: str) -> _Runtime:
             f"Podman {number or '(unknown version)'}, whose daemon answers; vante supports it "
             "for direct runs, but not yet for proxied container runs"
         )
-        return _Runtime(
+        return Runtime(
             binary=binary,
             podman=True,
             checks=(Check(name=binary, status=Status.WARNING, detail=detail),),
@@ -484,7 +511,7 @@ async def _runtime(cli: ContainerCli, binary: str) -> _Runtime:
         if rootless
         else Check(name="rootless", status=Status.OK, detail="no")
     )
-    return _Runtime(binary=binary, checks=tuple(checks))
+    return Runtime(binary=binary, checks=tuple(checks))
 
 
 async def _context(cli: ContainerCli) -> Check:
@@ -535,6 +562,34 @@ async def _image_check(cli: ContainerCli, name: str, image: PinnedImage, *, need
         status=Status.WARNING,
         detail=f"{problem}; only proxied container runs need it; {pull}",
     )
+
+
+def ignored_variables(provider: str, env: Mapping[str, str] | None = None) -> tuple[Check, ...]:
+    """A warning for each variable of `provider`'s SDK that is set, since vante ignores it."""
+    environment = os.environ if env is None else env
+    return tuple(
+        Check(
+            name=variable,
+            status=Status.WARNING,
+            detail=f"is set, but vante ignores it: vante's {PROVIDER_NAMES[provider]} key comes "
+            f"only from {provider_key_variable(provider)}, the global config or the OS keychain",
+        )
+        for variable in IGNORED_PROVIDER_VARIABLES[provider]
+        if environment.get(variable, "") != ""
+    )
+
+
+def api_key_check(provider: str, config: Config, env: Mapping[str, str] | None = None) -> Check:
+    """Whether `provider`'s API key resolves under `config`, and from where; never the key."""
+    source = provider_key_source(provider, config, env=env)
+    if source is None:
+        return Check(
+            name=provider,
+            status=Status.FAILED,
+            detail="no key is configured; run `vante setup` to store one in the OS keychain, "
+            f"or set {provider_key_variable(provider)}",
+        )
+    return Check(name=provider, status=Status.OK, detail=f"a key is configured, from {source}")
 
 
 def _missing_key(name: str) -> str:

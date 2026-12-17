@@ -3,10 +3,12 @@
 `vante.project` creates and finds projects and investigations, `vante.runner`
 runs adapters, `vante.tools` describes adapters and pulls their images,
 `vante.inspect` builds read-only inspection views, `vante.export` writes the
-knowledge base out and `vante.doctor` checks what can run.
+knowledge base out, `vante.doctor` checks what can run and `vante.setup` gets
+the machine ready.
 """
 
 import asyncio
+import sys
 from collections.abc import Callable, Coroutine, Sequence
 from enum import StrEnum
 from functools import partial
@@ -25,9 +27,9 @@ from vante.adapters.base import AdapterRunError
 from vante.adapters.images import ImagesLockError
 from vante.adapters.manifest import ManifestError
 from vante.adapters.registry import Registry, UnknownAdapterError, bundled_registry
-from vante.config import Config, ConfigError, load_config, setting_source
+from vante.config import Config, ConfigError, global_config_path, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli, PullError
-from vante.doctor import Status, diagnose
+from vante.doctor import Check, Status, diagnose
 from vante.export import export_graphml, export_json
 from vante.ingest import IngestError
 from vante.inspect import (
@@ -39,6 +41,7 @@ from vante.inspect import (
     render_graph,
     render_investigations,
 )
+from vante.keys import configured_providers, provider_key
 from vante.project import (
     CONFIG_NAME,
     INVESTIGATIONS_DIR,
@@ -51,6 +54,7 @@ from vante.project import (
 )
 from vante.runner import RunnerError, run_adapter
 from vante.schema import EntityType, IdKind, RelationType, VanteId
+from vante.setup import run_setup
 from vante.specialists import (
     AdapterState,
     SpecialistError,
@@ -117,13 +121,37 @@ def init(
         typer.Argument(help="Where to create the project. Defaults to the current directory."),
     ] = Path(),
 ) -> None:
-    """Create a project: its config, knowledge base and artifact store."""
+    """Create a project: its config, knowledge base and artifact store. Offers to run
+    `vante setup` first when no LLM provider key is configured."""
+    _offer_setup()
     try:
         project = asyncio.run(init_project(directory))
     except (ProjectError, StoreError, OSError) as error:
         _fail(str(error))
     typer.echo(f"Created a project in {project}")
     typer.echo("Next: vante inv new <name> --seed type:value")
+
+
+def interactive() -> bool:
+    """Whether someone at a terminal can answer questions: the seam for tests."""
+    return bool(sys.stdin.isatty())
+
+
+def _offer_setup() -> None:
+    """Offer to run `vante setup` when no key resolves for a configured model's provider."""
+    try:
+        config = load_config()
+    except ConfigError:
+        return  # `vante setup` and `vante doctor` say what is wrong with it
+    if all(provider_key(provider, config) is not None for provider in configured_providers(config)):
+        return
+    if not interactive():
+        typer.echo(
+            "No LLM provider key is configured; run `vante setup` before you open a session."
+        )
+        return
+    if typer.confirm("No LLM provider key is configured. Run `vante setup` first?", default=True):
+        _run_setup()
 
 
 @inv.command("new")
@@ -494,7 +522,8 @@ def tools_pull(
         ),
     ] = None,
 ) -> None:
-    """Pull adapter images by their pinned digest. Only this command touches the registry."""
+    """Pull adapter images by their pinned digest. Only this and `vante setup` touch the
+    registry."""
     names = names or []
     try:
         config = _tools_config()
@@ -667,22 +696,96 @@ def doctor() -> None:
     )
     console = Console()
     for title, checks in sections:
-        if not checks:
-            continue
-        console.print(Text(title, style="bold"))
-        table = Table.grid(padding=(0, 1))
-        table.add_column(no_wrap=True)
-        table.add_column(no_wrap=True)
-        table.add_column()
-        for check in checks:
-            mark, style = _MARKS[check.status]
-            table.add_row(Text(f"  {mark}", style=style), Text(check.name), Text(check.detail))
-        console.print(table)
+        if checks:
+            _print_checks(console, title, checks)
     if report.ok:
         console.print(Text("Everything selected can run.", style="green"))
         return
     console.print(Text("Something selected can't run.", style="red"))
     raise typer.Exit(1)
+
+
+def _print_checks(console: Console, title: str | None, checks: Sequence[Check]) -> None:
+    """Print `checks` the way `vante doctor` does, under `title` if there is one."""
+    if title is not None:
+        console.print(Text(title, style="bold"))
+    if not checks:
+        return
+    table = Table.grid(padding=(0, 1))
+    table.add_column(no_wrap=True)
+    table.add_column(no_wrap=True)
+    table.add_column()
+    for check in checks:
+        mark, style = _MARKS[check.status]
+        table.add_row(Text(f"  {mark}", style=style), Text(check.name), Text(check.detail))
+    console.print(table)
+
+
+class _TerminalAnalyst:
+    """`vante setup` talking to the analyst in the terminal; `--yes` answers every question."""
+
+    def __init__(self, *, yes: bool) -> None:
+        self._console = Console()
+        self._yes = yes
+
+    def report(self, title: str | None, checks: Sequence[Check]) -> None:
+        _print_checks(self._console, title, checks)
+
+    def say(self, line: str) -> None:
+        typer.echo(line)
+
+    def confirm(self, question: str) -> bool:
+        if self._yes:
+            typer.echo(f"{question} [Y/n]: y (--yes)")
+            return True
+        return typer.confirm(question, default=True)
+
+    def secret(self, question: str) -> str:
+        return str(typer.prompt(question, hide_input=True))
+
+
+@app.command()
+def setup(
+    minimal: Annotated[
+        bool, typer.Option("--minimal", help="Skip pulling the adapter images.")
+    ] = False,
+    verify: Annotated[
+        bool,
+        typer.Option(
+            "--verify/--no-verify",
+            help="Check a new API key with the provider before storing it.",
+        ),
+    ] = True,
+    yes: Annotated[
+        bool, typer.Option("--yes", "-y", help="Answer yes to every question, for scripts.")
+    ] = False,
+) -> None:
+    """Get this machine ready: check the container runtime, pull the adapter images, store the
+    LLM provider's API key in the OS keychain and write default models to the global config.
+    Safe to run again: it only asks about what isn't done yet."""
+    if not _run_setup(minimal=minimal, verify=verify, yes=yes):
+        raise typer.Exit(1)
+
+
+def _run_setup(*, minimal: bool = False, verify: bool = True, yes: bool = False) -> bool:
+    try:
+        config = load_config()
+        ready = run_setup(
+            _TerminalAnalyst(yes=yes),
+            registry=adapter_registry(),
+            containers=_containers(config),
+            config=config,
+            global_config=global_config_path(),
+            minimal=minimal,
+            verify=verify,
+        )
+    except (ManifestError, ImagesLockError, ConfigError, OSError) as error:
+        _fail(str(error))
+    if ready:
+        Console().print(Text("vante is ready.", style="green"))
+    else:
+        Console().print(Text("Setup isn't finished; see what failed above.", style="red"))
+    return ready
 
 
 def dev_run_transport() -> httpx.AsyncBaseTransport | None:
