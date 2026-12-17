@@ -20,8 +20,14 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from vante.adapters.images import PinnedImage
-from vante.schema import CONTRACT_VERSION, AdapterInfo, ContractRecord, EntityType, HeaderRecord
-from vante.schema.ids import VanteId
+from vante.schema import (
+    CONTRACT_VERSION,
+    AdapterInfo,
+    AdapterInputEntity,
+    ContractRecord,
+    EntityType,
+    HeaderRecord,
+)
 
 
 class Scope(StrEnum):
@@ -78,13 +84,12 @@ class AdapterManifest:
         )
 
 
-@dataclass(frozen=True, kw_only=True)
-class InputEntity:
-    """An entity an adapter run is asked about. Records point to it as `{"id": ...}`."""
+InputEntity = AdapterInputEntity
+"""An entity an adapter run is asked about. Records point to it as `{"id": ...}`.
 
-    id: VanteId
-    type: EntityType
-    value: str
+It is the contract's `AdapterInputEntity`, so what a native adapter gets in its run context
+and what a container adapter reads on stdin can't drift apart.
+"""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -144,3 +149,7 @@ class AdapterRunError(Exception):
 
     The run's records must not be ingested: they would be an incomplete picture.
     """
+
+
+class RunnerError(Exception):
+    """An adapter run was refused before it started, so nothing was stored."""

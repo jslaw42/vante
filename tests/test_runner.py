@@ -17,7 +17,7 @@ from vante.adapters.base import AdapterManifest, AdapterRunError, RunContext, Sc
 from vante.adapters.registry import NATIVE_ADAPTERS, NativeAdapter, load_registry
 from vante.export import export_json
 from vante.project import init_project, new_investigation
-from vante.runner import RunnerError, run_native_adapter
+from vante.runner import RunnerError, run_adapter
 from vante.schema import ContractRecord, EntityType, VanteId
 from vante.store import AdapterRun, Snapshot, Store
 
@@ -65,7 +65,7 @@ async def refused(
     transport = replay() if network is None else None
     before = await snapshot(project)
     with pytest.raises(RunnerError) as caught:
-        await run_native_adapter(
+        await run_adapter(
             project, adapter, entity, investigation, transport=transport, network=network
         )
     assert await snapshot(project) == before
@@ -73,7 +73,7 @@ async def refused(
 
 
 async def test_a_dns_run_stores_what_it_found_on_adapter_run_evidence(project: Path) -> None:
-    result = await run_native_adapter(project, "dns", E1, "acme", transport=replay())
+    result = await run_adapter(project, "dns", E1, "acme", transport=replay())
 
     async with await Store.open(project) as store:
         new = [await store.get_entity(entity) for entity in result.summary.new_entities]
@@ -102,9 +102,7 @@ async def test_requests_name_only_vante_and_its_version(project: Path) -> None:
         user_agents.add(request.headers["user-agent"])
         return replay_fixtures(request)
 
-    result = await run_native_adapter(
-        project, "dns", E1, "acme", transport=httpx.MockTransport(handler)
-    )
+    result = await run_adapter(project, "dns", E1, "acme", transport=httpx.MockTransport(handler))
 
     assert result.summary.new_entities
     assert user_agents == {f"vante/{vante.__version__}"}
@@ -126,17 +124,9 @@ async def refused_with_fixture_registry(project: Path, adapter: str) -> str:
     )
     before = await snapshot(project)
     with pytest.raises(RunnerError) as caught:
-        await run_native_adapter(
-            project, adapter, E1, "acme", transport=replay(), registry=registry
-        )
+        await run_adapter(project, adapter, E1, "acme", transport=replay(), registry=registry)
     assert await snapshot(project) == before
     return str(caught.value)
-
-
-async def test_a_pinned_container_adapter_is_refused_as_not_runnable_yet(project: Path) -> None:
-    message = await refused_with_fixture_registry(project, "subfinder")
-
-    assert message == "subfinder is a container adapter, and vante can't run those yet"
 
 
 async def test_an_unpinned_container_adapter_is_refused_as_not_runnable(project: Path) -> None:
@@ -152,9 +142,7 @@ async def test_the_fixture_registry_still_runs_native_adapters(project: Path) ->
         adapters_dir=REGISTRY_FIXTURES / "adapters", lock=REGISTRY_FIXTURES / "images.lock"
     )
 
-    result = await run_native_adapter(
-        project, "dns", E1, "acme", transport=replay(), registry=registry
-    )
+    result = await run_adapter(project, "dns", E1, "acme", transport=replay(), registry=registry)
 
     assert result.summary.new_entities
 
@@ -180,9 +168,7 @@ async def test_an_unknown_investigation_is_refused_before_any_request(project: P
 
     before = await snapshot(project)
     with pytest.raises(RunnerError, match=r"^no investigation named 'other'$"):
-        await run_native_adapter(
-            project, "dns", E1, "other", transport=httpx.MockTransport(no_requests)
-        )
+        await run_adapter(project, "dns", E1, "other", transport=httpx.MockTransport(no_requests))
     assert await snapshot(project) == before
 
 
@@ -192,9 +178,7 @@ async def test_a_failed_adapter_run_stores_nothing(project: Path) -> None:
 
     before = await snapshot(project)
     with pytest.raises(AdapterRunError, match="503"):
-        await run_native_adapter(
-            project, "dns", E1, "acme", transport=httpx.MockTransport(unavailable)
-        )
+        await run_adapter(project, "dns", E1, "acme", transport=httpx.MockTransport(unavailable))
     assert await snapshot(project) == before
 
 
@@ -204,7 +188,7 @@ async def test_the_resolver_comes_from_the_projects_config(
     monkeypatch.delenv("VANTE_DNS__RESOLVER")
     (project / "vante.toml").write_text(f'[dns]\nresolver = "{RESOLVER}"\n', encoding="utf-8")
 
-    result = await run_native_adapter(project, "dns", E1, "acme", transport=replay())
+    result = await run_adapter(project, "dns", E1, "acme", transport=replay())
 
     async with await Store.open(project) as store:
         evidence = await store.get_evidence(result.summary.evidence)
@@ -213,9 +197,9 @@ async def test_the_resolver_comes_from_the_projects_config(
 
 
 async def test_running_again_merges_into_what_the_first_run_found(project: Path) -> None:
-    first = await run_native_adapter(project, "dns", E1, "acme", transport=replay())
+    first = await run_adapter(project, "dns", E1, "acme", transport=replay())
 
-    second = await run_native_adapter(project, "dns", E1, "acme", transport=replay())
+    second = await run_adapter(project, "dns", E1, "acme", transport=replay())
 
     assert second.new_entities == ()
     assert [e.id for e in second.merged_entities] == list(first.summary.new_entities)
@@ -253,7 +237,7 @@ async def test_a_run_that_outlasts_its_manifest_timeout_is_stopped_and_stores_no
 
     before = await snapshot(project)
     with pytest.raises(AdapterRunError, match=r"^the stalls adapter run timed out after 0\.05 s$"):
-        await run_native_adapter(project, "stalls", E1, "acme", transport=replay())
+        await run_adapter(project, "stalls", E1, "acme", transport=replay())
     assert await snapshot(project) == before
 
 
@@ -275,7 +259,7 @@ async def test_an_adapter_that_raises_unexpectedly_is_reported_as_a_failed_run(
 
     before = await snapshot(project)
     with pytest.raises(AdapterRunError, match=r"^the stalls adapter run failed: bad answer$"):
-        await run_native_adapter(project, "stalls", E1, "acme", transport=replay())
+        await run_adapter(project, "stalls", E1, "acme", transport=replay())
     assert await snapshot(project) == before
 
 
@@ -308,7 +292,7 @@ async def test_dns_under_a_proxy_profile_sends_its_doh_through_the_proxy(
     global_config(tmp_path, '[egress]\nprofile = "tor"\n' + TOR)
     proxy = FakeProxy(replay_fixtures)
 
-    result = await run_native_adapter(project, "dns", E1, "acme", network=proxy)
+    result = await run_adapter(project, "dns", E1, "acme", network=proxy)
 
     assert result.summary.new_entities
     assert {connect for connect in proxy.tcp_connects} == {("127.0.0.1", 9050)}
@@ -329,7 +313,7 @@ async def test_evidence_of_a_proxied_run_names_the_profile_and_scheme_but_not_th
 
     proxy = FakeProxy(replay_fixtures)
 
-    result = await run_native_adapter(project, "dns", E1, "acme", network=proxy)
+    result = await run_adapter(project, "dns", E1, "acme", network=proxy)
 
     async with await Store.open(project) as store:
         evidence = await store.get_evidence(result.summary.evidence)
@@ -391,7 +375,7 @@ async def test_a_failed_proxied_run_never_shows_the_proxy_credentials(
     monkeypatch.setitem(NATIVE_ADAPTERS, "stalls", names)
 
     with pytest.raises(AdapterRunError) as caught:
-        await run_native_adapter(project, "stalls", E1, "acme", network=FakeProxy(replay_fixtures))
+        await run_adapter(project, "stalls", E1, "acme", network=FakeProxy(replay_fixtures))
 
     assert str(caught.value) == "refused by socks5h://***@proxy.example:1080"
 
@@ -403,7 +387,7 @@ async def test_a_proxy_in_the_environment_is_ignored_under_a_proxy_profile(
     global_config(tmp_path, '[egress]\nprofile = "tor"\n' + TOR)
     proxy = FakeProxy(replay_fixtures)
 
-    result = await run_native_adapter(project, "dns", E1, "acme", network=proxy)
+    result = await run_adapter(project, "dns", E1, "acme", network=proxy)
 
     assert result.summary.new_entities
     assert set(proxy.tcp_connects) == {("127.0.0.1", 9050)}
@@ -419,7 +403,7 @@ async def test_an_http_proxy_profile_tunnels_with_connect_and_its_credentials(
     )
     proxy = FakeProxy(replay_fixtures, protocol="http")
 
-    result = await run_native_adapter(project, "dns", E1, "acme", network=proxy)
+    result = await run_adapter(project, "dns", E1, "acme", network=proxy)
 
     assert result.summary.new_entities
     assert set(proxy.tcp_connects) == {("proxy.example", 3128)}
@@ -437,7 +421,7 @@ async def test_the_projects_direct_pin_wins_over_the_investigations_proxy(
     )
     proxy = FakeProxy(replay_fixtures)
 
-    result = await run_native_adapter(project, "dns", E1, "acme", transport=replay(), network=proxy)
+    result = await run_adapter(project, "dns", E1, "acme", transport=replay(), network=proxy)
 
     async with await Store.open(project) as store:
         evidence = await store.get_evidence(result.summary.evidence)
@@ -456,7 +440,7 @@ async def test_debug_logs_of_a_proxied_run_never_show_the_proxy_credentials(
     )
     caplog.set_level(logging.DEBUG)
 
-    await run_native_adapter(project, "dns", E1, "acme", network=FakeProxy(replay_fixtures))
+    await run_adapter(project, "dns", E1, "acme", network=FakeProxy(replay_fixtures))
 
     assert "setup_socks5_connection" in caplog.text
     assert "pr0xy-pa55" not in caplog.text
@@ -470,6 +454,6 @@ async def test_a_replacement_transport_is_refused_under_a_proxy_profile(
     global_config(tmp_path, '[egress]\nprofile = "tor"\n' + TOR)
 
     with pytest.raises(RunnerError, match="replaces the egress"):
-        await run_native_adapter(
+        await run_adapter(
             project, "dns", E1, "acme", transport=replay(), network=FakeProxy(replay_fixtures)
         )

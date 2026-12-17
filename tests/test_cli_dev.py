@@ -1,18 +1,21 @@
-"""The hidden `vante dev run` command: a native adapter run from the command line."""
+"""The hidden `vante dev run` command: a native or container adapter run from the command line."""
 
 import asyncio
+import hashlib
 import os
 from pathlib import Path
 
 import httpx
 import pytest
+from fake_containers import FakeContainerCli
 from test_adapters_dns import RESOLVER, replay_fixtures
+from test_container_runner import FOUND_WWW
 from typer.testing import CliRunner
 
 from vante import cli
 from vante.adapters.registry import load_registry
 from vante.cli import app
-from vante.store import Snapshot, Store
+from vante.store import AdapterRun, ArtifactRef, Snapshot, Store
 
 runner = CliRunner()
 
@@ -226,28 +229,47 @@ def use_registry(monkeypatch: pytest.MonkeyPatch, adapters_dir: Path) -> None:
     )
 
 
-@pytest.mark.parametrize(
-    ("adapter", "message"),
-    [
-        ("subfinder", "subfinder is a container adapter, and vante can't run those yet"),
-        (
-            "holehe",
-            "holehe is a container adapter, but images.lock pins no image for it, so it can't run",
-        ),
-    ],
-)
-def test_a_container_adapter_is_known_but_not_runnable_yet(
-    project: Path, monkeypatch: pytest.MonkeyPatch, adapter: str, message: str
+def test_a_container_adapter_without_a_pinned_image_is_known_but_not_runnable(
+    project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     use_registry(monkeypatch, REGISTRY_FIXTURES / "adapters")
     new_investigation("acme", "domain:example.com")
     before = snapshot(project)
 
-    result = runner.invoke(app, ["dev", "run", adapter, "e1"])
+    result = runner.invoke(app, ["dev", "run", "holehe", "e1"])
 
     assert result.exit_code == 1
-    assert result.stderr == f"error: {message}\n"
+    assert result.stderr == (
+        "error: holehe is a container adapter, but images.lock pins no image for it, "
+        "so it can't run\n"
+    )
     assert snapshot(project) == before
+
+
+def test_dev_run_runs_a_container_adapter_and_prints_what_it_found(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_registry(monkeypatch, REGISTRY_FIXTURES / "adapters")
+    containers = FakeContainerCli(stdout=FOUND_WWW, stderr=b"[INF] Found 1 subdomain\n")
+    monkeypatch.setattr(cli, "dev_run_containers", lambda: containers)
+    new_investigation("acme", "domain:example.com")
+
+    result = runner.invoke(app, ["dev", "run", "subfinder", "e1"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == (
+        "Ran subfinder on e1 (domain example.com) in investigation acme: evidence v2\n"
+        "New entities:\n"
+        "e2  domain  www.example.com\n"
+    )
+    [evidence] = [e.record for e in snapshot(project).evidence if isinstance(e.record, AdapterRun)]
+    assert evidence.image_digest == "sha256:" + "ab" * 32
+    assert evidence.command.startswith("docker run --rm -i --pull never --name vante-")
+    assert "--user '<uid>:<gid>'" in evidence.command
+    assert "src=<artifacts>" in evidence.command
+    assert evidence.artifacts == (
+        ArtifactRef(hashlib.sha256(b"[INF] Found 1 subdomain\n").hexdigest(), "text/plain"),
+    )
 
 
 def test_a_broken_adapter_manifest_is_an_error_naming_the_file(

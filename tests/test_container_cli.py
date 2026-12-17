@@ -1,0 +1,179 @@
+"""`DockerCli`, the real `ContainerCli`, against a stand-in CLI script: pytest never runs Docker.
+
+The stand-in records its argv and stdin, answers `image inspect` for one known image, and for
+`run` prints its stdin back on stdout and a line on stderr before exiting with status 3.
+"""
+
+import asyncio
+import contextlib
+import json
+import os
+import signal
+import sys
+from pathlib import Path
+
+import pytest
+
+from vante.adapters.base import RunnerError
+from vante.container_runner import DockerCli, _Subprocess
+
+REAL_START = DockerCli._start
+KNOWN_IMAGE = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
+
+STAND_IN = f"""#!{sys.executable}
+import json, sys
+from pathlib import Path
+
+calls = Path(__file__).with_name("calls.jsonl")
+stdin = sys.stdin.read() if sys.argv[1] == "run" else ""
+with calls.open("a") as log:
+    log.write(json.dumps({{"argv": sys.argv[1:], "stdin": stdin}}) + "\\n")
+if sys.argv[1] == "image":
+    sys.exit(0 if sys.argv[-1] == {KNOWN_IMAGE!r} else 1)
+if sys.argv[1] == "run":
+    sys.stdout.write(stdin)
+    sys.stderr.write("[INF] done\\n")
+    sys.exit(3)
+"""
+
+
+@pytest.fixture
+def cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(DockerCli, "_start", REAL_START)
+    script = tmp_path / "docker"
+    script.write_text(STAND_IN, encoding="utf-8")
+    script.chmod(0o755)
+    return script
+
+
+def calls(cli: Path) -> list[dict[str, object]]:
+    lines = cli.with_name("calls.jsonl").read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines]
+
+
+async def test_run_passes_argv_without_a_shell_and_writes_stdin(cli: Path) -> None:
+    args = ["run", "--label", "a b; echo $HOME", "image"]
+
+    process = await DockerCli(str(cli)).run(args, stdin=b'{"inputs": []}')
+    stdout = await process.stdout.read()
+    stderr = await process.stderr.read()
+
+    assert await process.wait() == 3
+    assert stdout == b'{"inputs": []}'
+    assert stderr == b"[INF] done\n"
+    assert calls(cli) == [{"argv": args, "stdin": '{"inputs": []}'}]
+
+
+async def test_has_image_inspects_without_pulling(cli: Path) -> None:
+    docker = DockerCli(str(cli))
+
+    assert await docker.has_image(KNOWN_IMAGE)
+    assert not await docker.has_image(KNOWN_IMAGE.replace("ab", "cd"))
+    assert calls(cli) == [
+        {"argv": ["image", "inspect", "--format", "{{.Id}}", KNOWN_IMAGE], "stdin": ""},
+        {
+            "argv": ["image", "inspect", "--format", "{{.Id}}", KNOWN_IMAGE.replace("ab", "cd")],
+            "stdin": "",
+        },
+    ]
+
+
+async def test_kill_names_the_container(cli: Path) -> None:
+    await DockerCli(str(cli)).kill("vante-0123456789abcdef")
+
+    assert calls(cli) == [{"argv": ["kill", "vante-0123456789abcdef"], "stdin": ""}]
+
+
+async def test_cancelling_kill_terminates_and_reaps_the_subprocess(
+    cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ready = cli.with_name("kill.pid")
+    stalled = cli.with_name("stalled-docker")
+    stalled.write_text(
+        f"#!{sys.executable}\n"
+        "import os, time\n"
+        "from pathlib import Path\n"
+        f"ready = Path({str(ready)!r})\n"
+        "tmp = ready.with_suffix('.tmp')\n"
+        "tmp.write_text(str(os.getpid()), encoding='utf-8')\n"
+        "os.replace(tmp, ready)\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    stalled.chmod(0o755)
+
+    started: list[asyncio.subprocess.Process] = []
+
+    async def record_start(
+        self: DockerCli, *args: str, **streams: int
+    ) -> asyncio.subprocess.Process:
+        process = await REAL_START(self, *args, **streams)
+        started.append(process)
+        return process
+
+    monkeypatch.setattr(DockerCli, "_start", record_start)
+
+    task = asyncio.create_task(DockerCli(str(stalled)).kill("vante-0123456789abcdef"))
+    try:
+        async with asyncio.timeout(5):
+            while not ready.exists() and not task.done():
+                await asyncio.sleep(0.01)
+            if task.done():
+                await task
+        pid = int(ready.read_text(encoding="utf-8"))
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        [process] = started
+        assert process.returncode == -signal.SIGKILL
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
+    finally:
+        for process in started:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+
+
+async def test_a_container_cli_that_isnt_installed_is_refused_naming_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(DockerCli, "_start", REAL_START)
+    missing = str(tmp_path / "no-such-docker")
+
+    with pytest.raises(RunnerError, match="isn't installed or isn't on PATH"):
+        await DockerCli(missing).has_image(KNOWN_IMAGE)
+
+
+async def test_timeout_during_wait_does_not_poison_reaping_subprocess(
+    cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = asyncio.Event()
+    original_write = _Subprocess._write
+
+    async def slow_write(writer: asyncio.StreamWriter, data: bytes) -> None:
+        await gate.wait()
+        await original_write(writer, data)
+
+    monkeypatch.setattr(_Subprocess, "_write", staticmethod(slow_write))
+
+    # A script that exits immediately without waiting on stdin so `_process.wait()` returns
+    # while `_stdin` is still blocked on `gate`.
+    quick = cli.with_name("quick-docker")
+    quick.write_text(f"#!{sys.executable}\nimport sys\nsys.exit(7)\n", encoding="utf-8")
+    quick.chmod(0o755)
+
+    process = await DockerCli(str(quick)).run(["run", "image"], stdin=b"payload")
+    assert isinstance(process, _Subprocess)
+    # Wait for the child to exit so `process.wait()` reaches `await self._stdin`.
+    assert await process._process.wait() == 7
+
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.02):
+            await process.wait()
+
+    gate.set()
+    assert await process.wait() == 7
+    assert process._process.stdin is not None
+    assert process._process.stdin.is_closing()

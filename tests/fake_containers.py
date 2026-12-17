@@ -1,0 +1,148 @@
+"""A fake `ContainerCli`: records what vante asks the container CLI to do, runs nothing.
+
+pytest never runs Docker (ADR-0020). The fake replays a canned run instead: it writes the
+files the container would write into the mounted run directory, then serves the canned
+stdout and stderr and exits with the canned status. A run that hangs only ends when it is
+killed, like a container that outlasts its timeout. Like the real CLI, a run's process only
+exits once its stdout and stderr have been read to the end.
+"""
+
+import asyncio
+import csv
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from vante.schema import ContractRecord, serialize_record
+
+KILLED = 137
+"""The exit status `docker run` reports for a container stopped by `docker kill`."""
+
+
+def jsonl(*records: ContractRecord) -> bytes:
+    """Records as an adapter prints them on stdout: one JSON object per line."""
+    return b"".join(f"{serialize_record(record)}\n".encode() for record in records)
+
+
+@dataclass
+class FakeRun:
+    """One `docker run` vante asked for."""
+
+    args: tuple[str, ...]
+    """The arguments after the CLI binary, starting with `run`."""
+    stdin: bytes
+    run_dir: Path
+    """The host directory mounted at `/artifacts`."""
+
+
+class _FakeProcess:
+    def __init__(
+        self,
+        stdout: bytes,
+        stderr: bytes,
+        exit_status: int,
+        *,
+        hangs: bool,
+        stderr_hangs: bool = False,
+    ) -> None:
+        self.stdout = asyncio.StreamReader()
+        self.stderr = asyncio.StreamReader()
+        self._exit_status = exit_status
+        self._done = asyncio.Event()
+        self.stdout.feed_data(stdout)
+        self.stderr.feed_data(stderr)
+        if stderr_hangs:
+            self.stdout.feed_eof()
+        elif not hangs:
+            self._finish(exit_status)
+
+    def _finish(self, exit_status: int) -> None:
+        if self._done.is_set():
+            return
+        self._exit_status = exit_status
+        if not self.stdout.at_eof():
+            self.stdout.feed_eof()
+        if not self.stderr.at_eof():
+            self.stderr.feed_eof()
+        self._done.set()
+
+    def kill(self) -> None:
+        self._finish(KILLED)
+
+    async def wait(self) -> int:
+        await self._done.wait()
+        # Like the real CLI, which can't exit while it is blocked writing to a full pipe.
+        while not (self.stdout.at_eof() and self.stderr.at_eof()):
+            await asyncio.sleep(0.001)
+        return self._exit_status
+
+
+@dataclass
+class FakeContainerCli:
+    """Replays one canned container run for every `run`, and records every call."""
+
+    stdout: bytes = b""
+    stderr: bytes | Callable[[FakeRun], bytes] = b""
+    """What the run writes to stderr, or a function of the run that returns it."""
+    exit_status: int = 0
+    hangs: bool = False
+    """Whether the run keeps going until it is killed."""
+    stderr_hangs: bool = False
+    """Whether stdout reaches EOF while stderr stays open until the container is killed."""
+    ignore_kills: int = 0
+    """How many `kill` calls for a container do nothing before one stops it (startup race)."""
+    kill_hangs: bool = False
+    """Whether `kill` hangs forever instead of returning, like a stalled container daemon."""
+    writes: Mapping[str, bytes] = field(default_factory=dict)
+    """Files the container writes into its run directory, by path under `/artifacts`."""
+    prepare: Callable[[Path], None] | None = None
+    """Anything else the container does to its run directory."""
+    missing_images: set[str] = field(default_factory=set)
+    """The image references that aren't present locally; every other one is."""
+
+    runs: list[FakeRun] = field(default_factory=list)
+    kills: list[str] = field(default_factory=list)
+    inspected: list[str] = field(default_factory=list)
+    _processes: dict[str, _FakeProcess] = field(default_factory=dict)
+
+    async def has_image(self, reference: str) -> bool:
+        self.inspected.append(reference)
+        return reference not in self.missing_images
+
+    async def run(self, args: Sequence[str], *, stdin: bytes) -> _FakeProcess:
+        run = FakeRun(args=tuple(args), stdin=stdin, run_dir=_mounted_run_dir(args))
+        self.runs.append(run)
+        for name, content in self.writes.items():
+            path = run.run_dir / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        if self.prepare is not None:
+            self.prepare(run.run_dir)
+        stderr = self.stderr if isinstance(self.stderr, bytes) else self.stderr(run)
+        process = _FakeProcess(
+            self.stdout,
+            stderr,
+            self.exit_status,
+            hangs=self.hangs,
+            stderr_hangs=self.stderr_hangs,
+        )
+        self._processes[args[args.index("--name") + 1]] = process
+        return process
+
+    async def kill(self, name: str) -> None:
+        self.kills.append(name)
+        if self.kill_hangs:
+            await asyncio.Event().wait()
+        if self.kills.count(name) <= self.ignore_kills:
+            return
+        process = self._processes.get(name)
+        if process is not None:
+            process.kill()
+
+
+def _mounted_run_dir(args: Sequence[str]) -> Path:
+    mount = args[args.index("--mount") + 1]
+    [fields] = csv.reader([mount])
+    options = dict(option.split("=", 1) for option in fields)
+    assert options["dst"] == "/artifacts", mount
+    return Path(options["src"])

@@ -21,6 +21,7 @@ from vante.adapters.images import ImagesLockError
 from vante.adapters.manifest import ManifestError
 from vante.adapters.registry import Registry, bundled_registry
 from vante.config import ConfigError
+from vante.container_runner import ContainerCli
 from vante.export import export_graphml, export_json
 from vante.ingest import IngestError
 from vante.inspect import (
@@ -39,7 +40,7 @@ from vante.project import (
     init_project,
     new_investigation,
 )
-from vante.runner import RunnerError, run_native_adapter
+from vante.runner import RunnerError, run_adapter
 from vante.schema import EntityType, IdKind, RelationType, VanteId
 from vante.store import ClaimStatus, Direction, EvidenceKind, StoredEntity, StoreError
 from vante.telemetry import apply_process_tracing
@@ -390,9 +391,18 @@ def dev_run_registry() -> Registry:
     return bundled_registry()
 
 
+def dev_run_containers() -> ContainerCli | None:
+    """The container CLI `vante dev run` runs container adapters through: `None`, the
+    configured `container.cli`.
+
+    The seam for tests, which replace it with a fake that never runs Docker.
+    """
+    return None
+
+
 @dev.command("run")
 def dev_run(
-    adapter: Annotated[str, typer.Argument(help="The native adapter to run, e.g. dns.")],
+    adapter: Annotated[str, typer.Argument(help="The adapter to run, e.g. dns or subfinder.")],
     entity: Annotated[
         str, typer.Argument(help="The vante ID of the entity to run it on, e.g. e1.")
     ],
@@ -405,19 +415,20 @@ def dev_run(
         ),
     ] = None,
 ) -> None:
-    """Run a native adapter against an entity and store what it returns."""
+    """Run an adapter, native or container, against an entity and store what it returns."""
     entity_id = _entity_id(entity)
     try:
         project = find_project(Path.cwd())
         name = asyncio.run(choose_investigation(project, Path.cwd(), investigation))
         result = asyncio.run(
-            run_native_adapter(
+            run_adapter(
                 project,
                 adapter,
                 entity_id,
                 name,
                 transport=dev_run_transport(),
                 registry=dev_run_registry(),
+                containers=dev_run_containers(),
             )
         )
     except (

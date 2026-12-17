@@ -73,3 +73,13 @@ def fake_keyring() -> Iterator[MemoryKeyring]:
         yield backend
     finally:
         keyring.set_keyring(original)
+
+
+@pytest.fixture(autouse=True)
+def no_container_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """pytest never runs Docker (ADR-0020): tests that run containers pass a fake CLI."""
+
+    async def refuse(self: object, *args: object, **streams: object) -> None:
+        raise AssertionError(f"a test tried to run the container CLI: {args}")
+
+    monkeypatch.setattr("vante.container_runner.DockerCli._start", refuse)
