@@ -19,3 +19,13 @@ One subfinder run can return hundreds of hosts. If every new Domain proposed its
 - One subject per lead with only a depth cap: one subfinder run would still propose hundreds of leads.
 - Leaving fan-out to the lead agent: every new entity would cost an LLM call, and nothing deterministic would bound the backlog.
 - Folding *failed* into *done* with an error note: the backlog couldn't show what needs a retry.
+
+## Amendment (2026-12-17): specialists work on their subjects only; the blackboard proposes when a lead finishes
+
+**A specialist runs adapters only on its lead's subjects**, never on entities its own runs found. Otherwise work would start on entities nobody approved, against ADR-0022, and the depth cap couldn't see it. Every expansion becomes a lead the analyst can see.
+
+**The blackboard proposes once per lead, when it finishes**, done or failed, instead of after each adapter run. It collects the lead's new entities and proposes one lead per specialist that accepts any of them, at the finished lead's depth plus one. infra-mapper's `dns` and `subfinder` results become one follow-up proposal rather than several overlapping ones. Seed batches and runs outside any lead (`vante dev run`, depth 0) still propose once per batch or run.
+
+**A lead's new entities** are those whose first evidence is a run from any attempt of that lead: the entity's lowest evidence ID in the store is one of the lead's runs. An interrupted lead that runs again re-finds what its first attempt stored, and ingest sees those entities as merges; counting every attempt keeps them from being lost. The duplicate rule above still prevents a second proposal.
+
+**What a specialist accepts for proposals** is narrowed to the entity types at least one of its adapters available for proposals takes (ADR-0024). An adapter whose image isn't pulled counts as available for proposals everywhere, so seeds added by `vante inv new` get their proposals even before any image is pulled.

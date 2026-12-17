@@ -114,6 +114,10 @@ _Avoid_: Worker, tool agent, subagent (when a defined role is meant)
 The file that declares a specialist: its name, the entity types it accepts, its adapter allowlist and optional model, followed by its prompt.
 _Avoid_: Specialist config, agent spec, manifest
 
+**Effective allowlist**:
+The adapters on a specialist's allowlist that it can use right now. For proposing leads that includes pullable adapters; for running a lead, only runnable ones and those the analyst agreed to pull.
+_Avoid_: Available tools, active adapters
+
 **Brief**:
 The lead agent's rolling summary of an investigation: key entities, open questions and the state of the lead backlog.
 _Avoid_: Memory, context, summary
@@ -123,7 +127,7 @@ A turn the lead agent takes on its own when specialists have reported back: it r
 _Avoid_: Callback, notification, update
 
 **Blackboard**:
-The project knowledge base in its role as the coordination medium. Specialists watch it for entity types they accept and propose leads.
+The project knowledge base in its role as the coordination medium. When a lead finishes or seeds are added, the new entities propose leads for the specialists that accept them, by a fixed rule.
 _Avoid_: Event bus, queue
 
 ## Collection
@@ -147,6 +151,10 @@ _Avoid_: Job, scan, execution
 **Adapter manifest**:
 An adapter's description of itself: its name and version, the entity types it accepts and produces, its scope, whether it takes a batch, and its timeout. It also lists the API keys it requires and whether it can run behind a proxy. A container adapter's manifest adds its image and resource limits but has no version: a container adapter's version comes from its pinned image tag.
 _Avoid_: Descriptor, metadata, spec
+
+**Pullable**:
+A container adapter whose image `images.lock` pins but that isn't pulled yet. In a session, vante asks the analyst before pulling it; elsewhere it can't run until `vante tools pull`.
+_Avoid_: Missing, not installed
 
 **Run context**:
 What the runner hands one adapter run: the input entities with their vante IDs, the run directory, the HTTP client set up with the egress, and the adapter's settings.

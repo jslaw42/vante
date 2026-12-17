@@ -95,14 +95,14 @@ A **project** is a case workspace holding several **investigations** that share 
 ### Topology (ADR-0006)
 
 - One **lead agent**. It talks with the analyst, keeps the **brief**, triages leads and delegates. It never calls collection adapters itself.
-- **Specialists** defined declaratively in Markdown files with TOML front matter (accepted entity types, adapter allowlist, optional model override and step limit, then the prompt; ADR-0024). v1 ships built-in specialists only, in the same file format a project directory could use later. A specialist runs only with the adapters on its allowlist that can run right now, and one with none is disabled:
+- **Specialists** defined declaratively in Markdown files with TOML front matter (accepted entity types, adapter allowlist, optional model override and step limit, then the prompt; ADR-0024). v1 ships built-in specialists only, in the same file format a project directory could use later. A specialist runs only with the adapters on its allowlist that can run right now (or, in the session, that the analyst agrees to pull), and one with none is disabled. It works only on its lead's subjects:
   - `email-recon`: holehe, HIBP. Accepts Email.
   - `username-hunter`: maigret. Accepts Username.
   - `infra-mapper`: subfinder, DNS, crt.sh, RDAP, Shodan. Accepts Domain, IP.
   - `corp-registry`: OpenCorporates and registries. Accepts Organization, Person.
   - `web-researcher`: web_search, fetch_page. Accepts anything and works from a brief.
-- **Blackboard:** when entities of a type a specialist accepts enter the knowledge base, that specialist gets a cheap, rule-based chance to propose a lead. The new entities of one adapter run become one lead, and proposals stop a configured number of hops from the seeds (ADR-0023). The lead agent and the analyst decide what runs.
-- **Delegation is proposing a lead** (ADR-0022). The lead agent, specialists, the blackboard and the analyst all propose leads the same way, and only the **lead dispatcher** runs them, once approved. Because "spawn a subagent" is this one primitive, a specialist could later spawn sub-specialists (a hierarchical topology). v1 caps the depth at 1 in config.
+- **Blackboard:** when entities of a type a specialist accepts enter the knowledge base, that specialist gets a cheap, rule-based chance to propose a lead. When a lead finishes, the new entities it found become one lead per specialist that accepts them, and proposals stop a configured number of hops from the seeds (ADR-0023). The lead agent and the analyst decide what runs.
+- **Delegation is proposing a lead** (ADR-0022). The lead agent, the blackboard and the analyst all propose leads the same way, and only the **lead dispatcher** runs them, once approved. Specialists suggest next steps in their reports instead. Because "spawn a subagent" is this one primitive, a specialist could later spawn sub-specialists (a hierarchical topology). v1 caps the depth at 1 in config.
 
 ### Leads (ADR-0007)
 
@@ -117,7 +117,7 @@ Agents run on **LangGraph** behind a thin internal seam: only `vante.agents`, `v
 - **LangGraph owns execution state:** agent loops, conversation history and checkpoints, stored in `checkpoints.db` through the SQLite checkpointer. Each investigation has one lead agent thread, and each lead run its own specialist thread. Specialists are subgraphs. Lead approvals are lead state in the store, not `interrupt()`; `interrupt()` is kept for pausing a running agent, for example when a budget runs out (ADR-0022).
 - **The vante store owns domain truth:** entities, relations, evidence, claims, leads and the brief. Agents read and write domain data only through vante tools, never through graph state.
 
-If a checkpoint is lost, conversations are lost, never findings: the next session starts a fresh conversation from the stored brief.
+If a checkpoint is lost, conversations are lost, never findings: the next session starts a fresh conversation from the stored brief. A turn that Ctrl-C or a crash cut short leaves nothing in the conversation: the next turn continues from the last complete one (ADR-0022).
 
 ### Lead agent context (ADR-0012)
 
@@ -129,7 +129,7 @@ If a checkpoint is lost, conversations are lost, never findings: the next sessio
 
 ### Models
 
-Models are configured per role (`[models] lead`, `specialist`, `report`), and a specialist definition can override its own. By default the lead agent gets a strong model and specialists a cheaper, faster one. The default provider is Anthropic, and in v1 so far the only one; others can come later through LangChain chat-model integrations. Exact default model IDs are settled during implementation.
+Models are configured per role (`[models] lead`, `specialist`, `report`), and a specialist definition can override its own. The lead agent uses `lead` for every turn; `report` is for the report agent (ADR-0025). By default the lead agent gets a strong model and specialists a cheaper, faster one. The default provider is Anthropic, and in v1 so far the only one; others can come later through LangChain chat-model integrations. Exact default model IDs are settled during implementation.
 
 The provider's API key comes only from a `VANTE_*` variable, the global config or the OS keychain; `ANTHROPIC_API_KEY` and the provider SDK's other variables are ignored. LLM calls use their own global `llm.egress` profile, `direct` by default, not the investigation's adapter egress (ADR-0025).
 
@@ -163,9 +163,9 @@ Each adapter has a **manifest**: accepted and produced entity types, passive/act
 - Each run is `docker run --rm -i --pull never …` with the image's digest: the container starts, does one batch of work, exits and is removed. Images stay cached. It reads an `AdapterInput` (contract version, inputs and non-secret settings) on stdin and streams JSONL on stdout, capped at 64 MiB by default. A non-zero exit, a malformed line or going over the cap fails the run; on success stderr is kept as an artifact. On timeout or cancellation vante kills the container and ingests nothing.
 - The run directory is `<project>/artifacts/.runs/<run-id>/`, mounted at `/artifacts` and removed after ingest. It lives under the project, not the system temp directory, because Colima and Lima only mount `~`. The container runs as the analyst's UID and GID.
 - **Images** are maintained by vante on a registry (`ghcr.io/<org>/vante-adapter-<tool>:<tool-version>-<tree>`). They are multi-arch (amd64/arm64), and their stdlib-only Python wrappers share one digest-pinned Python base; vante publishes no base image of its own.
-- **Versioning:** each vante release pins every built-in image **by digest** in `images.lock`, and vante runs only `image@sha256:<digest>`; the digest is the trust anchor, so the host doesn't verify signatures. The container runner never pulls: `vante tools pull` is the only command that touches the registry, and a missing image fails with a hint to run it. A lazy pull after a prompt (M3) and `vante tools update` come later. Each evidence record stores the digest it came from.
+- **Versioning:** each vante release pins every built-in image **by digest** in `images.lock`, and vante runs only `image@sha256:<digest>`; the digest is the trust anchor, so the host doesn't verify signatures. The container runner never pulls: `vante tools pull` is the only command that touches the registry, and a missing image fails with a hint to run it. Inside a session, a lead that needs an image that isn't pulled asks first, showing the download size `images.lock` records (M3, ADR-0020); `vante tools update` comes later. Each evidence record stores the digest it came from.
 - **Hardening by default:** non-root user (the analyst's UID and GID; vante refuses to run a container as UID 0), read-only root filesystem with a size-limited `/tmp`, all capabilities dropped, `no-new-privileges`, only the run directory mounted (never `$HOME`, never the Docker socket), and pids/memory/CPU/timeout limits from the manifest. The limits can be overridden in config, per adapter too; the hardening flags can't, and the global `container.extra_args` only accepts flags that can't weaken them. Exceptions must be declared in the manifest and are shown by `vante doctor` and `vante tools info`.
-- **Graceful degradation:** `vante doctor` reports which adapters can run, names missing images and unsupported Docker setups (remote contexts, rootless Docker), and cleans up containers and networks left over from earlier runs. Specialists whose adapters are unavailable are disabled, and the lead agent is told what its current capabilities are.
+- **Graceful degradation:** `vante doctor` reports which adapters can run, names missing images and unsupported Docker setups (remote contexts, rootless Docker), and cleans up containers and networks left over from earlier runs. Specialists whose adapters are unavailable are disabled, and the lead agent is told what its current capabilities are, including adapters whose images aren't pulled yet (ADR-0024).
 - Batching is part of the contract, so tiny lookups (DNS for hundreds of names) don't pay container start-up per item.
 - Each image must comply with the license of the tool it wraps; this is checked per adapter. Wrapped tools don't affect vante's own license because they run as separate processes.
 

@@ -13,3 +13,7 @@
 - Routing LLM calls through the investigation's egress: providers often refuse Tor exits, and the provider sees the content whatever route it takes.
 - Honouring `ANTHROPIC_API_KEY`: a fourth secret source outside ADR-0014, and a key the analyst set for another tool would silently be spent on investigations.
 - A provider-neutral client such as LiteLLM: another layer next to LangChain's chat-model integrations, which LangGraph already uses (ADR-0005).
+
+## Amendment (2026-12-17): what the roles are for
+
+`lead` is the lead agent's model, for chat turns, report turns and regenerating the brief alike, so one conversation runs on one model. `specialist` is the specialists' default. `report` belongs to the report agent that writes Markdown reports from the store (`/report`, M5); nothing uses it before then, so M3 records usage for `lead` and `specialist` only.

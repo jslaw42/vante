@@ -23,3 +23,17 @@ The front matter is validated by a strict model: unknown keys, entity types outs
 - A TOML manifest plus a separate prompt file: two files per specialist that can drift apart.
 - YAML front matter: a second config syntax next to the TOML that vante uses everywhere else.
 - Specialists as Python classes: code instead of data, which would close the path to project-local specialists without loading plugin code (ADR-0011, ADR-0015).
+
+## Amendment (2026-12-17): pullable adapters, and accepted types an adapter must take
+
+**Three adapter states.** For capabilities, each adapter on a specialist's allowlist is *runnable*, *pullable* (pinned in `images.lock` but not pulled) or *unavailable* (no pin, a missing required key, or an egress it can't use). The effective allowlist depends on what it is for:
+
+- **Proposing leads** (the blackboard, and the capabilities the lead agent is told): runnable and pullable adapters. The lead agent sees pullable ones marked as not pulled yet, with the analyst to be asked.
+- **Starting a lead in the session:** runnable adapters, plus the pullable ones the analyst agrees to pull when asked (ADR-0020). One the analyst declines is unavailable for the rest of the session.
+- **Starting a lead outside a session** (`vante dev lead`): runnable adapters only.
+
+A specialist is enabled when at least one adapter is on its effective allowlist for proposing. This replaces "an adapter whose image isn't pulled drops out" above.
+
+**Accepted types must be taken by an adapter.** Loading a specialist definition fails when an entity type in `accepts` isn't taken by any adapter on its allowlist, naming the file and the type. So infra-mapper accepts only Domain in M3: neither `dns` nor `subfinder` takes an IP, and IP returns with the adapters that do. The example above shows infra-mapper as it will be then.
+
+**Subjects an adapter doesn't take.** A specialist's `run_adapter` call with subjects of a type the adapter doesn't take runs the adapter on the subjects it does take and tells the model which it skipped and why, rather than refusing the whole call.
