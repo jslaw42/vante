@@ -1579,3 +1579,19 @@ def test_warnings_are_formatted_redacted() -> None:
 
     assert "fixture-warning-3" not in shown
     assert "deprecated [REDACTED:keys.demo]" in shown
+
+
+def test_a_malformed_log_call_is_reported_by_logging_not_raised_into_the_caller(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": "fixture-malformed-4"}))
+    logger = logging.getLogger("vante.test.malformed")
+    logger.addHandler(handler := logging.StreamHandler())
+    try:
+        logger.error("bad %d from fixture-malformed-4", "not-a-number")
+    finally:
+        logger.removeHandler(handler)
+
+    shown = capsys.readouterr().err
+    assert "fixture-malformed-4" not in shown
+    assert "bad %d from [REDACTED:keys.demo]" in shown

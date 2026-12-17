@@ -245,8 +245,7 @@ class RedactingFilter(logging.Filter):
 def _redact_log_record(record: logging.LogRecord, redactor: Redactor) -> None:
     if redactor.is_empty:
         return
-    message = record.getMessage()
-    safe = redactor.redact_text(message)
+    safe = redactor.redact_text(_log_message(record))
     # Structured handlers can serialize unused arguments as well as the message.
     record.msg, record.args = safe, ()
     if record.exc_text is not None:
@@ -267,6 +266,21 @@ def _redact_log_record(record: logging.LogRecord, redactor: Redactor) -> None:
             if safe_key != key:
                 del record.__dict__[key]
             record.__dict__[safe_key] = redactor.redact_value(val)
+
+
+def _log_message(record: logging.LogRecord) -> str:
+    """The record's message, even from a malformed log call, which must not raise here.
+
+    This runs in the record factory, before logging's own handling of such errors, which would
+    print the unformatted message and arguments unredacted.
+    """
+    try:
+        return record.getMessage()
+    except Exception as error:
+        try:
+            return f"{record.msg} [log arguments {record.args!r} don't fit: {error}]"
+        except Exception:
+            return f"[unprintable log message from {record.pathname}:{record.lineno}]"
 
 
 _process_lock = threading.Lock()
