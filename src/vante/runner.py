@@ -123,15 +123,18 @@ async def run_adapter(
         )
         egress = resolve_egress(config, manifest.name)
         inputs = (InputEntity(id=target.id, type=target.type, value=target.value),)
+        if native is not None and transport is not None and egress.proxy is not None:
+            raise RunnerError(
+                f"a test transport replaces the egress, so it can't be used under the egress "
+                f"profile {egress.profile}"
+            )
+        try:
+            refuse_unproxyable(egress, manifest)
+            refuse_environment_proxy(egress)
+        except EgressError as error:
+            raise RunnerError(str(error)) from None
         if native is not None:
-            if transport is not None and egress.proxy is not None:
-                raise RunnerError(
-                    f"a test transport replaces the egress, so it can't be used under the egress "
-                    f"profile {egress.profile}"
-                )
             try:
-                refuse_unproxyable(egress, manifest)
-                refuse_environment_proxy(egress)
                 await check_reachable(egress, network)
             except EgressError as error:
                 raise RunnerError(str(error)) from None
@@ -139,11 +142,6 @@ async def run_adapter(
                 transport = egress_transport(egress, network)
             summary = await _run(native, config, store, inputs, investigation, egress, transport)
         else:
-            try:
-                refuse_unproxyable(egress, manifest)
-                refuse_environment_proxy(egress)
-            except EgressError as error:
-                raise RunnerError(str(error)) from None
             if egress.proxy is not None:
                 raise RunnerError(
                     f"the egress profile {egress.profile} is selected for {manifest.name}, but "

@@ -25,7 +25,7 @@ import secrets
 import shlex
 import shutil
 import stat
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -59,6 +59,8 @@ RUNS_DIR = Path(ARTIFACTS_DIR) / ".runs"
 
 _CHUNK = 2**16
 _STDERR_TAIL_BYTES = 2**16
+_KILL_RETRY_INTERVAL = 0.25
+_KILL_DEADLINE = 10.0
 _ARTIFACTS_PLACEHOLDER = "<artifacts>"
 _USER_PLACEHOLDER = "<uid>:<gid>"
 _NETWORK_PLACEHOLDER = "<egress-network>"
@@ -281,7 +283,7 @@ async def _run(
     try:
         async with asyncio.timeout(seconds):
             unterminated = await _records(process.stdout, manifest, records)
-            await reading_stderr
+            await asyncio.shield(reading_stderr)
             exit_status = await process.wait()
         finished = True
     except TimeoutError:
@@ -313,7 +315,37 @@ async def _kill(
 ) -> None:
     """Kill the container and reap the CLI, still draining both pipes: a CLI blocked writing
     to a full one would never exit."""
-    await asyncio.gather(cli.kill(name), _drain(process.stdout), reading_stderr, process.wait())
+    drain_stdout = asyncio.create_task(_drain(process.stdout))
+    drain_stderr = (
+        asyncio.create_task(_drain(process.stderr))
+        if reading_stderr.cancelled()
+        else reading_stderr
+    )
+    wait_task = asyncio.create_task(process.wait())
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _KILL_DEADLINE
+    try:
+        while not wait_task.done():
+            await cli.kill(name)
+            if wait_task.done():
+                break
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                break
+            done, _ = await asyncio.wait({wait_task}, timeout=min(_KILL_RETRY_INTERVAL, remaining))
+            if done:
+                break
+        if wait_task.done():
+            await asyncio.wait({drain_stdout, drain_stderr}, timeout=_KILL_RETRY_INTERVAL)
+        else:
+            if isinstance(process, _Subprocess):
+                process.kill_local()
+            await asyncio.wait({wait_task}, timeout=_KILL_RETRY_INTERVAL)
+    finally:
+        for task in (wait_task, drain_stdout, drain_stderr):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(wait_task, drain_stdout, drain_stderr, return_exceptions=True)
 
 
 async def _drain(stream: asyncio.StreamReader) -> None:
@@ -401,20 +433,22 @@ def _failure(manifest: AdapterManifest, flags: _Flags, exit_status: int, tail: l
 
 
 def _remove(run_dir: Path) -> None:
-    """Remove the run directory, also where the container left files read-only."""
-
-    def make_writable(function: Callable[..., object], path: str, error: BaseException) -> None:
-        if not isinstance(error, PermissionError):
-            raise error
-        # rmtree never follows symlinks, so the parent is a directory inside the run
-        # directory. A symlink the run left there may point anywhere on the host, so it is
-        # never chmod-ed: its own mode doesn't matter for removing it anyway.
-        os.chmod(Path(path).parent, stat.S_IRWXU)
-        if not os.path.islink(path):
-            os.chmod(path, stat.S_IRWXU)
-        function(path)
-
-    shutil.rmtree(run_dir, onexc=make_writable)
+    """Remove the run directory, even if the container left directories unreadable or read-only."""
+    if not run_dir.exists():
+        return
+    # Restore owner rwx top-down on `run_dir` and every real subdirectory inside it without
+    # following symlinks, and never touch files, symlinks, or `run_dir.parent`. Once every
+    # directory in the tree is readable and writable, `shutil.rmtree` removes everything in
+    # one pass (including read-only files and symlinks).
+    stack = [run_dir]
+    while stack:
+        directory = stack.pop()
+        os.chmod(directory, stat.S_IRWXU)
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    stack.append(Path(entry.path))
+    shutil.rmtree(run_dir)
 
 
 class DockerCli:
@@ -475,13 +509,25 @@ class _Subprocess:
     async def _write(writer: asyncio.StreamWriter, data: bytes) -> None:
         # A container that exits without reading all of its input isn't an error here;
         # its exit status says how the run went.
-        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-            writer.write(data)
-            await writer.drain()
+        try:
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                writer.write(data)
+                await writer.drain()
+        finally:
             writer.close()
-            await writer.wait_closed()
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                await writer.wait_closed()
+
+    def kill_local(self) -> None:
+        """Kill the local CLI subprocess if `docker kill` didn't stop it before the deadline."""
+        with contextlib.suppress(ProcessLookupError):
+            self._process.kill()
 
     async def wait(self) -> int:
         status = await self._process.wait()
-        await self._stdin
+        try:
+            await asyncio.shield(self._stdin)
+        except asyncio.CancelledError:
+            if not self._stdin.cancelled():
+                raise
         return status

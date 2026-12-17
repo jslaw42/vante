@@ -4,6 +4,7 @@ The stand-in records its argv and stdin, answers `image inspect` for one known i
 `run` prints its stdin back on stdout and a line on stderr before exiting with status 3.
 """
 
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -11,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from vante.adapters.base import RunnerError
-from vante.container_runner import DockerCli
+from vante.container_runner import DockerCli, _Subprocess
 
 REAL_START = DockerCli._start
 KNOWN_IMAGE = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
@@ -85,3 +86,36 @@ async def test_a_container_cli_that_isnt_installed_is_refused_naming_it(
 
     with pytest.raises(RunnerError, match="isn't installed or isn't on PATH"):
         await DockerCli(missing).has_image(KNOWN_IMAGE)
+
+
+async def test_timeout_during_wait_does_not_poison_reaping_subprocess(
+    cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = asyncio.Event()
+    original_write = _Subprocess._write
+
+    async def slow_write(writer: asyncio.StreamWriter, data: bytes) -> None:
+        await gate.wait()
+        await original_write(writer, data)
+
+    monkeypatch.setattr(_Subprocess, "_write", staticmethod(slow_write))
+
+    # A script that exits immediately without waiting on stdin so `_process.wait()` returns
+    # while `_stdin` is still blocked on `gate`.
+    quick = cli.with_name("quick-docker")
+    quick.write_text(f"#!{sys.executable}\nimport sys\nsys.exit(7)\n", encoding="utf-8")
+    quick.chmod(0o755)
+
+    process = await DockerCli(str(quick)).run(["run", "image"], stdin=b"payload")
+    assert isinstance(process, _Subprocess)
+    # Wait for the child to exit so `process.wait()` reaches `await self._stdin`.
+    assert await process._process.wait() == 7
+
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(0.02):
+            await process.wait()
+
+    gate.set()
+    assert await process.wait() == 7
+    assert process._process.stdin is not None
+    assert process._process.stdin.is_closing()

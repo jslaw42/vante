@@ -1,4 +1,4 @@
-"""The hidden `vante dev run` command: a native adapter run from the command line."""
+"""The hidden `vante dev run` command: a native or container adapter run from the command line."""
 
 import asyncio
 import hashlib

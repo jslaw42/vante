@@ -36,22 +36,34 @@ class FakeRun:
 
 
 class _FakeProcess:
-    def __init__(self, stdout: bytes, stderr: bytes, exit_status: int, *, hangs: bool) -> None:
+    def __init__(
+        self,
+        stdout: bytes,
+        stderr: bytes,
+        exit_status: int,
+        *,
+        hangs: bool,
+        stderr_hangs: bool = False,
+    ) -> None:
         self.stdout = asyncio.StreamReader()
         self.stderr = asyncio.StreamReader()
         self._exit_status = exit_status
         self._done = asyncio.Event()
         self.stdout.feed_data(stdout)
         self.stderr.feed_data(stderr)
-        if not hangs:
+        if stderr_hangs:
+            self.stdout.feed_eof()
+        elif not hangs:
             self._finish(exit_status)
 
     def _finish(self, exit_status: int) -> None:
         if self._done.is_set():
             return
         self._exit_status = exit_status
-        self.stdout.feed_eof()
-        self.stderr.feed_eof()
+        if not self.stdout.at_eof():
+            self.stdout.feed_eof()
+        if not self.stderr.at_eof():
+            self.stderr.feed_eof()
         self._done.set()
 
     def kill(self) -> None:
@@ -75,6 +87,10 @@ class FakeContainerCli:
     exit_status: int = 0
     hangs: bool = False
     """Whether the run keeps going until it is killed."""
+    stderr_hangs: bool = False
+    """Whether stdout reaches EOF while stderr stays open until the container is killed."""
+    ignore_kills: int = 0
+    """How many `kill` calls for a container do nothing before one stops it (startup race)."""
     writes: Mapping[str, bytes] = field(default_factory=dict)
     """Files the container writes into its run directory, by path under `/artifacts`."""
     prepare: Callable[[Path], None] | None = None
@@ -101,12 +117,20 @@ class FakeContainerCli:
         if self.prepare is not None:
             self.prepare(run.run_dir)
         stderr = self.stderr if isinstance(self.stderr, bytes) else self.stderr(run)
-        process = _FakeProcess(self.stdout, stderr, self.exit_status, hangs=self.hangs)
+        process = _FakeProcess(
+            self.stdout,
+            stderr,
+            self.exit_status,
+            hangs=self.hangs,
+            stderr_hangs=self.stderr_hangs,
+        )
         self._processes[args[args.index("--name") + 1]] = process
         return process
 
     async def kill(self, name: str) -> None:
         self.kills.append(name)
+        if self.kills.count(name) <= self.ignore_kills:
+            return
         process = self._processes.get(name)
         if process is not None:
             process.kill()
