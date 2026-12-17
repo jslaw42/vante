@@ -35,6 +35,7 @@ import tomllib
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import timedelta
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, get_args, get_origin
 
@@ -47,6 +48,7 @@ from pydantic import (
     Field,
     HttpUrl,
     PositiveInt,
+    SecretStr,
     UrlConstraints,
     ValidationError,
     field_serializer,
@@ -259,6 +261,81 @@ class EgressSettings(_GlobalEgress):
     """Per-adapter egress pins, set in the project config; a pin wins over `profile` (ADR-0021)."""
 
 
+KNOWN_PROVIDERS = ("anthropic",)
+"""LLM providers this release of vante supports (ADR-0025)."""
+
+DEFAULT_LEAD_MODEL = "anthropic:claude-sonnet-5-5"
+DEFAULT_SPECIALIST_MODEL = "anthropic:claude-haiku-5-5"
+DEFAULT_REPORT_MODEL = "anthropic:claude-sonnet-5-5"
+
+
+class ModelRole(StrEnum):
+    """The agent roles that select a model from ``[models]`` (ADR-0025)."""
+
+    LEAD = "lead"
+    SPECIALIST = "specialist"
+    REPORT = "report"
+
+
+def parse_model_id(spec: str) -> tuple[str, str]:
+    """Split a ``provider:model`` string into ``(provider, model)`` and check the provider."""
+    provider, sep, model = spec.partition(":")
+    if not sep or not provider or not model or any(ch.isspace() for ch in spec):
+        raise ValueError(
+            "must be spelled 'provider:model', for example 'anthropic:claude-sonnet-5-5'"
+        )
+    if provider not in KNOWN_PROVIDERS:
+        known = ", ".join(KNOWN_PROVIDERS)
+        raise ValueError(f"unknown provider {provider!r}; supported providers: {known}")
+    return provider, model
+
+
+def _validate_model_id(spec: str) -> str:
+    parse_model_id(spec)
+    return spec
+
+
+ModelId = Annotated[str, AfterValidator(_validate_model_id)]
+"""A ``provider:model`` string naming a supported provider (ADR-0025)."""
+
+
+class ModelsSettings(_Section):
+    """Which chat model each agent role uses (ADR-0025). Allowed in every config layer."""
+
+    lead: ModelId = DEFAULT_LEAD_MODEL
+    specialist: ModelId = DEFAULT_SPECIALIST_MODEL
+    report: ModelId = DEFAULT_REPORT_MODEL
+
+    def for_role(self, role: ModelRole) -> str:
+        """The configured ``provider:model`` string for `role`."""
+        match role:
+            case ModelRole.LEAD:
+                return self.lead
+            case ModelRole.SPECIALIST:
+                return self.specialist
+            case ModelRole.REPORT:
+                return self.report
+
+
+class AnthropicProviderSettings(_Section):
+    """Anthropic credentials, allowed only in the global config or ``VANTE_*`` (ADR-0014)."""
+
+    api_key: SecretStr | None = Field(default=None, repr=False)
+
+    @field_validator("api_key")
+    @classmethod
+    def _non_empty(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None and not value.get_secret_value().strip():
+            raise ValueError("must not be empty")
+        return value
+
+
+class ProvidersSettings(_Section):
+    """LLM provider credentials, global-only (ADR-0014, ADR-0025)."""
+
+    anthropic: AnthropicProviderSettings = AnthropicProviderSettings()
+
+
 class Config(_Section):
     """The effective config: every layer merged and validated."""
 
@@ -267,6 +344,8 @@ class Config(_Section):
     container: ContainerSettings = ContainerSettings()
     adapters: dict[str, AdapterSettings] = {}
     egress: EgressSettings = EgressSettings()
+    models: ModelsSettings = ModelsSettings()
+    providers: ProvidersSettings = ProvidersSettings()
 
 
 # What each config file may hold. Secrets belong only in `_GlobalLayer`.
@@ -278,6 +357,8 @@ class _GlobalLayer(_Section):
     container: ContainerSettings = ContainerSettings()
     adapters: dict[str, AdapterSettings] = {}
     egress: _GlobalEgress = _GlobalEgress()
+    models: ModelsSettings = ModelsSettings()
+    providers: ProvidersSettings = ProvidersSettings()
 
 
 class _ProjectDnsSettings(DnsSettings):
@@ -298,11 +379,13 @@ class _ProjectLayer(_Section):
     dns: _ProjectDnsSettings = _ProjectDnsSettings()
     adapters: dict[str, AdapterSettings] = {}
     egress: _ProjectEgress = _ProjectEgress()
+    models: ModelsSettings = ModelsSettings()
 
 
 class _InvestigationLayer(_Section):
     adapters: dict[str, AdapterSettings] = {}
     egress: _EgressSelection = _EgressSelection()
+    models: ModelsSettings = ModelsSettings()
 
 
 _FILE_LAYERS: dict[str, type[BaseModel]] = {

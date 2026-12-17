@@ -25,6 +25,9 @@ dependencies = [
     "dnspython>=2.9.2",
     "httpx[http2,socks]>=0.29.0,<0.30",
     "idna>=3.22",
+    "keyring>=25.7.0",
+    "langchain-anthropic>=1.9.1",
+    "langchain-core>=1.9.5",
     "pydantic>=2.14.4",
     "typer>=0.29",
 ]
