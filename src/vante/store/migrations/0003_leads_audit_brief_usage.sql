@@ -62,6 +62,14 @@ CREATE TABLE audit_log (
 
 CREATE INDEX audit_log_investigation ON audit_log (investigation_id, id);
 
+-- REPLACE can bypass delete triggers when recursive_triggers is off.
+CREATE TRIGGER audit_log_no_replace
+BEFORE INSERT ON audit_log
+WHEN EXISTS (SELECT 1 FROM audit_log WHERE id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
+
 CREATE TRIGGER audit_log_no_update
 BEFORE UPDATE ON audit_log
 BEGIN

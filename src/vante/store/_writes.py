@@ -522,15 +522,16 @@ def create_lead(
         raise ValueError(f"proposed_by must be one of {allowed}, got {proposed_by.value!r}")
     if isinstance(depth, bool) or not isinstance(depth, int) or depth < 0:
         raise ValueError(f"depth must be a non-negative integer, got {depth!r}")
-    if estimated_cost_usd is not None and (
-        isinstance(estimated_cost_usd, bool)
-        or not isinstance(estimated_cost_usd, int | float)
-        or not math.isfinite(estimated_cost_usd)
-        or estimated_cost_usd < 0
-    ):
-        raise ValueError(
-            f"estimated_cost_usd must be a finite non-negative number, got {estimated_cost_usd!r}"
-        )
+    if estimated_cost_usd is not None:
+        message = "estimated_cost_usd must be a finite non-negative number"
+        if isinstance(estimated_cost_usd, bool) or not isinstance(estimated_cost_usd, int | float):
+            raise ValueError(message)
+        try:
+            estimated_cost_usd = float(estimated_cost_usd)
+        except OverflowError as exc:
+            raise ValueError(message) from exc
+        if not math.isfinite(estimated_cost_usd) or estimated_cost_usd < 0:
+            raise ValueError(message)
     if not subjects:
         raise ValueError("a lead must have at least one subject entity (ADR-0023)")
     subject_numbers = list(
@@ -553,7 +554,7 @@ def create_lead(
             scope.value,
             proposed_by.value,
             depth,
-            None if estimated_cost_usd is None else float(estimated_cost_usd),
+            estimated_cost_usd,
             timestamp,
             timestamp,
         ),
@@ -646,6 +647,10 @@ def transition_lead(
         raise InvalidTransitionError(
             f"can't transition lead {lead_id} from {from_state.value} to {to_state.value}"
         )
+    if to_state is LeadState.DONE and (result_summary is None or not result_summary.strip()):
+        raise ValueError("a done lead requires a non-blank result_summary")
+    if to_state is LeadState.FAILED and (error is None or not error.strip()):
+        raise ValueError("a failed lead requires a non-blank error")
     if result_summary is not None and to_state is not LeadState.DONE:
         raise ValueError("result_summary is only valid when transitioning a lead to done")
     if error is not None and to_state is not LeadState.FAILED:

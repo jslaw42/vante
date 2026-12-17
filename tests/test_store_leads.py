@@ -142,6 +142,14 @@ async def test_audit_log_is_append_only_in_sqlite(tmp_path: Path) -> None:
             conn.execute("UPDATE audit_log SET action = 'tampered' WHERE id = ?", (entry.id,))
         with pytest.raises(sqlite3.IntegrityError, match="append-only"):
             conn.execute("DELETE FROM audit_log WHERE id = ?", (entry.id,))
+        conn.execute("PRAGMA recursive_triggers = OFF")
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute(
+                """INSERT OR REPLACE INTO audit_log
+                   SELECT id, recorded_at, investigation_id, actor, 'tampered', subject_id, details
+                   FROM audit_log WHERE id = ?""",
+                (entry.id,),
+            )
     finally:
         conn.close()
 
@@ -345,7 +353,7 @@ async def test_create_lead_and_add_lead_run_validate_inputs(store: Store) -> Non
                 depth=-1,
             )
 
-    for bad_cost in (-0.01, float("nan"), float("inf")):
+    for bad_cost in (10**400, -0.01, float("nan"), float("inf")):
         with pytest.raises(ValueError, match="estimated_cost_usd"):
             async with store.write() as tx:
                 await tx.create_lead(
@@ -527,6 +535,30 @@ async def test_transition_rolls_back_lead_and_audit_together_on_transaction_fail
 
     with pytest.raises(RuntimeError, match="boom"):
         await _fail_after_transition()
+
+    assert await store.get_lead(lead.id) == lead
+    assert await store.audit_log(INVESTIGATION) == audit_before
+
+
+@pytest.mark.parametrize("to_state", [LeadState.DONE, LeadState.FAILED])
+@pytest.mark.parametrize("payload", [None, "", " \t\n"])
+async def test_terminal_transition_requires_a_report_or_error(
+    store: Store, to_state: LeadState, payload: str | None
+) -> None:
+    lead = await _lead_in_state(store, LeadState.RUNNING)
+    audit_before = await store.audit_log(INVESTIGATION)
+
+    async with store.write() as tx:
+        with pytest.raises(
+            ValueError, match="result_summary" if to_state is LeadState.DONE else "error"
+        ):
+            await tx.transition_lead(
+                lead.id,
+                to_state,
+                actor=Actor.SYSTEM,
+                result_summary=payload if to_state is LeadState.DONE else None,
+                error=payload if to_state is LeadState.FAILED else None,
+            )
 
     assert await store.get_lead(lead.id) == lead
     assert await store.audit_log(INVESTIGATION) == audit_before
