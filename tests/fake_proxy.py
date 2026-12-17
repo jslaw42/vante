@@ -6,6 +6,7 @@ the target the client asks for, skips TLS, and hands each HTTP/1.1 request it th
 an httpx-style handler. Nothing touches the network.
 """
 
+import ipaddress
 import ssl
 import struct
 from collections.abc import Callable
@@ -111,12 +112,13 @@ class _ProxyStream(httpcore.AsyncNetworkStream):
             method, authority, _ = request_line.split(" ")
             assert method == "CONNECT"
             host, _, port = authority.rpartition(":")
+            host = host.removeprefix("[").removesuffix("]")
             self._proxy.authorizations += [
                 line.split(": ", 1)[1]
                 for line in header_lines
                 if line.lower().startswith("proxy-authorization:")
             ]
-            self._target = Tunnel(host=host, port=int(port), by_name=True)
+            self._target = Tunnel(host=host, port=int(port), by_name=not _is_address(host))
             self._proxy.tunnels.append(self._target)
             self._state = "http"
             return b"HTTP/1.1 200 Connection established\r\n\r\n"
@@ -147,7 +149,8 @@ class _ProxyStream(httpcore.AsyncNetworkStream):
                 host, rest = data[5 : 5 + length].decode(), data[5 + length :]
             else:
                 size = 4 if data[3] == 1 else 16
-                host, rest = data[4 : 4 + size].hex(), data[4 + size :]
+                host = str(ipaddress.ip_address(data[4 : 4 + size]))
+                rest = data[4 + size :]
             (port,) = struct.unpack("!H", rest[:2])
             self._target = Tunnel(host=host, port=port, by_name=data[3] == 3)
             self._proxy.tunnels.append(self._target)
@@ -170,7 +173,7 @@ class _ProxyStream(httpcore.AsyncNetworkStream):
         assert self._target is not None
         request = httpx.Request(
             method,
-            f"https://{self._target.host}:{self._target.port}{target}",
+            f"https://{_url_host(self._target.host)}:{self._target.port}{target}",
             headers=headers,
             content=body[:length],
         )
@@ -181,3 +184,16 @@ class _ProxyStream(httpcore.AsyncNetworkStream):
         lines += [f"{k}: {v}" for k, v in response.headers.items() if k != "content-length"]
         lines.append(f"content-length: {len(content)}")
         return ("\r\n".join(lines) + "\r\n\r\n").encode() + content
+
+
+def _is_address(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def _url_host(host: str) -> str:
+    """`host` as a URL spells it: an IPv6 address in brackets."""
+    return f"[{host}]" if ":" in host else host

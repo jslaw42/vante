@@ -95,7 +95,7 @@ class Egress:
 
     def redact(self, text: str) -> str:
         """`text`, such as an error message, without the proxy's credentials."""
-        text = _USERINFO.sub(r"\1***@", text)
+        text = _URL.sub(_redact_url_match, text)
         # The username only goes with a URL's userinfo: replacing it everywhere would mangle
         # messages when it is a common word. The password is hidden wherever it appears.
         if self.proxy is not None and self.proxy.password is not None:
@@ -104,8 +104,14 @@ class Egress:
         return text
 
 
-_USERINFO = re.compile(r"([a-z][a-z0-9+.-]*://)[^/@\s]*@", re.IGNORECASE)
-"""The userinfo of any URL in a text, which may carry credentials."""
+_URL = re.compile(r"[a-z][a-z0-9+.-]*://[^\s'\"<>]+", re.IGNORECASE)
+"""Any URL in a text. Its userinfo and query string may carry credentials."""
+
+
+def _redact_url_match(match: re.Match[str]) -> str:
+    url = match[0]
+    trailing = url[len(url.rstrip(".,:;)]")) :]  # punctuation of the sentence, not the URL
+    return redact_url(url.removesuffix(trailing) if trailing else url) + trailing
 
 
 def resolve_egress(config: Config, adapter: str) -> Egress:
@@ -170,7 +176,7 @@ async def check_reachable(
 
 
 def _port(url: AnyUrl) -> int:
-    return url.port or _DEFAULT_PORTS[url.scheme]
+    return url.port if url.port is not None else _DEFAULT_PORTS[url.scheme]
 
 
 def _shown(url: AnyUrl) -> str:

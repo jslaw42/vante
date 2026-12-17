@@ -95,6 +95,8 @@ def test_with_no_selection_a_run_goes_direct(tmp_path: Path) -> None:
             "inv",
         ),
         ({"global_selects": "glob", "investigation_selects": "direct"}, "direct"),
+        ({"global_selects": "glob", "investigation_selects": "inv", "env_selects": "env"}, "env"),
+        ({"investigation_selects": "inv", "env_selects": "env", "cli_selects": "cli"}, "cli"),
     ],
 )
 def test_a_later_config_layers_selection_wins(
@@ -223,3 +225,18 @@ def test_httpx_request_logs_never_show_a_url_query_or_userinfo() -> None:
         == 'HTTP Request: POST https://***@doh.example/dns-query?*** "HTTP/2 200 OK"'
     )
     assert logging.getLogger("hpack").getEffectiveLevel() >= logging.WARNING
+
+
+def test_redacting_hides_the_query_of_any_url_in_a_message() -> None:
+    assert proxied().redact("failed at https://h.example/x?token=abc: no") == (
+        "failed at https://h.example/x?***: no"
+    )
+
+
+async def test_an_explicit_port_zero_is_used_not_replaced_by_the_default() -> None:
+    proxy = FakeProxy(lambda request: httpx.Response(200), reachable=False)
+
+    with pytest.raises(EgressError):
+        await check_reachable(proxied("http://127.0.0.1:0"), proxy)
+
+    assert proxy.tcp_connects == [("127.0.0.1", 0)]
