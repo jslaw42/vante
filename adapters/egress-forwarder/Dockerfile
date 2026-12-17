@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # The egress forwarder: a stdlib-only TCP relay from a proxied run's internal network to its
 # proxy (ADR-0021). vante starts it hardened like an adapter, but it isn't one: no manifest.
 
