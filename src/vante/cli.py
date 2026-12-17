@@ -651,6 +651,7 @@ def doctor() -> None:
         ("Images", report.images),
         ("Egress profiles", report.egress),
         ("Leftovers", report.leftovers),
+        ("LLM", report.llm),
         (
             f"Adapters, under the egress profile {config.egress.profile} ({selected})",
             report.adapters,

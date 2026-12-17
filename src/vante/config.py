@@ -367,12 +367,20 @@ AdapterKeys = dict[KeyName, Annotated[SecretStr, AfterValidator(_non_empty_secre
 """The API keys adapters need, by name (`[keys] <name> = "…"`): global-only (ADR-0014)."""
 
 
+class LlmSettings(_Section):
+    """How vante reaches LLM providers: its own global-only egress profile (ADR-0025)."""
+
+    egress: str = DIRECT
+    """The egress profile LLM calls use: ``direct`` or a profile defined in the global config."""
+
+
 class _EnvironmentLayer(_Section):
     dns: DnsSettings = DnsSettings()
     tracing: TracingSettings = TracingSettings()
     container: ContainerSettings = ContainerSettings()
     adapters: dict[str, AdapterSettings] = {}
     egress: EgressSettings = EgressSettings()
+    llm: LlmSettings = LlmSettings()
     models: ModelsSettings = ModelsSettings()
     providers: ProvidersSettings = ProvidersSettings()
     keys: AdapterKeys = Field(default={}, repr=False)
@@ -393,6 +401,7 @@ class _GlobalLayer(_Section):
     container: ContainerSettings = ContainerSettings()
     adapters: dict[str, AdapterSettings] = {}
     egress: _GlobalEgress = _GlobalEgress()
+    llm: LlmSettings = LlmSettings()
     models: ModelsSettings = ModelsSettings()
     providers: ProvidersSettings = ProvidersSettings()
     keys: AdapterKeys = Field(default={}, repr=False)
@@ -434,6 +443,7 @@ class _OverridesLayer(_Section):
     container: ContainerSettings = ContainerSettings()
     adapters: dict[str, AdapterSettings] = {}
     egress: _ProjectEgress = _ProjectEgress()
+    llm: LlmSettings = LlmSettings()
     models: ModelsSettings = ModelsSettings()
 
 
@@ -546,8 +556,10 @@ class _Layer:
     def check_profile_names(self, defined: Collection[str]) -> None:
         """Refuse an egress selection or pin that names a profile no layer defines."""
         egress = _table(self.data, "egress")
+        llm = _table(self.data, "llm")
         choices: list[tuple[tuple[str, ...], object]] = [
-            (("egress", "profile"), egress.get("profile"))
+            (("egress", "profile"), egress.get("profile")),
+            (("llm", "egress"), llm.get("egress")),
         ]
         choices += [(("egress", "adapters", k), v) for k, v in _table(egress, "adapters").items()]
         problems = [

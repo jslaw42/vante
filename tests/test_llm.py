@@ -1,20 +1,36 @@
-"""The LLM provider seam: per-role models, key precedence, pinned SDK env, test hook (ADR-0025)."""
+"""The LLM provider seam: per-role models, key precedence, pinned SDK env, egress (ADR-0025)."""
 
+import logging
 import os
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
+import anthropic
+import httpcore2
+import httpx
 import httpx2
 import keyring
 import keyring.errors
 import pytest
 from conftest import MemoryKeyring
+from fake_proxy import FakeProxy, Tunnel
 from keyring.backend import KeyringBackend
 from langchain_anthropic import ChatAnthropic
 
 from vante import llm
 from vante.config import Config, ModelRole, load_config
 from vante.llm import ANTHROPIC_BASE_URL, KEYRING_SERVICE, LlmError, chat_model
+
+_ANTHROPIC_OK_JSON = {
+    "id": "msg_test",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-sonnet-5-5",
+    "content": [{"type": "text", "text": "ok"}],
+    "stop_reason": "end_turn",
+    "stop_sequence": None,
+    "usage": {"input_tokens": 3, "output_tokens": 2},
+}
 
 
 class _UnavailableKeyring(KeyringBackend):
@@ -32,33 +48,44 @@ class _UnavailableKeyring(KeyringBackend):
 
 
 def _config_with_key(
-    tmp_path: Path, *, global_key: str | None = None, env_key: str | None = None
+    tmp_path: Path,
+    *,
+    global_key: str | None = None,
+    env_key: str | None = None,
+    global_toml: str = "",
+    project_toml: str = "",
+    investigation_toml: str = "",
 ) -> Config:
     xdg = tmp_path / "xdg"
+    global_content = global_toml
     if global_key is not None:
+        global_content += f'\n[providers.anthropic]\napi_key = "{global_key}"\n'
+    if global_content:
         config_toml = xdg / "vante" / "config.toml"
         config_toml.parent.mkdir(parents=True, exist_ok=True)
-        config_toml.write_text(f'[providers.anthropic]\napi_key = "{global_key}"\n')
+        config_toml.write_text(global_content)
+    project_dir: Path | None = None
+    if project_toml:
+        project_dir = tmp_path / "project"
+        project_dir.mkdir(parents=True, exist_ok=True)
+        (project_dir / "vante.toml").write_text(project_toml)
+    investigation_dir: Path | None = None
+    if investigation_toml:
+        investigation_dir = tmp_path / "project" / "investigations" / "acme"
+        investigation_dir.mkdir(parents=True, exist_ok=True)
+        (investigation_dir / "vante.toml").write_text(investigation_toml)
     env = {"XDG_CONFIG_HOME": str(xdg)}
     if env_key is not None:
         env["VANTE_PROVIDERS__ANTHROPIC__API_KEY"] = env_key
-    return load_config(env=env)
+    return load_config(project_dir=project_dir, investigation_dir=investigation_dir, env=env)
 
 
 def _ok_anthropic_response(req: httpx2.Request) -> httpx2.Response:
-    return httpx2.Response(
-        200,
-        json={
-            "id": "msg_test",
-            "type": "message",
-            "role": "assistant",
-            "model": "claude-sonnet-5-5",
-            "content": [{"type": "text", "text": "ok"}],
-            "stop_reason": "end_turn",
-            "stop_sequence": None,
-            "usage": {"input_tokens": 3, "output_tokens": 2},
-        },
-    )
+    return httpx2.Response(200, json=_ANTHROPIC_OK_JSON)
+
+
+def _ok_proxy_response(req: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, json=_ANTHROPIC_OK_JSON)
 
 
 def test_chat_model_selects_the_configured_model_for_each_role_and_supports_override(
@@ -127,7 +154,7 @@ def test_unavailable_keyring_falls_through_to_missing_key_error(tmp_path: Path) 
         keyring.set_keyring(original)
 
 
-async def test_provider_and_proxy_environment_variables_have_no_effect(
+async def test_provider_environment_variables_have_no_effect(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     hostile_env = {
@@ -136,9 +163,6 @@ async def test_provider_and_proxy_environment_variables_have_no_effect(
         "ANTHROPIC_BASE_URL": "https://evil-base.example",
         "ANTHROPIC_API_URL": "https://evil-api.example",
         "ANTHROPIC_PROXY": "http://evil-anthropic-proxy.example:8080",
-        "HTTP_PROXY": "http://evil-http-proxy.example:8080",
-        "HTTPS_PROXY": "http://evil-https-proxy.example:8080",
-        "ALL_PROXY": "socks5://evil-all-proxy.example:1080",
         "ANTHROPIC_CUSTOM_HEADERS": "X-Injected: bad\nAuthorization: Bearer evil-header",
         "ANTHROPIC_OPEN_TELEMETRY": "true",
         "ANTHROPIC_OPEN_TELEMETRY_PROPAGATION": "true",
@@ -227,3 +251,233 @@ def test_test_chat_model_hook_injects_a_fake_without_requiring_an_api_key(
 
     assert result is sentinel
     assert seen == [(ModelRole.SPECIALIST, "anthropic:claude-haiku-5-5")]
+
+
+@pytest.mark.parametrize(
+    "var", ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
+)
+def test_proxy_env_var_refuses_direct_llm_egress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, var: str
+) -> None:
+    monkeypatch.setenv(var, "http://proxy.example:3128")
+    config = _config_with_key(tmp_path, env_key="sk-vante-key")
+
+    with pytest.raises(LlmError) as excinfo:
+        chat_model("lead", config)
+
+    assert var in str(excinfo.value)
+    assert "direct" in str(excinfo.value)
+
+
+async def test_socks5h_llm_egress_routes_sync_and_async_calls_through_fake_proxy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Under a proxy llm.egress, environment proxy variables are ignored.
+    monkeypatch.setenv("HTTP_PROXY", "http://evil-http.example:8080")
+    monkeypatch.setenv("HTTPS_PROXY", "http://evil-https.example:8080")
+    monkeypatch.setenv("ALL_PROXY", "socks5://evil-all.example:1080")
+    monkeypatch.setenv("ANTHROPIC_PROXY", "http://evil-anthropic.example:8080")
+
+    config = _config_with_key(
+        tmp_path,
+        env_key="sk-vante-key",
+        global_toml=(
+            '[llm]\negress = "tor"\n'
+            '[egress.profiles.tor]\nurl = "socks5h://analyst:pr0xy-pa55@127.0.0.1:9050"\n'
+        ),
+    )
+    proxy = FakeProxy(_ok_proxy_response, protocol="socks5")
+    caplog.set_level(logging.DEBUG)
+
+    model = chat_model("lead", config, network=proxy.sync_backend())
+
+    # Reachability check happened before any LLM call.
+    assert proxy.tcp_connects == [("127.0.0.1", 9050)]
+    assert proxy.requests == []
+
+    sync_reply = model.invoke("ping sync")
+    async_reply = await model.ainvoke("ping async")
+
+    assert sync_reply.content == "ok"
+    assert async_reply.content == "ok"
+    assert set(proxy.tcp_connects) == {("127.0.0.1", 9050)}
+    assert set(proxy.tunnels) == {Tunnel(host="api.anthropic.com", port=443, by_name=True)}
+    assert set(proxy.credentials) == {("analyst", "pr0xy-pa55")}
+    assert [(r.method, r.url.host, r.url.path) for r in proxy.requests] == [
+        ("POST", "api.anthropic.com", "/v1/messages"),
+        ("POST", "api.anthropic.com", "/v1/messages"),
+    ]
+    assert "setup_socks5_connection" in caplog.text
+    assert "pr0xy-pa55" not in caplog.text
+    assert "analyst" not in caplog.text
+
+
+async def test_http_llm_egress_tunnels_sync_and_async_calls_with_connect_auth(
+    tmp_path: Path,
+) -> None:
+    config = _config_with_key(
+        tmp_path,
+        env_key="sk-vante-key",
+        global_toml=(
+            '[llm]\negress = "corp"\n'
+            '[egress.profiles.corp]\nurl = "http://analyst:s3cret@proxy.example:3128"\n'
+        ),
+    )
+    proxy = FakeProxy(_ok_proxy_response, protocol="http")
+
+    model = chat_model("lead", config, network=proxy.sync_backend())
+    sync_reply = model.invoke("ping sync")
+    async_reply = await model.ainvoke("ping async")
+
+    assert sync_reply.content == "ok"
+    assert async_reply.content == "ok"
+    assert set(proxy.tcp_connects) == {("proxy.example", 3128)}
+    assert set(proxy.tunnels) == {Tunnel(host="api.anthropic.com", port=443, by_name=True)}
+    assert set(proxy.authorizations) == {"Basic YW5hbHlzdDpzM2NyZXQ="}
+    assert len(proxy.requests) == 2
+
+
+def test_unreachable_llm_proxy_refuses_to_start_with_no_fallback_and_redacts_credentials(
+    tmp_path: Path,
+) -> None:
+    url = "socks5h://analyst:s3cret@proxy.example:1080"
+    config = _config_with_key(
+        tmp_path,
+        env_key="sk-vante-key",
+        global_toml=f'[llm]\negress = "corp"\n[egress.profiles.corp]\nurl = "{url}"\n',
+    )
+    proxy = FakeProxy(_ok_proxy_response, reachable=False, refusal=f"can't connect to {url}")
+
+    with pytest.raises(LlmError) as excinfo:
+        chat_model("lead", config, network=proxy.sync_backend())
+
+    message = str(excinfo.value)
+    assert "corp" in message
+    assert "socks5h://***@proxy.example:1080" in message
+    assert "refused rather than sent direct" in message
+    assert "s3cret" not in message
+    assert "analyst" not in message
+    assert proxy.tcp_connects == [("proxy.example", 1080)]
+    assert proxy.requests == []
+
+
+async def test_llm_proxy_dropping_after_setup_fails_closed_with_no_fallback(
+    tmp_path: Path,
+) -> None:
+    config = _config_with_key(
+        tmp_path,
+        env_key="sk-vante-key",
+        global_toml=(
+            '[llm]\negress = "tor"\n[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n'
+        ),
+    )
+    proxy = FakeProxy(_ok_proxy_response, protocol="socks5")
+    model = chat_model("lead", config, network=proxy.sync_backend())
+
+    proxy.reachable = False
+    with pytest.raises(anthropic.APIConnectionError):
+        model.invoke("sync while down")
+    with pytest.raises(anthropic.APIConnectionError):
+        await model.ainvoke("async while down")
+
+    # Every connection attempt targeted the proxy, never api.anthropic.com directly.
+    assert set(proxy.tcp_connects) == {("127.0.0.1", 9050)}
+    assert proxy.requests == []
+
+
+async def test_investigation_and_adapter_tor_egress_leaves_llm_calls_direct(
+    tmp_path: Path,
+) -> None:
+    config = _config_with_key(
+        tmp_path,
+        env_key="sk-vante-key",
+        global_toml='[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n',
+        project_toml='[egress]\nprofile = "tor"\n[egress.adapters]\ndns = "tor"\n',
+        investigation_toml='[egress]\nprofile = "tor"\n',
+    )
+    assert config.egress.profile == "tor"
+    assert config.llm.egress == "direct"
+
+    direct_net = FakeProxy(_ok_proxy_response, protocol="direct")
+    model = chat_model("lead", config, network=direct_net.sync_backend())
+
+    sync_reply = model.invoke("ping sync")
+    async_reply = await model.ainvoke("ping async")
+
+    assert sync_reply.content == "ok"
+    assert async_reply.content == "ok"
+    assert set(direct_net.tcp_connects) == {("api.anthropic.com", 443)}
+    assert direct_net.tunnels == []
+    assert len(direct_net.requests) == 2
+
+
+async def test_llm_egress_uses_its_own_proxy_even_when_investigation_selects_another(
+    tmp_path: Path,
+) -> None:
+    config = _config_with_key(
+        tmp_path,
+        env_key="sk-vante-key",
+        global_toml=(
+            '[llm]\negress = "corp"\n'
+            '[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n'
+            '[egress.profiles.corp]\nurl = "http://proxy.corp.example:3128"\n'
+        ),
+        investigation_toml='[egress]\nprofile = "tor"\n',
+    )
+    proxy = FakeProxy(_ok_proxy_response, protocol="http")
+
+    model = chat_model("lead", config, network=proxy.sync_backend())
+    reply = await model.ainvoke("ping")
+
+    assert reply.content == "ok"
+    assert set(proxy.tcp_connects) == {("proxy.corp.example", 3128)}
+
+
+@pytest.mark.parametrize(
+    ("url", "sync_pool", "async_pool"),
+    [
+        (None, httpcore2.ConnectionPool, httpcore2.AsyncConnectionPool),
+        ("socks5h://127.0.0.1:9050", httpcore2.SOCKSProxy, httpcore2.AsyncSOCKSProxy),
+        ("http://proxy.example:3128", httpcore2.HTTPProxy, httpcore2.AsyncHTTPProxy),
+        ("https://proxy.example:8443", httpcore2.HTTPProxy, httpcore2.AsyncHTTPProxy),
+    ],
+)
+def test_real_httpx2_transports_are_built_for_llm_egress(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    url: str | None,
+    sync_pool: type,
+    async_pool: type,
+) -> None:
+    global_toml = (
+        "" if url is None else f'[llm]\negress = "p"\n[egress.profiles.p]\nurl = "{url}"\n'
+    )
+    config = _config_with_key(tmp_path, env_key="sk-vante-key", global_toml=global_toml)
+    if url is not None:
+        # Skip the live TCP probe while exercising the real httpx2 transport builder (network=None).
+        monkeypatch.setattr(llm, "check_reachable_sync", lambda egress, network=None: None)
+
+    model = chat_model("lead", config)
+    assert isinstance(model, ChatAnthropic)
+    sync_transport = model._client._client._transport
+    async_transport = model._async_client._client._transport
+    assert isinstance(sync_transport, httpx2.HTTPTransport)
+    assert isinstance(async_transport, httpx2.AsyncHTTPTransport)
+    assert type(sync_transport._pool) is sync_pool
+    assert type(async_transport._pool) is async_pool
+
+
+def test_llm_test_network_seam_fails_closed_if_httpx2_moves_its_pool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Moved(httpx2.HTTPTransport):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            self._renamed_pool = self.__dict__.pop("_pool")
+
+    monkeypatch.setattr(httpx2, "HTTPTransport", Moved)
+    config = _config_with_key(tmp_path, env_key="sk-vante-key")
+    direct_net = FakeProxy(_ok_proxy_response, protocol="direct")
+
+    with pytest.raises(LlmError, match="can't put the test network under"):
+        chat_model("lead", config, network=direct_net.sync_backend())

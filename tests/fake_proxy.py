@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, override
 
 import httpcore
+import httpcore2
 import httpx
 
 
@@ -33,7 +34,7 @@ class FakeProxy(httpcore.AsyncNetworkBackend):
 
     handler: Callable[[httpx.Request], httpx.Response]
     protocol: str = "socks5"
-    """``socks5`` or ``http`` (HTTP CONNECT)."""
+    """``socks5``, ``http`` (HTTP CONNECT), or ``direct`` (no proxy handshake)."""
     reachable: bool = True
     refusal: str = "[Errno 61] Connection refused"
     """The error a connection to an unreachable proxy fails with."""
@@ -47,6 +48,10 @@ class FakeProxy(httpcore.AsyncNetworkBackend):
     requests: list[httpx.Request] = field(default_factory=list)
     """The HTTP requests that came through the proxy, with the URL of their target."""
 
+    def sync_backend(self) -> httpcore2.NetworkBackend:
+        """An `httpcore2.NetworkBackend` view of this proxy for `chat_model(..., network=...)`."""
+        return _SyncFakeProxy(self)
+
     @override
     async def connect_tcp(
         self,
@@ -59,30 +64,77 @@ class FakeProxy(httpcore.AsyncNetworkBackend):
         self.tcp_connects.append((host, port))
         if not self.reachable:
             raise httpcore.ConnectError(self.refusal)
-        return _ProxyStream(self)
+        return _ProxyStream(_ProxySession(self, host, port))
 
     @override
     async def sleep(self, seconds: float) -> None:
         pass
 
 
-class _ProxyStream(httpcore.AsyncNetworkStream):
+class _SyncFakeProxy(httpcore2.NetworkBackend):
     def __init__(self, proxy: FakeProxy) -> None:
         self._proxy = proxy
-        self._state = "greeting" if proxy.protocol == "socks5" else "http-connect"
-        self._incoming = b""
-        self._outgoing = b""
-        self._target: Tunnel | None = None
+
+    @override
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any = None,
+    ) -> httpcore2.NetworkStream:
+        self._proxy.tcp_connects.append((host, port))
+        if not self._proxy.reachable:
+            raise httpcore2.ConnectError(self._proxy.refusal)
+        return _SyncProxyStream(_ProxySession(self._proxy, host, port))
+
+    @override
+    def sleep(self, seconds: float) -> None:
+        pass
+
+
+class _SyncProxyStream(httpcore2.NetworkStream):
+    def __init__(self, session: "_ProxySession") -> None:
+        self._session = session
+
+    @override
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._session.write(buffer)
+
+    @override
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._session.read(max_bytes)
+
+    @override
+    def close(self) -> None:
+        pass
+
+    @override
+    def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore2.NetworkStream:
+        return self  # The fake has no TLS; without an ssl_object the client speaks HTTP/1.1.
+
+    @override
+    def get_extra_info(self, info: str) -> Any:
+        return False if info == "is_readable" else None
+
+
+class _ProxyStream(httpcore.AsyncNetworkStream):
+    def __init__(self, session: "_ProxySession") -> None:
+        self._session = session
 
     @override
     async def write(self, buffer: bytes, timeout: float | None = None) -> None:
-        self._incoming += buffer
-        self._outgoing += self._answer()
+        self._session.write(buffer)
 
     @override
     async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
-        data, self._outgoing = self._outgoing[:max_bytes], self._outgoing[max_bytes:]
-        return data
+        return self._session.read(max_bytes)
 
     @override
     async def aclose(self) -> None:
@@ -100,6 +152,29 @@ class _ProxyStream(httpcore.AsyncNetworkStream):
     @override
     def get_extra_info(self, info: str) -> Any:
         return False if info == "is_readable" else None
+
+
+class _ProxySession:
+    def __init__(self, proxy: FakeProxy, host: str, port: int) -> None:
+        self._proxy = proxy
+        self._incoming = b""
+        self._outgoing = b""
+        if proxy.protocol == "direct":
+            self._state = "http"
+            self._target: Tunnel | None = Tunnel(
+                host=host, port=port, by_name=not _is_address(host)
+            )
+        else:
+            self._state = "greeting" if proxy.protocol == "socks5" else "http-connect"
+            self._target = None
+
+    def write(self, buffer: bytes) -> None:
+        self._incoming += buffer
+        self._outgoing += self._answer()
+
+    def read(self, max_bytes: int) -> bytes:
+        data, self._outgoing = self._outgoing[:max_bytes], self._outgoing[max_bytes:]
+        return data
 
     def _answer(self) -> bytes:
         data = self._incoming

@@ -82,6 +82,8 @@ def test_doctor_says_what_can_run_section_by_section_and_exits_0(
         "✓ direct selected; no proxy",
         "Leftovers",
         "✓ leftovers none",
+        "LLM",
+        "✓ egress direct: no proxy",
         "Adapters, under the egress profile direct (the default)",
         "✓ dns can run",
         "✓ subfinder can run",
@@ -133,3 +135,32 @@ def test_doctor_checks_the_current_project_and_shows_the_selected_profile_and_pi
     assert "✓ subfinder can run" in shown
     assert "s3cret-pass" not in result.output
     assert network.tcp_connects == [("127.0.0.1", 3128)]
+
+
+def test_doctor_shows_llm_egress_profile_and_exits_1_when_unreachable(
+    containers: FakeContainerCli, network: FakeProxy, tmp_path: Path
+) -> None:
+    global_toml = tmp_path / "xdg" / "vante" / "config.toml"
+    global_toml.parent.mkdir(parents=True)
+    global_toml.write_text(
+        '[llm]\negress = "corp"\n'
+        '[egress.profiles.corp]\nurl = "http://analyst:s3cret-pass@127.0.0.1:3128"\n'
+    )
+
+    ok_result = runner.invoke(app, ["doctor"])
+    assert ok_result.exit_code == 0, ok_result.output
+    ok_shown = lines(ok_result.stdout)
+    assert "LLM" in ok_shown
+    assert "✓ egress corp: http://***@127.0.0.1:3128 is reachable from the host" in ok_shown
+    assert "s3cret-pass" not in ok_result.output
+
+    network.reachable = False
+    fail_result = runner.invoke(app, ["doctor"])
+    assert fail_result.exit_code == 1, fail_result.output
+    fail_shown = lines(fail_result.stdout)
+    assert any(
+        line.startswith("✗ egress corp: the egress profile corp can't reach its proxy")
+        for line in fail_shown
+    )
+    assert "s3cret-pass" not in fail_result.output
+    assert "Something selected can't run." in fail_shown

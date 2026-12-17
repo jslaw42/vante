@@ -38,6 +38,7 @@ from vante.egress import (
     refuse_environment_proxy,
     refuse_unproxyable,
     resolve_egress,
+    resolve_llm_egress,
     shown_proxy,
 )
 from vante.keys import KEYRING_SERVICE, adapter_key, keyring_account
@@ -77,6 +78,7 @@ class Report:
     images: tuple[Check, ...]
     egress: tuple[Check, ...]
     leftovers: tuple[Check, ...]
+    llm: tuple[Check, ...]
     adapters: tuple[Check, ...]
 
     @property
@@ -90,6 +92,7 @@ class Report:
                 *self.images,
                 *self.egress,
                 *self.leftovers,
+                *self.llm,
                 *self.adapters,
             )
         )
@@ -112,6 +115,7 @@ async def diagnose(
     """
     runtime = await _runtime(cli, Path(config.container.cli).name)
     egress = {adapter.name: resolve_egress(config, adapter.name) for adapter in registry}
+    llm_egress = resolve_llm_egress(config)
     proxied = any(
         isinstance(adapter, ContainerAdapter) and egress[adapter.name].proxy is not None
         for adapter in registry
@@ -132,7 +136,7 @@ async def diagnose(
     leftovers = await _leftovers(cli) if runtime.usable else ()
     mount = await _mount_check(cli, config, project, runtime, registry, present)
     selected = {config.egress.profile, *config.egress.adapters.values()}
-    used = {chosen.profile for chosen in egress.values()}
+    used = {chosen.profile for chosen in egress.values()} | {llm_egress.profile}
     used_by_containers = {
         egress[adapter.name].profile
         for adapter in registry
@@ -167,7 +171,23 @@ async def diagnose(
         images=images,
         egress=tuple(profile.check for profile in profiles),
         leftovers=leftovers,
+        llm=(_llm_egress(found.profiles[llm_egress.profile]),),
         adapters=adapters,
+    )
+
+
+def _llm_egress(profile: "_Profile") -> Check:
+    """Whether the configured LLM egress profile can be used from the host."""
+    if profile.host_error is not None:
+        return Check(
+            name="egress", status=Status.FAILED, detail=f"{profile.name}: {profile.host_error}"
+        )
+    if profile.shown is None:
+        return Check(name="egress", status=Status.OK, detail=f"{profile.name}: no proxy")
+    return Check(
+        name="egress",
+        status=Status.OK,
+        detail=f"{profile.name}: {profile.shown} is reachable from the host",
     )
 
 
@@ -236,7 +256,7 @@ class _Profile:
     selected: bool
     """Whether the config names it, as the selected profile or in an egress pin."""
     used: bool = False
-    """Whether some adapter runs under it: only then can its failure stop anything."""
+    """Whether some adapter or the LLM runs under it: only then can its failure stop anything."""
     used_by_containers: bool = False
     """Whether some container adapter runs under it, through the egress forwarder."""
     shown: str | None = None

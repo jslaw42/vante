@@ -806,3 +806,82 @@ async def test_cancelling_doctor_during_mount_check_removes_the_container_and_ru
     assert containers.log[-1] == ("rm", "-f", name)
     assert completed[-1] == ("rm", "-f", name)
     assert list((project / "artifacts" / ".runs").iterdir()) == []
+
+
+async def test_doctor_reports_direct_llm_egress_by_default_even_when_adapters_use_a_proxy(
+    pinned: Registry, project: Path
+) -> None:
+    report = await diagnose(
+        pinned, FakeContainerCli(), proxied(), project=project, network=proxy(), env={}
+    )
+
+    assert [(c.name, c.status, c.detail) for c in report.llm] == [
+        ("egress", Status.OK, "direct: no proxy")
+    ]
+    assert report.ok
+
+
+async def test_doctor_reports_reachable_llm_proxy_independent_of_container_proxy_support(
+    pinned: Registry, project: Path
+) -> None:
+    # Adapters stay direct; LLM uses an https proxy (which containers can't use) without forwarder.
+    config = Config.model_validate(
+        {
+            "egress": {"profiles": {"corp": {"url": "https://analyst:s3cret@proxy.corp:8443"}}},
+            "llm": {"egress": "corp"},
+        }
+    )
+    containers = FakeContainerCli(missing_images={FORWARDER})
+
+    report = await diagnose(pinned, containers, config, project=project, network=proxy(), env={})
+
+    llm_egress = check(report.llm, "egress")
+    assert llm_egress.status is Status.OK
+    assert llm_egress.detail == "corp: https://***@proxy.corp:8443 is reachable from the host"
+    assert "s3cret" not in llm_egress.detail
+    assert check(report.egress, "corp").status is Status.WARNING
+    assert report.ok
+
+
+async def test_doctor_fails_when_llm_egress_proxy_is_unreachable(
+    pinned: Registry, project: Path
+) -> None:
+    config = Config.model_validate(
+        {
+            "egress": {"profiles": {"corp": {"url": LOCAL_PROXY}}},
+            "llm": {"egress": "corp"},
+        }
+    )
+
+    report = await diagnose(
+        pinned, FakeContainerCli(), config, project=project, network=proxy(reachable=False), env={}
+    )
+
+    llm_egress = check(report.llm, "egress")
+    assert llm_egress.status is Status.FAILED
+    assert llm_egress.detail == (
+        "corp: the egress profile corp can't reach its proxy http://***@127.0.0.1:3128 "
+        "([Errno 61] Connection refused); the run is refused rather than sent direct"
+    )
+    assert "s3cret-pass" not in llm_egress.detail
+    assert check(report.egress, "corp").status is Status.FAILED
+    assert statuses(report.adapters) == {"dns": Status.OK, "subfinder": Status.OK}
+    assert not report.ok
+
+
+async def test_doctor_fails_direct_llm_egress_when_https_proxy_env_is_set_even_for_proxied_adapters(
+    pinned: Registry, project: Path
+) -> None:
+    env = {"HTTPS_PROXY": "http://corp-proxy:3128"}
+
+    report = await diagnose(
+        pinned, FakeContainerCli(), proxied(), project=project, network=proxy(), env=env
+    )
+
+    llm_egress = check(report.llm, "egress")
+    assert llm_egress.status is Status.FAILED
+    assert llm_egress.detail.startswith("direct: HTTPS_PROXY is set, but the egress is direct")
+    assert check(report.egress, "direct").status is Status.FAILED
+    # Adapters use the `local` profile, which ignores HTTPS_PROXY.
+    assert statuses(report.adapters) == {"dns": Status.OK, "subfinder": Status.OK}
+    assert not report.ok

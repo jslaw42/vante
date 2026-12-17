@@ -3,10 +3,11 @@
 import dataclasses
 import logging
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import httpcore
 import httpx
+import httpx2
 import pytest
 from fake_proxy import FakeProxy
 from pydantic import AnyUrl
@@ -17,10 +18,12 @@ from vante.egress import (
     Egress,
     EgressError,
     check_reachable,
+    check_reachable_sync,
     egress_transport,
     install_log_scrubbing,
     refuse_unproxyable,
     resolve_egress,
+    resolve_llm_egress,
 )
 
 PROFILES = (
@@ -240,3 +243,129 @@ async def test_an_explicit_port_zero_is_used_not_replaced_by_the_default() -> No
         await check_reachable(proxied("http://127.0.0.1:0"), proxy)
 
     assert proxy.tcp_connects == [("127.0.0.1", 0)]
+
+
+def test_resolve_llm_egress_ignores_adapter_project_and_investigation_egress(
+    tmp_path: Path,
+) -> None:
+    xdg = tmp_path / "xdg" / "vante" / "config.toml"
+    xdg.parent.mkdir(parents=True, exist_ok=True)
+    xdg.write_text('[egress]\nprofile = "glob"\n' + PROFILES, encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "vante.toml").write_text(
+        '[egress]\nprofile = "proj"\n[egress.adapters]\ndns = "pin"\n', encoding="utf-8"
+    )
+    inv = tmp_path / "inv"
+    inv.mkdir()
+    (inv / "vante.toml").write_text('[egress]\nprofile = "inv"\n', encoding="utf-8")
+
+    config = load_config(
+        project_dir=project,
+        investigation_dir=inv,
+        env={"XDG_CONFIG_HOME": str(tmp_path / "xdg"), "VANTE_EGRESS__PROFILE": "env"},
+        overrides={"egress.profile": "cli"},
+    )
+
+    assert resolve_llm_egress(config) == Egress(profile="direct")
+
+    xdg.write_text('[llm]\negress = "pin"\n' + PROFILES, encoding="utf-8")
+    proxied_config = load_config(
+        project_dir=project,
+        investigation_dir=inv,
+        env={"XDG_CONFIG_HOME": str(tmp_path / "xdg")},
+    )
+    llm_egress = resolve_llm_egress(proxied_config)
+    assert llm_egress.profile == "pin"
+    assert llm_egress.label == "pin (http)"
+
+
+class _SyncStream(httpcore.NetworkStream):
+    def __init__(self) -> None:
+        self.closed = False
+
+    @override
+    def close(self) -> None:
+        self.closed = True
+
+
+class _SyncNetwork(httpcore.NetworkBackend):
+    def __init__(self, *, reachable: bool = True, refusal: str = "Connection refused") -> None:
+        self.reachable = reachable
+        self.refusal = refusal
+        self.connects: list[tuple[str, int]] = []
+        self.streams: list[_SyncStream] = []
+
+    @override
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any = None,
+    ) -> httpcore.NetworkStream:
+        self.connects.append((host, port))
+        if not self.reachable:
+            raise httpcore.ConnectError(self.refusal)
+        stream = _SyncStream()
+        self.streams.append(stream)
+        return stream
+
+
+def test_check_reachable_sync_passes_direct_and_reachable_proxy_and_refuses_down_proxy() -> None:
+    net = _SyncNetwork()
+    check_reachable_sync(Egress(profile="direct"), net)
+    assert net.connects == []
+
+    check_reachable_sync(proxied("socks5h://[::1]:9050"), net)
+    assert net.connects == [("::1", 9050)]
+    assert net.streams[0].closed
+
+    down = _SyncNetwork(
+        reachable=False, refusal="can't connect to socks5h://analyst:s3cret@proxy.example:1080"
+    )
+    with pytest.raises(EgressError) as caught:
+        check_reachable_sync(proxied("socks5h://analyst:s3cret@proxy.example:1080"), down)
+
+    assert "s3cret" not in str(caught.value)
+    assert "analyst" not in str(caught.value)
+    assert "socks5h://***@proxy.example:1080" in str(caught.value)
+    assert down.connects == [("proxy.example", 1080)]
+
+
+def test_httpx2_and_httpcore2_logs_are_scrubbed_like_httpx_and_httpcore() -> None:
+    install_log_scrubbing()
+    req_record = logging.LogRecord(
+        "httpx2",
+        logging.INFO,
+        __file__,
+        1,
+        'HTTP Request: %s %s "%s %d %s"',
+        (
+            "POST",
+            httpx2.URL("https://u:p@api.anthropic.com/v1/messages?k=s3cret"),
+            "HTTP/1.1",
+            200,
+            "OK",
+        ),
+        None,
+    )
+    assert logging.getLogger("httpx2").filter(req_record)
+    assert (
+        req_record.getMessage()
+        == 'HTTP Request: POST https://***@api.anthropic.com/v1/messages?*** "HTTP/1.1 200 OK"'
+    )
+
+    socks_record = logging.LogRecord(
+        "httpcore2.socks",
+        logging.DEBUG,
+        __file__,
+        1,
+        "setup_socks5_connection.started host=b'api.anthropic.com' auth=(b'u', b's3cret')",
+        (),
+        None,
+    )
+    assert logging.getLogger("httpcore2.socks").filter(socks_record)
+    assert "s3cret" not in socks_record.getMessage()
+    assert "auth=***" in socks_record.getMessage()

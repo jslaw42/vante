@@ -5,12 +5,22 @@ sources (``VANTE_*`` environment variables, the global config, then the OS keych
 service ``vante``), and every environment variable ``langchain-anthropic`` or the
 ``anthropic`` SDK would otherwise consult is pinned explicitly so foreign credentials, base
 URLs, headers, proxies and OpenTelemetry settings have no effect.
+
+LLM calls use their own global-only egress profile (``llm.egress``, default ``direct``),
+independent of adapter egress, under ADR-0021's fail-closed rules: ``trust_env=False``, a
+reachability check before returning the client when a proxy is configured, the environment
+proxy guard under ``direct``, and ``socks5h`` only.
 """
 
 import os
+import ssl
 from collections.abc import Mapping
+from typing import Any, cast, override
 
 import anthropic
+import httpcore
+import httpcore2
+import httpx2
 import keyring
 import keyring.errors
 from langchain_anthropic import ChatAnthropic
@@ -18,6 +28,15 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import SecretStr
 
 from vante.config import Config, ModelRole, parse_model_id
+from vante.egress import (
+    Egress,
+    EgressError,
+    check_reachable_sync,
+    install_log_scrubbing,
+    proxy_address,
+    refuse_environment_proxy,
+    resolve_llm_egress,
+)
 from vante.keys import KEYRING_SERVICE
 from vante.telemetry import configure_tracing
 
@@ -40,7 +59,7 @@ _PROVIDER_ENV_VARS = {
 
 
 class LlmError(Exception):
-    """A chat model couldn't be built (missing key, unknown role or invalid model)."""
+    """A chat model couldn't be built (missing key, unknown role, invalid model or bad egress)."""
 
 
 def keyring_account(provider: str) -> str:
@@ -81,11 +100,14 @@ def chat_model(
     config: Config,
     *,
     model: str | None = None,
+    network: httpcore2.NetworkBackend | None = None,
 ) -> BaseChatModel:
     """Build the chat model for `role` under `config`, optionally overriding `model`.
 
     `model`, when given, is a ``provider:model`` string (for example a specialist definition's
-    override). Tracing is forced off unless ``config.tracing.langsmith`` is enabled.
+    override). `network` is the network backend provider connections and the reachability
+    check use; `None` is the real network, and tests pass a fake proxy. Tracing is forced off
+    unless ``config.tracing.langsmith`` is enabled.
     """
     resolved_role = _parse_role(role)
     model_spec = model if model is not None else config.models.for_role(resolved_role)
@@ -100,12 +122,21 @@ def chat_model(
     if injected is not None:
         return injected
 
+    install_log_scrubbing()
+
     api_key = resolve_api_key(provider, config)
     if api_key is None:
         raise LlmError(_missing_key_message(provider))
 
+    egress = resolve_llm_egress(config)
+    try:
+        refuse_environment_proxy(egress)
+        check_reachable_sync(egress, None if network is None else _HttpcoreSyncAdapter(network))
+    except EgressError as error:
+        raise LlmError(str(error)) from None
+
     if provider == "anthropic":
-        return _build_anthropic_model(model_name, api_key)
+        return _build_anthropic_model(model_name, api_key, egress, network)
     raise LlmError(f"unsupported provider {provider!r}")
 
 
@@ -139,14 +170,23 @@ def _missing_key_message(provider: str) -> str:
     )
 
 
-def _build_anthropic_model(model_name: str, api_key: str) -> ChatAnthropic:
+def _build_anthropic_model(
+    model_name: str,
+    api_key: str,
+    egress: Egress,
+    network: httpcore2.NetworkBackend | None,
+) -> ChatAnthropic:
     # Pin every knob `anthropic` and `langchain-anthropic` would otherwise read from the
     # environment: credentials (explicit api_key disables ANTHROPIC_API_KEY,
     # ANTHROPIC_AUTH_TOKEN, profiles and federation), base URL, webhook signing key,
     # OpenTelemetry export/propagation, httpx2 proxy env (trust_env=False), ANTHROPIC_PROXY,
     # stream chunk timeout, and ANTHROPIC_CUSTOM_HEADERS.
-    http_client = anthropic.DefaultHttpxClient(trust_env=False)
-    http_async_client = anthropic.DefaultAsyncHttpxClient(trust_env=False)
+    http_client = anthropic.DefaultHttpxClient(
+        trust_env=False, transport=_egress_sync_transport(egress, network)
+    )
+    http_async_client = anthropic.DefaultAsyncHttpxClient(
+        trust_env=False, transport=_egress_async_transport(egress, network)
+    )
     sync_client = anthropic.Client(
         api_key=api_key,
         base_url=ANTHROPIC_BASE_URL,
@@ -174,6 +214,255 @@ def _build_anthropic_model(model_name: str, api_key: str) -> ChatAnthropic:
         client=sync_client,
         async_client=async_client,
     )
+
+
+def _httpx2_proxy(egress: Egress, ssl_context: ssl.SSLContext) -> httpx2.Proxy:
+    url = egress.proxy
+    if url is None:
+        raise ValueError(f"the egress profile {egress.profile} has no proxy")
+    _, port = proxy_address(egress)
+    return httpx2.Proxy(
+        httpx2.URL(str(url)).copy_with(port=port),
+        ssl_context=ssl_context if url.scheme == "https" else None,
+    )
+
+
+def _egress_sync_transport(
+    egress: Egress, network: httpcore2.NetworkBackend | None
+) -> httpx2.HTTPTransport:
+    ssl_context = httpx2.create_ssl_context(trust_env=False)
+    limits = anthropic.DEFAULT_CONNECTION_LIMITS
+    proxy = None if egress.proxy is None else _httpx2_proxy(egress, ssl_context)
+    transport = httpx2.HTTPTransport(
+        verify=ssl_context,
+        http2=True,
+        trust_env=False,
+        proxy=proxy,
+        limits=limits,
+    )
+    if network is None:
+        return transport
+    if not isinstance(getattr(transport, "_pool", None), httpcore2.ConnectionPool):
+        raise LlmError("vante can't put the test network under this httpx2's transport")
+    transport._pool = _sync_pool(egress, ssl_context, limits, network)
+    return transport
+
+
+def _egress_async_transport(
+    egress: Egress, network: httpcore2.NetworkBackend | None
+) -> httpx2.AsyncHTTPTransport:
+    ssl_context = httpx2.create_ssl_context(trust_env=False)
+    limits = anthropic.DEFAULT_CONNECTION_LIMITS
+    proxy = None if egress.proxy is None else _httpx2_proxy(egress, ssl_context)
+    transport = httpx2.AsyncHTTPTransport(
+        verify=ssl_context,
+        http2=True,
+        trust_env=False,
+        proxy=proxy,
+        limits=limits,
+    )
+    if network is None:
+        return transport
+    if not isinstance(getattr(transport, "_pool", None), httpcore2.AsyncConnectionPool):
+        raise LlmError("vante can't put the test network under this httpx2's transport")
+    transport._pool = _async_pool(egress, ssl_context, limits, _AsyncNetworkAdapter(network))
+    return transport
+
+
+def _sync_pool(
+    egress: Egress,
+    ssl_context: ssl.SSLContext,
+    limits: httpx2.Limits,
+    network: httpcore2.NetworkBackend,
+) -> httpcore2.ConnectionPool:
+    if egress.proxy is None:
+        return httpcore2.ConnectionPool(
+            ssl_context=ssl_context,
+            http2=True,
+            network_backend=network,
+            max_connections=limits.max_connections,
+            max_keepalive_connections=limits.max_keepalive_connections,
+            keepalive_expiry=limits.keepalive_expiry,
+        )
+    proxy = _httpx2_proxy(egress, ssl_context)
+    _, port = proxy_address(egress)
+    proxy_url = httpcore2.URL(
+        scheme=proxy.url.raw_scheme,
+        host=proxy.url.raw_host,
+        port=port,
+        target=b"/",
+    )
+    if proxy.url.scheme == "socks5h":
+        pool = httpcore2.SOCKSProxy(
+            proxy_url=proxy_url,
+            proxy_auth=proxy.raw_auth,
+            ssl_context=ssl_context,
+            http2=True,
+            network_backend=network,
+            max_connections=limits.max_connections,
+            max_keepalive_connections=limits.max_keepalive_connections,
+            keepalive_expiry=limits.keepalive_expiry,
+        )
+        return cast(httpcore2.ConnectionPool, pool)
+    return httpcore2.HTTPProxy(
+        proxy_url=proxy_url,
+        proxy_auth=proxy.raw_auth,
+        ssl_context=ssl_context,
+        proxy_ssl_context=proxy.ssl_context,
+        http2=True,
+        network_backend=network,
+        max_connections=limits.max_connections,
+        max_keepalive_connections=limits.max_keepalive_connections,
+        keepalive_expiry=limits.keepalive_expiry,
+    )
+
+
+def _async_pool(
+    egress: Egress,
+    ssl_context: ssl.SSLContext,
+    limits: httpx2.Limits,
+    network: httpcore2.AsyncNetworkBackend,
+) -> httpcore2.AsyncConnectionPool:
+    if egress.proxy is None:
+        return httpcore2.AsyncConnectionPool(
+            ssl_context=ssl_context,
+            http2=True,
+            network_backend=network,
+            max_connections=limits.max_connections,
+            max_keepalive_connections=limits.max_keepalive_connections,
+            keepalive_expiry=limits.keepalive_expiry,
+        )
+    proxy = _httpx2_proxy(egress, ssl_context)
+    _, port = proxy_address(egress)
+    proxy_url = httpcore2.URL(
+        scheme=proxy.url.raw_scheme,
+        host=proxy.url.raw_host,
+        port=port,
+        target=b"/",
+    )
+    if proxy.url.scheme == "socks5h":
+        pool = httpcore2.AsyncSOCKSProxy(
+            proxy_url=proxy_url,
+            proxy_auth=proxy.raw_auth,
+            ssl_context=ssl_context,
+            http2=True,
+            network_backend=network,
+            max_connections=limits.max_connections,
+            max_keepalive_connections=limits.max_keepalive_connections,
+            keepalive_expiry=limits.keepalive_expiry,
+        )
+        return cast(httpcore2.AsyncConnectionPool, pool)
+    return httpcore2.AsyncHTTPProxy(
+        proxy_url=proxy_url,
+        proxy_auth=proxy.raw_auth,
+        ssl_context=ssl_context,
+        proxy_ssl_context=proxy.ssl_context,
+        http2=True,
+        network_backend=network,
+        max_connections=limits.max_connections,
+        max_keepalive_connections=limits.max_keepalive_connections,
+        keepalive_expiry=limits.keepalive_expiry,
+    )
+
+
+class _HttpcoreSyncAdapter(httpcore.NetworkBackend):
+    """Bridges an `httpcore2.NetworkBackend` into `egress.check_reachable_sync`."""
+
+    def __init__(self, backend: httpcore2.NetworkBackend) -> None:
+        self._backend = backend
+
+    @override
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any = None,
+    ) -> httpcore.NetworkStream:
+        try:
+            stream = self._backend.connect_tcp(
+                host,
+                port,
+                timeout=timeout,
+                local_address=local_address,
+                socket_options=socket_options,
+            )
+        except httpcore2.ConnectTimeout as error:
+            raise httpcore.ConnectTimeout(str(error)) from None
+        except httpcore2.ConnectError as error:
+            raise httpcore.ConnectError(str(error)) from None
+        return _HttpcoreSyncStreamAdapter(stream)
+
+
+class _HttpcoreSyncStreamAdapter(httpcore.NetworkStream):
+    def __init__(self, stream: httpcore2.NetworkStream) -> None:
+        self._stream = stream
+
+    @override
+    def close(self) -> None:
+        self._stream.close()
+
+
+class _AsyncNetworkAdapter(httpcore2.AsyncNetworkBackend):
+    """Wraps a sync `httpcore2.NetworkBackend` for `AsyncClient` tests."""
+
+    def __init__(self, backend: httpcore2.NetworkBackend) -> None:
+        self._backend = backend
+
+    @override
+    async def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Any = None,
+    ) -> httpcore2.AsyncNetworkStream:
+        stream = self._backend.connect_tcp(
+            host,
+            port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+        )
+        return _AsyncStreamAdapter(stream)
+
+    @override
+    async def sleep(self, seconds: float) -> None:
+        self._backend.sleep(seconds)
+
+
+class _AsyncStreamAdapter(httpcore2.AsyncNetworkStream):
+    def __init__(self, stream: httpcore2.NetworkStream) -> None:
+        self._stream = stream
+
+    @override
+    async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        return self._stream.read(max_bytes, timeout=timeout)
+
+    @override
+    async def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        self._stream.write(buffer, timeout=timeout)
+
+    @override
+    async def aclose(self) -> None:
+        self._stream.close()
+
+    @override
+    async def start_tls(
+        self,
+        ssl_context: ssl.SSLContext,
+        server_hostname: str | None = None,
+        timeout: float | None = None,
+    ) -> httpcore2.AsyncNetworkStream:
+        return _AsyncStreamAdapter(
+            self._stream.start_tls(ssl_context, server_hostname=server_hostname, timeout=timeout)
+        )
+
+    @override
+    def get_extra_info(self, info: str) -> Any:
+        return self._stream.get_extra_info(info)
 
 
 def _discard_env_custom_headers(client: anthropic.Client | anthropic.AsyncClient) -> None:

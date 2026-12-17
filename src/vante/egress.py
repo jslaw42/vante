@@ -50,23 +50,32 @@ def _hide_socks_credentials(record: logging.LogRecord) -> bool:
 _SOCKS_AUTH = re.compile(r"auth=(?!None$).*$", re.DOTALL)
 
 
+def _is_httpx_url(value: object) -> bool:
+    if isinstance(value, httpx.URL):
+        return True
+    cls = type(value)
+    return cls.__name__ == "URL" and cls.__module__.partition(".")[0] == "httpx2"
+
+
 def _redact_request_url(record: logging.LogRecord) -> bool:
-    # httpx logs each request's URL as a %s argument at INFO; a URL may carry a key.
+    # httpx and httpx2 log each request's URL as a %s argument at INFO; a URL may carry a key.
     if isinstance(record.args, tuple):
         record.args = tuple(
-            redact_url(str(arg)) if isinstance(arg, httpx.URL) else arg for arg in record.args
+            redact_url(str(arg)) if _is_httpx_url(arg) else arg for arg in record.args
         )
     return True
 
 
 def install_log_scrubbing() -> None:
     """Keep proxy credentials and URL secrets out of the HTTP libraries' logs. Idempotent."""
-    socks = logging.getLogger("httpcore.socks")
-    if _hide_socks_credentials not in socks.filters:
-        socks.addFilter(_hide_socks_credentials)
-    requests = logging.getLogger("httpx")
-    if _redact_request_url not in requests.filters:
-        requests.addFilter(_redact_request_url)
+    for logger_name in ("httpcore.socks", "httpcore2.socks"):
+        socks = logging.getLogger(logger_name)
+        if _hide_socks_credentials not in socks.filters:
+            socks.addFilter(_hide_socks_credentials)
+    for logger_name in ("httpx", "httpx2"):
+        requests = logging.getLogger(logger_name)
+        if _redact_request_url not in requests.filters:
+            requests.addFilter(_redact_request_url)
     # hpack's DEBUG log of HTTP/2 headers includes the request path, query and all.
     hpack = logging.getLogger("hpack")
     if hpack.getEffectiveLevel() < logging.WARNING:
@@ -115,12 +124,21 @@ def _redact_url_match(match: re.Match[str]) -> str:
     return redact_url(url.removesuffix(trailing) if trailing else url) + trailing
 
 
-def resolve_egress(config: Config, adapter: str) -> Egress:
-    """The egress a run of `adapter` takes under `config`: its pin, else the selected profile."""
-    profile = config.egress.adapters.get(adapter, config.egress.profile)
+def _profile_egress(config: Config, profile: str) -> Egress:
     if profile == DIRECT:
         return Egress(profile=DIRECT)
     return Egress(profile=profile, proxy=config.egress.profiles[profile].url)
+
+
+def resolve_egress(config: Config, adapter: str) -> Egress:
+    """The egress a run of `adapter` takes under `config`: its pin, else the selected profile."""
+    profile = config.egress.adapters.get(adapter, config.egress.profile)
+    return _profile_egress(config, profile)
+
+
+def resolve_llm_egress(config: Config) -> Egress:
+    """The egress LLM provider calls take under `config`, independent of adapter egress."""
+    return _profile_egress(config, config.llm.egress)
 
 
 def refuse_unproxyable(egress: Egress, manifest: AdapterManifest) -> None:
@@ -152,6 +170,13 @@ def refuse_environment_proxy(egress: Egress, env: Mapping[str, str] | None = Non
             )
 
 
+def _unreachable_error(egress: Egress, url: AnyUrl, error: Exception) -> EgressError:
+    return EgressError(
+        f"the egress profile {egress.profile} can't reach its proxy {_shown(url)} "
+        f"({egress.redact(str(error))}); the run is refused rather than sent direct"
+    )
+
+
 async def check_reachable(
     egress: Egress, network: httpcore.AsyncNetworkBackend | None = None
 ) -> None:
@@ -169,11 +194,21 @@ async def check_reachable(
             _proxy(url).url.host, _port(url), timeout=REACHABILITY_TIMEOUT
         )
     except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as error:
-        raise EgressError(
-            f"the egress profile {egress.profile} can't reach its proxy {_shown(url)} "
-            f"({egress.redact(str(error))}); the run is refused rather than sent direct"
-        ) from None
+        raise _unreachable_error(egress, url, error) from None
     await stream.aclose()
+
+
+def check_reachable_sync(egress: Egress, network: httpcore.NetworkBackend | None = None) -> None:
+    """Synchronous reachability check matching `check_reachable`, for sync call sites."""
+    url = egress.proxy
+    if url is None:
+        return
+    backend: httpcore.NetworkBackend = httpcore.SyncBackend() if network is None else network
+    try:
+        stream = backend.connect_tcp(_proxy(url).url.host, _port(url), timeout=REACHABILITY_TIMEOUT)
+    except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as error:
+        raise _unreachable_error(egress, url, error) from None
+    stream.close()
 
 
 def proxy_address(egress: Egress) -> tuple[str, int]:

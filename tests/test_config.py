@@ -987,3 +987,69 @@ def test_setting_source_names_the_variable_that_sets_an_egress_pin(
     )
 
     assert source == "VANTE_EGRESS__ADAPTERS__SUBFINDER"
+
+
+def test_llm_egress_defaults_to_direct_and_can_select_a_global_profile(
+    env: dict[str, str],
+) -> None:
+    assert load_config(env=env).llm.egress == "direct"
+
+    write(global_config(env), '[llm]\negress = "tor"\n' + profiles_toml("tor"))
+    assert load_config(env=env).llm.egress == "tor"
+
+    env["VANTE_LLM__EGRESS"] = "direct"
+    assert load_config(env=env).llm.egress == "direct"
+
+
+@pytest.mark.parametrize("layer", ["project", "investigation"])
+def test_llm_egress_is_refused_in_project_and_investigation_configs(
+    env: dict[str, str], tmp_path: Path, layer: str
+) -> None:
+    define_profiles(env, "tor")
+    config_toml = write(tmp_path / layer / "vante.toml", '[llm]\negress = "tor"\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_with(env, config_toml, layer)
+
+    message = str(excinfo.value)
+    assert str(config_toml) in message
+    article = "an" if layer == "investigation" else "a"
+    assert f"llm.egress can't be set in {article} {layer} config; set it in the global config" in (
+        message
+    )
+
+
+def test_llm_egress_refuses_an_unknown_profile_in_global_config(env: dict[str, str]) -> None:
+    config_toml = write(global_config(env), '[llm]\negress = "corp"\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(env=env)
+
+    message = str(excinfo.value)
+    assert str(config_toml) in message
+    assert "llm.egress: no egress profile is named corp" in message
+    assert "[egress.profiles.corp]" in message
+
+
+def test_llm_egress_refuses_an_unknown_profile_in_environment(env: dict[str, str]) -> None:
+    env["VANTE_LLM__EGRESS"] = "corp"
+
+    with pytest.raises(ConfigError, match="VANTE_LLM__EGRESS: no egress profile is named corp"):
+        load_config(env=env)
+
+
+def test_llm_egress_refuses_a_url_without_echoing_credentials(env: dict[str, str]) -> None:
+    env["VANTE_LLM__EGRESS"] = "socks5h://analyst:hunter2@proxy.example:9050"
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(env=env)
+
+    assert "VANTE_LLM__EGRESS takes a profile name, not a URL" in str(excinfo.value)
+    assert "hunter2" not in str(excinfo.value)
+
+
+def test_llm_egress_can_select_a_profile_defined_in_the_environment(env: dict[str, str]) -> None:
+    env["VANTE_EGRESS__PROFILES__CORP__URL"] = "http://proxy.example:3128"
+    write(global_config(env), '[llm]\negress = "corp"\n')
+
+    assert load_config(env=env).llm.egress == "corp"
