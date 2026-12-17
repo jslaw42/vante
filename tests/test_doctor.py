@@ -4,6 +4,7 @@ The container CLI is a fake that never runs Docker, and proxies are fake network
 nothing touches the network.
 """
 
+import asyncio
 import os
 import sys
 from collections.abc import Sequence
@@ -722,3 +723,84 @@ async def test_a_forwarder_digest_mismatch_is_only_a_warning_when_every_adapter_
         "; only proxied container runs need it; run `vante tools pull egress-forwarder`"
     )
     assert report.ok
+
+
+async def test_cancelling_doctor_during_egress_teardown_finishes_rm_and_network_rm(
+    pinned: Registry, project: Path
+) -> None:
+    rm_started = asyncio.Event()
+    release_rm = asyncio.Event()
+    completed: list[tuple[str, ...]] = []
+
+    async def gate(args: tuple[str, ...]) -> None:
+        if args[0] == "rm":
+            rm_started.set()
+            await release_rm.wait()
+        completed.append(args)
+
+    containers = FakeContainerCli(on_call=gate)
+    task = asyncio.create_task(
+        diagnose(pinned, containers, proxied(), project=project, network=proxy(), env={})
+    )
+    await asyncio.wait_for(rm_started.wait(), timeout=5)
+
+    task.cancel()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(asyncio.shield(task), timeout=0.05)
+    assert not task.done()
+
+    release_rm.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    [create] = [c for c in containers.log if c[:2] == ("network", "create")]
+    egress_network = create[-1]
+    token = egress_network.removeprefix("vante-egress-")
+    expected = [
+        ("rm", "-f", f"vante-forwarder-{token}", f"vante-{token}"),
+        ("network", "rm", egress_network),
+    ]
+    assert containers.log[-2:] == expected
+    assert completed[-2:] == expected
+
+
+async def test_cancelling_doctor_during_mount_check_removes_the_container_and_run_dir(
+    pinned: Registry, project: Path
+) -> None:
+    mount_started = asyncio.Event()
+    rm_started = asyncio.Event()
+    release_rm = asyncio.Event()
+    completed: list[tuple[str, ...]] = []
+
+    async def gate(args: tuple[str, ...]) -> None:
+        if args[0] == "run" and "--mount" in args:
+            mount_started.set()
+            await asyncio.Event().wait()
+        if args[0] == "rm":
+            rm_started.set()
+            await release_rm.wait()
+        completed.append(args)
+
+    containers = FakeContainerCli(on_call=gate)
+    task = asyncio.create_task(diagnose(pinned, containers, Config(), project=project, env={}))
+    await asyncio.wait_for(mount_started.wait(), timeout=5)
+
+    # First cancel interrupts the mount check container and starts teardown.
+    task.cancel()
+    await asyncio.wait_for(rm_started.wait(), timeout=5)
+
+    # Second cancel during teardown must still wait for `rm -f` to complete.
+    task.cancel()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(asyncio.shield(task), timeout=0.05)
+    assert not task.done()
+
+    release_rm.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    args = mount_check(containers)
+    name = args[args.index("--name") + 1]
+    assert containers.log[-1] == ("rm", "-f", name)
+    assert completed[-1] == ("rm", "-f", name)
+    assert list((project / "artifacts" / ".runs").iterdir()) == []

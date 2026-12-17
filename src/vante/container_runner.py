@@ -40,15 +40,18 @@ import os
 import secrets
 import shlex
 import shutil
+import signal
 import stat
 import sys
+import threading
 import time
-from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Callable, Coroutine, Generator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Protocol
+from types import FrameType
+from typing import Any, Protocol
 
 from pydantic import ValidationError
 
@@ -430,10 +433,13 @@ async def check_mount(cli: ContainerCli, config: Config, project: Path, image: P
                     ]
                 )
         except TimeoutError:
-            await asyncio.shield(_teardown(cli, None, [name]))
+            await _teardown(cli, None, [name])
             raise RunnerError(
                 f"the mount check's container took longer than {_MOUNT_CHECK_DEADLINE:g} s"
             ) from None
+        except (asyncio.CancelledError, KeyboardInterrupt):
+            await _teardown(cli, None, [name])
+            raise
         binary = Path(config.container.cli).name
         if done.exit_status == _DOCKER_ERROR and str(run_dir) in done.stderr:
             raise RunnerError(f"{binary} couldn't mount {run_dir} into a container. {_VM_SHARES}")
@@ -607,7 +613,7 @@ async def _route(
             redact=egress.redact,
         )
     finally:
-        await asyncio.shield(_teardown(cli, network, [name, f"vante-{host.token}"]))
+        await _teardown(cli, network, [name, f"vante-{host.token}"])
 
 
 async def _start_forwarder(
@@ -747,14 +753,85 @@ async def _native_linux_daemon(cli: ContainerCli, binary: str) -> bool:
     return "Docker Desktop" not in system and not name.startswith(_VM_DAEMONS)
 
 
+_deferred_sigint_waiters: list[Callable[[], None]] = []
+_previous_sigint_handler: Any = None
+
+
+@contextlib.contextmanager
+def _defer_sigint(on_sigint: Callable[[], None]) -> Generator[None]:
+    """Defer `SIGINT` on the main thread while teardown finishes, calling `on_sigint` instead
+    of letting `asyncio.Runner` or the default handler raise `KeyboardInterrupt` out of the
+    event loop mid-cleanup."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    global _previous_sigint_handler
+    if not _deferred_sigint_waiters:
+        current = signal.getsignal(signal.SIGINT)
+        if current is signal.SIG_IGN:
+            yield
+            return
+        _previous_sigint_handler = current
+
+        def handle(_signum: int, _frame: FrameType | None) -> None:
+            for notify in list(_deferred_sigint_waiters):
+                notify()
+
+        try:
+            signal.signal(signal.SIGINT, handle)
+        except ValueError:
+            _previous_sigint_handler = None
+            yield
+            return
+    _deferred_sigint_waiters.append(on_sigint)
+    try:
+        yield
+    finally:
+        _deferred_sigint_waiters.remove(on_sigint)
+        if not _deferred_sigint_waiters and _previous_sigint_handler is not None:
+            signal.signal(signal.SIGINT, _previous_sigint_handler)
+            _previous_sigint_handler = None
+
+
+async def _uninterruptible(coro: Coroutine[Any, Any, None]) -> None:
+    """Finish `coro` even if the calling task is cancelled or interrupted, then re-raise any
+    `CancelledError` or `KeyboardInterrupt` that arrived while waiting.
+
+    `coro` must bound itself with a deadline so a stuck operation can't hang forever.
+    """
+    task = asyncio.create_task(coro)
+    interrupted: BaseException | None = None
+
+    def on_sigint() -> None:
+        nonlocal interrupted
+        interrupted = KeyboardInterrupt()
+
+    with _defer_sigint(on_sigint):
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except (asyncio.CancelledError, KeyboardInterrupt) as error:
+                if interrupted is None or isinstance(error, KeyboardInterrupt):
+                    interrupted = error
+    if interrupted is not None:
+        if not task.cancelled():
+            task.exception()
+        raise interrupted
+
+
 async def _teardown(cli: ContainerCli, network: str | None, containers: list[str]) -> None:
-    """Remove a run's containers and network, within a deadline. Failures are left for the
-    next run's stale cleanup: the lease labels say when they are stale."""
-    with contextlib.suppress(TimeoutError, RunnerError):
-        async with asyncio.timeout(_CLEANUP_DEADLINE):
-            await cli.call(["rm", "-f", *containers])
-            if network is not None:
-                await cli.call(["network", "rm", network])
+    """Remove a run's containers and network, within a deadline, finishing before re-raising
+    a cancellation or interrupt. Failures are left for the next run's stale cleanup: the lease
+    labels say when they are stale."""
+
+    async def remove() -> None:
+        with contextlib.suppress(TimeoutError, RunnerError):
+            async with asyncio.timeout(_CLEANUP_DEADLINE):
+                await cli.call(["rm", "-f", *containers])
+                if network is not None:
+                    await cli.call(["network", "rm", network])
+
+    await _uninterruptible(remove())
 
 
 async def _remove_stale(cli: ContainerCli) -> None:
@@ -867,7 +944,7 @@ async def _run(
         ) from None
     finally:
         if not finished:
-            await asyncio.shield(_kill(cli, flags.name, process, reading_stderr))
+            await _uninterruptible(_kill(cli, flags.name, process, reading_stderr))
     ended_at = datetime.now(UTC)
     if exit_status != 0:
         tail = stderr.tail()
@@ -1095,7 +1172,13 @@ class DockerCli:
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )
-        return await process.wait() == 0
+        try:
+            return await process.wait() == 0
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+            raise
 
     async def image_size(self, reference: str) -> int | None:
         inspected = await self.call(["image", "inspect", "--format", "{{.Size}}", reference])
@@ -1153,6 +1236,8 @@ class DockerCli:
                 self._binary,
                 *args,
                 env=environment,
+                # Own session so terminal SIGINT reaches only vante, and vante decides what to kill.
+                start_new_session=True,
                 **streams,  # ty: ignore[invalid-argument-type]
             )
         except FileNotFoundError:

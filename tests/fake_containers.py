@@ -15,7 +15,7 @@ every command vante asked for, in order, so tests can assert the egress network'
 import asyncio
 import csv
 import json
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -154,6 +154,8 @@ class FakeContainerCli:
     """Canned results by command (`"network create"`, `"exec"`, ...), overriding the rest."""
     hanging: set[str] = field(default_factory=set)
     """Commands that never return, like a stalled container daemon."""
+    on_call: Callable[[tuple[str, ...]], Awaitable[None]] | None = None
+    """Optional hook awaited inside `call` before the command completes."""
     sizes: Mapping[str, int] = field(default_factory=dict)
     """The size in bytes of each image reference; any other present image has `DEFAULT_SIZE`."""
     pull_errors: Mapping[str, str] = field(default_factory=dict)
@@ -191,6 +193,8 @@ class FakeContainerCli:
         self.calls.append(FakeCall(args=tuple(args), env=dict(env or {})))
         self.log.append(tuple(args))
         command = " ".join(args[:2]) if args[0] == "network" else args[0]
+        if self.on_call is not None:
+            await self.on_call(tuple(args))
         if command in self.hanging:
             await asyncio.Event().wait()
         if command in self.results:

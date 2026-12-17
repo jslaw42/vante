@@ -1252,6 +1252,130 @@ async def test_a_run_cancelled_while_the_forwarder_starts_still_removes_the_netw
     assert no_run_directories(project)
 
 
+async def test_a_proxied_run_cancelled_during_teardown_finishes_rm_and_network_rm_before_reraising(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(tmp_path, TOR)
+    rm_started = asyncio.Event()
+    release_rm = asyncio.Event()
+    completed: list[tuple[str, ...]] = []
+
+    async def gate(args: tuple[str, ...]) -> None:
+        if args[0] == "rm":
+            rm_started.set()
+            await release_rm.wait()
+        completed.append(args)
+
+    containers = FakeContainerCli(stdout=FOUND_WWW, on_call=gate)
+    before = await snapshot(project)
+    task = asyncio.create_task(
+        run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
+    )
+    await asyncio.wait_for(rm_started.wait(), timeout=5)
+
+    task.cancel()
+    # Teardown must not be abandoned while `rm -f` is still running; `asyncio.shield` alone
+    # lets the caller unwind immediately so `asyncio.run` cancels the teardown task.
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(asyncio.shield(task), timeout=0.05)
+    assert not task.done()
+
+    release_rm.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    run, token = only_run(containers)
+    assert containers.log == [*image_checks(), *proxied_setup(token), run.args, *teardown(token)]
+    assert completed[-2:] == teardown(token)
+    assert await snapshot(project) == before
+    assert no_run_directories(project)
+
+
+async def test_a_proxied_run_cancelled_during_stalled_teardown_bounds_cleanup_by_its_deadline(
+    project: Path, tmp_path: Path, host: Callable[[str], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(container_runner, "_CLEANUP_DEADLINE", 0.05)
+    write_config(tmp_path, TOR)
+    rm_started = asyncio.Event()
+
+    async def stall_rm(args: tuple[str, ...]) -> None:
+        if args[0] == "rm":
+            rm_started.set()
+            await asyncio.Event().wait()
+
+    containers = FakeContainerCli(stdout=FOUND_WWW, on_call=stall_rm)
+    task = asyncio.create_task(
+        run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
+    )
+    await asyncio.wait_for(rm_started.wait(), timeout=5)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=1)
+
+    assert no_run_directories(project)
+
+
+async def test_a_keyboard_interrupt_during_proxied_setup_still_tears_down_before_reraising(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(tmp_path, TOR)
+
+    async def interrupt_probe(args: tuple[str, ...]) -> None:
+        if args[0] == "exec":
+            raise KeyboardInterrupt
+
+    containers = FakeContainerCli(stdout=FOUND_WWW, on_call=interrupt_probe)
+
+    with pytest.raises(KeyboardInterrupt):
+        await run_adapter(
+            project, "subfinder", E1, "acme", registry=registry(), containers=containers
+        )
+
+    token = containers.log[-1][-1].removeprefix("vante-egress-")
+    assert containers.log == [*image_checks(), *proxied_setup(token), *teardown(token)]
+    assert containers.runs == []
+    assert no_run_directories(project)
+
+
+async def test_a_run_cancelled_while_killing_its_container_finishes_kill_before_reraising(
+    project: Path,
+) -> None:
+    kill_started = asyncio.Event()
+    release_kill = asyncio.Event()
+    kill_completed = False
+
+    class GatedKillCli(FakeContainerCli):
+        @override
+        async def kill(self, name: str) -> None:
+            nonlocal kill_completed
+            kill_started.set()
+            await release_kill.wait()
+            await super().kill(name)
+            kill_completed = True
+
+    (project / "vante.toml").write_text("[adapters.subfinder.limits]\ntimeout = 0.05\n")
+    containers = GatedKillCli(stdout=jsonl(HEADER, WWW), hangs=True)
+    task = asyncio.create_task(
+        run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
+    )
+    await asyncio.wait_for(kill_started.wait(), timeout=5)
+
+    task.cancel()
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(asyncio.shield(task), timeout=0.05)
+    assert not task.done()
+
+    release_kill.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    _, token = only_run(containers)
+    assert kill_completed
+    assert containers.kills == [f"vante-{token}"]
+    assert no_run_directories(project)
+
+
 async def test_every_container_and_network_of_a_run_is_leased_until_after_its_timeout(
     project: Path, tmp_path: Path, host: Callable[[str], None]
 ) -> None:
