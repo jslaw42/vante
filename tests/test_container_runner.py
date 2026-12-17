@@ -22,7 +22,7 @@ from fake_containers import FakeContainerCli, FakeRun, jsonl
 from vante import container_runner
 from vante.adapters.base import AdapterRunError, RunnerError
 from vante.adapters.registry import Registry, load_registry
-from vante.container_runner import Completed
+from vante.container_runner import Completed, remove_stale
 from vante.ingest import IngestError
 from vante.project import init_project, new_investigation
 from vante.runner import run_adapter
@@ -1298,9 +1298,8 @@ async def test_a_run_first_removes_labelled_leftovers_whose_lease_is_past(
     run, _ = only_run(containers)
     assert containers.log == [
         ("image", "inspect", "--format", "{{.Id}}", IMAGE),
-        STALE_CLEANUP[0],
+        *STALE_CLEANUP,
         ("rm", "-f", "vante-forwarder-aaaa", "vante-aaaa"),
-        STALE_CLEANUP[1],
         ("network", "rm", "vante-egress-aaaa"),
         run.args,
     ]
@@ -1486,3 +1485,14 @@ async def test_an_https_proxy_profile_is_refused_for_a_container_adapter_before_
     )
     assert "s%40cret" not in message
     assert containers.log == []
+
+
+async def test_leftovers_are_only_removed_once_both_containers_and_networks_are_listed() -> None:
+    # Removing containers and then failing to list networks would hide what was removed.
+    broken = Completed(exit_status=1, stdout="", stderr="permission denied\n")
+    containers = FakeContainerCli(leftovers="vante-old\t1\n", results={"network ls": broken})
+
+    with pytest.raises(RunnerError, match="couldn't list the leftover networks"):
+        await remove_stale(containers)
+
+    assert not [c for c in containers.calls if c.args[0] == "rm"]

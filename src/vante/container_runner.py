@@ -794,7 +794,8 @@ async def remove_stale(cli: ContainerCli) -> list[Leftover]:
     Raises `RunnerError` when the container CLI can't list them; the caller sets a deadline.
     """
     now = time.time()
-    found = []
+    # Both are listed before anything is removed, so a listing that fails hides no removal.
+    listings = []
     for kind, listing, name_field, removal in (
         ("container", ["ps", "-a"], "{{.Names}}", ["rm", "-f"]),
         ("network", ["network", "ls"], "{{.Name}}", ["network", "rm"]),
@@ -811,7 +812,9 @@ async def remove_stale(cli: ContainerCli) -> list[Leftover]:
         if listed.exit_status != 0:
             error = listed.stderr.strip().splitlines()[-1:] or [f"exit {listed.exit_status}"]
             raise RunnerError(f"vante couldn't list the leftover {kind}s: {error[0]}")
-        leases = _leases(listed.stdout)
+        listings.append((kind, removal, _leases(listed.stdout)))
+    found = []
+    for kind, removal, leases in listings:
         stale = [name for name, lease in leases.items() if lease is not None and lease < now]
         removed = stale and (await cli.call([*removal, *stale])).exit_status == 0
         for name, lease in leases.items():

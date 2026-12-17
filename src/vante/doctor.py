@@ -321,7 +321,10 @@ _LEFTOVERS = {
         "left alone: it has no lease vante can read, so another vante may still be using it; "
         "remove it yourself if none is running",
     ),
-    LeftoverState.LIVE: (Status.OK, "left alone: a run of another vante is using it"),
+    LeftoverState.LIVE: (
+        Status.OK,
+        "left alone: its lease hasn't run out, so a run may still use it",
+    ),
 }
 
 

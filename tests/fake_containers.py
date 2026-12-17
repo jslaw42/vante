@@ -222,6 +222,7 @@ class FakeContainerCli:
         return Completed(exit_status=0, stdout="", stderr="")
 
     async def image_size(self, reference: str) -> int | None:
+        self._start()
         self.inspected.append(reference)
         self.log.append(("image", "inspect", "--format", "{{.Size}}", reference))
         if reference in self.missing_images:
@@ -235,6 +236,7 @@ class FakeContainerCli:
         platform: str | None = None,
         progress: Callable[[str], None] | None = None,
     ) -> None:
+        self._start()
         self.pulls.append(reference)
         self.pull_platforms.append(platform)
         self.log.append(("pull", reference))

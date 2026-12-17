@@ -347,7 +347,11 @@ async def test_leftovers_whose_lease_is_past_are_removed_and_others_left_alone(
             "left alone: it has no lease vante can read, so another vante may still be using "
             "it; remove it yourself if none is running",
         ),
-        ("container vante-live", Status.OK, "left alone: a run of another vante is using it"),
+        (
+            "container vante-live",
+            Status.OK,
+            "left alone: its lease hasn't run out, so a run may still use it",
+        ),
         ("network vante-egress-old", Status.OK, "removed: its lease ran out"),
         (
             "network vante-egress-unleased",
