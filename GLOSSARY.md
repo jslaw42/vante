@@ -135,7 +135,7 @@ The adapters on a specialist's allowlist that it can use right now. For proposin
 _Avoid_: Available tools, available adapters, active adapters
 
 **Agent tools**:
-The read-only queries agents reach the knowledge base through, bound to one investigation: finding entities, their neighbors, the evidence behind an entity or relation, the **open leads** and one lead. They cite vante IDs, follow **redirects** and say when they truncated a result.
+The framework-free operations agents use to reach the knowledge base, bound to one investigation. Today they are graph queries: finding entities, their neighbors, the evidence behind an entity or relation, the **open leads** and one lead; the actions later work adds, such as running an adapter or proposing a lead, are agent tools too. They cite vante IDs, follow **redirects**, and when they truncate a result they name the call that lists the next page.
 _Avoid_: Retrieval, RAG, memory
 
 **Brief**:

@@ -1,4 +1,4 @@
-"""`AgentTools`: the framework-free queries agents read the knowledge base through."""
+"""`AgentTools`: the graph queries agents reach the knowledge base through."""
 
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime

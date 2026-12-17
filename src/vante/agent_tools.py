@@ -1,8 +1,9 @@
-"""Agent tools: the framework-free queries agents read the knowledge base through.
+"""Agent tools: the framework-free operations agents use to reach the knowledge base.
 
-`AgentTools` is bound to one store and one investigation. It imports nothing from LangChain
-or LangGraph; `vante.agents` wraps its methods as LangChain tools (ADR-0005). Agents get
-structured knowledge through these graph queries rather than retrieval (ADR-0012).
+This module holds the graph queries. `AgentTools` is bound to one store and one
+investigation. It imports nothing from LangChain or LangGraph; `vante.agents` wraps its methods
+as LangChain tools (ADR-0005). Agents get structured knowledge through these graph queries
+rather than retrieval (ADR-0012).
 """
 
 import json
@@ -73,11 +74,12 @@ class AgentToolError(Exception):
 
 
 class AgentTools:
-    """Read-only graph and lead queries for one investigation's agents.
+    """The graph queries for one investigation's agents: entities, relations, evidence and leads.
 
-    The graph queries see the whole project's knowledge base; the lead queries see only the
-    bound investigation's leads. Every method takes and returns vante IDs as text, returns a
-    `ToolResult` and raises `AgentToolError` with a message for the agent when it can't answer.
+    The entity, relation and evidence queries see the whole project's knowledge base; the lead
+    queries see only the bound investigation's leads. Every method takes and returns vante IDs
+    as text, returns a `ToolResult` and raises `AgentToolError` with a message for the agent
+    when it can't answer.
     A list longer than `max_results` is cut there, and the result's `truncated` field names the
     call, with an offset, that lists the next page; a list of IDs inside a listed item is cut at
     `MAX_CITED_IDS`, and a `<list>_truncated` field next to it names that call.
