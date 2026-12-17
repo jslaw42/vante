@@ -19,7 +19,7 @@ from vante.adapters.images import ImagesLockError
 from vante.adapters.manifest import ManifestError
 from vante.adapters.registry import Registry, bundled_registry
 from vante.config import ConfigError
-from vante.export import export_json
+from vante.export import export_graphml, export_json
 from vante.ingest import IngestError
 from vante.project import (
     ProjectError,
@@ -106,13 +106,15 @@ def inv_new(
 
 
 class ExportFormat(StrEnum):
-    """The formats `vante export` writes. GraphML comes later."""
+    """The formats `vante export` writes."""
 
     JSON = "json"
+    GRAPHML = "graphml"
 
 
 _EXPORTERS: dict[ExportFormat, Callable[[Path], Coroutine[object, object, str]]] = {
     ExportFormat.JSON: export_json,
+    ExportFormat.GRAPHML: export_graphml,
 }
 
 
@@ -126,7 +128,7 @@ def export(
         typer.Option("--output", "-o", help="Write to this file instead of standard output."),
     ] = None,
 ) -> None:
-    """Export the project's knowledge base: entities, relations, evidence and claims."""
+    """Export the project's knowledge base as JSON (full) or GraphML (confirmed graph)."""
     try:
         project = find_project(Path.cwd())
         text = asyncio.run(_EXPORTERS[export_format](project))

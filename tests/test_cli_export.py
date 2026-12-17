@@ -1,4 +1,4 @@
-"""`vante export --format json`, and the walking skeleton from `init` to `export`."""
+"""`vante export` (`--format json` and `--format graphml`), and the walking skeleton."""
 
 import asyncio
 import hashlib
@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 from test_adapters_dns import RESOLVER, replay_fixtures
+from test_export_graphml import data_map, graph_of, parse_xml, tag
 from typer.testing import CliRunner
 
 import vante
@@ -17,6 +18,14 @@ from vante.cli import app
 from vante.store import Store
 
 runner = CliRunner()
+
+_EXPECTED_DNS_RELATIONS = [
+    ("resolves_to", "example.com", "192.0.2.1"),
+    ("resolves_to", "example.com", "2001:db8::1"),
+    ("mail_handled_by", "example.com", "mail.example.com"),
+    ("name_server", "example.com", "ns1.example.com"),
+    ("name_server", "example.com", "ns2.example.com"),
+]
 
 
 @pytest.fixture
@@ -38,14 +47,33 @@ def test_export_prints_the_json_document_to_stdout() -> None:
     assert document["vante_version"] == vante.__version__
 
 
-def test_output_writes_the_document_to_a_file_instead(project: Path) -> None:
-    stdout_export = runner.invoke(app, ["export", "--format", "json"]).stdout
-
-    result = runner.invoke(app, ["export", "--format", "json", "--output", "graph.json"])
+@pytest.mark.usefixtures("project")
+def test_export_prints_the_graphml_document_to_stdout() -> None:
+    result = runner.invoke(app, ["export", "--format", "graphml"])
 
     assert result.exit_code == 0, result.output
-    assert (project / "graph.json").read_text(encoding="utf-8") == stdout_export
-    assert result.stdout == "Exported the knowledge base to graph.json\n"
+    root = parse_xml(result.stdout)
+    assert root.tag == tag("graphml")
+    assert data_map(graph_of(result.stdout)) == {
+        "g_export_version": "1",
+        "g_vante_version": vante.__version__,
+    }
+
+
+@pytest.mark.parametrize(
+    ("export_format", "filename"),
+    [("json", "graph.json"), ("graphml", "graph.graphml")],
+)
+def test_output_writes_the_document_to_a_file_instead(
+    project: Path, export_format: str, filename: str
+) -> None:
+    stdout_export = runner.invoke(app, ["export", "--format", export_format]).stdout
+
+    result = runner.invoke(app, ["export", "--format", export_format, "--output", filename])
+
+    assert result.exit_code == 0, result.output
+    assert (project / filename).read_text(encoding="utf-8") == stdout_export
+    assert result.stdout == f"Exported the knowledge base to {filename}\n"
 
 
 @pytest.mark.usefixtures("project")
@@ -70,11 +98,12 @@ def test_export_outside_a_project_is_an_error(
 
 
 @pytest.mark.usefixtures("project")
-def test_formats_other_than_json_are_refused() -> None:
-    result = runner.invoke(app, ["export", "--format", "graphml"])
+def test_unsupported_formats_are_refused() -> None:
+    result = runner.invoke(app, ["export", "--format", "yaml"])
 
     assert result.exit_code == 2
-    assert "'graphml' is not one of 'json'" in result.stderr
+    message = " ".join(line.strip(" │") for line in result.stderr.splitlines())
+    assert "'yaml' is not one of 'json', 'graphml'" in message
 
 
 def artifact(project: Path, sha256: str) -> bytes:
@@ -85,9 +114,7 @@ def artifact(project: Path, sha256: str) -> bytes:
     return asyncio.run(read())
 
 
-def test_the_walking_skeleton_from_init_to_export(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _run_walking_skeleton(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name in os.environ:
         if name.startswith("VANTE_"):
             monkeypatch.delenv(name)
@@ -105,6 +132,13 @@ def test_the_walking_skeleton_from_init_to_export(
     ):
         result = runner.invoke(app, args)
         assert result.exit_code == 0, result.output
+    return project
+
+
+def test_the_walking_skeleton_from_init_to_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = _run_walking_skeleton(tmp_path, monkeypatch)
     result = runner.invoke(app, ["export", "--format", "json"])
 
     assert result.exit_code == 0, result.output
@@ -114,13 +148,7 @@ def test_the_walking_skeleton_from_init_to_export(
     assert [
         (relation["type"], values[relation["source"]], values[relation["target"]])
         for relation in document["relations"]
-    ] == [
-        ("resolves_to", "example.com", "192.0.2.1"),
-        ("resolves_to", "example.com", "2001:db8::1"),
-        ("mail_handled_by", "example.com", "mail.example.com"),
-        ("name_server", "example.com", "ns1.example.com"),
-        ("name_server", "example.com", "ns2.example.com"),
-    ]
+    ] == _EXPECTED_DNS_RELATIONS
     seed_input, run = document["evidence"]
     assert document["investigations"][0]["seeds"] == ["e1"]
     assert seed_input["kind"] == "analyst_input"
@@ -141,3 +169,25 @@ def test_the_walking_skeleton_from_init_to_export(
         (seed_input["id"],),
         (run["id"],),
     }
+
+
+def test_the_walking_skeleton_from_init_to_graphml_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run_walking_skeleton(tmp_path, monkeypatch)
+    result = runner.invoke(app, ["export", "--format", "graphml"])
+
+    assert result.exit_code == 0, result.output
+    assert "s3cret" not in result.stdout
+    graph = graph_of(result.stdout)
+    nodes = {node.attrib["id"]: data_map(node) for node in graph.findall(tag("node"))}
+    assert nodes["e1"]["n_is_seed"] == "true"
+    assert nodes["e1"]["n_seed_investigations"] == "acme"
+    assert [
+        (
+            data_map(edge)["e_type"],
+            nodes[edge.attrib["source"]]["n_value"],
+            nodes[edge.attrib["target"]]["n_value"],
+        )
+        for edge in graph.findall(tag("edge"))
+    ] == _EXPECTED_DNS_RELATIONS
