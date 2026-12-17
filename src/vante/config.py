@@ -42,13 +42,14 @@ from pydantic import (
     AfterValidator,
     AnyUrl,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     HttpUrl,
-    PositiveFloat,
     PositiveInt,
     UrlConstraints,
     ValidationError,
+    field_serializer,
     field_validator,
 )
 from pydantic_core import ErrorDetails
@@ -134,11 +135,24 @@ _BYTE_SIZE = re.compile(r"[0-9]+(\.[0-9]+)?[kmg]", re.IGNORECASE)
 def _byte_size(value: str) -> str:
     if not _BYTE_SIZE.fullmatch(value):
         raise ValueError("must be a size with a unit of k, m or g, such as 512m or 1.5g")
+    if float(value[:-1]) == 0:
+        # Docker reads a zero memory or tmpfs size as "no limit".
+        raise ValueError("must be larger than zero")
     return value
 
 
 ByteSize = Annotated[str, AfterValidator(_byte_size)]
 """A size as ``docker run`` spells it, with a unit: ``512m``, ``1.5g``."""
+
+
+def _seconds(value: object) -> object:
+    """A plain number of seconds, also as the string a `VANTE_*` variable gives."""
+    if isinstance(value, str):
+        try:
+            return timedelta(seconds=float(value))
+        except ValueError:
+            return value
+    return value
 
 
 def _positive(value: timedelta) -> timedelta:
@@ -147,15 +161,18 @@ def _positive(value: timedelta) -> timedelta:
     return value
 
 
+Seconds = Annotated[timedelta, BeforeValidator(_seconds), AfterValidator(_positive)]
+"""A positive duration, written as a number of seconds (``30``, ``1.5``)."""
+
+
 class AdapterLimits(_Section):
     """Resource limits for one adapter's runs. A limit left unset keeps the manifest's default."""
 
     memory: ByteSize | None = None
-    cpus: PositiveFloat | None = None
+    cpus: Annotated[float, Field(gt=0, allow_inf_nan=False)] | None = None
     pids: PositiveInt | None = None
     tmpfs_size: ByteSize | None = None
-    timeout: Annotated[timedelta, AfterValidator(_positive)] | None = None
-    """In seconds."""
+    timeout: Seconds | None = None
 
 
 class AdapterSettings(_Section):
@@ -188,13 +205,24 @@ class EgressProfile(_Section):
             )
         return url
 
+    @field_serializer("url")
+    def _without_credentials(self, url: AnyUrl) -> str:
+        # Dumps may end up in logs or `vante config` output; the URL's userinfo is a secret.
+        userinfo = "" if url.username is None and url.password is None else "***@"
+        port = f":{url.port}" if url.port is not None else ""
+        return f"{url.scheme}://{userinfo}{url.host}{port}{url.path or ''}".rstrip("/")
 
-class _EgressChoice(_Section):
+
+PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
+"""How an egress profile is named: a lowercase slug, the same in a file and in `VANTE_*`."""
+
+
+class _EgressSelection(_Section):
     profile: str = DIRECT
     """The egress profile adapter runs use: ``direct`` or a profile defined in the global config."""
 
 
-class _GlobalEgress(_EgressChoice):
+class _GlobalEgress(_EgressSelection):
     profiles: dict[str, EgressProfile] = {}
 
     @field_validator("profiles")
@@ -202,6 +230,11 @@ class _GlobalEgress(_EgressChoice):
     def _refuse_direct(cls, profiles: dict[str, EgressProfile]) -> dict[str, EgressProfile]:
         if DIRECT in profiles:
             raise ValueError(f"{DIRECT} is built in and can't be defined")
+        bad = [name for name in profiles if not PROFILE_NAME.fullmatch(name)]
+        if bad:
+            raise ValueError(
+                f"profile names use lowercase letters, digits and hyphens: {', '.join(bad)}"
+            )
         return profiles
 
 
@@ -209,7 +242,7 @@ class EgressSettings(_GlobalEgress):
     """Which egress adapter runs take, and the profiles to choose from (ADR-0021)."""
 
     adapters: dict[str, str] = {}
-    """Per-adapter overrides of `profile`, set in the project config."""
+    """Per-adapter egress pins, set in the project config; a pin wins over `profile` (ADR-0021)."""
 
 
 class Config(_Section):
@@ -243,7 +276,7 @@ class _ProjectDnsSettings(DnsSettings):
         return url
 
 
-class _ProjectEgress(_EgressChoice):
+class _ProjectEgress(_EgressSelection):
     adapters: dict[str, str] = {}
 
 
@@ -255,7 +288,7 @@ class _ProjectLayer(_Section):
 
 class _InvestigationLayer(_Section):
     adapters: dict[str, AdapterSettings] = {}
-    egress: _EgressChoice = _EgressChoice()
+    egress: _EgressSelection = _EgressSelection()
 
 
 _FILE_LAYERS: dict[str, type[BaseModel]] = {
@@ -323,15 +356,14 @@ class _Layer:
             raise ConfigError(f"{self.source}:\n{lines}") from None
 
     def check_profile_names(self, defined: Collection[str]) -> None:
-        """Refuse an egress choice that names a profile no layer defines."""
+        """Refuse an egress selection or pin that names a profile no layer defines."""
         egress = _table(self.data, "egress")
         choices: list[tuple[tuple[str, ...], object]] = [
             (("egress", "profile"), egress.get("profile"))
         ]
         choices += [(("egress", "adapters", k), v) for k, v in _table(egress, "adapters").items()]
         problems = [
-            f"{self._spell(loc)}: no egress profile is named {name}; define it under "
-            f"[egress.profiles.{name}] in the global config, or choose {DIRECT}"
+            _unknown_profile(self._spell(loc), name)
             for loc, name in choices
             if name is not None and name not in defined
         ]
@@ -361,6 +393,16 @@ class _Layer:
             if parts[:end] in self.spellings:
                 return self.spellings[parts[:end]]
         return ".".join(parts)
+
+
+def _unknown_profile(key: str, name: object) -> str:
+    if not isinstance(name, str) or not PROFILE_NAME.fullmatch(name):
+        # Never echo it: a URL put here by mistake may carry credentials.
+        return f"{key} takes a profile name, not a URL; define the proxy under [egress.profiles]"
+    return (
+        f"{key}: no egress profile is named {name}; define it under "
+        f"[egress.profiles.{name}] in the global config, or choose {DIRECT}"
+    )
 
 
 def _file_layer(path: Path, kind: str) -> _Layer:

@@ -28,13 +28,12 @@ import httpx
 from vante import __version__
 from vante.adapters.base import Adapter, AdapterManifest, AdapterRunError, InputEntity, RunContext
 from vante.adapters.registry import NATIVE_ADAPTERS, NativeAdapter
-from vante.config import Config, load_config
+from vante.config import DIRECT, Config, load_config
 from vante.ingest import AdapterRunMetadata, AdapterRunSummary, ingest
 from vante.project import INVESTIGATIONS_DIR
 from vante.schema import ContractRecord, VanteId
 from vante.store import Store, StoredEntity, UnknownIdError
 
-EGRESS = "direct"
 USER_AGENT = f"vante/{__version__}"
 
 
@@ -65,6 +64,16 @@ def _refuse_environment_proxy() -> None:
                 f"{name} is set, but vante can't send adapter traffic through a proxy yet; "
                 "the run would go direct and expose your address. Unset it to run direct."
             )
+
+
+def _refuse_proxy_egress(config: Config, adapter: str) -> None:
+    """Refuse a run whose selected egress profile is a proxy, rather than go direct (ADR-0021)."""
+    profile = config.egress.adapters.get(adapter, config.egress.profile)
+    if profile != DIRECT:
+        raise RunnerError(
+            f"the egress profile {profile} is selected for {adapter}, but vante can't send "
+            "adapter traffic through a proxy yet; select direct to run it"
+        )
 
 
 async def run_native_adapter(
@@ -102,6 +111,7 @@ async def run_native_adapter(
         config = load_config(
             project_dir=project, investigation_dir=project / INVESTIGATIONS_DIR / investigation
         )
+        _refuse_proxy_egress(config, manifest.name)
         summary = await _run(native, config, store, target, investigation, transport)
         return NativeRunResult(
             input=target,
@@ -145,7 +155,7 @@ async def _run[S](
             started_at=started_at,
             ended_at=ended_at,
             command=_command(manifest, target),
-            egress=EGRESS,
+            egress=DIRECT,
             endpoint=native.endpoint(settings),
             image_digest=None,
             exit_status=0,

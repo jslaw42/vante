@@ -327,7 +327,7 @@ def test_extra_args_refuses_any_other_flag_naming_it(
 def test_extra_args_accepts_only_a_seccomp_or_apparmor_profile_as_security_opt(
     env: dict[str, str], extra_args: list[str]
 ) -> None:
-    with pytest.raises(ConfigError, match="--security-opt"):
+    with pytest.raises(ConfigError, match="only a seccomp=<profile>"):
         extra_args_config(env, extra_args)
 
 
@@ -396,6 +396,9 @@ def test_adapter_limits_left_unset_fall_back_to_the_manifest(env: dict[str, str]
         ("memory", '"512"'),
         ("tmpfs_size", '"-1m"'),
         ("cpus", "0"),
+        ("cpus", "inf"),
+        ("memory", '"0m"'),
+        ("tmpfs_size", '"0.0k"'),
         ("pids", "-1"),
         ("pids", "1.5"),
         ("timeout", "0"),
@@ -612,3 +615,49 @@ def test_a_profile_defined_in_the_environment_can_be_selected_in_a_file(
     write(project / "vante.toml", '[egress]\nprofile = "tor"\n')
 
     assert load_config(project_dir=project, env=env).egress.profile == "tor"
+
+
+@pytest.mark.parametrize(("value", "seconds"), [("30", 30), ("1.5", 1.5)])
+def test_an_adapter_timeout_can_come_from_the_environment_in_seconds(
+    env: dict[str, str], value: str, seconds: float
+) -> None:
+    env["VANTE_ADAPTERS__SUBFINDER__LIMITS__TIMEOUT"] = value
+
+    limits = load_config(env=env).adapters["subfinder"].limits
+
+    assert limits.timeout == timedelta(seconds=seconds)
+
+
+def test_a_url_given_as_a_profile_name_is_refused_without_echoing_it(
+    env: dict[str, str],
+) -> None:
+    env["VANTE_EGRESS__PROFILE"] = "socks5h://analyst:hunter2@tor.example:9050"
+
+    with pytest.raises(ConfigError) as error:
+        load_config(env=env)
+
+    assert "VANTE_EGRESS__PROFILE takes a profile name, not a URL" in str(error.value)
+    assert "hunter2" not in str(error.value)
+
+
+def test_a_proxy_url_is_dumped_without_its_credentials(env: dict[str, str]) -> None:
+    write(
+        global_config(env),
+        '[egress.profiles.tor]\nurl = "socks5h://analyst:hunter2@tor.example:9050"\n',
+    )
+
+    config = load_config(env=env)
+
+    assert config.egress.profiles["tor"].url.password == "hunter2"  # noqa: S105
+    assert "hunter2" not in config.model_dump_json()
+    assert config.model_dump()["egress"]["profiles"]["tor"]["url"] == (
+        "socks5h://***@tor.example:9050"
+    )
+
+
+@pytest.mark.parametrize("name", ["Tor", "my_proxy", "-tor"])
+def test_egress_profile_names_are_lowercase_slugs(env: dict[str, str], name: str) -> None:
+    write(global_config(env), f'[egress.profiles.{name}]\nurl = "socks5h://127.0.0.1:9050"\n')
+
+    with pytest.raises(ConfigError, match="lowercase letters, digits and hyphens"):
+        load_config(env=env)

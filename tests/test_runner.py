@@ -230,3 +230,21 @@ async def test_a_proxy_in_the_environment_is_refused_rather_than_bypassed(
 
     assert name in message
     assert "direct" in message
+
+
+async def test_a_run_under_a_proxy_profile_is_refused_until_proxied_runs_exist(
+    project: Path, tmp_path: Path
+) -> None:
+    # A configured proxy must never be silently bypassed (ADR-0021): refuse, don't go direct.
+    config = tmp_path / "xdg" / "vante" / "config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text(
+        '[egress]\nprofile = "tor"\n[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n'
+    )
+    before = await snapshot(project)
+
+    message = await refused(project, "dns", E1, "acme")
+
+    assert "egress profile tor" in message
+    assert "can't send adapter traffic through a proxy yet" in message
+    assert await snapshot(project) == before
