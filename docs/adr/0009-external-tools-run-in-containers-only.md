@@ -10,4 +10,4 @@ The analyst never installs OSINT tools; vante runs each one in a vante-maintaine
 
 ## Amendment (2026-12-17): pulled by `vante tools pull` until setup lands
 
-Until `vante setup` exists (M3), images are pulled explicitly with `vante tools pull`. The runner never pulls; it runs only the digest pinned in `images.lock` (ADR-0020).
+Until `vante setup` exists (M3), images are pulled explicitly with `vante tools pull`. The container runner never pulls; it runs only the digest pinned in `images.lock` (ADR-0020).

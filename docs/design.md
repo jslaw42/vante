@@ -31,7 +31,7 @@ The scenario crosses all three domains on purpose. The point of the harness is c
 - `vante setup`: one-time global step. Checks the container runtime, pulls adapter images after showing their total size (`--minimal` skips this), and configures LLM providers and API keys. It lands with M3; until then `vante tools pull` fetches images.
 - `vante init`: creates a project in the current directory, like `git init`, and offers to run `setup` first if needed.
 - `vante inv new <name> --seed type:value …`, `vante open <investigation>`: create an investigation and open its session.
-- Inspection and scripting subcommands: `vante ls`, `vante export`, `vante graph`, `vante doctor`, `vante tools pull|list|update|prune|info`.
+- Inspection and scripting subcommands: `vante ls`, `vante export`, `vante graph`, `vante doctor`, `vante tools pull|list|info` (`update` and `prune` come later).
 
 ### The session (REPL)
 
@@ -141,7 +141,7 @@ Every adapter returns **JSONL in vante's entity/relation/evidence schema**. vant
 
 The stream starts with a header carrying the `contract_version`, and vante rejects a major version it doesn't support. New entities are referenced by batch-local refs, input entities by their vante IDs. vante, not the adapter, writes the adapter run's evidence record (ADR-0016).
 
-- **Container adapters** run external tools (holehe, maigret, subfinder, …) in vante-maintained images. The image contains the tool plus a small wrapper. It receives input entities as JSON on stdin, writes JSONL to stdout, and writes raw output to a mounted artifact directory. Parsing is deterministic and happens inside the image, so no host-side code is needed per tool.
+- **Container adapters** run external tools (holehe, maigret, subfinder, …) in vante-maintained images. The image contains the tool plus a small wrapper. It receives input entities as JSON on stdin, writes JSONL to stdout, and writes raw output to the mounted run directory. Parsing is deterministic and happens inside the image, so no host-side code is needed per tool.
 - **Native adapters** query plain HTTP APIs (RDAP/WHOIS, DNS, crt.sh, Shodan, HIBP, Wayback, web search, page fetch) inside vante, under the same contract, proxy and scope rules. They yield the same records in-process and go through the same ingest path. DNS uses DNS over HTTPS so it follows the egress (ADR-0019).
 
 Each adapter has a **manifest**: accepted and produced entity types, passive/active, required API keys, batch support, timeout, whether it can run behind a proxy and (for container adapters) the image and resource limits. A container adapter's manifest is `adapters/<name>/manifest.toml`, shipped in the wheel; its version comes from the image tag (ADR-0020). One registry and one `run_adapter` serve both kinds.
@@ -154,7 +154,7 @@ Each adapter has a **manifest**: accepted and produced entity types, passive/act
 - The run directory is `<project>/artifacts/.runs/<run-id>/`, mounted at `/artifacts` and removed after ingest. It lives under the project, not the system temp directory, because Colima and Lima only mount `~`. The container runs as the analyst's UID and GID.
 - **Images** are maintained by vante on a registry (`ghcr.io/<org>/vante-adapter-<tool>:<tool-version>-<tree>`). They are multi-arch (amd64/arm64), and their stdlib-only Python wrappers share one digest-pinned Python base; vante publishes no base image of its own.
 - **Versioning:** each vante release pins every built-in image **by digest** in `images.lock`, and vante runs only `image@sha256:<digest>`; the digest is the trust anchor, so the host doesn't verify signatures. The container runner never pulls: `vante tools pull` is the only command that touches the registry, and a missing image fails with a hint to run it. A lazy pull after a prompt (M3) and `vante tools update` come later. Each evidence record stores the digest it came from.
-- **Hardening by default:** non-root user, read-only root filesystem with a size-limited `/tmp`, all capabilities dropped, `no-new-privileges`, only the run's artifact directory mounted (never `$HOME`, never the Docker socket), and pids/memory/CPU/timeout limits from the manifest. The limits can be overridden in config, per adapter too; the hardening flags can't, and the global `container.extra_args` only accepts flags that can't weaken them. Exceptions must be declared in the manifest and are shown by `vante doctor` and `vante tools info`.
+- **Hardening by default:** non-root user (the analyst's UID and GID; vante refuses to run a container as UID 0), read-only root filesystem with a size-limited `/tmp`, all capabilities dropped, `no-new-privileges`, only the run directory mounted (never `$HOME`, never the Docker socket), and pids/memory/CPU/timeout limits from the manifest. The limits can be overridden in config, per adapter too; the hardening flags can't, and the global `container.extra_args` only accepts flags that can't weaken them. Exceptions must be declared in the manifest and are shown by `vante doctor` and `vante tools info`.
 - **Graceful degradation:** `vante doctor` reports which adapters can run, names missing images and unsupported Docker setups (remote contexts, rootless Docker), and cleans up containers and networks left over from earlier runs. Specialists whose adapters are unavailable are disabled, and the lead agent is told what its current capabilities are.
 - Batching is part of the contract, so tiny lookups (DNS for hundreds of names) don't pay container start-up per item.
 - Each image must comply with the license of the tool it wraps; this is checked per adapter. Wrapped tools don't affect vante's own license because they run as separate processes.
@@ -173,7 +173,7 @@ All specialists can use web search and page fetch. Facts an LLM extracts from pa
 
 ### Egress (ADR-0021)
 
-Named **egress profiles** are defined in the global config: the built-in `direct` (the default) or a proxy URL, for example Tor at `socks5h://127.0.0.1:9050`. Projects and investigations select a profile by name, and the project can override it per adapter. Proxy URLs exist only in the global config. A proxy profile fails closed: an unreachable proxy refuses the run, there is no fallback to direct, and `socks5://` is refused in favour of `socks5h`. Under `direct`, vante still refuses to run while `HTTP(S)_PROXY` or `ALL_PROXY` is set; under a proxy profile it ignores them. The evidence records the profile name and the proxy scheme, never the proxy's host or port.
+Named **egress profiles** are defined in the global config: the built-in `direct` (the default) or a proxy URL, for example Tor at `socks5h://127.0.0.1:9050`. Any config layer selects a profile by name, and the project can pin a profile per adapter; the pin wins over every layer's selection (ADR-0021). Proxy URLs exist only in the global config. A proxy profile fails closed: an unreachable proxy refuses the run, there is no fallback to direct, profile URLs may use `http`, `https` or `socks5h`, and `socks5://` is refused in favour of `socks5h`. Under `direct`, vante still refuses to run while `HTTP(S)_PROXY` or `ALL_PROXY` is set; under a proxy profile it ignores them. The evidence records the profile name and the proxy scheme, never the proxy's host or port.
 
 Native adapters use the proxy directly. A proxied container run sits on a per-run internal Docker network whose only other member is the **egress forwarder**, which relays its traffic to the proxy; the tool gets the proxy as `ADAPTER_PROXY` and no DNS of its own. Adapters that can't run behind a proxy are refused under a proxy profile. VPN orchestration is left to the analyst.
 
@@ -186,8 +186,8 @@ built-in defaults < global ~/.config/vante/config.toml < project vante.toml
   < investigation vante.toml < VANTE_* env < CLI flags
 ```
 
-- **Global:** LLM providers and models, API keys (or OS keychain references), container CLI and extra arguments, egress profiles.
-- **Project:** enabled specialists, the egress profile and per-adapter overrides, auto-approve policy, budgets.
+- **Global:** LLM providers and models, API keys (or OS keychain references), container CLI and extra arguments, egress profile definitions and the default egress selection.
+- **Project:** enabled specialists, the egress profile and per-adapter egress pins (which win over every layer's `egress` selection, ADR-0021), auto-approve policy, budgets.
 - **Investigation:** description, seeds, model overrides, the egress profile, its own auto-approve policy.
 
 vante **refuses to load secrets** from project or investigation configs, so a project directory can be zipped and handed over safely. The refusal is structural: each config file has its own model listing exactly the keys allowed at that layer, secret fields exist only in the global model, and unknown keys are errors. A secret or other disallowed key in a `vante.toml` stops vante with an error that names the file and the key.
