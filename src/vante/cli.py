@@ -9,11 +9,12 @@ the machine ready.
 
 import asyncio
 import sys
-from collections.abc import Callable, Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Generator, Sequence
+from contextlib import contextmanager
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
-from typing import Annotated, NoReturn
+from typing import Annotated, Any, NoReturn, override
 
 import httpcore
 import httpx
@@ -21,6 +22,9 @@ import typer
 from rich.console import Console
 from rich.table import Table
 from rich.text import Text
+from typer._click.core import Context
+from typer._click.exceptions import UsageError
+from typer.core import TyperGroup
 
 from vante import __version__
 from vante.adapters.base import AdapterRunError
@@ -52,6 +56,7 @@ from vante.project import (
     investigation_containing,
     new_investigation,
 )
+from vante.redaction import apply_process_redaction, process_redactor
 from vante.runner import RunnerError, run_adapter
 from vante.schema import EntityType, IdKind, RelationType, VanteId
 from vante.setup import run_setup
@@ -76,7 +81,39 @@ from vante.tools import (
     tool_info,
 )
 
-app = typer.Typer(no_args_is_help=True, add_completion=False)
+
+@contextmanager
+def _safe_usage_errors(ctx: Context) -> Generator[None]:
+    """Scrub rejected arguments before Typer formats them for the terminal."""
+    try:
+        yield
+    except UsageError as error:
+        # Root parsing and command lookup can fail before the app callback runs.
+        if ctx.invoked_subcommand is None:
+            try:
+                apply_process_redaction()
+            except ConfigError:
+                raise UsageError("invalid global configuration", ctx) from None
+        message = error.format_message()
+        safe = process_redactor().redact_text(message)
+        if safe != message:
+            raise UsageError(safe, error.ctx) from None
+        raise
+
+
+class _RedactingGroup(TyperGroup):
+    @override
+    def parse_args(self, ctx: Context, args: list[str]) -> list[str]:
+        with _safe_usage_errors(ctx):
+            return super().parse_args(ctx, args)
+
+    @override
+    def invoke(self, ctx: Context) -> Any:
+        with _safe_usage_errors(ctx):
+            return super().invoke(ctx)
+
+
+app = typer.Typer(cls=_RedactingGroup, no_args_is_help=True, add_completion=False)
 inv = typer.Typer(no_args_is_help=True, help="Create and manage investigations.")
 app.add_typer(inv, name="inv")
 ls = typer.Typer(help="Inspect entities, investigations, claims and evidence.")
@@ -94,7 +131,7 @@ def _print_version(value: bool) -> None:
 
 
 def _fail(message: str) -> NoReturn:
-    typer.echo(f"error: {message}", err=True)
+    typer.echo(f"error: {process_redactor().redact_text(message)}", err=True)
     raise typer.Exit(1)
 
 
@@ -112,6 +149,11 @@ def main(
 ) -> None:
     """Agent harness for OSINT investigations."""
     apply_process_tracing()
+    try:
+        apply_process_redaction()
+    except ConfigError:
+        # Validation errors can quote values before the redactor is ready.
+        _fail("invalid global configuration. Check config.toml and VANTE_* settings")
 
 
 @app.command()
@@ -177,7 +219,10 @@ def inv_new(
     """Create an investigation in the current project, with its seeds and optional purpose."""
     try:
         project = find_project(Path.cwd())
+        load_config(project_dir=project)
         created = asyncio.run(new_investigation(project, name, seeds or [], purpose=purpose))
+    except ConfigError as error:
+        _fail(str(error))
     except (ProjectError, StoreError, OSError) as error:
         _fail(str(error))
     typer.echo(f"Created investigation {name} in {created.path}")
@@ -543,11 +588,11 @@ def tools_pull(
                     image,
                     platform=config.container.platform,
                     pulling=partial(typer.echo, f"{name}: pulling {image.by_digest}"),
-                    progress=lambda line: typer.echo(f"  {line}"),
+                    progress=lambda line: typer.echo(process_redactor().redact_text(f"  {line}")),
                 )
             )
         except PullError as error:
-            typer.echo(f"error: {name}: {error}", err=True)
+            typer.echo(process_redactor().redact_text(f"error: {name}: {error}"), err=True)
             failed = True
             continue
         except RunnerError as error:
@@ -559,7 +604,7 @@ def tools_pull(
     for name in plan.unpinned:
         message = f"{name}: images.lock pins no image for it yet, so there is nothing to pull"
         if names:
-            typer.echo(f"error: {message}", err=True)
+            typer.echo(f"error: {process_redactor().redact_text(message)}", err=True)
             failed = True
         else:
             typer.echo(message)
@@ -717,7 +762,11 @@ def _print_checks(console: Console, title: str | None, checks: Sequence[Check]) 
     table.add_column()
     for check in checks:
         mark, style = _MARKS[check.status]
-        table.add_row(Text(f"  {mark}", style=style), Text(check.name), Text(check.detail))
+        table.add_row(
+            Text(f"  {mark}", style=style),
+            Text(check.name),
+            Text(process_redactor().redact_text(check.detail)),
+        )
     console.print(table)
 
 

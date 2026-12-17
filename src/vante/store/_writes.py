@@ -4,8 +4,9 @@ import math
 import sqlite3
 from collections.abc import Mapping, Sequence
 
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
+from vante.redaction import Redactor
 from vante.schema import (
     Entity,
     EntityType,
@@ -77,13 +78,18 @@ def add_seed(conn: sqlite3.Connection, investigation: str, entity: VanteId) -> b
 
 
 def record_evidence(
-    conn: sqlite3.Connection, artifacts: ArtifactDirectory, record: EvidenceRecord
+    conn: sqlite3.Connection,
+    artifacts: ArtifactDirectory,
+    record: EvidenceRecord,
+    redactor: Redactor,
 ) -> VanteId:
     investigation = _rows.investigation_number(conn, record.investigation)
     recorded_at = _rows.to_text(_rows.now())
     match record:
         case AdapterRun():
-            cursor = _insert_adapter_run(conn, artifacts, record, investigation, recorded_at)
+            cursor = _insert_adapter_run(
+                conn, artifacts, record, investigation, recorded_at, redactor
+            )
         case AnalystInput(description=description):
             if not description.strip():
                 raise ValueError("an analyst input's description must not be blank")
@@ -92,7 +98,7 @@ def record_evidence(
                 INSERT INTO evidence (kind, investigation_id, recorded_at, description)
                 VALUES ('analyst_input', ?, ?, ?)
                 """,
-                (investigation, recorded_at, description),
+                (investigation, recorded_at, redactor.redact_text(description)),
             )
     return VanteId(IdKind.EVIDENCE, _lastrowid(cursor))
 
@@ -103,6 +109,7 @@ def _insert_adapter_run(
     run: AdapterRun,
     investigation: int,
     recorded_at: str,
+    redactor: Redactor,
 ) -> sqlite3.Cursor:
     for name in ("adapter", "adapter_version", "contract_version", "command", "egress"):
         if not getattr(run, name).strip():
@@ -122,15 +129,15 @@ def _insert_adapter_run(
         (
             investigation,
             recorded_at,
-            run.adapter,
-            run.adapter_version,
-            run.contract_version,
-            run.image_digest,
-            run.command,
+            redactor.redact_text(run.adapter),
+            redactor.redact_text(run.adapter_version),
+            redactor.redact_text(run.contract_version),
+            redactor.redact_text(run.image_digest) if run.image_digest is not None else None,
+            redactor.redact_text(run.command),
             _rows.to_text(run.started_at),
             _rows.to_text(run.ended_at),
-            run.egress,
-            run.endpoint,
+            redactor.redact_text(run.egress),
+            redactor.redact_text(run.endpoint) if run.endpoint is not None else None,
             run.exit_status,
         ),
     )
@@ -141,7 +148,12 @@ def _insert_adapter_run(
             VALUES (?, ?, ?, ?)
             """,
             [
-                (cursor.lastrowid, artifact.sha256, artifact.media_type, position)
+                (
+                    cursor.lastrowid,
+                    artifact.sha256,
+                    redactor.redact_text(artifact.media_type),
+                    position,
+                )
                 for position, artifact in enumerate(run.artifacts)
             ],
         )
@@ -150,8 +162,27 @@ def _insert_adapter_run(
     return cursor
 
 
+def _redacted_identifier(entity: Entity, redactor: Redactor) -> tuple[str, str | None]:
+    """Derive the merge key from the safe display value, never from a transformed secret."""
+    value = redactor.redact_text(entity.value)
+    normalized = entity.normalized_key
+    if value != entity.value:
+        try:
+            normalized = Entity(type=entity.type, value=value).normalized_key
+        except ValidationError:
+            raise StoreError(
+                f"cannot redact a configured secret in a {entity.type} identifier"
+            ) from None
+    if normalized is not None and redactor.redact_text(normalized) != normalized:
+        raise StoreError("normalized identifier contains a configured secret")
+    return value, normalized
+
+
 def upsert_entity(
-    conn: sqlite3.Connection, entity: Entity, evidence: Sequence[VanteId]
+    conn: sqlite3.Connection,
+    entity: Entity,
+    evidence: Sequence[VanteId],
+    redactor: Redactor,
 ) -> StoredEntity:
     """Insert the entity, or for a known hard identifier attach the evidence to the existing one.
 
@@ -161,26 +192,28 @@ def upsert_entity(
     so they always insert.
     """
     evidence_numbers = _require_evidence(conn, evidence)
+    value, normalized = _redacted_identifier(entity, redactor)
+    attributes = redactor.redact_attributes(entity.attributes)
     existing = None
-    if entity.normalized_key is not None:
+    if normalized is not None:
         existing = conn.execute(
             "SELECT id, attributes FROM entities WHERE type = ? AND normalized_key = ?",
-            (entity.type.value, entity.normalized_key),
+            (entity.type.value, normalized),
         ).fetchone()
     if existing is None:
         cursor = conn.execute(
             "INSERT INTO entities (type, value, normalized_key, attributes) VALUES (?, ?, ?, ?)",
             (
                 entity.type.value,
-                entity.value,
-                entity.normalized_key,
-                _rows.to_json(entity.attributes),
+                value,
+                normalized,
+                _rows.to_json(attributes),
             ),
         )
         entity_number = _lastrowid(cursor)
     else:
         entity_number = _rows.row_id(existing)
-        _add_attributes(conn, "entities", entity_number, existing["attributes"], entity.attributes)
+        _add_attributes(conn, "entities", entity_number, existing["attributes"], attributes)
     conn.executemany(
         "INSERT OR IGNORE INTO entity_evidence (entity_id, evidence_id) VALUES (?, ?)",
         [(entity_number, e) for e in evidence_numbers],
@@ -189,7 +222,10 @@ def upsert_entity(
 
 
 def upsert_relation(
-    conn: sqlite3.Connection, relation: Relation, evidence: Sequence[VanteId]
+    conn: sqlite3.Connection,
+    relation: Relation,
+    evidence: Sequence[VanteId],
+    redactor: Redactor,
 ) -> StoredRelation:
     """Insert the relation, or attach the evidence to the stored one with the same identity.
 
@@ -206,8 +242,9 @@ def upsert_relation(
             f"{relation.type} is not allowed from {source.type} {source.id} "
             f"to {target.type} {target.id}"
         )
+    attributes = redactor.redact_attributes(relation.attributes)
     relation_number = _upsert_relation_row(
-        conn, relation.type, source.id.number, target.id.number, relation.attributes
+        conn, relation.type, source.id.number, target.id.number, attributes
     )
     conn.executemany(
         "INSERT OR IGNORE INTO relation_evidence (relation_id, evidence_id) VALUES (?, ?)",
@@ -240,6 +277,7 @@ def propose_claim(
     confidence: float,
     rationale: str,
     evidence: Sequence[VanteId],
+    redactor: Redactor,
 ) -> Claim:
     """Store a proposed claim. A claimed entity gets no entity row until it is confirmed."""
     evidence_numbers = _require_evidence(conn, evidence)
@@ -247,16 +285,18 @@ def propose_claim(
         raise ValueError(f"a claim's confidence must be from 0 to 1, got {confidence}")
     if not rationale.strip():
         raise ValueError("a claim's rationale must not be blank")
+    redacted_attributes = redactor.redact_attributes(asserts.attributes)
     columns: dict[str, object] = {
         "status": ClaimStatus.PROPOSED.value,
         "confidence": confidence,
-        "rationale": rationale,
+        "rationale": redactor.redact_text(rationale),
         "proposed_at": _rows.to_text(_rows.now()),
         "type": asserts.type.value,
-        "attributes": _rows.to_json(asserts.attributes),
+        "attributes": _rows.to_json(redacted_attributes),
     }
     if isinstance(asserts, Entity):
-        columns |= {"asserts": "entity", "value": asserts.value}
+        redacted_value, _ = _redacted_identifier(asserts, redactor)
+        columns |= {"asserts": "entity", "value": redacted_value}
     else:
         columns |= {"asserts": "relation"} | _claimed_relation_columns(conn, asserts)
     names = ", ".join(columns)
@@ -306,18 +346,21 @@ def confirm_claim(
     claim_id: VanteId,
     investigation: str,
     note: str | None,
+    redactor: Redactor,
 ) -> Claim:
     """Make a proposed claim a fact, resting on its evidence plus the analyst's confirmation."""
     claim = _proposed_claim(conn, claim_id)
     description = f"confirmed {claim.id}"
     if note is not None and note.strip():
         description += f": {note}"
-    confirmation = record_evidence(conn, artifacts, AnalystInput(investigation, description))
+    confirmation = record_evidence(
+        conn, artifacts, AnalystInput(investigation, description), redactor
+    )
     evidence = [*claim.evidence, confirmation]
     fact: dict[str, int] = {}
     asserts = claim.asserts
     if isinstance(asserts, Entity):
-        fact["entity_id"] = upsert_entity(conn, asserts, evidence).id.number
+        fact["entity_id"] = upsert_entity(conn, asserts, evidence, redactor).id.number
     else:
         source = _confirmed_endpoint(conn, asserts.source)
         target = _confirmed_endpoint(conn, asserts.target)
@@ -325,7 +368,7 @@ def confirm_claim(
             fact["entity_id"] = _merge(conn, source, target, evidence)
         else:
             relation = Relation(asserts.type, source, target, asserts.attributes)
-            stored = upsert_relation(conn, relation, evidence)
+            stored = upsert_relation(conn, relation, evidence, redactor)
             fact["relation_id"] = _rows.relation_number(conn, stored)
     conn.execute(
         """

@@ -28,6 +28,7 @@ from pydantic import AnyUrl
 
 from vante.adapters.base import AdapterManifest, redact_url
 from vante.config import DIRECT, Config
+from vante.redaction import RedactingFilter
 
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
 """The environment's proxy variables, which vante's HTTP clients never follow."""
@@ -76,6 +77,7 @@ def install_log_scrubbing() -> None:
         requests = logging.getLogger(logger_name)
         if _redact_request_url not in requests.filters:
             requests.addFilter(_redact_request_url)
+            requests.addFilter(RedactingFilter())
     # hpack's DEBUG log of HTTP/2 headers includes the request path, query and all.
     hpack = logging.getLogger("hpack")
     if hpack.getEffectiveLevel() < logging.WARNING:

@@ -79,6 +79,7 @@ class IngestError(Exception):
     def __init__(self, line: int, message: str) -> None:
         super().__init__(f"line {line}: {message}")
         self.line = line
+        self.message = message
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -153,15 +154,21 @@ async def ingest(
     Stored artifact files are content-addressed and may outlive a transaction
     that fails after them, but nothing in the database refers to them then.
     """
-    batch = _Batch(run)
-    async with aclosing(_numbered(records)) as numbered:
-        async for line, record in numbered:
-            batch.add(line, record)
-    if batch.header is None:
-        raise IngestError(1, "no records; the output must start with a header record")
-    await batch.check_relations(store)
-    files = await asyncio.to_thread(batch.check_artifacts, artifact_dir)
-    return await batch.write(store, batch.header, files)
+    try:
+        batch = _Batch(run)
+        async with aclosing(_numbered(records)) as numbered:
+            async for line, record in numbered:
+                batch.add(line, record)
+        if batch.header is None:
+            raise IngestError(1, "no records; the output must start with a header record")
+        await batch.check_relations(store)
+        files = await asyncio.to_thread(batch.check_artifacts, artifact_dir)
+        return await batch.write(store, batch.header, files)
+    except IngestError as error:
+        redacted = store.redactor.redact_text(error.message)
+        if redacted != error.message:
+            raise IngestError(error.line, redacted) from None
+        raise
 
 
 async def _numbered(
@@ -348,13 +355,24 @@ class _Batch:
         self, store: Store, header: HeaderRecord, files: list[Path]
     ) -> AdapterRunSummary:
         """Store the artifacts, then everything else in one transaction."""
+        # One artifact per stored content: two files with the same bytes (before or after
+        # redaction) become one artifact reference (ADR-0014).
+        stored_artifacts: dict[str, ArtifactRef] = {}
         for (line, artifact), file in zip(self.artifacts, files, strict=True):
-            if await store.put_artifact_file(file) != artifact.sha256:
-                raise IngestError(line, f"artifact {artifact.path!r} changed while it was stored")
+            try:
+                stored_sha = await store.put_artifact_file(file, expected_sha256=artifact.sha256)
+            except ValueError as error:
+                raise IngestError(
+                    line, f"artifact {artifact.path!r} changed while it was stored"
+                ) from error
+            stored_artifacts.setdefault(stored_sha, ArtifactRef(stored_sha, artifact.media_type))
         for artifact in self.run.artifacts:
-            await store.put_artifact(artifact.content)
+            stored_sha = await store.put_artifact(artifact.content)
+            stored_artifacts.setdefault(stored_sha, ArtifactRef(stored_sha, artifact.media_type))
         async with store.write() as tx:
-            evidence = await tx.record_evidence(self._evidence(header))
+            evidence = await tx.record_evidence(
+                self._evidence(header, tuple(stored_artifacts.values()))
+            )
             writer = _Writer(tx, evidence)
             for entity in self.entities:
                 await writer.entity(entity)
@@ -371,14 +389,8 @@ class _Batch:
             claims=tuple(writer.claims),
         )
 
-    def _evidence(self, header: HeaderRecord) -> AdapterRun:
+    def _evidence(self, header: HeaderRecord, artifacts: tuple[ArtifactRef, ...]) -> AdapterRun:
         run = self.run
-        # One artifact per content: two files with the same bytes are one artifact.
-        artifacts: dict[str, ArtifactRef] = {}
-        for _, artifact in self.artifacts:
-            artifacts.setdefault(artifact.sha256, ArtifactRef(artifact.sha256, artifact.media_type))
-        for artifact in run.artifacts:
-            artifacts.setdefault(artifact.sha256, ArtifactRef(artifact.sha256, artifact.media_type))
         return AdapterRun(
             investigation=run.investigation,
             adapter=header.adapter.name,
@@ -391,7 +403,7 @@ class _Batch:
             egress=run.egress,
             endpoint=None if run.endpoint is None else redact_url(run.endpoint),
             exit_status=run.exit_status,
-            artifacts=tuple(artifacts.values()),
+            artifacts=artifacts,
         )
 
 

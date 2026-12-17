@@ -15,10 +15,8 @@ from collections.abc import Mapping
 import keyring
 import keyring.errors
 
-from vante.config import Config, ModelRole, parse_model_id, setting_source
-
-KEYRING_SERVICE = "vante"
-"""The OS keychain service name vante stores provider and adapter keys under."""
+from vante.config import KEYRING_SERVICE, Config, ModelRole, parse_model_id, setting_source
+from vante.redaction import register_secret
 
 PROVIDER_NAMES = {"anthropic": "Anthropic"}
 """Each LLM provider's name as the analyst reads it."""
@@ -38,12 +36,12 @@ def keyring_account(name: str) -> str:
 def adapter_key(name: str, config: Config) -> str | None:
     """The adapter key `name` from config or the OS keychain, or `None` if neither has it.
 
-    An unavailable keychain counts as not having it.
+    An unavailable keychain counts as not having it. Any resolved key is registered with
+    the process redactor so it is never stored or logged unredacted (ADR-0014).
     """
     configured = config.keys.get(name)
-    if configured is not None:
-        return configured.get_secret_value()
-    return _from_keychain(keyring_account(name))
+    value = configured.get_secret_value() if configured is not None else None
+    return _registered(keyring_account(name), value)
 
 
 def provider_account(provider: str) -> str:
@@ -67,12 +65,10 @@ def provider_key(provider: str, config: Config) -> str | None:
 
     `load_config` already merges ``VANTE_PROVIDERS__<PROVIDER>__API_KEY`` over the global
     config's ``[providers.<provider>] api_key`` into `config`. When neither sets it, this
-    checks the OS keychain and treats an unavailable keychain as unset.
+    checks the OS keychain and treats an unavailable keychain as unset. Any resolved key is
+    registered with the process redactor (ADR-0014).
     """
-    configured = _configured_provider_key(provider, config)
-    if configured is not None:
-        return configured
-    return _from_keychain(provider_account(provider))
+    return _registered(provider_account(provider), _configured_provider_key(provider, config))
 
 
 def provider_key_source(
@@ -121,6 +117,14 @@ def _configured_provider_key(provider: str, config: Config) -> str | None:
         secret = config.providers.anthropic.api_key
         return None if secret is None else secret.get_secret_value()
     return None
+
+
+def _registered(account: str, configured: str | None) -> str | None:
+    """`configured`, else the keychain's key under `account`, registered with the redactor."""
+    value = configured if configured is not None else _from_keychain(account)
+    if value is not None:
+        register_secret(account, value)
+    return value
 
 
 def _from_keychain(account: str) -> str | None:

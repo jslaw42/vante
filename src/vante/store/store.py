@@ -11,6 +11,7 @@ from typing import Self
 
 from pydantic import JsonValue
 
+from vante.redaction import Redactor, process_redactor
 from vante.schema import Entity, EntityType, IdKind, RelationType, Scope, VanteId
 from vante.store import _rows, _writes
 from vante.store._db import Worker
@@ -61,13 +62,16 @@ class Transaction:
     Get one from `Store.write()`. It is only usable inside its `async with` block.
     """
 
-    def __init__(self, writer: Worker, artifacts: ArtifactDirectory) -> None:
+    def __init__(self, writer: Worker, artifacts: ArtifactDirectory, redactor: Redactor) -> None:
         self._writer = writer
         self._artifacts = artifacts
+        self._redactor = redactor
         self._open = True
 
     async def add_investigation(self, name: str, *, purpose: str = "") -> Investigation:
         """Register an investigation, so evidence can name it. Names are unique."""
+        if self._redactor.redact_text(name) != name:
+            raise StoreError("investigation name contains a configured secret")
         return await self._run(lambda conn: _writes.add_investigation(conn, name, purpose=purpose))
 
     async def set_brief(self, investigation: str, brief: str) -> Investigation:
@@ -86,11 +90,15 @@ class Transaction:
 
         An adapter run's artifacts must already be stored with `Store.put_artifact`.
         """
-        return await self._run(lambda conn: _writes.record_evidence(conn, self._artifacts, record))
+        return await self._run(
+            lambda conn: _writes.record_evidence(conn, self._artifacts, record, self._redactor)
+        )
 
     async def upsert_entity(self, entity: Entity, *, evidence: VanteId) -> StoredEntity:
         """Store an entity resting on `evidence` and return it as stored."""
-        return await self._run(lambda conn: _writes.upsert_entity(conn, entity, [evidence]))
+        return await self._run(
+            lambda conn: _writes.upsert_entity(conn, entity, [evidence], self._redactor)
+        )
 
     async def upsert_relation(self, relation: Relation, *, evidence: VanteId) -> StoredRelation:
         """Store a relation resting on `evidence` and return it as stored.
@@ -99,7 +107,9 @@ class Transaction:
         attaches the evidence to it and adds attributes it doesn't have yet.
         Raises `StoreError` if its entity types aren't allowed for its type.
         """
-        return await self._run(lambda conn: _writes.upsert_relation(conn, relation, [evidence]))
+        return await self._run(
+            lambda conn: _writes.upsert_relation(conn, relation, [evidence], self._redactor)
+        )
 
     async def propose_claim(
         self,
@@ -116,7 +126,9 @@ class Transaction:
         soft entities of the same type.
         """
         return await self._run(
-            lambda conn: _writes.propose_claim(conn, asserts, confidence, rationale, evidence)
+            lambda conn: _writes.propose_claim(
+                conn, asserts, confidence, rationale, evidence, self._redactor
+            )
         )
 
     async def confirm_claim(
@@ -132,7 +144,9 @@ class Transaction:
         and the other's ID redirects to it.
         """
         return await self._run(
-            lambda conn: _writes.confirm_claim(conn, self._artifacts, claim, investigation, note)
+            lambda conn: _writes.confirm_claim(
+                conn, self._artifacts, claim, investigation, note, self._redactor
+            )
         )
 
     async def reject_claim(self, claim: VanteId) -> Claim:
@@ -258,14 +272,27 @@ class Store:
     reads run on their own connection and see only committed writes.
     """
 
-    def __init__(self, project_dir: Path, writer: Worker, reader: Worker) -> None:
+    def __init__(
+        self,
+        project_dir: Path,
+        writer: Worker,
+        reader: Worker,
+        *,
+        redactor: Redactor | None = None,
+    ) -> None:
         self._artifacts = ArtifactDirectory(project_dir)
         self._writer = writer
         self._reader = reader
+        self._redactor = redactor
         self._write_lock = asyncio.Lock()
 
+    @property
+    def redactor(self) -> Redactor:
+        """The `Redactor` applied to writes and artifacts on this store."""
+        return self._redactor if self._redactor is not None else process_redactor()
+
     @classmethod
-    async def open(cls, project_dir: Path) -> Self:
+    async def open(cls, project_dir: Path, *, redactor: Redactor | None = None) -> Self:
         """Open the store of the project in `project_dir`, creating or migrating its database."""
         if not project_dir.is_dir():
             raise StoreError(f"not a project directory: {project_dir}")
@@ -279,7 +306,7 @@ class Store:
             await writer.stop()
             await reader.stop()
             raise
-        return cls(project_dir, writer, reader)
+        return cls(project_dir, writer, reader, redactor=redactor)
 
     async def close(self) -> None:
         """Close both connections. Waits for a running write to finish first."""
@@ -315,7 +342,7 @@ class Store:
                 # A cancelled BEGIN may still run on the writer's thread; undo it there.
                 await asyncio.shield(self._writer.run(_rollback))
                 raise
-            transaction = Transaction(self._writer, self._artifacts)
+            transaction = Transaction(self._writer, self._artifacts, self.redactor)
             scope = _WriteScope(self)
             token = _writing.set(scope)
             try:
@@ -333,11 +360,15 @@ class Store:
 
     async def put_artifact(self, data: bytes) -> str:
         """Store bytes as an artifact and return their SHA-256. Storing them again is a no-op."""
-        return await asyncio.to_thread(self._artifacts.put_bytes, data)
+        redactor = self.redactor
+        return await asyncio.to_thread(self._artifacts.put_bytes, data, redactor=redactor)
 
-    async def put_artifact_file(self, path: Path) -> str:
+    async def put_artifact_file(self, path: Path, *, expected_sha256: str | None = None) -> str:
         """Store a copy of a file as an artifact and return its SHA-256."""
-        return await asyncio.to_thread(self._artifacts.put_file, path)
+        redactor = self.redactor
+        return await asyncio.to_thread(
+            self._artifacts.put_file, path, redactor=redactor, expected_sha256=expected_sha256
+        )
 
     def artifact_path(self, sha256: str) -> Path:
         """The stored artifact with this SHA-256. Raises `UnknownIdError` if it isn't stored."""

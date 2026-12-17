@@ -76,6 +76,18 @@ def fake_keyring() -> Iterator[MemoryKeyring]:
 
 
 @pytest.fixture(autouse=True)
+def clean_process_redactor() -> Iterator[None]:
+    """Secrets configured in one test must not leak into another test's redactor."""
+    from vante.redaction import reset_redactor
+
+    reset_redactor()
+    try:
+        yield
+    finally:
+        reset_redactor()
+
+
+@pytest.fixture(autouse=True)
 def no_container_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     """pytest never runs Docker (ADR-0020): tests that run containers pass a fake CLI."""
 

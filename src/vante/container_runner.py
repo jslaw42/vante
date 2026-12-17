@@ -65,6 +65,7 @@ from vante.adapters.base import (
 from vante.adapters.images import PinnedImage
 from vante.config import Config
 from vante.egress import Egress, is_loopback, proxy_address, proxy_via, shown_proxy
+from vante.redaction import process_redactor
 from vante.schema import AdapterInput, ContractRecord, parse_record
 from vante.store.artifacts import DIRECTORY_NAME as ARTIFACTS_DIR
 
@@ -377,6 +378,12 @@ async def container_run(
                 settings={"timeout_seconds": _timeout_budget(limits.timeout)},
             )
             run = await _run(cli, flags, manifest, stdin.model_dump_json().encode())
+    except (AdapterRunError, RunnerError) as error:
+        safe = process_redactor().redact_text(str(error))
+        if safe == str(error):
+            raise
+        raise type(error)(safe) from None
+    else:
         yield run
     finally:
         await asyncio.to_thread(_remove, run_dir)

@@ -9,12 +9,12 @@ never sees a partly written artifact. Stored artifacts are read-only.
 import hashlib
 import os
 import re
-import shutil
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import IO
 
+from vante.redaction import Redactor
 from vante.store.models import UnknownIdError
 
 DIRECTORY_NAME = "artifacts"
@@ -29,14 +29,34 @@ class ArtifactDirectory:
     def __init__(self, project_dir: Path) -> None:
         self._dir = project_dir / DIRECTORY_NAME
 
-    def put_bytes(self, data: bytes) -> str:
-        """Store `data` and return its SHA-256."""
+    def put_bytes(self, data: bytes, *, redactor: Redactor | None = None) -> str:
+        """Return the SHA-256 of the stored bytes after any UTF-8 redaction."""
+        if redactor is not None and not redactor.is_empty:
+            data = redactor.redact_bytes(data)
         return self._put(lambda out: out.write(data))
 
-    def put_file(self, source: Path) -> str:
-        """Store a copy of the file at `source` and return its SHA-256."""
-        with source.open("rb") as stream:
-            return self._put(lambda out: shutil.copyfileobj(stream, out, _CHUNK))
+    def put_file(
+        self, source: Path, *, redactor: Redactor | None = None, expected_sha256: str | None = None
+    ) -> str:
+        """Verify the original bytes and hash the redacted stream before publishing it."""
+
+        def copy(out: _HashingWriter) -> None:
+            raw = hashlib.sha256()
+
+            def chunks() -> Iterator[bytes]:
+                with source.open("rb") as stream:
+                    while chunk := stream.read(_CHUNK):
+                        if expected_sha256 is not None:
+                            raw.update(chunk)
+                        yield chunk
+
+            data = chunks()
+            for chunk in data if redactor is None else redactor.redact_chunks(data):
+                out.write(chunk)
+            if expected_sha256 is not None and raw.hexdigest() != expected_sha256:
+                raise ValueError("artifact changed while it was stored")
+
+        return self._put(copy)
 
     def path(self, sha256: str) -> Path:
         """Where the artifact with this SHA-256 is. Raises `UnknownIdError` if it isn't stored."""

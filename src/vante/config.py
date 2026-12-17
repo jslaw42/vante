@@ -277,6 +277,9 @@ class EgressSettings(_GlobalEgress):
     """Per-adapter egress pins, set in the project config; a pin wins over `profile` (ADR-0021)."""
 
 
+KEYRING_SERVICE = "vante"
+"""The OS keychain service name vante stores provider and adapter keys under."""
+
 KNOWN_PROVIDERS = ("anthropic",)
 """LLM providers this release of vante supports (ADR-0025)."""
 

@@ -60,6 +60,7 @@ from vante.egress import (
 )
 from vante.ingest import AdapterRunMetadata, AdapterRunSummary, RunnerArtifact, ingest
 from vante.project import INVESTIGATIONS_DIR
+from vante.redaction import Redactor, sync_redactor
 from vante.schema import ContractRecord, VanteId
 from vante.store import Store, StoredEntity, UnknownIdError
 
@@ -121,6 +122,7 @@ async def run_adapter(
         config = load_config(
             project_dir=project, investigation_dir=project / INVESTIGATIONS_DIR / investigation
         )
+        redactor = sync_redactor(config, key_names=manifest.required_keys)
         egress = resolve_egress(config, manifest.name)
         inputs = (InputEntity(id=target.id, type=target.type, value=target.value),)
         if native is not None and transport is not None and egress.proxy is not None:
@@ -140,7 +142,9 @@ async def run_adapter(
                 raise RunnerError(str(error)) from None
             if transport is None:
                 transport = egress_transport(egress, network)
-            summary = await _run(native, config, store, inputs, investigation, egress, transport)
+            summary = await _run(
+                native, config, store, inputs, investigation, egress, transport, redactor
+            )
         else:
             cli = DockerCli(config.container.cli) if containers is None else containers
             summary = await _run_container(
@@ -220,6 +224,7 @@ async def _run[S](
     investigation: str,
     egress: Egress,
     transport: httpx.AsyncBaseTransport,
+    redactor: Redactor,
 ) -> AdapterRunSummary:
     manifest = native.adapter.manifest
     settings = native.settings(config)
@@ -237,7 +242,7 @@ async def _run[S](
                 inputs=inputs, artifact_dir=artifact_dir, http=http, settings=settings
             )
             started_at = datetime.now(UTC)
-            records = await _collect(native.adapter, context, manifest, egress)
+            records = await _collect(native.adapter, context, manifest, egress, redactor)
             ended_at = datetime.now(UTC)
         run = AdapterRunMetadata(
             manifest=manifest,
@@ -261,21 +266,25 @@ def _command(manifest: AdapterManifest, inputs: Sequence[InputEntity]) -> str:
 
 
 async def _collect[S](
-    adapter: Adapter[S], context: RunContext[S], manifest: AdapterManifest, egress: Egress
+    adapter: Adapter[S],
+    context: RunContext[S],
+    manifest: AdapterManifest,
+    egress: Egress,
+    redactor: Redactor,
 ) -> list[ContractRecord]:
     """Everything the adapter run returns, within the manifest's timeout.
 
     The run finishes before ingest starts, so the timeout covers the adapter
     run alone and never interrupts the store transaction. A failure's message
-    never shows the egress proxy's credentials, and then doesn't chain the
-    original error, whose text would.
+    never shows configured secrets or the egress proxy's credentials, and then
+    doesn't chain the original error, whose text would.
     """
     seconds = manifest.timeout.total_seconds()
     try:
         async with asyncio.timeout(seconds):
             return [record async for record in adapter.run(context)]
     except AdapterRunError as error:
-        message = egress.redact(str(error))
+        message = redactor.redact_text(egress.redact(str(error)))
         if message == str(error):
             raise
         raise AdapterRunError(message) from None
@@ -284,6 +293,6 @@ async def _collect[S](
             f"the {manifest.name} adapter run timed out after {seconds:g} s"
         ) from None
     except Exception as error:
-        message = egress.redact(str(error))
+        message = redactor.redact_text(egress.redact(str(error)))
         failed = AdapterRunError(f"the {manifest.name} adapter run failed: {message}")
         raise failed from (error if message == str(error) else None)
