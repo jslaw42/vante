@@ -1,0 +1,36 @@
+# Container adapters run from a pinned image under fixed hardening, through one runner
+
+This records how ADR-0009 and ADR-0013 are carried out.
+
+**Manifest and version.** A container adapter's manifest is `adapters/<name>/manifest.toml`. It is the single source of truth and ships in the wheel. The git tree hash in the image tag covers it, so changing the manifest gives a new tag. The manifest has no `version`: the Dockerfile's `ARG TOOL_VERSION`, bumped by Renovate, is the only source. The image exposes it as `ENV ADAPTER_VERSION` for the wrapper's header, and vante reads it from the `images.lock` tag `<TOOL_VERSION>-<tree>` by splitting at the last `-`. `AdapterManifest` gains `image`, `resources` (CPU, memory, pids, tmpfs size), `required_keys` and `proxy` (whether the adapter can run behind a proxy). One registry and one `run_adapter` dispatch on the kind (native or container) and share the checks, config loading, ingest and the run result.
+
+**Images.** Wrappers are stdlib-only Python on one shared, digest-pinned Python base that Renovate keeps in step across adapters. The tool binary comes in through a multi-stage build. vante publishes no base image of its own. vante pulls and runs only `image@sha256:<digest>` from `images.lock`, and doesn't verify cosign signatures on the host, because the digest already guarantees the bytes; CI keeps signing. The container runner never pulls: it runs with `--pull never`, and a missing image fails with "run `vante tools pull <name>`". `vante tools pull` is the only command that touches the registry. A lazy pull after a prompt (with `vante setup` in M3) and `vante tools update` come later.
+
+**The run.** Each run is
+
+```
+docker run --rm -i --pull never --name vante-<token> --read-only
+  --tmpfs /tmp:rw,nosuid,nodev,size=<tmpfs> --cap-drop ALL --security-opt no-new-privileges
+  --user <uid>:<gid> --pids-limit <pids> --memory <memory> --cpus <cpus>
+  --mount type=bind,src=<run dir>,dst=/artifacts --network <bridge|egress network>
+  <image>@sha256:<digest>
+```
+
+where `<token>` is random hex per run. The run directory is `<project>/artifacts/.runs/<run-id>/`, not the system temp directory, because Colima and Lima mount only `~` into their VM; it is removed after ingest. The container runs as the host's UID and GID (plus `--userns=keep-id` on Podman), so the files it writes belong to the analyst, and images work under any UID (`HOME=/tmp`). Remote Docker contexts and rootless Docker aren't supported yet, and `vante doctor` names them.
+
+**What can be configured.** The resource knobs `memory`, `cpus`, `pids`, `tmpfs_size` and `timeout` can be set at any config layer and per adapter (`[adapters.<name>.limits]`), overriding the manifest's defaults. `container.cli` (default `docker`) and `container.extra_args` are global-only. `extra_args` is checked against an allowlist of flags that can't weaken the hardening (`--runtime`, `--platform`, `--security-opt seccomp=…` or `apparmor=…`, `--ulimit`, `--label`), and any other flag is refused with an error naming it. The hardening flags (`--read-only`, `--cap-drop`, `--user`, the mounts, `--network`, `--pull`, `--dns`) can't be overridden by config at all; the only way around them is a hardening exception declared in the manifest.
+
+**Input and output.** Stdin carries an `AdapterInput` model from `vante.schema`, which is in the generated JSON Schema and versioned with the contract (ADR-0016): `{"contract_version", "inputs": [{"id", "type", "value"}], "settings": {}}`, where `settings` holds the adapter's non-secret settings. Secrets, once an adapter needs them, go only through `-e NAME`, never on stdin or in argv. Stdout is streamed with a cap (64 MiB by default). Going over the cap, a malformed line or a non-zero exit fails the run. On success, stderr is stored as an artifact that vante declares itself on the run's evidence; on failure, the error shows the last 20 lines of stderr. On the timeout or a task cancellation, vante runs `docker kill vante-<token>` and ingests nothing (`AdapterRunError`).
+
+**The recorded command** is exact, except that the run directory, the UID and GID, and the egress network are replaced with `<artifacts>`, `<uid>:<gid>` and `<egress-network>`, so evidence doesn't carry local paths or per-run names.
+
+**Testing.** pytest never runs Docker. It fakes a small `ContainerCli` seam that records the argv and replays canned stdout, stderr and exit status. Wrapper golden tests (recorded tool output to expected JSONL) run in host pytest, and image smoke tests run in `images.yml`.
+
+## Considered Options
+
+- A `version` in the manifest: a second source that could disagree with the Dockerfile's `TOOL_VERSION`.
+- Verifying cosign signatures on the host: adds nothing to a digest pin, which already fixes the bytes.
+- Pulling on demand inside the runner: an adapter run would reach the registry without the analyst asking for it.
+- A run directory under the system temp directory: Colima and Lima don't mount it into their VM.
+- Input or secrets in argv: they would end up in the recorded command and the process list.
+- Free-form `extra_args`: one flag such as `--privileged` or `--network host` would undo the hardening.

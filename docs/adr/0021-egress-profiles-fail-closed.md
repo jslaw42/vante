@@ -1,0 +1,15 @@
+# Egress goes through named profiles and fails closed
+
+Named egress profiles live in the global config (`[egress.profiles.<name>] url = "socks5h://…"`). `direct` is built in and is the default. The project and investigation configs select a profile by name (`egress = "tor"`), and the project can override it per adapter (`[egress.adapters] <name> = "<profile>"`). Proxy URLs exist only in the global config, and structurally so, as with secrets (ADR-0014).
+
+A proxy profile fails closed. A proxy that can't be reached refuses the run, and vante never falls back to direct. A `socks5://` profile is refused because the client would resolve names locally and leak them; profiles must use `socks5h`. The guard against `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` in the environment stays under `direct`; under a proxy profile those variables are ignored. Evidence records the profile name and the proxy scheme, never the proxy's host or port.
+
+A proxied container run joins a per-run `--internal` Docker network, `vante-egress-<token>`, whose only other member is the egress forwarder. The forwarder is a protocol-agnostic TCP relay written in stdlib Python, built from `adapters/egress-forwarder/` and digest-pinned like the adapter images, but it has no manifest and isn't listed as an adapter. It has two legs, one on the internal network and one on a bridge, and relays bytes to the upstream proxy. The tool container gets `--dns 127.0.0.1` so it can't resolve names itself, and reaches the forwarder by IP. The proxy arrives as `-e ADAPTER_PROXY`, carrying the scheme and credentials but pointed at the forwarder, never in argv, and the wrapper maps it to the tool's own proxy mechanism. Everything vante starts for a run carries a `vante.run=<token>` label, and `vante doctor` and the next run clean up stale leftovers. A manifest with `proxy = false` is refused under a proxy profile, with a hint about the per-adapter `direct` override.
+
+A profile URL that points at `127.0.0.1` or `localhost` is rewritten to `host.docker.internal` for the forwarder only, with `--add-host host.docker.internal:host-gateway` on Linux. Docker Desktop, OrbStack and Colima reach the host's loopback through that name. Colima's default config maps `host.docker.internal` to `host.lima.internal`, which Lima forwards to the host's loopback, including services bound only to `127.0.0.1` (checked against Colima's source and Lima's network docs in December 2026; a Lima VM with `networkOpts.hostLoopback: false` loses this). On Linux, `host-gateway` is the Docker bridge's address, so a proxy bound only to loopback can't be reached; the run fails closed with advice, for example `SocksPort 172.17.0.1:9050` for Tor. Reachability is tested from a throwaway container.
+
+## Considered Options
+
+- Trusting each tool to honour proxy variables: a tool that ignores them leaks silently.
+- A relay inside vante on the host: more code, relies on Docker's firewalling, and doesn't apply to Docker Desktop.
+- A long-lived forwarder daemon: vante has no daemon.
