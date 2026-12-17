@@ -1280,7 +1280,9 @@ async def test_a_run_first_removes_labelled_leftovers_whose_lease_is_past(
         leftovers=(
             f"vante-forwarder-aaaa\t{now - 10}\n"
             f"vante-busy\t{now + 600}\n"
-            "vante-old\t\n"  # labelled by a vante from before leases
+            # Labelled by a vante from before leases, which may still be running it.
+            "vante-unleased\t\n"
+            "vante-garbled\tsoon\n"
             f"vante-aaaa\t{now - 10}\n"
         ),
         leftover_networks=f"vante-egress-aaaa\t{now - 10}\nvante-egress-busy\t{now + 600}\n",
@@ -1292,7 +1294,7 @@ async def test_a_run_first_removes_labelled_leftovers_whose_lease_is_past(
     assert containers.log == [
         ("image", "inspect", "--format", "{{.Id}}", IMAGE),
         STALE_CLEANUP[0],
-        ("rm", "-f", "vante-forwarder-aaaa", "vante-old", "vante-aaaa"),
+        ("rm", "-f", "vante-forwarder-aaaa", "vante-aaaa"),
         STALE_CLEANUP[1],
         ("network", "rm", "vante-egress-aaaa"),
         run.args,
@@ -1308,3 +1310,17 @@ async def test_a_container_cli_that_cant_list_leftovers_doesnt_stop_the_run(
     await run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
 
     assert not [c for c in containers.calls if c.args[0] == "rm" or c.args[:2] == ("network", "rm")]
+
+
+async def test_a_forwarder_without_an_address_on_the_egress_network_refuses_the_run(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(tmp_path, TOR)
+    containers = FakeContainerCli(stdout=FOUND_WWW, forwarder_ip="")
+
+    message = await failed(project, containers, RunnerError)
+
+    assert message == "vante couldn't find the egress forwarder's address on the egress network"
+    assert containers.runs == []
+    token = containers.log[-1][-1].removeprefix("vante-egress-")
+    assert containers.log[-2:] == teardown(token)

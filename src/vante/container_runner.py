@@ -455,6 +455,10 @@ async def _route(
             "find the egress forwarder's address",
         )
         address = inspected.stdout.strip()
+        if not address:
+            raise RunnerError(
+                "vante couldn't find the egress forwarder's address on the egress network"
+            )
         probe = await cli.call(["exec", name, *_FORWARDER_PROBE])
         if probe.exit_status != 0:
             raise RunnerError(_unreachable(egress, probe, native=native))
@@ -554,13 +558,14 @@ async def _remove_stale(cli: ContainerCli) -> None:
 
 
 def _expired(listed: Completed, now: float) -> list[str]:
-    """The names in `<name>\t<lease>` lines whose lease is past or unreadable."""
+    """The names in `<name>\t<lease>` lines whose lease is past. Without a lease it is left
+    alone: a vante from before leases may still be running it."""
     if listed.exit_status != 0:
         return []
     stale = []
     for line in listed.stdout.splitlines():
         name, _, lease = line.strip().partition("\t")
-        if name and (not lease.isdigit() or int(lease) < now):
+        if name and lease.isdigit() and int(lease) < now:
             stale.append(name)
     return stale
 
