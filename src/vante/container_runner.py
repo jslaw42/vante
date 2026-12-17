@@ -282,8 +282,7 @@ async def _run(
         ) from None
     finally:
         if not finished:
-            reading_stderr.cancel()
-            await asyncio.shield(_kill(cli, flags.name, process))
+            await asyncio.shield(_kill(cli, flags.name, process, reading_stderr))
     ended_at = datetime.now(UTC)
     if exit_status != 0:
         raise AdapterRunError(_failure(manifest, flags, exit_status, stderr.tail()))
@@ -301,9 +300,17 @@ async def _run(
     )
 
 
-async def _kill(cli: ContainerCli, name: str, process: ContainerProcess) -> None:
-    await cli.kill(name)
-    await process.wait()
+async def _kill(
+    cli: ContainerCli, name: str, process: ContainerProcess, reading_stderr: asyncio.Task[None]
+) -> None:
+    """Kill the container and reap the CLI, still draining both pipes: a CLI blocked writing
+    to a full one would never exit."""
+    await asyncio.gather(cli.kill(name), _drain(process.stdout), reading_stderr, process.wait())
+
+
+async def _drain(stream: asyncio.StreamReader) -> None:
+    while await stream.read(_CHUNK):
+        pass
 
 
 async def _records(
@@ -391,8 +398,12 @@ def _remove(run_dir: Path) -> None:
     def make_writable(function: Callable[..., object], path: str, error: BaseException) -> None:
         if not isinstance(error, PermissionError):
             raise error
+        # rmtree never follows symlinks, so the parent is a directory inside the run
+        # directory. A symlink the run left there may point anywhere on the host, so it is
+        # never chmod-ed: its own mode doesn't matter for removing it anyway.
         os.chmod(Path(path).parent, stat.S_IRWXU)
-        os.chmod(path, stat.S_IRWXU)
+        if not os.path.islink(path):
+            os.chmod(path, stat.S_IRWXU)
         function(path)
 
     shutil.rmtree(run_dir, onexc=make_writable)

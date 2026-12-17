@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from pathlib import Path
 
 import pytest
@@ -50,7 +51,7 @@ FOUND_WWW = jsonl(HEADER, WWW, WWW_UNDER_INPUT)
 @pytest.fixture(autouse=True)
 def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """No real global config or developer `VANTE_*` variables."""
-    for name in os.environ:
+    for name in list(os.environ):
         if name.startswith("VANTE_"):
             monkeypatch.delenv(name)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
@@ -316,9 +317,10 @@ async def failed(
     the message."""
     before = await snapshot(project)
     with pytest.raises(error) as caught:
-        await run_adapter(
-            project, "subfinder", E1, "acme", registry=registry(), containers=containers
-        )
+        async with asyncio.timeout(5):  # a run that never ends would hang the tests
+            await run_adapter(
+                project, "subfinder", E1, "acme", registry=registry(), containers=containers
+            )
     assert await snapshot(project) == before
     assert no_run_directories(project)
     return str(caught.value)
@@ -351,7 +353,7 @@ async def test_a_non_zero_exit_fails_the_run_with_the_last_20_lines_of_stderr(
 
 
 async def test_stdout_over_64_mib_fails_the_run_and_kills_the_container(project: Path) -> None:
-    containers = FakeContainerCli(stdout=jsonl(HEADER) + b"x" * 64 * 2**20, hangs=True)
+    containers = FakeContainerCli(stdout=jsonl(HEADER) + b"x" * 65 * 2**20, hangs=True)
 
     message = await failed(project, containers)
 
@@ -494,3 +496,26 @@ async def test_a_run_that_crashes_mid_line_reports_its_exit_not_the_cut_off_line
         "the subfinder adapter run exited with status 2; its stderr ended with:\n"
         "  panic: runtime error"
     )
+
+
+async def test_cleanup_doesnt_follow_symlinks_the_container_left_out_of_the_run_directory(
+    project: Path, tmp_path: Path
+) -> None:
+    outside = tmp_path / "id_ed25519"
+    outside.write_text("secret", encoding="utf-8")
+    outside.chmod(0o400)
+
+    def lock_up(run_dir: Path) -> None:
+        # A run that leaves a symlink to a host file in a directory it made read-only.
+        locked = run_dir / "locked"
+        locked.mkdir()
+        (locked / "key").symlink_to(outside)
+        locked.chmod(0o500)
+
+    containers = FakeContainerCli(stdout=FOUND_WWW, prepare=lock_up)
+
+    await run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
+
+    assert no_run_directories(project)
+    assert stat.S_IMODE(outside.stat().st_mode) == 0o400
+    assert outside.read_text(encoding="utf-8") == "secret"

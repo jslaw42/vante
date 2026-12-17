@@ -3,7 +3,8 @@
 pytest never runs Docker (ADR-0020). The fake replays a canned run instead: it writes the
 files the container would write into the mounted run directory, then serves the canned
 stdout and stderr and exits with the canned status. A run that hangs only ends when it is
-killed, like a container that outlasts its timeout.
+killed, like a container that outlasts its timeout. Like the real CLI, a run's process only
+exits once its stdout and stderr have been read to the end.
 """
 
 import asyncio
@@ -58,6 +59,9 @@ class _FakeProcess:
 
     async def wait(self) -> int:
         await self._done.wait()
+        # Like the real CLI, which can't exit while it is blocked writing to a full pipe.
+        while not (self.stdout.at_eof() and self.stderr.at_eof()):
+            await asyncio.sleep(0.001)
         return self._exit_status
 
 
@@ -73,6 +77,8 @@ class FakeContainerCli:
     """Whether the run keeps going until it is killed."""
     writes: Mapping[str, bytes] = field(default_factory=dict)
     """Files the container writes into its run directory, by path under `/artifacts`."""
+    prepare: Callable[[Path], None] | None = None
+    """Anything else the container does to its run directory."""
     missing_images: set[str] = field(default_factory=set)
     """The image references that aren't present locally; every other one is."""
 
@@ -89,7 +95,11 @@ class FakeContainerCli:
         run = FakeRun(args=tuple(args), stdin=stdin, run_dir=_mounted_run_dir(args))
         self.runs.append(run)
         for name, content in self.writes.items():
-            (run.run_dir / name).write_bytes(content)
+            path = run.run_dir / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+        if self.prepare is not None:
+            self.prepare(run.run_dir)
         stderr = self.stderr if isinstance(self.stderr, bytes) else self.stderr(run)
         process = _FakeProcess(self.stdout, stderr, self.exit_status, hangs=self.hangs)
         self._processes[args[args.index("--name") + 1]] = process
