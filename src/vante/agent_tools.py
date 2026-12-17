@@ -15,6 +15,7 @@ from vante.export import serialize_evidence
 from vante.schema import EntityType, IdKind, RelationType, VanteId
 from vante.store import (
     Evidence,
+    EvidenceKind,
     Lead,
     LeadState,
     Relation,
@@ -39,12 +40,14 @@ OPEN_LEAD_STATES = (LeadState.PROPOSED, LeadState.APPROVED, LeadState.RUNNING, L
 MAX_CITED_IDS = 10
 """How many IDs a list inside a listed item cites, such as an entity's evidence."""
 
-_EVIDENCE_KEYS = (
+_ANALYST_INPUT_KEYS = ("id", "kind", "recorded_at", "investigation", "description")
+"""What an agent sees of an analyst input: all of it."""
+
+_ADAPTER_RUN_KEYS = (
     "id",
     "kind",
     "recorded_at",
     "investigation",
-    "description",
     "adapter",
     "adapter_version",
     "started_at",
@@ -53,7 +56,7 @@ _EVIDENCE_KEYS = (
     "exit_status",
     "artifacts",
 )
-"""What an agent sees of an evidence record. The full command line is left out for size."""
+"""What an agent sees of an adapter run. The full command line is left out for size."""
 
 _OR_A_RELATION = ", or a relation in the form `e1 -[owns]-> e5`"
 
@@ -383,7 +386,8 @@ def _cite_evidence(result: ToolResult, item: str, evidence: Sequence[VanteId]) -
 def _evidence(evidence: Evidence) -> ToolResult:
     """The export's view of the record (endpoint redacted, times in UTC), trimmed for an agent."""
     exported = serialize_evidence(evidence)
-    return {key: exported[key] for key in _EVIDENCE_KEYS if key in exported}
+    keys = _ADAPTER_RUN_KEYS if evidence.kind is EvidenceKind.ADAPTER_RUN else _ANALYST_INPUT_KEYS
+    return {key: exported[key] for key in keys}
 
 
 def _lead(lead: Lead, subjects_offset: int, max_subjects: int) -> ToolResult:
