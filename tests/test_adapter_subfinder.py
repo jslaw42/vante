@@ -459,8 +459,10 @@ def test_timeout_with_partial_output_preserves_complete_lines_and_notes_unfinish
     assert artifact.sha256 == hashlib.sha256(complete).hexdigest()
     assert (tmp_path / "artifacts" / "subfinder.jsonl").read_bytes() == complete
     err = capsys.readouterr().err
-    assert "timed out" in err
-    assert "example.net" in err
+    assert (
+        "subfinder adapter: subfinder timed out after 5s; keeping partial output; "
+        "unfinished domains: example.net"
+    ) in err.splitlines()
 
 
 @pytest.mark.parametrize("partial", [b"", b'{"host":"cut.example.com","input":"exam'])
