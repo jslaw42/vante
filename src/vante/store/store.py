@@ -2,18 +2,22 @@
 
 import asyncio
 import sqlite3
-from collections.abc import AsyncGenerator, Callable, Collection, Sequence
+from collections.abc import AsyncGenerator, Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from vante.schema import Entity, EntityType, IdKind, RelationType, VanteId
+from pydantic import JsonValue
+
+from vante.schema import Entity, EntityType, IdKind, RelationType, Scope, VanteId
 from vante.store import _rows, _writes
 from vante.store._db import Worker
 from vante.store.artifacts import ArtifactDirectory
 from vante.store.models import (
+    Actor,
+    AuditEntry,
     Claim,
     ClaimStatus,
     Direction,
@@ -22,12 +26,15 @@ from vante.store.models import (
     EvidenceRecord,
     GraphSnapshot,
     Investigation,
+    Lead,
+    LeadState,
     Relation,
     Snapshot,
     StoredEntity,
     StoredRelation,
     StoreError,
     Subgraph,
+    UsageRecord,
 )
 
 DATABASE_NAME = "vante.db"
@@ -59,9 +66,13 @@ class Transaction:
         self._artifacts = artifacts
         self._open = True
 
-    async def add_investigation(self, name: str) -> Investigation:
+    async def add_investigation(self, name: str, *, purpose: str = "") -> Investigation:
         """Register an investigation, so evidence can name it. Names are unique."""
-        return await self._run(lambda conn: _writes.add_investigation(conn, name))
+        return await self._run(lambda conn: _writes.add_investigation(conn, name, purpose=purpose))
+
+    async def set_brief(self, investigation: str, brief: str) -> Investigation:
+        """Set or replace an investigation's rolling brief and timestamp the update."""
+        return await self._run(lambda conn: _writes.set_brief(conn, investigation, brief))
 
     async def add_seed(self, investigation: str, entity: VanteId) -> None:
         """Make a stored entity a seed of `investigation`. Adding it again is a no-op.
@@ -127,6 +138,108 @@ class Transaction:
     async def reject_claim(self, claim: VanteId) -> Claim:
         """Reject a proposed claim. Only its status changes."""
         return await self._run(lambda conn: _writes.reject_claim(conn, claim))
+
+    async def create_lead(
+        self,
+        investigation: str,
+        *,
+        specialist: str,
+        subjects: Sequence[VanteId],
+        rationale: str,
+        scope: Scope = Scope.PASSIVE,
+        proposed_by: Actor,
+        depth: int = 0,
+        estimated_cost_usd: float | None = None,
+    ) -> Lead:
+        """Create a proposed lead with its subject entities and audit its proposal."""
+        return await self._run(
+            lambda conn: _writes.create_lead(
+                conn,
+                investigation,
+                specialist=specialist,
+                subjects=subjects,
+                rationale=rationale,
+                scope=scope,
+                proposed_by=proposed_by,
+                depth=depth,
+                estimated_cost_usd=estimated_cost_usd,
+            )
+        )
+
+    async def add_lead_run(self, lead: VanteId, evidence: VanteId) -> Lead:
+        """Link an adapter run's evidence record to the lead that produced it."""
+        return await self._run(lambda conn: _writes.add_lead_run(conn, lead, evidence))
+
+    async def transition_lead(
+        self,
+        lead: VanteId,
+        to_state: LeadState,
+        *,
+        actor: Actor,
+        result_summary: str | None = None,
+        error: str | None = None,
+        details: Mapping[str, JsonValue] | None = None,
+    ) -> Lead:
+        """Apply a valid lifecycle transition to `lead` and audit it in the same transaction."""
+        return await self._run(
+            lambda conn: _writes.transition_lead(
+                conn,
+                lead,
+                to_state,
+                actor=actor,
+                result_summary=result_summary,
+                error=error,
+                details=details,
+            )
+        )
+
+    async def mark_lead_reported(self, lead: VanteId) -> Lead:
+        """Record when a done or failed lead's report reached the lead agent."""
+        return await self._run(lambda conn: _writes.mark_lead_reported(conn, lead))
+
+    async def append_audit(
+        self,
+        investigation: str,
+        *,
+        actor: Actor,
+        action: str,
+        subject: VanteId | None = None,
+        details: Mapping[str, JsonValue] | None = None,
+    ) -> AuditEntry:
+        """Append one immutable record to `investigation`'s audit log (ADR-0001)."""
+        return await self._run(
+            lambda conn: _writes.append_audit(
+                conn,
+                investigation,
+                actor=actor,
+                action=action,
+                subject=subject,
+                details=details,
+            )
+        )
+
+    async def record_usage(
+        self,
+        investigation: str,
+        *,
+        role: str,
+        model: str,
+        input_tokens: int,
+        output_tokens: int,
+        lead: VanteId | None = None,
+    ) -> UsageRecord:
+        """Record one LLM call's token counts for `investigation` and an optional `lead`."""
+        return await self._run(
+            lambda conn: _writes.record_usage(
+                conn,
+                investigation,
+                role=role,
+                model=model,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                lead=lead,
+            )
+        )
 
     async def _run[T](self, work: Callable[[sqlite3.Connection], T]) -> T:
         if not self._open:
@@ -293,6 +406,10 @@ class Store:
             )
         )
 
+    async def get_investigation(self, name: str) -> Investigation:
+        """The investigation with this name. Raises `UnknownIdError` if there is none."""
+        return await self._read(lambda conn: _rows.investigation(conn, name))
+
     async def investigations(self) -> list[Investigation]:
         """Every investigation in the project, oldest first."""
         return await self._read(_rows.investigations)
@@ -349,6 +466,30 @@ class Store:
         return await self._read(
             lambda conn: _rows.graph_snapshot(conn, relation_types=relation_types)
         )
+
+    async def get_lead(self, lead: VanteId) -> Lead:
+        """The lead with this ID (e.g. `l12`). Raises `UnknownIdError` if there is none."""
+        row_number = _rows.number(lead, IdKind.LEAD)
+        return await self._read(lambda conn: _rows.lead(conn, row_number))
+
+    async def list_leads(
+        self,
+        investigation: str,
+        *,
+        state: LeadState | Collection[LeadState] | None = None,
+    ) -> list[Lead]:
+        """Leads of `investigation`, oldest first, optionally filtered by state(s)."""
+        return await self._read(lambda conn: _rows.list_leads(conn, investigation, state=state))
+
+    async def audit_log(self, investigation: str, *, limit: int | None = None) -> list[AuditEntry]:
+        """Audit log entries for `investigation`, oldest first."""
+        return await self._read(lambda conn: _rows.audit_log(conn, investigation, limit=limit))
+
+    async def list_usage(
+        self, investigation: str, *, lead: VanteId | None = None
+    ) -> list[UsageRecord]:
+        """LLM token usage records for `investigation`, oldest first, optionally for one `lead`."""
+        return await self._read(lambda conn: _rows.list_usage(conn, investigation, lead=lead))
 
     async def snapshot(self) -> Snapshot:
         """Everything in the knowledge base, read in one consistent snapshot, for export."""

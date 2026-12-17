@@ -6,7 +6,7 @@ from enum import StrEnum
 
 from pydantic import JsonValue
 
-from vante.schema import Entity, EntityType, RelationType, VanteId
+from vante.schema import Entity, EntityType, RelationType, Scope, VanteId
 
 
 class StoreError(Exception):
@@ -14,7 +14,11 @@ class StoreError(Exception):
 
 
 class UnknownIdError(StoreError, LookupError):
-    """No entity, evidence, claim or investigation exists under the given ID or name."""
+    """No entity, evidence, claim, lead or investigation exists under the given ID or name."""
+
+
+class InvalidTransitionError(StoreError):
+    """A lead cannot move directly from its current state to the requested state."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +27,9 @@ class Investigation:
 
     name: str
     created_at: datetime
+    purpose: str = ""
+    brief: str | None = None
+    brief_updated_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,6 +194,78 @@ class GraphSnapshot:
 
     entities: tuple[StoredEntity, ...]
     relations: tuple[StoredRelation, ...]
+
+
+class Actor(StrEnum):
+    """Who performed an audited action in a project (ADR-0001)."""
+
+    ANALYST = "analyst"
+    AUTO_APPROVE = "auto_approve"
+    LEAD_AGENT = "lead_agent"
+    BLACKBOARD = "blackboard"
+    SYSTEM = "system"
+
+
+class LeadState(StrEnum):
+    """Where a lead is in its lifecycle (ADR-0007, ADR-0023)."""
+
+    PROPOSED = "proposed"
+    APPROVED = "approved"
+    RUNNING = "running"
+    DONE = "done"
+    FAILED = "failed"
+    DISMISSED = "dismissed"
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Lead:
+    """A proposed or executed specialist step against one or more subject entities (ADR-0023)."""
+
+    id: VanteId
+    investigation: str
+    specialist: str
+    subjects: tuple[VanteId, ...]
+    rationale: str
+    scope: Scope
+    proposed_by: Actor
+    depth: int
+    state: LeadState
+    estimated_cost_usd: float | None = None
+    result_summary: str | None = None
+    error: str | None = None
+    runs: tuple[VanteId, ...] = ()
+    reported_at: datetime | None = None
+    created_at: datetime
+    updated_at: datetime
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AuditEntry:
+    """One append-only audit log record (ADR-0001)."""
+
+    id: int
+    recorded_at: datetime
+    investigation: str
+    actor: Actor
+    action: str
+    subject: VanteId | None = None
+    details: dict[str, JsonValue] = field(default_factory=dict, hash=False)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class UsageRecord:
+    """One LLM call's token counts recorded against an investigation and optional lead."""
+
+    id: int
+    recorded_at: datetime
+    investigation: str
+    lead: VanteId | None
+    role: str
+    model: str
+    input_tokens: int
+    output_tokens: int
 
 
 @dataclass(frozen=True, slots=True)

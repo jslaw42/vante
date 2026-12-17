@@ -8,11 +8,13 @@ from datetime import UTC, datetime
 
 from pydantic import JsonValue, TypeAdapter
 
-from vante.schema import Entity, EntityType, IdKind, RelationType, VanteId, normalized_key
+from vante.schema import Entity, EntityType, IdKind, RelationType, Scope, VanteId, normalized_key
 from vante.store.models import (
+    Actor,
     AdapterRun,
     AnalystInput,
     ArtifactRef,
+    AuditEntry,
     Claim,
     ClaimStatus,
     Direction,
@@ -21,6 +23,8 @@ from vante.store.models import (
     EvidenceRecord,
     GraphSnapshot,
     Investigation,
+    Lead,
+    LeadState,
     Relation,
     Snapshot,
     StoredEntity,
@@ -28,6 +32,7 @@ from vante.store.models import (
     StoreError,
     Subgraph,
     UnknownIdError,
+    UsageRecord,
 )
 
 
@@ -266,10 +271,35 @@ def list_evidence(
     return [evidence(conn, row_id(row)) for row in rows]
 
 
+def _investigation_from_row(row: sqlite3.Row) -> Investigation:
+    brief_updated = row["brief_updated_at"]
+    return Investigation(
+        name=row["name"],
+        created_at=from_text(row["created_at"]),
+        purpose=row["purpose"],
+        brief=row["brief"],
+        brief_updated_at=None if brief_updated is None else from_text(brief_updated),
+    )
+
+
+def investigation(conn: sqlite3.Connection, name: str) -> Investigation:
+    row = conn.execute(
+        "SELECT name, created_at, purpose, brief, brief_updated_at "
+        "FROM investigations WHERE name = ?",
+        (name,),
+    ).fetchone()
+    if row is None:
+        raise UnknownIdError(f"no investigation named {name!r}")
+    return _investigation_from_row(row)
+
+
 def investigations(conn: sqlite3.Connection) -> list[Investigation]:
     return [
-        Investigation(row["name"], from_text(row["created_at"]))
-        for row in conn.execute("SELECT name, created_at FROM investigations ORDER BY id")
+        _investigation_from_row(row)
+        for row in conn.execute(
+            "SELECT name, created_at, purpose, brief, brief_updated_at "
+            "FROM investigations ORDER BY id"
+        )
     ]
 
 
@@ -475,6 +505,163 @@ def graph_snapshot(
             ).fetchall()
     relations = tuple(relation(conn, row_id(row)) for row in rel_rows)
     return GraphSnapshot(entities=entities, relations=relations)
+
+
+def _optional_time(text: str | None) -> datetime | None:
+    return None if text is None else from_text(text)
+
+
+def lead(conn: sqlite3.Connection, row_number: int) -> Lead:
+    row = conn.execute(
+        """
+        SELECT leads.*, investigations.name AS investigation
+        FROM leads JOIN investigations ON investigations.id = leads.investigation_id
+        WHERE leads.id = ?
+        """,
+        (row_number,),
+    ).fetchone()
+    if row is None:
+        raise UnknownIdError(f"no lead {VanteId(IdKind.LEAD, row_number)}")
+    subject_rows = conn.execute(
+        "SELECT entity_id FROM lead_subjects WHERE lead_id = ? ORDER BY position",
+        (row_number,),
+    ).fetchall()
+    subjects = tuple(
+        VanteId(IdKind.ENTITY, n)
+        for n in dict.fromkeys(resolve(conn, row_id(r, "entity_id")) for r in subject_rows)
+    )
+    run_rows = conn.execute(
+        "SELECT evidence_id FROM lead_runs WHERE lead_id = ? ORDER BY evidence_id",
+        (row_number,),
+    ).fetchall()
+    runs = tuple(VanteId(IdKind.EVIDENCE, row_id(r, "evidence_id")) for r in run_rows)
+    return Lead(
+        id=VanteId(IdKind.LEAD, row_id(row)),
+        investigation=row["investigation"],
+        specialist=row["specialist"],
+        subjects=subjects,
+        rationale=row["rationale"],
+        scope=Scope(row["scope"]),
+        proposed_by=Actor(row["proposed_by"]),
+        depth=row["depth"],
+        state=LeadState(row["state"]),
+        estimated_cost_usd=row["estimated_cost_usd"],
+        result_summary=row["result_summary"],
+        error=row["error"],
+        runs=runs,
+        reported_at=_optional_time(row["reported_at"]),
+        created_at=from_text(row["created_at"]),
+        updated_at=from_text(row["updated_at"]),
+        started_at=_optional_time(row["started_at"]),
+        finished_at=_optional_time(row["finished_at"]),
+    )
+
+
+def list_leads(
+    conn: sqlite3.Connection,
+    investigation: str,
+    *,
+    state: LeadState | Collection[LeadState] | None = None,
+) -> list[Lead]:
+    inv_id = investigation_number(conn, investigation)
+    if state is None:
+        rows = conn.execute(
+            "SELECT id FROM leads WHERE investigation_id = ? ORDER BY id",
+            (inv_id,),
+        ).fetchall()
+    else:
+        wanted = (state,) if isinstance(state, LeadState) else tuple(dict.fromkeys(state))
+        if not wanted:
+            return []
+        placeholders = ", ".join("?" for _ in wanted)
+        rows = conn.execute(
+            f"SELECT id FROM leads WHERE investigation_id = ? AND state IN ({placeholders}) "  # noqa: S608 - fixed placeholders
+            "ORDER BY id",
+            [inv_id, *(LeadState(s).value for s in wanted)],
+        ).fetchall()
+    return [lead(conn, row_id(row)) for row in rows]
+
+
+def audit_entry(conn: sqlite3.Connection, row_number: int) -> AuditEntry:
+    row = conn.execute(
+        """
+        SELECT audit_log.*, investigations.name AS investigation
+        FROM audit_log JOIN investigations ON investigations.id = audit_log.investigation_id
+        WHERE audit_log.id = ?
+        """,
+        (row_number,),
+    ).fetchone()
+    if row is None:  # pragma: no cover - only called with freshly inserted or selected IDs
+        raise UnknownIdError(f"no audit entry {row_number}")
+    subject_text = row["subject_id"]
+    return AuditEntry(
+        id=row_id(row),
+        recorded_at=from_text(row["recorded_at"]),
+        investigation=row["investigation"],
+        actor=Actor(row["actor"]),
+        action=row["action"],
+        subject=None if subject_text is None else VanteId.parse(subject_text),
+        details=from_json(row["details"]),
+    )
+
+
+def audit_log(
+    conn: sqlite3.Connection, investigation: str, *, limit: int | None = None
+) -> list[AuditEntry]:
+    if limit is not None:
+        _check_positive("limit", limit)
+    inv_id = investigation_number(conn, investigation)
+    sql = "SELECT id FROM audit_log WHERE investigation_id = ? ORDER BY id"
+    params: list[object] = [inv_id]
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(limit)
+    rows = conn.execute(sql, params).fetchall()
+    return [audit_entry(conn, row_id(row)) for row in rows]
+
+
+def usage_record(conn: sqlite3.Connection, row_number: int) -> UsageRecord:
+    row = conn.execute(
+        """
+        SELECT usage.*, investigations.name AS investigation
+        FROM usage JOIN investigations ON investigations.id = usage.investigation_id
+        WHERE usage.id = ?
+        """,
+        (row_number,),
+    ).fetchone()
+    if row is None:  # pragma: no cover - only called with freshly inserted or selected IDs
+        raise UnknownIdError(f"no usage record {row_number}")
+    lead_num = row["lead_id"]
+    return UsageRecord(
+        id=row_id(row),
+        recorded_at=from_text(row["recorded_at"]),
+        investigation=row["investigation"],
+        lead=None if lead_num is None else VanteId(IdKind.LEAD, lead_num),
+        role=row["role"],
+        model=row["model"],
+        input_tokens=row["input_tokens"],
+        output_tokens=row["output_tokens"],
+    )
+
+
+def list_usage(
+    conn: sqlite3.Connection, investigation: str, *, lead: VanteId | None = None
+) -> list[UsageRecord]:
+    inv_id = investigation_number(conn, investigation)
+    if lead is None:
+        rows = conn.execute(
+            "SELECT id FROM usage WHERE investigation_id = ? ORDER BY id",
+            (inv_id,),
+        ).fetchall()
+    else:
+        lead_num = number(lead, IdKind.LEAD)
+        if conn.execute("SELECT 1 FROM leads WHERE id = ?", (lead_num,)).fetchone() is None:
+            raise UnknownIdError(f"no lead {lead}")
+        rows = conn.execute(
+            "SELECT id FROM usage WHERE investigation_id = ? AND lead_id = ? ORDER BY id",
+            (inv_id, lead_num),
+        ).fetchall()
+    return [usage_record(conn, row_id(row)) for row in rows]
 
 
 def snapshot(conn: sqlite3.Connection) -> Snapshot:

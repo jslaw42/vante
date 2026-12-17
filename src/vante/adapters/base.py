@@ -12,7 +12,6 @@ so egress and proxy settings stay out of adapters and tests can inject a mock tr
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
-from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit, urlunsplit
@@ -27,14 +26,8 @@ from vante.schema import (
     ContractRecord,
     EntityType,
     HeaderRecord,
+    Scope,
 )
-
-
-class Scope(StrEnum):
-    """Whether an adapter only queries third-party sources or touches the subject's systems."""
-
-    PASSIVE = "passive"
-    ACTIVE = "active"
 
 
 @dataclass(frozen=True, kw_only=True)

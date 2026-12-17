@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 from vante.cli import app
 from vante.config import Config, load_config
 from vante.schema import EntityType
-from vante.store import AnalystInput, Evidence, Investigation, Store, StoredEntity
+from vante.store import Actor, AnalystInput, Evidence, Investigation, Store, StoredEntity
 
 runner = CliRunner()
 
@@ -306,3 +306,60 @@ def test_a_filesystem_error_is_reported_without_a_traceback(project: Path) -> No
     assert result.exit_code == 1
     assert result.stderr.startswith("error: ")
     assert not isinstance(result.exception, OSError)
+
+
+def test_inv_new_purpose_stores_and_audits_purpose_and_seeds(project: Path) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "inv",
+            "new",
+            "acme",
+            "--purpose",
+            "Assess acme.com external footprint",
+            "--seed",
+            "domain:Example.COM",
+            "--seed",
+            "email:jane@acme.com",
+        ],
+    )
+
+    assert result.exit_code == 0, result.output
+    inv = read_store(project, lambda s: s.get_investigation("acme"))
+    assert inv.purpose == "Assess acme.com external footprint"
+
+    stored_seeds = seeds(project, "acme")
+    entries = read_store(project, lambda s: s.audit_log("acme"))
+    assert len(entries) == 3
+
+    created, first_seed, second_seed = entries
+    assert created.actor is Actor.ANALYST
+    assert created.action == "investigation_created"
+    assert created.subject is None
+    assert created.details == {"purpose": "Assess acme.com external footprint"}
+
+    assert first_seed.actor is Actor.ANALYST
+    assert first_seed.action == "seed_added"
+    assert first_seed.subject == stored_seeds[0].id
+    assert first_seed.details["type"] == "domain"
+    assert first_seed.details["seed"] == "domain:Example.COM"
+
+    assert second_seed.actor is Actor.ANALYST
+    assert second_seed.action == "seed_added"
+    assert second_seed.subject == stored_seeds[1].id
+    assert second_seed.details["type"] == "email"
+    assert second_seed.details["seed"] == "email:jane@acme.com"
+
+
+def test_inv_new_without_purpose_stores_empty_purpose_and_audits_creation(project: Path) -> None:
+    result = runner.invoke(app, ["inv", "new", "acme"])
+
+    assert result.exit_code == 0, result.output
+    inv = read_store(project, lambda s: s.get_investigation("acme"))
+    assert inv.purpose == ""
+
+    [entry] = read_store(project, lambda s: s.audit_log("acme"))
+    assert entry.actor is Actor.ANALYST
+    assert entry.action == "investigation_created"
+    assert entry.subject is None
+    assert entry.details == {"purpose": ""}

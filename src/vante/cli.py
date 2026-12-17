@@ -128,14 +128,24 @@ def inv_new(
             help="A typed starting entity, e.g. domain:acme.com. Repeat it for more.",
         ),
     ] = None,
+    purpose: Annotated[
+        str,
+        typer.Option(
+            "--purpose",
+            metavar="TEXT",
+            help="Why this investigation exists. Recorded in the store and audit log.",
+        ),
+    ] = "",
 ) -> None:
-    """Create an investigation in the current project, with its seeds."""
+    """Create an investigation in the current project, with its seeds and optional purpose."""
     try:
         project = find_project(Path.cwd())
-        created = asyncio.run(new_investigation(project, name, seeds or []))
+        created = asyncio.run(new_investigation(project, name, seeds or [], purpose=purpose))
     except (ProjectError, StoreError, OSError) as error:
         _fail(str(error))
     typer.echo(f"Created investigation {name} in {created.path}")
+    if created.purpose:
+        typer.echo(f"Purpose: {created.purpose}")
     if created.seeds:
         typer.echo("Seeds:")
         _echo_entities(created.seeds, normalized=True)

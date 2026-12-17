@@ -1,39 +1,68 @@
 """Write operations. Each runs on the writer's thread inside the caller's transaction."""
 
+import math
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from pydantic import JsonValue
 
-from vante.schema import Entity, EntityType, IdKind, RelationType, VanteId, is_allowed_relation
+from vante.schema import (
+    Entity,
+    EntityType,
+    IdKind,
+    RelationType,
+    Scope,
+    VanteId,
+    is_allowed_relation,
+)
 from vante.store import _rows
 from vante.store.artifacts import ArtifactDirectory
 from vante.store.models import (
+    Actor,
     AdapterRun,
     AnalystInput,
+    AuditEntry,
     Claim,
     ClaimStatus,
     EvidenceRecord,
+    InvalidTransitionError,
     Investigation,
+    Lead,
+    LeadState,
     Relation,
     StoredEntity,
     StoredRelation,
     StoreError,
+    UnknownIdError,
+    UsageRecord,
 )
 
+_LEAD_PROPOSERS = frozenset({Actor.BLACKBOARD, Actor.LEAD_AGENT, Actor.ANALYST})
 
-def add_investigation(conn: sqlite3.Connection, name: str) -> Investigation:
+
+def add_investigation(conn: sqlite3.Connection, name: str, *, purpose: str = "") -> Investigation:
     if not name.strip():
         raise ValueError("an investigation name must not be blank")
     created_at = _rows.now()
     try:
         conn.execute(
-            "INSERT INTO investigations (name, created_at) VALUES (?, ?)",
-            (name, _rows.to_text(created_at)),
+            "INSERT INTO investigations (name, created_at, purpose) VALUES (?, ?, ?)",
+            (name, _rows.to_text(created_at), purpose),
         )
     except sqlite3.IntegrityError as error:
         raise StoreError(f"an investigation named {name!r} already exists") from error
-    return Investigation(name, created_at)
+    return Investigation(name, created_at, purpose=purpose)
+
+
+def set_brief(conn: sqlite3.Connection, investigation: str, brief: str) -> Investigation:
+    """Replace an investigation's rolling brief and record when it was updated."""
+    investigation_id = _rows.investigation_number(conn, investigation)
+    updated_at = _rows.now()
+    conn.execute(
+        "UPDATE investigations SET brief = ?, brief_updated_at = ? WHERE id = ?",
+        (brief, _rows.to_text(updated_at), investigation_id),
+    )
+    return _rows.investigation(conn, investigation)
 
 
 def add_seed(conn: sqlite3.Connection, investigation: str, entity: VanteId) -> None:
@@ -464,6 +493,340 @@ def _add_attributes(
             f"UPDATE {table} SET attributes = ? WHERE id = ?",  # noqa: S608 - table is ours
             (_rows.to_json(merged), row_number),
         )
+
+
+def create_lead(
+    conn: sqlite3.Connection,
+    investigation: str,
+    *,
+    specialist: str,
+    subjects: Sequence[VanteId],
+    rationale: str,
+    scope: Scope = Scope.PASSIVE,
+    proposed_by: Actor,
+    depth: int = 0,
+    estimated_cost_usd: float | None = None,
+) -> Lead:
+    """Create a proposed lead with its subject set and record its audit entry."""
+    inv_id = _rows.investigation_number(conn, investigation)
+    if not specialist.strip():
+        raise ValueError("a lead's specialist must not be blank")
+    if not rationale.strip():
+        raise ValueError("a lead's rationale must not be blank")
+    if not isinstance(scope, Scope):
+        raise TypeError(f"scope must be a Scope, got {scope!r}")
+    if not isinstance(proposed_by, Actor):
+        raise TypeError(f"proposed_by must be an Actor, got {proposed_by!r}")
+    if proposed_by not in _LEAD_PROPOSERS:
+        allowed = ", ".join(sorted(a.value for a in _LEAD_PROPOSERS))
+        raise ValueError(f"proposed_by must be one of {allowed}, got {proposed_by.value!r}")
+    if isinstance(depth, bool) or not isinstance(depth, int) or depth < 0:
+        raise ValueError(f"depth must be a non-negative integer, got {depth!r}")
+    if estimated_cost_usd is not None and (
+        isinstance(estimated_cost_usd, bool)
+        or not isinstance(estimated_cost_usd, int | float)
+        or not math.isfinite(estimated_cost_usd)
+        or estimated_cost_usd < 0
+    ):
+        raise ValueError(
+            f"estimated_cost_usd must be a finite non-negative number, got {estimated_cost_usd!r}"
+        )
+    if not subjects:
+        raise ValueError("a lead must have at least one subject entity (ADR-0023)")
+    subject_numbers = list(
+        dict.fromkeys(_rows.resolve(conn, _rows.number(s, IdKind.ENTITY)) for s in subjects)
+    )
+
+    timestamp = _rows.to_text(_rows.now())
+    cursor = conn.execute(
+        """
+        INSERT INTO leads (
+            investigation_id, specialist, rationale, scope, proposed_by, depth,
+            state, estimated_cost_usd, created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?)
+        """,
+        (
+            inv_id,
+            specialist,
+            rationale,
+            scope.value,
+            proposed_by.value,
+            depth,
+            None if estimated_cost_usd is None else float(estimated_cost_usd),
+            timestamp,
+            timestamp,
+        ),
+    )
+    lead_number = _lastrowid(cursor)
+    conn.executemany(
+        "INSERT INTO lead_subjects (lead_id, entity_id, position) VALUES (?, ?, ?)",
+        [(lead_number, entity_id, pos) for pos, entity_id in enumerate(subject_numbers)],
+    )
+    lead_id = VanteId(IdKind.LEAD, lead_number)
+    _insert_audit(
+        conn,
+        inv_id,
+        actor=proposed_by,
+        action="lead_proposed",
+        subject=lead_id,
+        details={
+            "specialist": specialist,
+            "subjects": [str(VanteId(IdKind.ENTITY, n)) for n in subject_numbers],
+            "scope": scope.value,
+            "depth": depth,
+        },
+        recorded_at=timestamp,
+    )
+    return _rows.lead(conn, lead_number)
+
+
+def add_lead_run(conn: sqlite3.Connection, lead_id: VanteId, evidence_id: VanteId) -> Lead:
+    """Link an adapter run's evidence record to the lead that produced it. Idempotent."""
+    lead_number = _rows.number(lead_id, IdKind.LEAD)
+    lead_row = conn.execute(
+        "SELECT investigation_id FROM leads WHERE id = ?", (lead_number,)
+    ).fetchone()
+    if lead_row is None:
+        raise UnknownIdError(f"no lead {lead_id}")
+    evidence_number = _rows.number(evidence_id, IdKind.EVIDENCE)
+    evidence_row = conn.execute(
+        "SELECT kind, investigation_id FROM evidence WHERE id = ?", (evidence_number,)
+    ).fetchone()
+    if evidence_row is None:
+        raise UnknownIdError(f"no evidence {evidence_id}")
+    if evidence_row["kind"] != "adapter_run":
+        raise StoreError(
+            f"lead runs must be adapter_run evidence, got {evidence_row['kind']!r} ({evidence_id})"
+        )
+    if evidence_row["investigation_id"] != lead_row["investigation_id"]:
+        raise StoreError(
+            f"evidence {evidence_id} belongs to a different investigation than lead {lead_id}"
+        )
+    conn.execute(
+        "INSERT OR IGNORE INTO lead_runs (lead_id, evidence_id) VALUES (?, ?)",
+        (lead_number, evidence_number),
+    )
+    return _rows.lead(conn, lead_number)
+
+
+_ALLOWED_LEAD_TRANSITIONS: dict[LeadState, frozenset[LeadState]] = {
+    LeadState.PROPOSED: frozenset({LeadState.APPROVED, LeadState.DISMISSED}),
+    LeadState.APPROVED: frozenset({LeadState.RUNNING, LeadState.DISMISSED}),
+    LeadState.RUNNING: frozenset({LeadState.DONE, LeadState.FAILED, LeadState.APPROVED}),
+    LeadState.FAILED: frozenset({LeadState.APPROVED}),
+    LeadState.DONE: frozenset(),
+    LeadState.DISMISSED: frozenset(),
+}
+
+
+def transition_lead(
+    conn: sqlite3.Connection,
+    lead_id: VanteId,
+    to_state: LeadState,
+    *,
+    actor: Actor,
+    result_summary: str | None = None,
+    error: str | None = None,
+    details: Mapping[str, JsonValue] | None = None,
+) -> Lead:
+    """Move a lead along its lifecycle and record the audit entry in the same transaction."""
+    lead_number = _rows.number(lead_id, IdKind.LEAD)
+    if not isinstance(to_state, LeadState):
+        raise TypeError(f"to_state must be a LeadState, got {to_state!r}")
+    if not isinstance(actor, Actor):
+        raise TypeError(f"actor must be an Actor, got {actor!r}")
+    row = conn.execute(
+        "SELECT investigation_id, state FROM leads WHERE id = ?", (lead_number,)
+    ).fetchone()
+    if row is None:
+        raise UnknownIdError(f"no lead {lead_id}")
+    from_state = LeadState(row["state"])
+    if to_state not in _ALLOWED_LEAD_TRANSITIONS[from_state]:
+        raise InvalidTransitionError(
+            f"can't transition lead {lead_id} from {from_state.value} to {to_state.value}"
+        )
+    if result_summary is not None and to_state is not LeadState.DONE:
+        raise ValueError("result_summary is only valid when transitioning a lead to done")
+    if error is not None and to_state is not LeadState.FAILED:
+        raise ValueError("error is only valid when transitioning a lead to failed")
+
+    timestamp = _rows.to_text(_rows.now())
+    updates: dict[str, object] = {
+        "state": to_state.value,
+        "updated_at": timestamp,
+    }
+    if to_state is LeadState.RUNNING:
+        updates["started_at"] = timestamp
+        updates["finished_at"] = None
+    elif to_state is LeadState.DONE:
+        updates["finished_at"] = timestamp
+        updates["result_summary"] = result_summary
+        updates["error"] = None
+    elif to_state is LeadState.FAILED:
+        updates["finished_at"] = timestamp
+        updates["error"] = error
+        updates["result_summary"] = None
+    elif from_state is LeadState.RUNNING and to_state is LeadState.APPROVED:
+        updates["started_at"] = None
+        updates["finished_at"] = None
+    elif from_state is LeadState.FAILED and to_state is LeadState.APPROVED:
+        updates["error"] = None
+        updates["result_summary"] = None
+        updates["started_at"] = None
+        updates["finished_at"] = None
+        updates["reported_at"] = None
+
+    assignments = ", ".join(f"{col} = :{col}" for col in updates)
+    conn.execute(
+        f"UPDATE leads SET {assignments} WHERE id = :id",  # noqa: S608 - column names are ours
+        updates | {"id": lead_number},
+    )
+
+    audit_details: dict[str, JsonValue] = dict(details) if details is not None else {}
+    if result_summary is not None:
+        audit_details["result_summary"] = result_summary
+    if error is not None:
+        audit_details["error"] = error
+    audit_details["from"] = from_state.value
+    audit_details["to"] = to_state.value
+
+    _insert_audit(
+        conn,
+        _rows.row_id(row, "investigation_id"),
+        actor=actor,
+        action=f"lead_{to_state.value}",
+        subject=lead_id,
+        details=audit_details,
+        recorded_at=timestamp,
+    )
+    return _rows.lead(conn, lead_number)
+
+
+def mark_lead_reported(conn: sqlite3.Connection, lead_id: VanteId) -> Lead:
+    """Record when a done or failed lead's report reached the lead agent (ADR-0022)."""
+    lead_number = _rows.number(lead_id, IdKind.LEAD)
+    row = conn.execute("SELECT state FROM leads WHERE id = ?", (lead_number,)).fetchone()
+    if row is None:
+        raise UnknownIdError(f"no lead {lead_id}")
+    state = LeadState(row["state"])
+    if state not in (LeadState.DONE, LeadState.FAILED):
+        raise StoreError(
+            f"only a done or failed lead can be marked reported, got {lead_id} ({state.value})"
+        )
+    timestamp = _rows.to_text(_rows.now())
+    conn.execute(
+        "UPDATE leads SET reported_at = ?, updated_at = ? WHERE id = ?",
+        (timestamp, timestamp, lead_number),
+    )
+    return _rows.lead(conn, lead_number)
+
+
+def append_audit(
+    conn: sqlite3.Connection,
+    investigation: str,
+    *,
+    actor: Actor,
+    action: str,
+    subject: VanteId | None = None,
+    details: Mapping[str, JsonValue] | None = None,
+) -> AuditEntry:
+    """Append one immutable record to the project's audit log (ADR-0001)."""
+    inv_id = _rows.investigation_number(conn, investigation)
+    return _insert_audit(
+        conn,
+        inv_id,
+        actor=actor,
+        action=action,
+        subject=subject,
+        details=details,
+    )
+
+
+def _insert_audit(
+    conn: sqlite3.Connection,
+    investigation_id: int,
+    *,
+    actor: Actor,
+    action: str,
+    subject: VanteId | None = None,
+    details: Mapping[str, JsonValue] | None = None,
+    recorded_at: str | None = None,
+) -> AuditEntry:
+    if not isinstance(actor, Actor):
+        raise TypeError(f"actor must be an Actor, got {actor!r}")
+    if not action.strip():
+        raise ValueError("an audit action must not be blank")
+    if subject is not None and not isinstance(subject, VanteId):
+        raise TypeError(f"audit subject must be a VanteId or None, got {subject!r}")
+    payload = _rows.to_json(dict(details) if details is not None else {})
+    timestamp = _rows.to_text(_rows.now()) if recorded_at is None else recorded_at
+    cursor = conn.execute(
+        """
+        INSERT INTO audit_log (recorded_at, investigation_id, actor, action, subject_id, details)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            timestamp,
+            investigation_id,
+            actor.value,
+            action,
+            None if subject is None else str(subject),
+            payload,
+        ),
+    )
+    return _rows.audit_entry(conn, _lastrowid(cursor))
+
+
+def record_usage(
+    conn: sqlite3.Connection,
+    investigation: str,
+    *,
+    role: str,
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    lead: VanteId | None = None,
+) -> UsageRecord:
+    """Record one LLM call's token counts against an investigation and optional lead."""
+    inv_id = _rows.investigation_number(conn, investigation)
+    if not role.strip():
+        raise ValueError("a usage record's role must not be blank")
+    if not model.strip():
+        raise ValueError("a usage record's model must not be blank")
+    for name, count in (("input_tokens", input_tokens), ("output_tokens", output_tokens)):
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError(f"{name} must be a non-negative integer, got {count!r}")
+    lead_number: int | None = None
+    if lead is not None:
+        lead_number = _rows.number(lead, IdKind.LEAD)
+        lead_row = conn.execute(
+            "SELECT investigation_id FROM leads WHERE id = ?", (lead_number,)
+        ).fetchone()
+        if lead_row is None:
+            raise UnknownIdError(f"no lead {lead}")
+        if lead_row["investigation_id"] != inv_id:
+            raise StoreError(
+                f"lead {lead} belongs to a different investigation than {investigation!r}"
+            )
+    cursor = conn.execute(
+        """
+        INSERT INTO usage (
+            recorded_at, investigation_id, lead_id, role, model, input_tokens, output_tokens
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            _rows.to_text(_rows.now()),
+            inv_id,
+            lead_number,
+            role,
+            model,
+            input_tokens,
+            output_tokens,
+        ),
+    )
+    return _rows.usage_record(conn, _lastrowid(cursor))
 
 
 def _lastrowid(cursor: sqlite3.Cursor) -> int:

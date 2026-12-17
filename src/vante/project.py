@@ -23,7 +23,7 @@ from pathlib import Path
 
 from vante.config import DIRECT, QUAD9_DOH
 from vante.schema import Entity, EntityType, InvalidIdentifierError, normalized_key
-from vante.store import AnalystInput, Store, StoredEntity, StoreError
+from vante.store import Actor, AnalystInput, Store, StoredEntity, StoreError
 from vante.store.artifacts import DIRECTORY_NAME as ARTIFACTS_DIR
 from vante.store.store import DATABASE_NAME
 
@@ -184,18 +184,22 @@ def investigation_containing(project: Path, cwd: Path) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class NewInvestigation:
-    """An investigation `new_investigation` created: its directory and its seeds as stored."""
+    """An investigation `new_investigation` created: its directory, seeds and purpose."""
 
     path: Path
     seeds: list[StoredEntity]
+    purpose: str = ""
 
 
-async def new_investigation(project: Path, name: str, seeds: Sequence[str]) -> NewInvestigation:
+async def new_investigation(
+    project: Path, name: str, seeds: Sequence[str], *, purpose: str = ""
+) -> NewInvestigation:
     """Create an investigation in `project` with seeds written as `type:value`.
 
     The name and every seed are checked before anything is created, so a bad
     one leaves no directory or store rows behind. Each seed is stored as an
-    entity resting on an analyst input, and linked to the investigation.
+    entity resting on an analyst input, linked to the investigation, and
+    recorded in the audit log alongside the investigation's creation and purpose.
     """
     check_investigation_name(name)
     entities = parse_seeds(seeds)
@@ -207,15 +211,32 @@ async def new_investigation(project: Path, name: str, seeds: Sequence[str]) -> N
         try:
             async with store.write() as tx:
                 try:
-                    await tx.add_investigation(name)
+                    await tx.add_investigation(name, purpose=purpose)
                 except StoreError as error:
                     raise ProjectError(str(error)) from None
+                await tx.append_audit(
+                    name,
+                    actor=Actor.ANALYST,
+                    action="investigation_created",
+                    details={"purpose": purpose},
+                )
                 for text, entity in entities:
                     evidence = await tx.record_evidence(
                         AnalystInput(name, f"the analyst gave {text} as a seed")
                     )
                     stored = await tx.upsert_entity(entity, evidence=evidence)
                     await tx.add_seed(name, stored.id)
+                    await tx.append_audit(
+                        name,
+                        actor=Actor.ANALYST,
+                        action="seed_added",
+                        subject=stored.id,
+                        details={
+                            "seed": text,
+                            "type": stored.type.value,
+                            "value": stored.value,
+                        },
+                    )
                 path.mkdir(parents=True)
                 created = True
                 _write_investigation_files(path, name)
@@ -223,7 +244,7 @@ async def new_investigation(project: Path, name: str, seeds: Sequence[str]) -> N
             if created:
                 shutil.rmtree(path, ignore_errors=True)
             raise
-        return NewInvestigation(path, await store.seeds(name))
+        return NewInvestigation(path, await store.seeds(name), purpose=purpose)
 
 
 def check_investigation_name(name: str) -> None:

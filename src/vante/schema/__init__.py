@@ -36,6 +36,7 @@ from vante.schema.entities import (
 )
 from vante.schema.ids import IdKind, VanteId
 from vante.schema.relations import RelationType, is_allowed_relation
+from vante.schema.scope import Scope
 
 __all__ = [
     "CONTRACT_VERSION",
@@ -57,6 +58,7 @@ __all__ = [
     "RefEndpoint",
     "RelationRecord",
     "RelationType",
+    "Scope",
     "VanteId",
     "contract_json_schema",
     "is_allowed_relation",

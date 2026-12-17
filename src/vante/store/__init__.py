@@ -1,10 +1,13 @@
 """The project store: vante's knowledge base and the only place SQL lives (ADR-0018)."""
 
+from vante.schema import Scope
 from vante.store._db import StoreVersionError
 from vante.store.models import (
+    Actor,
     AdapterRun,
     AnalystInput,
     ArtifactRef,
+    AuditEntry,
     Claim,
     ClaimStatus,
     Direction,
@@ -12,7 +15,10 @@ from vante.store.models import (
     EvidenceKind,
     EvidenceRecord,
     GraphSnapshot,
+    InvalidTransitionError,
     Investigation,
+    Lead,
+    LeadState,
     Relation,
     Snapshot,
     StoredEntity,
@@ -20,13 +26,16 @@ from vante.store.models import (
     StoreError,
     Subgraph,
     UnknownIdError,
+    UsageRecord,
 )
 from vante.store.store import Store, Transaction
 
 __all__ = [
+    "Actor",
     "AdapterRun",
     "AnalystInput",
     "ArtifactRef",
+    "AuditEntry",
     "Claim",
     "ClaimStatus",
     "Direction",
@@ -34,8 +43,12 @@ __all__ = [
     "EvidenceKind",
     "EvidenceRecord",
     "GraphSnapshot",
+    "InvalidTransitionError",
     "Investigation",
+    "Lead",
+    "LeadState",
     "Relation",
+    "Scope",
     "Snapshot",
     "Store",
     "StoreError",
@@ -45,4 +58,5 @@ __all__ = [
     "Subgraph",
     "Transaction",
     "UnknownIdError",
+    "UsageRecord",
 ]

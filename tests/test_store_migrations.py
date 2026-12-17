@@ -1,0 +1,201 @@
+"""Schema migrations (including from M1-era databases), investigation purpose and briefs."""
+
+import sqlite3
+from importlib import resources
+from pathlib import Path
+
+import pytest
+
+from vante.schema import EntityType, IdKind, RelationType, Scope, VanteId
+from vante.store import Actor, ClaimStatus, LeadState, Store, UnknownIdError
+from vante.store._db import _statements
+
+
+def _build_m1_database(project_dir: Path) -> None:
+    """Create a vante.db at schema version 1 (M1 era) with representative data."""
+    sql = (
+        resources.files("vante.store.migrations")
+        .joinpath("0001_initial.sql")
+        .read_text(encoding="utf-8")
+    )
+    conn = sqlite3.connect(project_dir / "vante.db", isolation_level=None)
+    try:
+        conn.execute("PRAGMA journal_mode = WAL")
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("BEGIN IMMEDIATE")
+        for statement in _statements(sql):
+            conn.execute(statement)
+        conn.execute("PRAGMA user_version = 1")
+        conn.execute(
+            "INSERT INTO investigations (id, name, created_at) "
+            "VALUES (1, 'acme', '2026-01-01T00:00:00+00:00')"
+        )
+        conn.execute(
+            """
+            INSERT INTO evidence (id, kind, investigation_id, recorded_at, description)
+            VALUES (1, 'analyst_input', 1, '2026-01-01T00:01:00+00:00', 'initial seed')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO entities (id, type, value, normalized_key, attributes)
+            VALUES
+                (1, 'domain', 'example.com', 'example.com', '{}'),
+                (2, 'ip', '192.0.2.1', '192.0.2.1', '{}')
+            """
+        )
+        conn.execute("INSERT INTO entity_evidence (entity_id, evidence_id) VALUES (1, 1), (2, 1)")
+        conn.execute(
+            """
+            INSERT INTO relations (id, type, source_id, target_id, attributes)
+            VALUES (1, 'resolves_to', 1, 2, '{}')
+            """
+        )
+        conn.execute("INSERT INTO relation_evidence (relation_id, evidence_id) VALUES (1, 1)")
+        conn.execute(
+            """
+            INSERT INTO claims (
+                id, status, confidence, rationale, proposed_at, asserts, type, value, attributes
+            )
+            VALUES (
+                1, 'proposed', 0.8, 'mentioned on page', '2026-01-01T00:02:00+00:00',
+                'entity', 'person', 'Jane Doe', '{}'
+            )
+            """
+        )
+        conn.execute("INSERT INTO claim_evidence (claim_id, evidence_id) VALUES (1, 1)")
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+
+
+def _build_v2_database(project_dir: Path) -> None:
+    """Create a vante.db at schema version 2 (M2 era, with seeds) before leads existed."""
+    _build_m1_database(project_dir)
+    sql = (
+        resources.files("vante.store.migrations")
+        .joinpath("0002_seeds.sql")
+        .read_text(encoding="utf-8")
+    )
+    conn = sqlite3.connect(project_dir / "vante.db", isolation_level=None)
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("BEGIN IMMEDIATE")
+        for statement in _statements(sql):
+            conn.execute(statement)
+        conn.execute("PRAGMA user_version = 2")
+        conn.execute("INSERT INTO seeds (investigation_id, entity_id) VALUES (1, 1)")
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+
+
+async def test_investigation_purpose_and_brief_round_trip(tmp_path: Path) -> None:
+    async with await Store.open(tmp_path) as store:
+        async with store.write() as tx:
+            created = await tx.add_investigation("acme", purpose="Assess external perimeter")
+            bare = await tx.add_investigation("empty")
+
+        assert created.purpose == "Assess external perimeter"
+        assert created.brief is None
+        assert created.brief_updated_at is None
+        assert bare.purpose == ""
+        assert bare.brief is None
+        assert bare.brief_updated_at is None
+
+        fetched = await store.get_investigation("acme")
+        assert fetched == created
+
+        async with store.write() as tx:
+            with_brief = await tx.set_brief("acme", "Key domain is example.com.")
+
+        assert with_brief.purpose == "Assess external perimeter"
+        assert with_brief.brief == "Key domain is example.com."
+        assert with_brief.brief_updated_at is not None
+        assert with_brief.brief_updated_at.tzinfo is not None
+        assert await store.get_investigation("acme") == with_brief
+
+        async with store.write() as tx:
+            updated = await tx.set_brief("acme", "Updated brief with new hosts.")
+
+        assert updated.brief == "Updated brief with new hosts."
+        assert updated.brief_updated_at is not None
+        assert updated.brief_updated_at >= with_brief.brief_updated_at
+        assert await store.investigations() == [updated, bare]
+
+
+async def test_get_investigation_and_set_brief_refuse_unknown_investigation(
+    tmp_path: Path,
+) -> None:
+    async with await Store.open(tmp_path) as store:
+        with pytest.raises(UnknownIdError, match="no investigation named 'nope'"):
+            await store.get_investigation("nope")
+        with pytest.raises(UnknownIdError, match="no investigation named 'nope'"):
+            async with store.write() as tx:
+                await tx.set_brief("nope", "summary")
+
+
+async def test_migrating_an_m1_era_database_preserves_data_and_enables_new_features(
+    tmp_path: Path,
+) -> None:
+    _build_m1_database(tmp_path)
+
+    async with await Store.open(tmp_path) as store:
+        inv = await store.get_investigation("acme")
+        assert inv.name == "acme"
+        assert inv.purpose == ""
+        assert inv.brief is None
+        assert inv.brief_updated_at is None
+
+        domain = await store.get_entity(VanteId(IdKind.ENTITY, 1))
+        ip = await store.get_entity(VanteId(IdKind.ENTITY, 2))
+        assert domain.type is EntityType.DOMAIN
+        assert ip.type is EntityType.IP
+        [rel] = await store.relations_of(domain.id)
+        assert rel.type is RelationType.RESOLVES_TO
+        assert rel.target == ip.id
+        [claim] = await store.claims(ClaimStatus.PROPOSED)
+        assert claim.id == VanteId(IdKind.CLAIM, 1)
+        assert await store.seeds("acme") == []
+
+        async with store.write() as tx:
+            await tx.add_seed("acme", domain.id)
+            updated = await tx.set_brief("acme", "Migrated brief")
+            lead = await tx.create_lead(
+                "acme",
+                specialist="infra-mapper",
+                subjects=[domain.id, ip.id],
+                rationale="Map subdomains",
+                scope=Scope.PASSIVE,
+                proposed_by=Actor.BLACKBOARD,
+                depth=0,
+            )
+            approved = await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
+            usage = await tx.record_usage(
+                "acme",
+                lead=lead.id,
+                role="specialist",
+                model="anthropic:claude-haiku-4-5",
+                input_tokens=100,
+                output_tokens=25,
+            )
+
+        assert updated.brief == "Migrated brief"
+        assert await store.seeds("acme") == [domain]
+        assert await store.get_lead(lead.id) == approved
+        assert len(await store.audit_log("acme")) == 2
+        assert await store.list_usage("acme") == [usage]
+
+
+async def test_migrating_a_v2_database_preserves_seeds(tmp_path: Path) -> None:
+    _build_v2_database(tmp_path)
+
+    async with await Store.open(tmp_path) as store:
+        inv = await store.get_investigation("acme")
+        assert inv.purpose == ""
+        assert inv.brief is None
+        [seed] = await store.seeds("acme")
+        assert seed.id == VanteId(IdKind.ENTITY, 1)
+        assert await store.list_leads("acme") == []
+        assert await store.audit_log("acme") == []
+        assert await store.list_usage("acme") == []
