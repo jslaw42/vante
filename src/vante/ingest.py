@@ -21,6 +21,10 @@ The rules, in the order the records meet them:
 - An artifact's file is under the artifact directory, also after following
   symlinks, and its SHA-256 is the declared one.
 
+Artifacts vante captured itself, such as a container adapter's stderr, come
+with the run metadata (`RunnerArtifact`). No record declares them, so they are
+stored as they are and listed on the evidence after the adapter's own.
+
 A hard identifier that is already known is upserted onto the known entity,
 which is the automatic merge of ADR-0008 and ADR-0017.
 """
