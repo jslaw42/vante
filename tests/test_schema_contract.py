@@ -21,8 +21,8 @@ from vante.schema import (
 )
 
 
-def test_the_current_contract_version_is_1_0() -> None:
-    assert CONTRACT_VERSION == "1.0"
+def test_the_current_contract_version_is_1_1() -> None:
+    assert CONTRACT_VERSION == "1.1"
 
 
 def test_header_record_round_trips_through_jsonl() -> None:

@@ -3,6 +3,8 @@
 from vante.schema.contract import (
     CONTRACT_VERSION,
     AdapterInfo,
+    AdapterInput,
+    AdapterInputEntity,
     ArtifactRecord,
     ClaimedRelationRecord,
     ClaimRecord,
@@ -39,6 +41,8 @@ __all__ = [
     "CONTRACT_VERSION",
     "HARD_IDENTIFIER_TYPES",
     "AdapterInfo",
+    "AdapterInput",
+    "AdapterInputEntity",
     "ArtifactRecord",
     "ClaimRecord",
     "ClaimedRelationRecord",

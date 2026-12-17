@@ -128,7 +128,7 @@ async def test_an_adapter_run_is_exported_with_every_field_and_its_artifact_hash
         "investigation": "acme",
         "adapter": "dns",
         "adapter_version": vante.__version__,
-        "contract_version": "1.0",
+        "contract_version": "1.1",
         "image_digest": None,
         "command": f"dns {vante.__version__} on e1 (domain:example.com)",
         "egress": "direct",
@@ -295,6 +295,30 @@ async def test_the_export_is_deterministic_and_carries_no_secret(project: Path) 
         "relations",
         "evidence",
         "claims",
+    ]
+
+
+async def test_a_subdomain_of_relation_is_exported(project: Path) -> None:
+    await new_investigation(project, "acme", ["domain:acme.com"])
+    async with await Store.open(project) as store, store.write() as tx:
+        evidence = await tx.record_evidence(AnalystInput("acme", "found in a TLS report"))
+        api = await tx.upsert_entity(
+            Entity(type=EntityType.DOMAIN, value="api.acme.com"), evidence=evidence
+        )
+        await tx.upsert_relation(
+            Relation(RelationType.SUBDOMAIN_OF, api.id, VanteId.parse("e1")), evidence=evidence
+        )
+
+    document = await exported(project)
+
+    assert document["relations"] == [
+        {
+            "type": "subdomain_of",
+            "source": "e2",
+            "target": "e1",
+            "attributes": {},
+            "evidence": ["v2"],
+        }
     ]
 
 

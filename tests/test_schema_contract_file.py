@@ -21,7 +21,7 @@ def test_contract_schema_is_json_schema_2020_12_naming_the_contract_version() ->
     schema = json.loads(contract_json_schema())
 
     assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
-    assert "1.0" in schema["description"]
+    assert "contract version 1.1." in schema["description"]
 
 
 def test_every_record_in_the_contract_schema_requires_its_kind() -> None:
@@ -54,3 +54,17 @@ def test_contract_schema_says_ingest_also_checks_entity_values() -> None:
 
     assert "structure" in description
     assert "normaliz" in description
+
+
+def test_contract_schema_defines_the_adapter_input_with_every_field_vante_writes() -> None:
+    schema = json.loads(contract_json_schema())
+    adapter_input = schema["$defs"]["AdapterInput"]
+    entity = schema["$defs"]["AdapterInputEntity"]
+
+    assert set(adapter_input["required"]) == {"contract_version", "inputs", "settings"}
+    assert adapter_input["additionalProperties"] is False
+    assert adapter_input["properties"]["inputs"]["minItems"] == 1
+    assert adapter_input["properties"]["inputs"]["items"] == {"$ref": "#/$defs/AdapterInputEntity"}
+    assert set(entity["required"]) == {"id", "type", "value"}
+    assert entity["properties"]["id"]["pattern"] == "^e[1-9][0-9]*$"
+    assert "#/$defs/AdapterInput" in schema["description"]

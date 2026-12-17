@@ -1,7 +1,34 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "vante adapter contract record",
-  "description": "One line of an adapter run's JSONL output, adapter contract version 1.0. The first line is a header record. This schema checks structure only: at ingest vante also normalizes each entity value by its type's rules, so a record can pass this schema and still be rejected. Generated from src/vante/schema/contract.py by `python -m vante.schema`; don't edit by hand.",
+  "description": "One line of an adapter run's JSONL output, adapter contract version 1.1. The first line is a header record. This schema checks structure only: at ingest vante also normalizes each entity value by its type's rules, so a record can pass this schema and still be rejected. What a container adapter reads on stdin is checked by #/$defs/AdapterInput. Generated from src/vante/schema/contract.py by `python -m vante.schema`; don't edit by hand.",
+  "discriminator": {
+    "mapping": {
+      "artifact": "#/$defs/ArtifactRecord",
+      "claim": "#/$defs/ClaimRecord",
+      "entity": "#/$defs/EntityRecord",
+      "header": "#/$defs/HeaderRecord",
+      "relation": "#/$defs/RelationRecord"
+    },
+    "propertyName": "kind"
+  },
+  "oneOf": [
+    {
+      "$ref": "#/$defs/HeaderRecord"
+    },
+    {
+      "$ref": "#/$defs/EntityRecord"
+    },
+    {
+      "$ref": "#/$defs/RelationRecord"
+    },
+    {
+      "$ref": "#/$defs/ClaimRecord"
+    },
+    {
+      "$ref": "#/$defs/ArtifactRecord"
+    }
+  ],
   "$defs": {
     "AdapterInfo": {
       "additionalProperties": false,
@@ -25,6 +52,70 @@
         "version"
       ],
       "title": "AdapterInfo",
+      "type": "object"
+    },
+    "AdapterInput": {
+      "additionalProperties": false,
+      "description": "What a container adapter reads on stdin: the run's input entities and its settings.\n\nRecords point to an input entity as `{\"id\": ...}`. `settings` holds the\nadapter's non-secret settings; secrets never travel on stdin (ADR-0020).",
+      "properties": {
+        "contract_version": {
+          "default": "1.1",
+          "description": "The adapter contract version vante speaks, as MAJOR.MINOR.",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+          "title": "Contract Version",
+          "type": "string"
+        },
+        "inputs": {
+          "description": "The entities the adapter run is asked about.",
+          "items": {
+            "$ref": "#/$defs/AdapterInputEntity"
+          },
+          "minItems": 1,
+          "title": "Inputs",
+          "type": "array"
+        },
+        "settings": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "description": "The adapter's non-secret settings.",
+          "title": "Settings",
+          "type": "object"
+        }
+      },
+      "required": [
+        "contract_version",
+        "inputs",
+        "settings"
+      ],
+      "title": "AdapterInput",
+      "type": "object"
+    },
+    "AdapterInputEntity": {
+      "additionalProperties": false,
+      "description": "An input entity of an adapter run, as the adapter receives it.",
+      "properties": {
+        "id": {
+          "description": "The vante ID of an input entity, e.g. e42.",
+          "pattern": "^e[1-9][0-9]*$",
+          "title": "Id",
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/EntityType"
+        },
+        "value": {
+          "description": "The entity's value as stored, e.g. example.com.",
+          "title": "Value",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "value"
+      ],
+      "title": "AdapterInputEntity",
       "type": "object"
     },
     "ArtifactRecord": {
@@ -356,12 +447,13 @@
       "type": "object"
     },
     "RelationType": {
-      "description": "A relation type, read as `source -[type]-> target`, with its allowed pairs.\n\n- `resolves_to`: the domain has an A or AAAA record for the IP. Domain \u2192 IP.\n- `mail_handled_by`: the target is one of the domain's MX hosts. Domain \u2192 Domain.\n- `name_server`: the target is one of the domain's NS hosts. Domain \u2192 Domain.\n- `alias_of`: the domain is a CNAME for the target. Domain \u2192 Domain.\n- `owns`: the source owns or controls the target. Person or Organization \u2192\n  Organization, Domain, Netblock, Email, Phone or Account; Organization \u2192\n  Organization is a parent and its subsidiary.\n- `registered`: the source is a domain's registrant (WHOIS/RDAP) or the\n  identity an account was signed up with. Person, Organization, Email or\n  Phone \u2192 Domain or Account.\n- `uses_alias`: the source goes by the handle. Person, Organization or\n  Account \u2192 Username.\n- `employed_by`: the person works or worked for the organization. Person \u2192\n  Organization.\n- `same_as`: both entities are the same thing. A soft type (Person,\n  Organization, Location, Document) \u2192 the same type, and only inside a\n  claim, never as a fact: confirming the claim is what merges the two\n  entities (ADR-0008, ADR-0017). Hard-identifier entities are never merged\n  by a claim: two Accounts run by one human stay two Accounts, and the claim\n  is that one Person `owns` both.",
+      "description": "A relation type, read as `source -[type]-> target`, with its allowed pairs.\n\n- `resolves_to`: the domain has an A or AAAA record for the IP. Domain \u2192 IP.\n- `mail_handled_by`: the target is one of the domain's MX hosts. Domain \u2192 Domain.\n- `name_server`: the target is one of the domain's NS hosts. Domain \u2192 Domain.\n- `alias_of`: the domain is a CNAME for the target. Domain \u2192 Domain.\n- `subdomain_of`: the source is a name under the target, e.g.\n  `www.acme.com subdomain_of acme.com`. Domain \u2192 Domain.\n- `owns`: the source owns or controls the target. Person or Organization \u2192\n  Organization, Domain, Netblock, Email, Phone or Account; Organization \u2192\n  Organization is a parent and its subsidiary.\n- `registered`: the source is a domain's registrant (WHOIS/RDAP) or the\n  identity an account was signed up with. Person, Organization, Email or\n  Phone \u2192 Domain or Account.\n- `uses_alias`: the source goes by the handle. Person, Organization or\n  Account \u2192 Username.\n- `employed_by`: the person works or worked for the organization. Person \u2192\n  Organization.\n- `same_as`: both entities are the same thing. A soft type (Person,\n  Organization, Location, Document) \u2192 the same type, and only inside a\n  claim, never as a fact: confirming the claim is what merges the two\n  entities (ADR-0008, ADR-0017). Hard-identifier entities are never merged\n  by a claim: two Accounts run by one human stay two Accounts, and the claim\n  is that one Person `owns` both.",
       "enum": [
         "resolves_to",
         "mail_handled_by",
         "name_server",
         "alias_of",
+        "subdomain_of",
         "owns",
         "registered",
         "uses_alias",
@@ -371,32 +463,5 @@
       "title": "RelationType",
       "type": "string"
     }
-  },
-  "discriminator": {
-    "mapping": {
-      "artifact": "#/$defs/ArtifactRecord",
-      "claim": "#/$defs/ClaimRecord",
-      "entity": "#/$defs/EntityRecord",
-      "header": "#/$defs/HeaderRecord",
-      "relation": "#/$defs/RelationRecord"
-    },
-    "propertyName": "kind"
-  },
-  "oneOf": [
-    {
-      "$ref": "#/$defs/HeaderRecord"
-    },
-    {
-      "$ref": "#/$defs/EntityRecord"
-    },
-    {
-      "$ref": "#/$defs/RelationRecord"
-    },
-    {
-      "$ref": "#/$defs/ClaimRecord"
-    },
-    {
-      "$ref": "#/$defs/ArtifactRecord"
-    }
-  ]
+  }
 }

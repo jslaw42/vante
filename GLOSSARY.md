@@ -164,6 +164,10 @@ _Avoid_: Sidecar, proxy container, gateway
 One line of an adapter's JSONL output: a header, entity, relation, claim or artifact record.
 _Avoid_: Message, event, row
 
+**Adapter input**:
+What a container adapter reads on stdin: the contract version, the adapter run's input entities with their vante IDs, and the adapter's non-secret settings.
+_Avoid_: Request, payload, job spec
+
 **Ref**:
 A batch-local name an adapter gives a new entity in its output, so that relations and claims in the same output can point to it before it has a vante ID.
 _Avoid_: Temp ID, local ID

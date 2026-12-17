@@ -18,8 +18,14 @@ An adapter writes one JSON object per line, discriminated by `kind`:
 Adapters don't write the adapter run's evidence record: vante builds it at
 ingest, because only vante knows the egress, the image digest and the command.
 
+A container adapter reads its input from stdin as one `AdapterInput`: the
+contract version, the input entities with their vante IDs, and the adapter's
+non-secret settings (ADR-0020). It carries the same contract version as the
+header, so a minor bump covers additions to the input as well as to the records.
+
 `contract.schema.json` next to this module is generated from these models by
-`python -m vante.schema`, so wrappers in any language can check their output.
+`python -m vante.schema`, so wrappers in any language can check their input
+and output.
 """
 
 import json
@@ -37,12 +43,13 @@ from pydantic import (
     WithJsonSchema,
     field_validator,
 )
+from pydantic.json_schema import JsonSchemaMode
 
-from vante.schema.entities import Entity
+from vante.schema.entities import Entity, EntityType
 from vante.schema.ids import IdKind, VanteId
 from vante.schema.relations import RelationType
 
-CONTRACT_VERSION = "1.0"
+CONTRACT_VERSION = "1.1"
 """The contract version this vante writes and reads, as `MAJOR.MINOR`."""
 
 
@@ -65,13 +72,21 @@ class AdapterInfo(_Model):
     version: str = Field(min_length=1, description="The adapter's version, e.g. its image tag.")
 
 
+ContractVersion = Annotated[
+    str,
+    Field(
+        pattern=r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$",
+        description="An adapter contract version, as MAJOR.MINOR.",
+    ),
+]
+
+
 class HeaderRecord(_Model):
     """The first record of every adapter run's output."""
 
     kind: Literal["header"] = "header"
-    contract_version: str = Field(
-        pattern=r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$",
-        description="The adapter contract version the records follow, as MAJOR.MINOR.",
+    contract_version: ContractVersion = Field(
+        description="The adapter contract version the records follow, as MAJOR.MINOR."
     )
     adapter: AdapterInfo
 
@@ -139,6 +154,37 @@ class IdEndpoint(_Model):
 
 
 Endpoint = RefEndpoint | IdEndpoint
+
+
+class AdapterInputEntity(_Model):
+    """An input entity of an adapter run, as the adapter receives it."""
+
+    id: EntityId
+    type: EntityType
+    value: str = Field(description="The entity's value as stored, e.g. example.com.")
+
+
+class AdapterInput(_Model):
+    """What a container adapter reads on stdin: the run's input entities and its settings.
+
+    Records point to an input entity as `{"id": ...}`. `settings` holds the
+    adapter's non-secret settings; secrets never travel on stdin (ADR-0020).
+    """
+
+    # vante writes this and wrappers read it, so its JSON Schema is the
+    # serialization schema, where every field vante always writes is required.
+    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
+
+    contract_version: ContractVersion = Field(
+        default=CONTRACT_VERSION,
+        description="The adapter contract version vante speaks, as MAJOR.MINOR.",
+    )
+    inputs: tuple[AdapterInputEntity, ...] = Field(
+        min_length=1, description="The entities the adapter run is asked about."
+    )
+    settings: dict[str, JsonValue] = Field(
+        default_factory=dict, description="The adapter's non-secret settings."
+    )
 
 
 class _RelationRecordBase(_Model):
@@ -238,6 +284,7 @@ type ContractRecord = Annotated[
 ]
 
 _RECORD: TypeAdapter[ContractRecord] = TypeAdapter(ContractRecord)
+_INPUT: TypeAdapter[AdapterInput] = TypeAdapter(AdapterInput)
 
 
 def parse_record(line: str) -> ContractRecord:
@@ -254,7 +301,19 @@ def serialize_record(record: ContractRecord) -> str:
 
 
 def contract_json_schema() -> str:
-    """Render the JSON Schema of one contract record, as written to `contract.schema.json`."""
+    """Render the contract's JSON Schema, as written to `contract.schema.json`.
+
+    The schema itself checks one contract record; `#/$defs/AdapterInput` checks
+    what a container adapter reads on stdin.
+    """
+    # vante reads records and writes the input, hence the two modes.
+    schemas: list[tuple[str, JsonSchemaMode, TypeAdapter[Any]]] = [
+        ("record", "validation", _RECORD),
+        ("input", "serialization", _INPUT),
+    ]
+    _, definitions = TypeAdapter.json_schemas(schemas)
+    # ContractRecord, a type alias, comes back as a definition; it is the top level.
+    record = definitions["$defs"].pop("ContractRecord")
     schema = {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "vante adapter contract record",
@@ -262,9 +321,11 @@ def contract_json_schema() -> str:
             f"One line of an adapter run's JSONL output, adapter contract version "
             f"{CONTRACT_VERSION}. The first line is a header record. This schema checks "
             "structure only: at ingest vante also normalizes each entity value by its type's "
-            "rules, so a record can pass this schema and still be rejected. Generated from "
+            "rules, so a record can pass this schema and still be rejected. What a container "
+            "adapter reads on stdin is checked by #/$defs/AdapterInput. Generated from "
             "src/vante/schema/contract.py by `python -m vante.schema`; don't edit by hand."
         ),
-        **_RECORD.json_schema(),
+        **record,
+        **definitions,
     }
     return json.dumps(schema, indent=2) + "\n"

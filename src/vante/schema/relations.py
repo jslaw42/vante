@@ -21,6 +21,8 @@ class RelationType(StrEnum):
     - `mail_handled_by`: the target is one of the domain's MX hosts. Domain → Domain.
     - `name_server`: the target is one of the domain's NS hosts. Domain → Domain.
     - `alias_of`: the domain is a CNAME for the target. Domain → Domain.
+    - `subdomain_of`: the source is a name under the target, e.g.
+      `www.acme.com subdomain_of acme.com`. Domain → Domain.
     - `owns`: the source owns or controls the target. Person or Organization →
       Organization, Domain, Netblock, Email, Phone or Account; Organization →
       Organization is a parent and its subsidiary.
@@ -43,6 +45,7 @@ class RelationType(StrEnum):
     MAIL_HANDLED_BY = "mail_handled_by"
     NAME_SERVER = "name_server"
     ALIAS_OF = "alias_of"
+    SUBDOMAIN_OF = "subdomain_of"
     OWNS = "owns"
     REGISTERED = "registered"
     USES_ALIAS = "uses_alias"
@@ -61,6 +64,7 @@ _FACT_PAIRS: dict[RelationType, frozenset[tuple[EntityType, EntityType]]] = {
     RelationType.MAIL_HANDLED_BY: frozenset({(_E.DOMAIN, _E.DOMAIN)}),
     RelationType.NAME_SERVER: frozenset({(_E.DOMAIN, _E.DOMAIN)}),
     RelationType.ALIAS_OF: frozenset({(_E.DOMAIN, _E.DOMAIN)}),
+    RelationType.SUBDOMAIN_OF: frozenset({(_E.DOMAIN, _E.DOMAIN)}),
     RelationType.OWNS: frozenset(product(_OWNERS, _OWNED)),
     RelationType.REGISTERED: frozenset(product(_REGISTRANTS, _REGISTERED)),
     RelationType.USES_ALIAS: frozenset(product(_ALIAS_USERS, (_E.USERNAME,))),

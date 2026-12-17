@@ -293,6 +293,58 @@ async def test_a_relation_between_entity_types_its_type_does_not_allow_is_refuse
     assert "resolves_to is not allowed from ip to domain" in str(error)
 
 
+async def test_a_subdomain_found_for_an_input_domain_is_stored_as_subdomain_of_it(
+    store: Store, artifact_dir: Path
+) -> None:
+    acme = await seed(store, EntityType.DOMAIN, "acme.com")
+
+    summary = await ingest(
+        store,
+        metadata((acme,)),
+        [
+            header(),
+            EntityRecord(ref="api", type=EntityType.DOMAIN, value="api.dev.acme.com"),
+            RelationRecord(
+                type=RelationType.SUBDOMAIN_OF, source=ref("api"), target=IdEndpoint(id=acme.id)
+            ),
+        ],
+        artifact_dir=artifact_dir,
+    )
+
+    [api] = summary.new_entities
+    assert await store.relations_of(acme.id) == [
+        StoredRelation(
+            type=RelationType.SUBDOMAIN_OF,
+            source=api,
+            target=acme.id,
+            attributes={},
+            evidence=(summary.evidence,),
+        )
+    ]
+
+
+async def test_subdomain_of_from_a_domain_to_an_ip_is_refused(
+    store: Store, artifact_dir: Path
+) -> None:
+    acme = await seed(store, EntityType.DOMAIN, "acme.com")
+
+    error = await refused(
+        store,
+        metadata((acme,)),
+        [
+            header(),
+            EntityRecord(ref="ip", type=EntityType.IP, value="192.0.2.1"),
+            RelationRecord(
+                type=RelationType.SUBDOMAIN_OF, source=IdEndpoint(id=acme.id), target=ref("ip")
+            ),
+        ],
+        artifact_dir,
+    )
+
+    assert error.line == 3
+    assert "subdomain_of is not allowed from domain to ip" in str(error)
+
+
 @pytest.mark.parametrize(
     ("records", "line", "message"),
     [
