@@ -14,6 +14,7 @@ it runs on the adapters' shared Python base. Exits non-zero naming each failed c
 import os
 import socket
 import sys
+import urllib.parse
 import urllib.request
 
 PUBLIC_ADDRESS = ("1.1.1.1", 443)
@@ -38,14 +39,16 @@ def _connects(address: tuple[str, int]) -> bool:
 
 
 def _fetch(url: str, proxy: str) -> int:
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({"https": proxy}))
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+    )
     with opener.open(url, timeout=TIMEOUT * 3) as response:
         return int(response.status)
 
 
 def main(argv: list[str]) -> int:
     url = argv[0] if argv else "https://example.com/"
-    host = url.split("/")[2]
+    host = urllib.parse.urlsplit(url).hostname or url
     failures = []
     if (address := _resolves(host)) is not None:
         failures.append(f"LEAK: resolved {host} to {address} without the proxy")

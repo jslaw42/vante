@@ -93,15 +93,23 @@ async def test_call_runs_to_the_end_with_the_variables_added_to_the_environment(
 ) -> None:
     monkeypatch.setenv("PATH_STAYS", "yes")
 
-    done = await DockerCli(str(cli)).call(
-        ["printenv", "UPSTREAM_HOST"], env={"UPSTREAM_HOST": "proxy.example"}
-    )
+    docker = DockerCli(str(cli))
+    done = await docker.call(["printenv", "UPSTREAM_HOST"], env={"UPSTREAM_HOST": "proxy.example"})
+    kept = await docker.call(["printenv", "PATH_STAYS"], env={"UPSTREAM_HOST": "proxy.example"})
 
     assert done == Completed(exit_status=4, stdout="proxy.example\n", stderr="[INF] printed\n")
-    assert calls(cli) == [{"argv": ["printenv", "UPSTREAM_HOST"], "stdin": ""}]
+    # Added to vante's environment, not replacing it.
+    assert kept.stdout == "yes\n"
+    assert calls(cli) == [
+        {"argv": ["printenv", "UPSTREAM_HOST"], "stdin": ""},
+        {"argv": ["printenv", "PATH_STAYS"], "stdin": ""},
+    ]
 
 
-async def test_run_passes_variables_by_name_through_the_environment_not_argv(cli: Path) -> None:
+async def test_run_passes_variables_by_name_through_the_environment_not_argv(
+    cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("ADAPTER_PROXY", raising=False)
     docker = DockerCli(str(cli))
     process = await docker.run(
         ["run", "-e", "ADAPTER_PROXY", "image"], stdin=b"", env={"ADAPTER_PROXY": "socks5h://x"}

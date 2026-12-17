@@ -30,7 +30,7 @@ async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) ->
         head = await reader.readuntil(b"\r\n\r\n")
         method, target, _ = head.split(b"\r\n", 1)[0].decode("ascii").split(" ", 2)
         host, _, port = target.rpartition(":")
-        if method != "CONNECT" or not port.isdigit():
+        if method != "CONNECT" or not port.isdigit() or not 1 <= int(port) <= 65535:
             raise ValueError(method)
         upstream_reader, upstream_writer = await asyncio.open_connection(
             host.strip("[]"), int(port)
