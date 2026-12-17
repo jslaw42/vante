@@ -227,8 +227,32 @@ async def test_stdin_carries_the_adapter_input_with_the_runs_entities(project: P
     assert json.loads(run.stdin) == {
         "contract_version": "1.1",
         "inputs": [{"id": "e1", "type": "domain", "value": "example.com"}],
-        "settings": {},
+        # Fixture manifest timeout is 300 s; minus 10% (30 s) shutdown margin gives 270 s.
+        "settings": {"timeout_seconds": 270},
     }
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        (900, 840),  # margin caps at 60 s
+        (600, 540),
+        (60, 54),
+        (0.5, 1),  # tiny timeouts clamp to 1 s
+    ],
+)
+async def test_stdin_timeout_seconds_reflects_overridden_timeout_limit(
+    project: Path, configured: float, expected: int
+) -> None:
+    (project / "vante.toml").write_text(
+        f"[adapters.subfinder.limits]\ntimeout = {configured}\n", encoding="utf-8"
+    )
+    containers = FakeContainerCli(stdout=FOUND_WWW)
+
+    await run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
+
+    run, _ = only_run(containers)
+    assert json.loads(run.stdin)["settings"]["timeout_seconds"] == expected
 
 
 async def evidence_of(project: Path, evidence: VanteId) -> AdapterRun:
@@ -479,6 +503,40 @@ async def test_a_container_run_under_a_proxy_profile_is_refused_never_run_direct
 
     assert "egress profile tor" in message
     assert containers.runs == []
+
+
+@pytest.mark.parametrize("name", ["HTTPS_PROXY", "http_proxy", "ALL_PROXY"])
+async def test_a_proxy_in_the_environment_refuses_a_direct_container_run(
+    project: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    # The guard against host proxy variables stays under direct for container runs too (ADR-0021).
+    monkeypatch.setenv(name, "http://proxy.example:3128")
+    containers = FakeContainerCli(stdout=FOUND_WWW)
+
+    message = await failed(project, containers, RunnerError)
+
+    assert name in message
+    assert "direct" in message
+    assert containers.runs == []
+
+
+async def test_a_direct_pin_lets_a_container_adapter_run_in_a_proxied_investigation(
+    project: Path, tmp_path: Path
+) -> None:
+    write_config(tmp_path, '[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n')
+    (project / "vante.toml").write_text(
+        '[egress.adapters]\nsubfinder = "direct"\n', encoding="utf-8"
+    )
+    (project / "investigations" / "acme" / "vante.toml").write_text(
+        '[egress]\nprofile = "tor"\n', encoding="utf-8"
+    )
+    containers = FakeContainerCli(stdout=FOUND_WWW)
+
+    result = await run_adapter(
+        project, "subfinder", E1, "acme", registry=registry(), containers=containers
+    )
+
+    assert (await evidence_of(project, result.summary.evidence)).egress == "direct"
 
 
 async def test_a_run_that_crashes_mid_line_reports_its_exit_not_the_cut_off_line(

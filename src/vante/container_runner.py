@@ -176,11 +176,19 @@ async def container_run(
             extra_args=config.container.extra_args,
             image=image,
         )
-        # Container adapters have no non-secret settings yet, so `settings` stays empty.
-        stdin = AdapterInput(inputs=tuple(inputs))
+        stdin = AdapterInput(
+            inputs=tuple(inputs),
+            settings={"timeout_seconds": _timeout_budget(flags.limits.timeout)},
+        )
         yield await _run(cli, flags, manifest, stdin.model_dump_json().encode())
     finally:
         await asyncio.to_thread(_remove, run_dir)
+
+
+def _timeout_budget(timeout: timedelta) -> int:
+    """The seconds the wrapper has to finish cleanly before `docker kill` fires."""
+    timeout_s = int(timeout.total_seconds())
+    return max(1, timeout_s - min(60, timeout_s // 10))
 
 
 @dataclass(frozen=True, kw_only=True)
