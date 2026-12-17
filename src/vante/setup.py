@@ -20,7 +20,6 @@ from collections.abc import Mapping, MutableMapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
-import keyring
 import keyring.errors
 import tomlkit
 import tomlkit.exceptions
@@ -32,21 +31,23 @@ from vante.config import Config, ModelRole, ModelsSettings
 from vante.container_runner import ContainerCli, PullError
 from vante.doctor import Check, Runtime, Status, api_key_check, check_runtime, ignored_variables
 from vante.keys import (
-    KEYRING_SERVICE,
     PROVIDER_NAMES,
     configured_providers,
     keychain_entry,
+    keychain_usable,
     provider_account,
     provider_key_variable,
+    store_provider_key,
 )
 from vante.tools import format_size, pull_image, pull_plan
 
 
-class Analyst(Protocol):
-    """How setup talks to the analyst: the terminal in `vante setup`."""
+class Prompter(Protocol):
+    """How setup shows its progress and asks its questions: the terminal in `vante setup`."""
 
     def report(self, title: str | None, checks: Sequence[Check]) -> None:
-        """Show `checks` under the section `title`, or under the last one when `None`."""
+        """Show the heading `title`, if any, then `checks` below it; `None` continues the
+        section before."""
         ...
 
     def say(self, line: str) -> None:
@@ -67,7 +68,7 @@ class SetupError(Exception):
 
 
 def run_setup(
-    analyst: Analyst,
+    prompter: Prompter,
     *,
     registry: Registry,
     containers: ContainerCli,
@@ -84,18 +85,18 @@ def run_setup(
     images, and `verify` checks a new key with the provider before storing it.
     """
     runtime = asyncio.run(check_runtime(containers, Path(config.container.cli).name))
-    analyst.report("Container runtime", runtime.checks)
-    images = _images(analyst, registry, containers, config, runtime, minimal=minimal)
+    prompter.report("Container runtime", runtime.checks)
+    images = _images(prompter, registry, containers, config, runtime, minimal=minimal)
     providers = [
-        _provider(analyst, provider, config, env, verify=verify)
+        _provider(prompter, provider, config, env, verify=verify)
         for provider in configured_providers(config)
     ]
-    models = _models(analyst, global_config)
+    models = _models(prompter, global_config)
     return runtime.usable and images and all(providers) and models
 
 
 def _images(
-    analyst: Analyst,
+    prompter: Prompter,
     registry: Registry,
     containers: ContainerCli,
     config: Config,
@@ -107,55 +108,64 @@ def _images(
     title = "Images"
     if minimal:
         detail = "skipped (--minimal); `vante tools pull` pulls them when you want them"
-        analyst.report(title, [Check(name="images", status=Status.SKIPPED, detail=detail)])
+        prompter.report(title, [Check(name="images", status=Status.SKIPPED, detail=detail)])
         return True
     if not runtime.usable:
         detail = "not pulled: no usable container runtime"
-        analyst.report(title, [Check(name="images", status=Status.SKIPPED, detail=detail)])
+        prompter.report(title, [Check(name="images", status=Status.SKIPPED, detail=detail)])
         return False
     pinned = pull_plan(registry).images
     try:
-        missing = asyncio.run(_not_pulled(containers, pinned))
+        not_pulled = asyncio.run(_not_pulled(containers, pinned))
     except RunnerError as error:
-        analyst.report(title, [Check(name="images", status=Status.FAILED, detail=str(error))])
+        prompter.report(title, [Check(name="images", status=Status.FAILED, detail=str(error))])
         return False
-    if not missing:
+    if not not_pulled:
         detail = f"all {_count(len(pinned), 'pinned image')} are pulled"
-        analyst.report(title, [Check(name="images", status=Status.OK, detail=detail)])
+        prompter.report(title, [Check(name="images", status=Status.OK, detail=detail)])
         return True
-    analyst.report(title, [])
-    sizes = {name: download_size(image) for name, image in missing}
+    prompter.report(title, [])
+    machine = _machine(config.container.platform)
+    sizes = {name: download_size(image, machine=machine) for name, image in not_pulled}
     width = max(len(name) for name in sizes)
     for name, size in sizes.items():
-        analyst.say(f"  {name:<{width}}  {'size unknown' if size is None else format_size(size)}")
-    analyst.say(f"  {_total(sizes)}")
-    if not analyst.confirm(f"Pull {'it' if len(missing) == 1 else 'them'} now?"):
+        prompter.say(f"  {name:<{width}}  {'size unknown' if size is None else format_size(size)}")
+    prompter.say(f"  {_total(sizes)}")
+    if not prompter.confirm(f"Pull {'it' if len(not_pulled) == 1 else 'them'} now?"):
         detail = "not pulled; `vante tools pull` pulls them when you want them"
-        analyst.report(None, [Check(name="images", status=Status.WARNING, detail=detail)])
+        prompter.report(None, [Check(name="images", status=Status.WARNING, detail=detail)])
         return True
     failed = []
-    for name, image in missing:
+    for name, image in not_pulled:
         try:
             asyncio.run(
                 pull_image(
                     containers,
                     image,
                     platform=config.container.platform,
-                    pulling=lambda name=name, image=image: analyst.say(
+                    pulling=lambda name=name, image=image: prompter.say(
                         f"{name}: pulling {image.by_digest}"
                     ),
-                    progress=lambda line: analyst.say(f"  {line}"),
+                    progress=lambda line: prompter.say(f"  {line}"),
                 )
             )
         except (PullError, RunnerError) as error:
             failed.append(f"{name}: {error}")
     if failed:
         detail = f"couldn't pull {'; '.join(failed)}; run `vante tools pull` to try again"
-        analyst.report(None, [Check(name="images", status=Status.FAILED, detail=detail)])
+        prompter.report(None, [Check(name="images", status=Status.FAILED, detail=detail)])
         return False
-    detail = f"pulled {_count(len(missing), 'image')}"
-    analyst.report(None, [Check(name="images", status=Status.OK, detail=detail)])
+    detail = f"pulled {_count(len(not_pulled), 'image')}"
+    prompter.report(None, [Check(name="images", status=Status.OK, detail=detail)])
     return True
+
+
+def _machine(platform: str | None) -> str | None:
+    """The architecture in a ``--platform`` such as ``linux/arm64``; `None` for the host's."""
+    if platform is None:
+        return None
+    parts = platform.split("/")
+    return parts[1] if len(parts) > 1 else parts[0]
 
 
 async def _not_pulled(
@@ -180,7 +190,7 @@ def _count(number: int, noun: str) -> str:
 
 
 def _provider(
-    analyst: Analyst,
+    prompter: Prompter,
     provider: str,
     config: Config,
     env: Mapping[str, str] | None,
@@ -191,16 +201,16 @@ def _provider(
     ignored = ignored_variables(provider, env)
     configured = api_key_check(provider, config, env)
     if configured.status is Status.OK:
-        analyst.report("LLM provider", [*ignored, configured])
+        prompter.report("LLM provider", [*ignored, configured])
         return True
-    analyst.report("LLM provider", ignored)
+    prompter.report("LLM provider", ignored)
     if not keychain_usable():
-        analyst.report(None, [_no_keychain(provider)])
+        prompter.report(None, [_no_keychain(provider)])
         return False
-    key = analyst.secret(f"{PROVIDER_NAMES[provider]} API key (input is hidden)").strip()
+    key = prompter.secret(f"{PROVIDER_NAMES[provider]} API key (input is hidden)").strip()
     if not key:
         detail = "no key entered; run `vante setup` again to enter one"
-        analyst.report(None, [Check(name=provider, status=Status.FAILED, detail=detail)])
+        prompter.report(None, [Check(name=provider, status=Status.FAILED, detail=detail)])
         return False
     if verify:
         from vante import llm  # loads LangChain, which only this step needs
@@ -208,26 +218,17 @@ def _provider(
         problem = llm.check_api_key(provider, key, config)
         if problem is not None:
             detail = f"not stored: {problem}"
-            analyst.report(None, [Check(name=provider, status=Status.FAILED, detail=detail)])
+            prompter.report(None, [Check(name=provider, status=Status.FAILED, detail=detail)])
             return False
     try:
-        keyring.set_password(KEYRING_SERVICE, provider_account(provider), key)
+        store_provider_key(provider, key)
     except keyring.errors.KeyringError:
-        analyst.report(None, [_no_keychain(provider)])
+        prompter.report(None, [_no_keychain(provider)])
         return False
     checked = "the key works; stored" if verify else "stored without checking it (--no-verify)"
     detail = f"{checked} in {keychain_entry(provider_account(provider))}"
-    analyst.report(None, [Check(name=provider, status=Status.OK, detail=detail)])
+    prompter.report(None, [Check(name=provider, status=Status.OK, detail=detail)])
     return True
-
-
-def keychain_usable() -> bool:
-    """Whether `keyring` has a real OS keychain to store keys in.
-
-    Backends below priority 1 are `keyring`'s placeholders for "none" and the plaintext files
-    of ``keyrings.alt``, which would write the key to disk.
-    """
-    return float(keyring.get_keyring().priority) >= 1
 
 
 def _no_keychain(provider: str) -> Check:
@@ -240,18 +241,18 @@ def _no_keychain(provider: str) -> Check:
     )
 
 
-def _models(analyst: Analyst, path: Path) -> bool:
+def _models(prompter: Prompter, path: Path) -> bool:
     title = "Global config"
     try:
         written = write_default_models(path)
     except (SetupError, OSError) as error:
-        analyst.report(title, [Check(name="models", status=Status.FAILED, detail=str(error))])
+        prompter.report(title, [Check(name="models", status=Status.FAILED, detail=str(error))])
         return False
     if not written:
         detail = f"{path} names a model for every role"
     else:
         detail = f"wrote the defaults for {_join(written)} to {path}"
-    analyst.report(title, [Check(name="models", status=Status.OK, detail=detail)])
+    prompter.report(title, [Check(name="models", status=Status.OK, detail=detail)])
     return True
 
 

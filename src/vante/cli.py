@@ -41,7 +41,7 @@ from vante.inspect import (
     render_graph,
     render_investigations,
 )
-from vante.keys import configured_providers, provider_key
+from vante.keys import providers_without_key
 from vante.project import (
     CONFIG_NAME,
     INVESTIGATIONS_DIR,
@@ -143,7 +143,7 @@ def _offer_setup() -> None:
         config = load_config()
     except ConfigError:
         return  # `vante setup` and `vante doctor` say what is wrong with it
-    if all(provider_key(provider, config) is not None for provider in configured_providers(config)):
+    if not providers_without_key(config):
         return
     if not interactive():
         typer.echo(
@@ -721,7 +721,7 @@ def _print_checks(console: Console, title: str | None, checks: Sequence[Check]) 
     console.print(table)
 
 
-class _TerminalAnalyst:
+class _TerminalPrompter:
     """`vante setup` talking to the analyst in the terminal; `--yes` answers every question."""
 
     def __init__(self, *, yes: bool) -> None:
@@ -757,7 +757,13 @@ def setup(
         ),
     ] = True,
     yes: Annotated[
-        bool, typer.Option("--yes", "-y", help="Answer yes to every question, for scripts.")
+        bool,
+        typer.Option(
+            "--yes",
+            "-y",
+            help="Answer yes to every question, for scripts. A key that isn't configured is "
+            "still read from standard input.",
+        ),
     ] = False,
 ) -> None:
     """Get this machine ready: check the container runtime, pull the adapter images, store the
@@ -771,7 +777,7 @@ def _run_setup(*, minimal: bool = False, verify: bool = True, yes: bool = False)
     try:
         config = load_config()
         ready = run_setup(
-            _TerminalAnalyst(yes=yes),
+            _TerminalPrompter(yes=yes),
             registry=adapter_registry(),
             containers=_containers(config),
             config=config,

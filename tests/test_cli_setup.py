@@ -461,3 +461,23 @@ def test_init_without_a_terminal_only_hints_at_setup(
     )
     assert containers.log == []
     assert (tmp_path / "case" / "vante.db").is_file()
+
+
+def test_the_size_shown_is_for_the_platform_extra_args_pulls_for(
+    containers: FakeContainerCli,
+    provider: FakeProvider,
+    tmp_path: Path,
+    global_config: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("vante.adapters.images.platform.machine", lambda: "x86_64")
+    lock = tmp_path / "images.lock"
+    lock.write_text(lock.read_text().replace("arm64 = 45_600_000", "arm64 = 40_100_000"))
+    global_config.parent.mkdir(parents=True)
+    global_config.write_text('[container]\nextra_args = ["--platform", "linux/arm64"]\n')
+
+    result = runner.invoke(app, ["setup"], input=f"y\n{KEY}\n")
+
+    assert result.exit_code == 0, result.output
+    assert "subfinder 40.1 MB" in lines(result.output)
+    assert containers.pull_platforms == ["linux/arm64", "linux/arm64"]

@@ -236,6 +236,10 @@ _Avoid_: Orphan, zombie, garbage
 An API key an adapter's manifest lists in `required_keys`, by name. It comes only from `[keys] <name>` in the global config, `VANTE_KEYS__<NAME>` or the OS keychain (service `vante`, account `keys.<name>`).
 _Avoid_: Token, credential, secret (for this meaning)
 
+**Provider key**:
+The API key vante uses for an LLM provider, such as Anthropic. It comes only from `VANTE_PROVIDERS__<PROVIDER>__API_KEY`, `[providers.<provider>] api_key` in the global config or the OS keychain (service `vante`, account `providers.<provider>.api_key`), where `vante setup` stores it. The provider SDK's own variables, such as `ANTHROPIC_API_KEY`, are ignored.
+_Avoid_: API token, LLM credential
+
 **Contract record**:
 One line of an adapter's JSONL output: a header, entity, relation, claim or artifact record.
 _Avoid_: Message, event, row

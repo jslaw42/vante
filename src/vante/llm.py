@@ -144,6 +144,8 @@ def check_api_key(provider: str, key: str, config: Config) -> str | None:
         return f"the key may not use {config.models.for_role(role)}"
     except anthropic.APIStatusError as error:
         answer = f"the provider answered with HTTP {error.status_code}: {error.message}"
+        if error.status_code >= 500:
+            answer += "; try again later, or run `vante setup --no-verify` to store it unchecked"
         return _redact(answer, key, provider)
     except anthropic.APIConnectionError:
         return (
@@ -173,10 +175,11 @@ def _parse_role(role: ModelRole | str) -> ModelRole:
 
 
 def _missing_key_message(provider: str) -> str:
-    foreign_var = IGNORED_PROVIDER_VARIABLES[provider][0]
+    ignored = [name for name in IGNORED_PROVIDER_VARIABLES[provider] if os.environ.get(name, "")]
     note = (
-        f" ({foreign_var} is set in the environment, but vante ignores it by design)"
-        if os.environ.get(foreign_var, "") != ""
+        f" ({' and '.join(ignored)} {'is' if len(ignored) == 1 else 'are'} set in the "
+        "environment, but vante ignores it by design)"
+        if ignored
         else ""
     )
     return (

@@ -91,6 +91,26 @@ def provider_key_source(
     return keychain_entry(provider_account(provider))
 
 
+def providers_without_key(config: Config) -> list[str]:
+    """The providers of the models `config` selects that no secret source has a key for."""
+    return [p for p in configured_providers(config) if provider_key(p, config) is None]
+
+
+def keychain_usable() -> bool:
+    """Whether `keyring` has a real OS keychain to store keys in.
+
+    Backends below priority 1 are `keyring`'s placeholders for "none" and the plaintext files
+    of ``keyrings.alt``, which would write the key to disk.
+    """
+    return float(keyring.get_keyring().priority) >= 1
+
+
+def store_provider_key(provider: str, key: str) -> None:
+    """Store `provider`'s API key in the OS keychain; raises `keyring.errors.KeyringError`
+    when the keychain can't take it."""
+    keyring.set_password(KEYRING_SERVICE, provider_account(provider), key)
+
+
 def keychain_entry(account: str) -> str:
     """Where in the OS keychain the key stored under `account` lives, as the analyst reads it."""
     return f"the OS keychain (service {KEYRING_SERVICE}, account {account})"
