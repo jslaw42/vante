@@ -13,10 +13,11 @@ The egress is the run's egress profile (`vante.egress`, ADR-0021). The HTTP
 client ignores proxy variables in the environment, because a proxy taken from
 there would make the egress recorded in the evidence untrue (design §5,
 "Egress"). A proxy profile whose proxy can't be reached refuses a native run
-before it starts, a `direct` run refuses while a proxy variable is set, and a
-container run under a proxy profile is refused until proxied container runs
-exist. The client speaks HTTP/2, the minimum RFC 8484 recommends for DoH;
-Quad9, the default resolver, answers HTTP/1.1 requests with 505.
+before it starts, and a `direct` run refuses while a proxy variable is set. A
+container run under a proxy profile goes through the egress forwarder, which
+probes the proxy from inside Docker's network before the tool starts. The
+client speaks HTTP/2, the minimum RFC 8484 recommends for DoH; Quad9, the
+default resolver, answers HTTP/1.1 requests with 505.
 """
 
 import asyncio
@@ -45,7 +46,7 @@ from vante.adapters.registry import (
     UnknownAdapterError,
     bundled_registry,
 )
-from vante.config import DIRECT, Config, load_config
+from vante.config import Config, load_config
 from vante.container_runner import ContainerCli, DockerCli, container_run
 from vante.egress import (
     Egress,
@@ -101,9 +102,8 @@ async def run_adapter(
     configured `container.cli`.
     """
     install_log_scrubbing()
-    manifest, native = _runnable_adapter(
-        bundled_registry() if registry is None else registry, adapter
-    )
+    registry = bundled_registry() if registry is None else registry
+    manifest, native = _runnable_adapter(registry, adapter)
     async with await Store.open(project) as store:
         # Checked first: the name becomes a path when the investigation's config is read.
         if investigation not in {i.name for i in await store.investigations()}:
@@ -142,15 +142,9 @@ async def run_adapter(
                 transport = egress_transport(egress, network)
             summary = await _run(native, config, store, inputs, investigation, egress, transport)
         else:
-            if egress.proxy is not None:
-                raise RunnerError(
-                    f"the egress profile {egress.profile} is selected for {manifest.name}, but "
-                    "vante can't send container adapter traffic through a proxy yet; select "
-                    f"{DIRECT} to run it"
-                )
             cli = DockerCli(config.container.cli) if containers is None else containers
             summary = await _run_container(
-                cli, config, manifest, store, inputs, investigation, project, egress
+                cli, config, manifest, store, inputs, investigation, project, egress, registry
             )
         return AdapterRunResult(
             input=target,
@@ -186,8 +180,17 @@ async def _run_container(
     investigation: str,
     project: Path,
     egress: Egress,
+    registry: Registry,
 ) -> AdapterRunSummary:
-    async with container_run(cli, config, manifest, inputs, project=project) as run:
+    async with container_run(
+        cli,
+        config,
+        manifest,
+        inputs,
+        project=project,
+        egress=egress,
+        forwarder=registry.egress_forwarder,
+    ) as run:
         metadata = AdapterRunMetadata(
             manifest=manifest,
             inputs=inputs,

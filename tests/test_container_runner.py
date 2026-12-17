@@ -10,7 +10,11 @@ import json
 import os
 import re
 import stat
+import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import override
 
 import pytest
 from fake_containers import FakeContainerCli, FakeRun, jsonl
@@ -18,6 +22,7 @@ from fake_containers import FakeContainerCli, FakeRun, jsonl
 from vante import container_runner
 from vante.adapters.base import AdapterRunError, RunnerError
 from vante.adapters.registry import Registry, load_registry
+from vante.container_runner import Completed
 from vante.ingest import IngestError
 from vante.project import init_project, new_investigation
 from vante.runner import run_adapter
@@ -98,6 +103,24 @@ async def test_a_container_run_stores_its_records_on_evidence_with_the_image_dig
     assert evidence.endpoint is None
 
 
+class _Lease(str):
+    """Matches the `vante.expires=<unix time>` label of a run, whatever its time. A `str`, so
+    Python asks it first when it is compared with one."""
+
+    __slots__ = ()
+
+    @override
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, str) and re.fullmatch(r"vante\.expires=[0-9]+", other) is not None
+
+    @override
+    def __hash__(self) -> int:
+        return 0
+
+
+LEASE = _Lease("vante.expires=<unix time>")
+
+
 def hardened_run(token: str, user: str = f"{os.getuid()}:{os.getgid()}") -> list[str]:
     """ADR-0020's `docker run` flags up to `--user`, for the container `vante-<token>`."""
     return [
@@ -110,6 +133,8 @@ def hardened_run(token: str, user: str = f"{os.getuid()}:{os.getgid()}") -> list
         f"vante-{token}",
         "--label",
         f"vante.run={token}",
+        "--label",
+        LEASE,
         "--read-only",
         "--tmpfs",
         # The container's /tmp, sized at the manifest's 64m, in bytes.
@@ -295,11 +320,12 @@ async def test_the_recorded_command_leaves_out_the_run_directory_uid_and_network
         project, "subfinder", E1, "acme", registry=registry(), containers=containers
     )
 
-    _, token = only_run(containers)
+    run, token = only_run(containers)
     evidence = await evidence_of(project, result.summary.evidence)
+    lease = run.args[run.args.index(f"vante.run={token}") + 2]
     assert evidence.command == (
         f"docker run --rm -i --pull never --name vante-{token} --label vante.run={token} "
-        "--read-only --tmpfs /tmp:rw,nosuid,nodev,size=67108864 --cap-drop ALL "
+        f"--label {lease} --read-only --tmpfs /tmp:rw,nosuid,nodev,size=67108864 --cap-drop ALL "
         "--security-opt no-new-privileges --user '<uid>:<gid>' --pids-limit 128 "
         "--memory 536870912 --cpus 1.5 --mount 'type=bind,src=<artifacts>,dst=/artifacts' "
         "--network '<egress-network>' "
@@ -612,22 +638,6 @@ async def test_a_cancelled_run_kills_its_container_and_stores_nothing(project: P
     assert no_run_directories(project)
 
 
-async def test_a_container_run_under_a_proxy_profile_is_refused_never_run_direct(
-    project: Path, tmp_path: Path
-) -> None:
-    # Proxied container runs come with the egress forwarder; until then, fail closed (ADR-0021).
-    write_config(
-        tmp_path,
-        '[egress]\nprofile = "tor"\n[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n',
-    )
-    containers = FakeContainerCli(stdout=FOUND_WWW)
-
-    message = await failed(project, containers, RunnerError)
-
-    assert "egress profile tor" in message
-    assert containers.runs == []
-
-
 async def test_an_unproxyable_container_adapter_gets_the_direct_pin_hint_under_a_proxy_profile(
     project: Path, tmp_path: Path
 ) -> None:
@@ -777,3 +787,524 @@ async def test_cleanup_removes_a_0o000_run_directory_without_mutating_parent_per
 
     assert no_run_directories(project)
     assert stat.S_IMODE(runs_dir.stat().st_mode) == 0o750
+
+
+# Proxied runs: the egress network and the egress forwarder (ADR-0021).
+
+FORWARDER = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "11" * 32
+TOR = '[egress]\nprofile = "tor"\n[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n'
+
+
+@pytest.fixture
+def host(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+    """Which OS vante runs on, so the tests don't depend on the machine running them."""
+
+    def on(platform: str) -> None:
+        monkeypatch.setattr(sys, "platform", platform)
+
+    on("darwin")
+    return on
+
+
+def tokens(containers: FakeContainerCli) -> str:
+    """The token of the one run vante started."""
+    _, token = only_run(containers)
+    return token
+
+
+def forwarder_run(token: str, *extra: str) -> tuple[str, ...]:
+    """The forwarder's hardened `docker run -d` on the egress network."""
+    return (
+        "run",
+        "-d",
+        "--rm",
+        "--pull",
+        "never",
+        "--name",
+        f"vante-forwarder-{token}",
+        "--label",
+        f"vante.run={token}",
+        "--label",
+        LEASE,
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,nosuid,nodev,size=16777216",  # noqa: S108
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--user",
+        f"{os.getuid()}:{os.getgid()}",
+        "--pids-limit",
+        "64",
+        "--memory",
+        "67108864",
+        "--cpus",
+        "0.5",
+        "--network",
+        f"vante-egress-{token}",
+        *extra,
+        "-e",
+        "UPSTREAM_HOST",
+        "-e",
+        "UPSTREAM_PORT",
+        FORWARDER,
+    )
+
+
+STALE_CLEANUP = [
+    (
+        "ps",
+        "-a",
+        "--filter",
+        "label=vante.run",
+        "--format",
+        '{{.Names}}\t{{.Label "vante.expires"}}',
+    ),
+    (
+        "network",
+        "ls",
+        "--filter",
+        "label=vante.run",
+        "--format",
+        '{{.Name}}\t{{.Label "vante.expires"}}',
+    ),
+]
+
+
+def proxied_setup(token: str, *forwarder_extra: str) -> list[tuple[str, ...]]:
+    """What a proxied run does before the tool starts, after the image checks."""
+    return [
+        *STALE_CLEANUP,
+        (
+            "network",
+            "create",
+            "--internal",
+            "--label",
+            f"vante.run={token}",
+            "--label",
+            LEASE,
+            f"vante-egress-{token}",
+        ),
+        forwarder_run(token, *forwarder_extra),
+        ("network", "connect", "bridge", f"vante-forwarder-{token}"),
+        (
+            "inspect",
+            "--format",
+            f'{{{{(index .NetworkSettings.Networks "vante-egress-{token}").IPAddress}}}}',
+            f"vante-forwarder-{token}",
+        ),
+        (
+            "exec",
+            f"vante-forwarder-{token}",
+            "python3",
+            "-I",
+            "-B",
+            "/opt/vante/forwarder.py",
+            "--probe",
+        ),
+    ]
+
+
+def teardown(token: str) -> list[tuple[str, ...]]:
+    """What every proxied run does last, however it ends."""
+    return [
+        ("rm", "-f", f"vante-forwarder-{token}", f"vante-{token}"),
+        ("network", "rm", f"vante-egress-{token}"),
+    ]
+
+
+def image_checks() -> list[tuple[str, ...]]:
+    return [
+        ("image", "inspect", "--format", "{{.Id}}", IMAGE),
+        ("image", "inspect", "--format", "{{.Id}}", FORWARDER),
+    ]
+
+
+async def test_a_proxied_run_goes_through_an_internal_network_and_the_egress_forwarder(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(tmp_path, TOR)
+    containers = FakeContainerCli(stdout=FOUND_WWW)
+
+    await run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
+
+    run, token = only_run(containers)
+    assert containers.log == [
+        *image_checks(),
+        *proxied_setup(token),
+        run.args,
+        *teardown(token),
+    ]
+    assert list(run.args[run.args.index("--network") :]) == [
+        "--network",
+        f"vante-egress-{token}",
+        "--dns",
+        "127.0.0.1",
+        *CLEARED_PROXY_ARGS,
+        "-e",
+        "ADAPTER_PROXY",
+        IMAGE,
+    ]
+    assert not run.run_dir.exists()
+
+
+async def test_adapter_proxy_points_at_the_forwarder_and_its_value_stays_out_of_argv_and_evidence(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(
+        tmp_path,
+        '[egress]\nprofile = "corp"\n'
+        '[egress.profiles.corp]\nurl = "http://analyst:s%40cret@proxy.corp.example:3128"\n',
+    )
+    containers = FakeContainerCli(stdout=FOUND_WWW, forwarder_ip="10.89.0.7")
+
+    result = await run_adapter(
+        project, "subfinder", E1, "acme", registry=registry(), containers=containers
+    )
+
+    run, _ = only_run(containers)
+    assert run.env == {"ADAPTER_PROXY": "http://analyst:s%40cret@10.89.0.7:1080"}
+    [forwarder] = [c for c in containers.calls if c.args[:2] == ("run", "-d")]
+    assert forwarder.env == {"UPSTREAM_HOST": "proxy.corp.example", "UPSTREAM_PORT": "3128"}
+    everything = " ".join(arg for command in containers.log for arg in command)
+    for secret in ("s%40cret", "s@cret", "proxy.corp.example", "3128", "10.89.0.7"):
+        assert secret not in everything
+    evidence = await evidence_of(project, result.summary.evidence)
+    assert evidence.egress == "corp (http)"
+    assert " --network '<egress-network>' --dns 127.0.0.1 " in evidence.command
+    assert evidence.command.endswith(f" -e no_proxy= -e ADAPTER_PROXY {IMAGE}")
+    for secret in ("s%40cret", "analyst", "proxy.corp.example", "3128", "10.89.0.7"):
+        assert secret not in evidence.command
+
+
+@pytest.mark.parametrize(
+    "url", ["socks5h://127.0.0.1:9050", "socks5h://localhost:9050", "socks5h://[::1]:9050"]
+)
+async def test_a_loopback_proxy_is_rewritten_to_the_host_alias_for_the_forwarder_only(
+    project: Path, tmp_path: Path, host: Callable[[str], None], url: str
+) -> None:
+    write_config(tmp_path, f'[egress]\nprofile = "tor"\n[egress.profiles.tor]\nurl = "{url}"\n')
+    containers = FakeContainerCli(stdout=FOUND_WWW)
+
+    await run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
+
+    run, _ = only_run(containers)
+    [forwarder] = [c for c in containers.calls if c.args[:2] == ("run", "-d")]
+    assert forwarder.env == {"UPSTREAM_HOST": "host.docker.internal", "UPSTREAM_PORT": "9050"}
+    assert run.env == {"ADAPTER_PROXY": "socks5h://172.30.0.2:1080"}
+    # Docker Desktop, OrbStack and Colima resolve the alias themselves: no --add-host, no info.
+    assert "--add-host" not in forwarder.args
+    assert not [c for c in containers.calls if c.args[0] == "info"]
+
+
+async def test_on_a_native_linux_daemon_the_forwarder_maps_the_host_alias_to_the_gateway(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    host("linux")
+    write_config(tmp_path, TOR)
+    containers = FakeContainerCli(stdout=FOUND_WWW, daemon="Ubuntu 24.04.1 LTS\tci-runner")
+
+    await run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
+
+    run, token = only_run(containers)
+    assert containers.log == [
+        *image_checks(),
+        *STALE_CLEANUP,
+        proxied_setup(token)[2],
+        ("info", "--format", "{{.OperatingSystem}}\t{{.Name}}"),
+        forwarder_run(token, "--add-host", "host.docker.internal:host-gateway"),
+        *proxied_setup(token)[4:],
+        run.args,
+        *teardown(token),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("daemon", "cli"),
+    [
+        ("Docker Desktop\tdocker-desktop", "docker"),
+        ("Ubuntu 24.04.1 LTS\tcolima", "docker"),
+        ("Ubuntu 24.04.1 LTS\tcolima-work", "docker"),
+        ("Alpine Linux v3.20\tlima-rancher-desktop", "docker"),
+    ],
+)
+async def test_a_linux_host_whose_daemon_runs_in_a_vm_gets_no_gateway_mapping(
+    project: Path, tmp_path: Path, host: Callable[[str], None], daemon: str, cli: str
+) -> None:
+    host("linux")
+    write_config(tmp_path, TOR)
+    containers = FakeContainerCli(stdout=FOUND_WWW, daemon=daemon)
+
+    await run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
+
+    [forwarder] = [c for c in containers.calls if c.args[:2] == ("run", "-d")]
+    assert "--add-host" not in forwarder.args
+
+
+async def test_podman_on_linux_is_native_without_asking_docker_info(
+    project: Path, tmp_path: Path, host: Callable[[str], None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host("linux")
+    monkeypatch.setenv("VANTE_CONTAINER__CLI", "podman")
+    write_config(tmp_path, TOR)
+    containers = FakeContainerCli(stdout=FOUND_WWW)
+
+    await run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
+
+    [forwarder] = [c for c in containers.calls if c.args[:2] == ("run", "-d")]
+    assert forwarder.args[forwarder.args.index("--add-host") + 1] == (
+        "host.docker.internal:host-gateway"
+    )
+    assert "--userns=keep-id" in forwarder.args
+    assert not [c for c in containers.calls if c.args[0] == "info"]
+
+
+async def test_a_proxy_the_forwarder_cant_reach_refuses_the_run_and_removes_the_forwarder(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(
+        tmp_path,
+        '[egress]\nprofile = "tor"\n'
+        '[egress.profiles.tor]\nurl = "socks5h://user:hunter2@127.0.0.1:9050"\n',
+    )
+    probe = Completed(exit_status=1, stdout="", stderr="upstream unreachable: Connection refused\n")
+    containers = FakeContainerCli(stdout=FOUND_WWW, results={"exec": probe})
+
+    message = await failed(project, containers, RunnerError)
+
+    assert message == (
+        "the egress profile tor can't reach its proxy socks5h://***@127.0.0.1:9050 from the "
+        "egress forwarder (upstream unreachable: Connection refused); the run is refused "
+        "rather than sent direct"
+    )
+    assert containers.runs == []
+    token = containers.log[-1][-1].removeprefix("vante-egress-")
+    assert containers.log == [*image_checks(), *proxied_setup(token), *teardown(token)]
+
+
+async def test_on_native_linux_an_unreachable_loopback_proxy_gets_advice_to_bind_the_bridge(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    host("linux")
+    write_config(tmp_path, TOR)
+    probe = Completed(exit_status=1, stdout="", stderr="upstream unreachable: timed out\n")
+    containers = FakeContainerCli(
+        stdout=FOUND_WWW, daemon="Ubuntu 24.04.1 LTS\tci-runner", results={"exec": probe}
+    )
+
+    message = await failed(project, containers, RunnerError)
+
+    assert message.startswith("the egress profile tor can't reach its proxy ")
+    assert message.endswith(
+        "bind it on the bridge too, for example `SocksPort 172.17.0.1:9050` for Tor"
+    )
+    assert containers.runs == []
+
+
+async def test_a_forwarder_that_wont_start_refuses_the_run_and_still_removes_the_network(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(tmp_path, TOR)
+    refused = Completed(exit_status=125, stdout="", stderr="docker: Error response: no space\n")
+    containers = FakeContainerCli(stdout=FOUND_WWW, results={"run": refused})
+
+    message = await failed(project, containers, RunnerError)
+
+    assert message == (
+        "vante couldn't start the egress forwarder (exit status 125):\n"
+        "  docker: Error response: no space"
+    )
+    assert containers.runs == []
+    token = containers.log[-1][-1].removeprefix("vante-egress-")
+    assert containers.log[-2:] == teardown(token)
+
+
+async def test_a_missing_forwarder_image_is_refused_with_a_hint_to_pull_it(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(tmp_path, TOR)
+    containers = FakeContainerCli(stdout=FOUND_WWW, missing_images={FORWARDER})
+
+    message = await failed(project, containers, RunnerError)
+
+    assert message == (
+        "the egress forwarder image isn't present locally; run `vante tools pull egress-forwarder`"
+    )
+    assert containers.log == image_checks()
+
+
+async def test_an_unpinned_forwarder_refuses_a_proxied_run(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(tmp_path, TOR)
+    lock = tmp_path / "images.lock"
+    lock.write_text(
+        "\n".join(
+            line
+            for line in (REGISTRY_FIXTURES / "images.lock").read_text().splitlines()
+            if not line.startswith("egress-forwarder")
+        ),
+        encoding="utf-8",
+    )
+    unpinned = load_registry(adapters_dir=REGISTRY_FIXTURES / "adapters", lock=lock)
+    containers = FakeContainerCli(stdout=FOUND_WWW)
+
+    with pytest.raises(RunnerError) as caught:
+        await run_adapter(
+            project, "subfinder", E1, "acme", registry=unpinned, containers=containers
+        )
+
+    assert str(caught.value) == (
+        "images.lock pins no egress forwarder image, so vante can't run subfinder under the "
+        "egress profile tor"
+    )
+    assert containers.runs == []
+
+
+async def test_a_failed_proxied_run_removes_the_forwarder_and_network(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(tmp_path, TOR)
+    containers = FakeContainerCli(stdout=FOUND_WWW, stderr=b"[FTL] boom\n", exit_status=2)
+
+    await failed(project, containers)
+
+    run, token = only_run(containers)
+    assert containers.log == [*image_checks(), *proxied_setup(token), run.args, *teardown(token)]
+
+
+async def test_a_proxied_run_that_times_out_is_killed_then_its_forwarder_and_network_removed(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(tmp_path, TOR)
+    (project / "vante.toml").write_text("[adapters.subfinder.limits]\ntimeout = 0.05\n")
+    containers = FakeContainerCli(stdout=jsonl(HEADER, WWW), hangs=True)
+
+    message = await failed(project, containers)
+
+    assert message == "the subfinder adapter run timed out after 0.05 s"
+    run, token = only_run(containers)
+    assert containers.log == [
+        *image_checks(),
+        *proxied_setup(token),
+        run.args,
+        ("kill", f"vante-{token}"),
+        *teardown(token),
+    ]
+
+
+async def test_a_cancelled_proxied_run_kills_its_container_and_removes_forwarder_and_network(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(tmp_path, TOR)
+    containers = FakeContainerCli(stdout=jsonl(HEADER, WWW), hangs=True)
+    before = await snapshot(project)
+    task = asyncio.create_task(
+        run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
+    )
+    while not containers.runs and not task.done():
+        await asyncio.sleep(0)
+    if task.done():
+        await task
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    run, token = only_run(containers)
+    assert containers.log == [
+        *image_checks(),
+        *proxied_setup(token),
+        run.args,
+        ("kill", f"vante-{token}"),
+        *teardown(token),
+    ]
+    assert await snapshot(project) == before
+    assert no_run_directories(project)
+
+
+async def test_a_run_cancelled_while_the_forwarder_starts_still_removes_the_network(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(tmp_path, TOR)
+    containers = FakeContainerCli(stdout=FOUND_WWW, hanging={"exec"})
+    task = asyncio.create_task(
+        run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
+    )
+    while not any(c.args[0] == "exec" for c in containers.calls) and not task.done():
+        await asyncio.sleep(0)
+    if task.done():
+        await task
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    token = containers.log[-1][-1].removeprefix("vante-egress-")
+    assert containers.log == [*image_checks(), *proxied_setup(token), *teardown(token)]
+    assert containers.runs == []
+    assert no_run_directories(project)
+
+
+async def test_every_container_and_network_of_a_run_is_leased_until_after_its_timeout(
+    project: Path, tmp_path: Path, host: Callable[[str], None]
+) -> None:
+    write_config(tmp_path, TOR)
+    containers = FakeContainerCli(stdout=FOUND_WWW)
+    started = time.time()
+
+    await run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
+
+    _, token = only_run(containers)
+    leases = {
+        command[command.index(f"vante.run={token}") + 2]
+        for command in containers.log
+        if f"vante.run={token}" in command
+    }
+    assert len(leases) == 1
+    [lease] = leases
+    # The fixture's 300 s timeout, plus 300 s for setup, the kill deadline and teardown.
+    expires = int(lease.removeprefix("vante.expires="))
+    assert started + 600 - 1 <= expires <= time.time() + 600
+    labelled = [c[:2] for c in containers.log if f"vante.run={token}" in c]
+    assert labelled == [("network", "create"), ("run", "-d"), ("run", "--rm")]
+
+
+async def test_a_run_first_removes_labelled_leftovers_whose_lease_is_past(
+    project: Path, host: Callable[[str], None]
+) -> None:
+    now = int(time.time())
+    containers = FakeContainerCli(
+        stdout=FOUND_WWW,
+        leftovers=(
+            f"vante-forwarder-aaaa\t{now - 10}\n"
+            f"vante-busy\t{now + 600}\n"
+            "vante-old\t\n"  # labelled by a vante from before leases
+            f"vante-aaaa\t{now - 10}\n"
+        ),
+        leftover_networks=f"vante-egress-aaaa\t{now - 10}\nvante-egress-busy\t{now + 600}\n",
+    )
+
+    await run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
+
+    run, _ = only_run(containers)
+    assert containers.log == [
+        ("image", "inspect", "--format", "{{.Id}}", IMAGE),
+        STALE_CLEANUP[0],
+        ("rm", "-f", "vante-forwarder-aaaa", "vante-old", "vante-aaaa"),
+        STALE_CLEANUP[1],
+        ("network", "rm", "vante-egress-aaaa"),
+        run.args,
+    ]
+
+
+async def test_a_container_cli_that_cant_list_leftovers_doesnt_stop_the_run(
+    project: Path, host: Callable[[str], None]
+) -> None:
+    broken = Completed(exit_status=1, stdout="vante-x\t1\n", stderr="unknown flag: --format\n")
+    containers = FakeContainerCli(stdout=FOUND_WWW, results={"ps": broken, "network ls": broken})
+
+    await run_adapter(project, "subfinder", E1, "acme", registry=registry(), containers=containers)
+
+    assert not [c for c in containers.calls if c.args[0] == "rm" or c.args[:2] == ("network", "rm")]

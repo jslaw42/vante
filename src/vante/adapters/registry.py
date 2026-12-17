@@ -3,7 +3,8 @@
 Native adapters are built in. Container adapters are known from their `manifest.toml` in the
 adapters directory, and their image and version from `images.lock`. A directory in the
 adapters directory without a manifest, such as the egress forwarder's, is an image but not an
-adapter. A container adapter that has a manifest but no pin is known, but can't run.
+adapter: the registry keeps its pin apart. A container adapter that has a manifest but no pin is
+known, but can't run.
 """
 
 from collections.abc import Callable, Iterator, Mapping
@@ -14,7 +15,7 @@ from typing import Any, ClassVar
 
 from vante.adapters.base import Adapter, AdapterManifest
 from vante.adapters.dns import DnsAdapter
-from vante.adapters.images import ADAPTER_NAME, read_images_lock
+from vante.adapters.images import ADAPTER_NAME, PinnedImage, read_images_lock
 from vante.adapters.manifest import MANIFEST_FILE, ManifestError, ManifestFile, read_manifest_file
 from vante.config import Config, DnsSettings
 
@@ -108,6 +109,9 @@ def bundled_adapters_dir() -> Path:
 IMAGES_LOCK = _PACKAGE / "images.lock"
 """The images this vante release pins."""
 
+EGRESS_FORWARDER = "egress-forwarder"
+"""The egress forwarder's name in `adapters/` and `images.lock`: an image, not an adapter."""
+
 
 class UnknownAdapterError(LookupError):
     """No adapter has the name that was asked for."""
@@ -118,6 +122,8 @@ class Registry:
     """Every known adapter, by name."""
 
     adapters: Mapping[str, RegisteredAdapter]
+    egress_forwarder: PinnedImage | None = None
+    """The egress forwarder's image, or `None` while `images.lock` doesn't pin it (ADR-0021)."""
 
     def get(self, name: str) -> RegisteredAdapter:
         """The adapter called `name`; `UnknownAdapterError` names the known ones."""
@@ -153,7 +159,7 @@ def load_registry(*, adapters_dir: Path, lock: Path) -> Registry:
         image = images.get(name)
         manifest = None if image is None else manifest_file.adapter_manifest(name, image)
         adapters[name] = ContainerAdapter(name=name, manifest_file=manifest_file, manifest=manifest)
-    return Registry(adapters)
+    return Registry(adapters, egress_forwarder=images.get(EGRESS_FORWARDER))
 
 
 def bundled_registry() -> Registry:

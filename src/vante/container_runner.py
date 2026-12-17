@@ -14,6 +14,21 @@ A run fails with `AdapterRunError`, and nothing of it may be ingested, when the 
 outlasts its timeout (it is killed first), exits non-zero, writes more than `STDOUT_CAP`
 bytes to stdout, or writes a line that isn't a contract record. A cancelled run kills its
 container too, then lets the cancellation through.
+
+Under a proxy profile the run is proxied (ADR-0021): the container joins a per-run
+`--internal` network, `vante-egress-<token>`, whose only other member is the egress
+forwarder, a relay with a second leg on the bridge that passes its traffic to the proxy. The
+container gets no DNS of its own (`--dns 127.0.0.1`) and the proxy as `ADAPTER_PROXY`,
+pointed at the forwarder's IP. The proxy's address reaches the forwarder only through its
+environment, and `ADAPTER_PROXY` reaches the container the same way, so neither is in argv
+or the recorded command. A probe from the forwarder checks the proxy is reachable before the
+container starts; if it isn't, the run is refused, never sent direct. The forwarder and the
+network are removed however the run ends.
+
+Everything vante starts carries `vante.run=<token>` and a `vante.expires=<unix time>` lease,
+which is past only once the run would have ended in any case. Each run starts by removing
+the labelled containers and networks whose lease is past: leftovers of a run that vante
+couldn't clean up after, because it was killed, say.
 """
 
 import asyncio
@@ -25,8 +40,10 @@ import secrets
 import shlex
 import shutil
 import stat
-from collections.abc import AsyncGenerator, Sequence
-from dataclasses import dataclass, replace
+import sys
+import time
+from collections.abc import AsyncGenerator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
@@ -42,6 +59,7 @@ from vante.adapters.base import (
 )
 from vante.adapters.images import PinnedImage
 from vante.config import Config
+from vante.egress import Egress, is_loopback, proxy_address, proxy_via, shown_proxy
 from vante.schema import AdapterInput, ContractRecord, parse_record
 from vante.store.artifacts import DIRECTORY_NAME as ARTIFACTS_DIR
 
@@ -79,6 +97,21 @@ _CLEARED_PROXY_VARS = (
 client proxy config (`~/.docker/config.json`) cannot inject a proxy into a direct run."""
 _DOCKER_ERROR = 125
 """The exit status `docker run` and `podman run` use when the container didn't start."""
+_LEASE_MARGIN = 300
+"""Seconds a run's lease outlasts its timeout: setup, the kill deadline and teardown."""
+_CLEANUP_DEADLINE = 30.0
+"""Seconds removing stale leftovers, or a run's forwarder and network, may take."""
+_LOOPBACK_ALIAS = "host.docker.internal"
+"""The name a container reaches the host by, which a loopback proxy is rewritten to."""
+_FORWARDER_PORT = 1080
+"""Where the egress forwarder listens on the egress network."""
+_FORWARDER_PROBE = ("python3", "-I", "-B", "/opt/vante/forwarder.py", "--probe")
+_FORWARDER_RESOURCES = Resources(memory=64 * 2**20, cpus=0.5, pids=64, tmpfs_size=16 * 2**20)
+"""The forwarder is a small asyncio relay: one process, one thread, little memory."""
+_NO_DNS = "127.0.0.1"
+"""The proxied container's DNS server: its own loopback, where nothing answers."""
+_VM_DAEMONS = ("colima", "lima-")
+"""`docker info` names of daemons that run in a Lima VM, even on a Linux host."""
 
 
 class ContainerProcess(Protocol):
@@ -95,11 +128,30 @@ class ContainerProcess(Protocol):
         ...
 
 
-class ContainerCli(Protocol):
-    """The container CLI, as the container runner uses it: run, kill and image inspection."""
+@dataclass(frozen=True, kw_only=True)
+class Completed:
+    """A container CLI command that ran to its end: its exit status and output."""
 
-    async def run(self, args: Sequence[str], *, stdin: bytes) -> ContainerProcess:
-        """Start the CLI with `args` (`run …`), and write `stdin` to it, then close it."""
+    exit_status: int
+    stdout: str
+    stderr: str
+
+
+class ContainerCli(Protocol):
+    """The container CLI, as the container runner uses it: run, kill and image inspection,
+    and `call` for every other command (networks, the egress forwarder, cleanup)."""
+
+    async def run(
+        self, args: Sequence[str], *, stdin: bytes, env: Mapping[str, str] | None = None
+    ) -> ContainerProcess:
+        """Start the CLI with `args` (`run …`), and write `stdin` to it, then close it.
+
+        `env` is added to the CLI's environment, for `-e NAME` to pass by name.
+        """
+        ...
+
+    async def call(self, args: Sequence[str], *, env: Mapping[str, str] | None = None) -> Completed:
+        """Run the CLI with `args` to its end, with `env` added to its environment."""
         ...
 
     async def kill(self, name: str) -> None:
@@ -156,11 +208,15 @@ async def container_run(
     inputs: Sequence[InputEntity],
     *,
     project: Path,
+    egress: Egress,
+    forwarder: PinnedImage | None,
 ) -> AsyncGenerator[ContainerRun]:
-    """Run the container adapter `manifest` over `inputs`; remove the run directory after.
+    """Run the container adapter `manifest` over `inputs` with `egress`; remove the run
+    directory after. `forwarder` is the egress forwarder's image, for a proxied run.
 
-    Raises `RunnerError` before anything starts when the run would be as root or the image
-    isn't present locally, and `AdapterRunError` when the run fails.
+    Raises `RunnerError` before the container starts when the run would be as root, an image
+    isn't present locally, or the egress forwarder can't be set up or can't reach the proxy,
+    and `AdapterRunError` when the run fails.
     """
     image = manifest.image
     if image is None:
@@ -176,25 +232,44 @@ async def container_run(
             f"the {manifest.name} image isn't present locally; "
             f"run `vante tools pull {manifest.name}`"
         )
+    if egress.proxy is not None:
+        if forwarder is None:
+            raise RunnerError(
+                "images.lock pins no egress forwarder image, so vante can't run "
+                f"{manifest.name} under the egress profile {egress.profile}"
+            )
+        if not await cli.has_image(forwarder.by_digest):
+            raise RunnerError(
+                "the egress forwarder image isn't present locally; "
+                "run `vante tools pull egress-forwarder`"
+            )
+    await _remove_stale(cli)
+    limits = effective_limits(manifest, config)
     token = secrets.token_hex(8)
+    host = _Host(
+        cli=config.container.cli,
+        token=token,
+        user=f"{uid}:{gid}",
+        lease=int(time.time() + limits.timeout.total_seconds()) + _LEASE_MARGIN,
+    )
     run_dir = project.resolve() / RUNS_DIR / token
     run_dir.mkdir(parents=True, mode=0o700)
     try:
-        flags = _Flags(
-            cli=config.container.cli,
-            token=token,
-            run_dir=run_dir,
-            user=f"{uid}:{gid}",
-            network=_DIRECT_NETWORK,
-            limits=effective_limits(manifest, config),
-            extra_args=config.container.extra_args,
-            image=image,
-        )
-        stdin = AdapterInput(
-            inputs=tuple(inputs),
-            settings={"timeout_seconds": _timeout_budget(flags.limits.timeout)},
-        )
-        yield await _run(cli, flags, manifest, stdin.model_dump_json().encode())
+        async with _route(cli, host, egress, forwarder) as route:
+            flags = _Flags(
+                host=host,
+                run_dir=run_dir,
+                route=route,
+                limits=limits,
+                extra_args=config.container.extra_args,
+                image=image,
+            )
+            stdin = AdapterInput(
+                inputs=tuple(inputs),
+                settings={"timeout_seconds": _timeout_budget(limits.timeout)},
+            )
+            run = await _run(cli, flags, manifest, stdin.model_dump_json().encode())
+        yield run
     finally:
         await asyncio.to_thread(_remove, run_dir)
 
@@ -206,45 +281,23 @@ def _timeout_budget(timeout: timedelta) -> int:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _Flags:
-    """Everything the `docker run` argv is built from."""
+class _Host:
+    """What every container vante starts for one run shares."""
 
     cli: str
     token: str
-    run_dir: Path
     user: str
-    network: str
-    limits: Limits
-    extra_args: Sequence[str]
-    image: PinnedImage
+    """`<uid>:<gid>`, the analyst's."""
+    lease: int
+    """The unix time after which anything left of the run is stale."""
 
     @property
-    def name(self) -> str:
-        return f"vante-{self.token}"
+    def labels(self) -> list[str]:
+        return ["--label", f"vante.run={self.token}", "--label", f"vante.expires={self.lease}"]
 
-    def args(self) -> list[str]:
-        """The argv after the CLI binary: exactly ADR-0020's flags, then the extra args."""
-        return self._args(run_dir=str(self.run_dir), user=self.user, network=self.network)
-
-    def command(self) -> str:
-        """The command line for the evidence, with the analyst's paths and IDs left out."""
-        args = self._args(
-            run_dir=_ARTIFACTS_PLACEHOLDER, user=_USER_PLACEHOLDER, network=_NETWORK_PLACEHOLDER
-        )
-        return shlex.join([Path(self.cli).name, *args])
-
-    def _args(self, *, run_dir: str, user: str, network: str) -> list[str]:
-        resources = self.limits.resources
+    def hardening(self, resources: Resources, *, user: str) -> list[str]:
+        """ADR-0020's fixed hardening and the resource limits, `--read-only` to `--cpus`."""
         args = [
-            "run",
-            "--rm",
-            "-i",
-            "--pull",
-            "never",
-            "--name",
-            self.name,
-            "--label",
-            f"vante.run={self.token}",
             "--read-only",
             "--tmpfs",
             # The container's own /tmp, on a tmpfs: not the host's temp directory.
@@ -258,22 +311,258 @@ class _Flags:
         ]
         if Path(self.cli).name == "podman":
             args.append("--userns=keep-id")
-        args += [
+        return [
+            *args,
             "--pids-limit",
             str(resources.pids),
             "--memory",
             str(resources.memory),
             "--cpus",
             f"{resources.cpus:g}",
+        ]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Route:
+    """How a run's container reaches the network: the bridge, or the egress forwarder."""
+
+    network: str
+    dns: str | None = None
+    env: Mapping[str, str] = field(default_factory=dict)
+    """Variables the container gets by name (`-e NAME`), their values only in the CLI's
+    environment."""
+
+
+_DIRECT_ROUTE = _Route(network=_DIRECT_NETWORK)
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Flags:
+    """Everything the tool's `docker run` argv is built from."""
+
+    host: _Host
+    run_dir: Path
+    route: _Route
+    limits: Limits
+    extra_args: Sequence[str]
+    image: PinnedImage
+
+    @property
+    def cli(self) -> str:
+        return self.host.cli
+
+    @property
+    def name(self) -> str:
+        return f"vante-{self.host.token}"
+
+    def args(self) -> list[str]:
+        """The argv after the CLI binary: exactly ADR-0020's flags, then the extra args."""
+        return self._args(
+            run_dir=str(self.run_dir), user=self.host.user, network=self.route.network
+        )
+
+    def command(self) -> str:
+        """The command line for the evidence, with the analyst's paths and IDs left out."""
+        args = self._args(
+            run_dir=_ARTIFACTS_PLACEHOLDER, user=_USER_PLACEHOLDER, network=_NETWORK_PLACEHOLDER
+        )
+        return shlex.join([Path(self.cli).name, *args])
+
+    def _args(self, *, run_dir: str, user: str, network: str) -> list[str]:
+        dns = [] if self.route.dns is None else ["--dns", self.route.dns]
+        return [
+            "run",
+            "--rm",
+            "-i",
+            "--pull",
+            "never",
+            "--name",
+            self.name,
+            *self.host.labels,
+            *self.host.hardening(self.limits.resources, user=user),
             "--mount",
             _csv(["type=bind", f"src={run_dir}", "dst=/artifacts"]),
             "--network",
             network,
+            *dns,
             *(arg for var in _CLEARED_PROXY_VARS for arg in ("-e", f"{var}=")),
+            *(arg for var in self.route.env for arg in ("-e", var)),
             *self.extra_args,
             self.image.by_digest,
         ]
-        return args
+
+
+@contextlib.asynccontextmanager
+async def _route(
+    cli: ContainerCli, host: _Host, egress: Egress, forwarder: PinnedImage | None
+) -> AsyncGenerator[_Route]:
+    """The run's route out: the bridge for ``direct``; for a proxy profile, an internal
+    network and an egress forwarder that are removed when the `async with` ends."""
+    if egress.proxy is None:
+        yield _DIRECT_ROUTE
+        return
+    if forwarder is None:
+        raise ValueError("a proxied run needs the egress forwarder's image")
+    network = f"vante-egress-{host.token}"
+    name = f"vante-forwarder-{host.token}"
+    try:
+        await _must(
+            cli,
+            ["network", "create", "--internal", *host.labels, network],
+            "create the egress network",
+        )
+        upstream, port = proxy_address(egress)
+        loopback = is_loopback(upstream)
+        native = loopback and await _native_linux_daemon(cli, host.cli)
+        await _must(
+            cli,
+            [
+                "run",
+                "-d",
+                "--rm",
+                "--pull",
+                "never",
+                "--name",
+                name,
+                *host.labels,
+                *host.hardening(_FORWARDER_RESOURCES, user=host.user),
+                "--network",
+                network,
+                *(["--add-host", f"{_LOOPBACK_ALIAS}:host-gateway"] if native else []),
+                "-e",
+                "UPSTREAM_HOST",
+                "-e",
+                "UPSTREAM_PORT",
+                forwarder.by_digest,
+            ],
+            "start the egress forwarder",
+            env={
+                "UPSTREAM_HOST": _LOOPBACK_ALIAS if loopback else upstream,
+                "UPSTREAM_PORT": str(port),
+            },
+        )
+        await _must(
+            cli, ["network", "connect", _DIRECT_NETWORK, name], "connect the egress forwarder"
+        )
+        inspected = await _must(
+            cli,
+            [
+                "inspect",
+                "--format",
+                f'{{{{(index .NetworkSettings.Networks "{network}").IPAddress}}}}',
+                name,
+            ],
+            "find the egress forwarder's address",
+        )
+        address = inspected.stdout.strip()
+        probe = await cli.call(["exec", name, *_FORWARDER_PROBE])
+        if probe.exit_status != 0:
+            raise RunnerError(_unreachable(egress, probe, native=native))
+        yield _Route(
+            network=network,
+            dns=_NO_DNS,
+            env={"ADAPTER_PROXY": proxy_via(egress, address, _FORWARDER_PORT)},
+        )
+    finally:
+        await asyncio.shield(_teardown(cli, network, [name, f"vante-{host.token}"]))
+
+
+async def _must(
+    cli: ContainerCli, args: list[str], doing: str, *, env: Mapping[str, str] | None = None
+) -> Completed:
+    """Run a setup command; a failure refuses the run, naming what couldn't be done."""
+    done = await cli.call(args, env=env)
+    if done.exit_status != 0:
+        message = f"vante couldn't {doing} (exit status {done.exit_status})"
+        tail = done.stderr.strip().splitlines()[-STDERR_TAIL_LINES:]
+        if tail:
+            message += ":\n" + "\n".join(f"  {line}" for line in tail)
+        raise RunnerError(message)
+    return done
+
+
+def _unreachable(egress: Egress, probe: Completed, *, native: bool) -> str:
+    reason = probe.stderr.strip().splitlines()[-1:] or [f"exit status {probe.exit_status}"]
+    message = (
+        f"the egress profile {egress.profile} can't reach its proxy {shown_proxy(egress)} "
+        f"from the egress forwarder ({egress.redact(reason[0])}); the run is refused rather "
+        "than sent direct"
+    )
+    if native:
+        message += (
+            ". With a native Linux Docker daemon, containers reach the host at the Docker "
+            "bridge's address, so a proxy listening only on 127.0.0.1 can't be reached: bind "
+            "it on the bridge too, for example `SocksPort 172.17.0.1:9050` for Tor"
+        )
+    return message
+
+
+async def _native_linux_daemon(cli: ContainerCli, binary: str) -> bool:
+    """Whether the container daemon runs natively on this Linux host, not in a VM.
+
+    Docker Desktop, OrbStack, Colima and Podman machines run it in a VM, which reaches the
+    host's loopback through `host.docker.internal`. A native daemon reaches the host only at
+    the bridge's address, through `--add-host host.docker.internal:host-gateway` (ADR-0021).
+    """
+    if sys.platform != "linux":
+        return False
+    if Path(binary).name == "podman":
+        return True
+    info = await cli.call(["info", "--format", "{{.OperatingSystem}}\t{{.Name}}"])
+    system, _, name = info.stdout.strip().partition("\t")
+    return "Docker Desktop" not in system and not name.startswith(_VM_DAEMONS)
+
+
+async def _teardown(cli: ContainerCli, network: str, containers: list[str]) -> None:
+    """Remove a run's containers and network, within a deadline. Failures are left for the
+    next run's stale cleanup: the lease labels say when they are stale."""
+    with contextlib.suppress(TimeoutError, RunnerError):
+        async with asyncio.timeout(_CLEANUP_DEADLINE):
+            await cli.call(["rm", "-f", *containers])
+            await cli.call(["network", "rm", network])
+
+
+async def _remove_stale(cli: ContainerCli) -> None:
+    """Remove labelled containers and networks whose lease is past, best effort."""
+    now = time.time()
+    with contextlib.suppress(TimeoutError, RunnerError):
+        async with asyncio.timeout(_CLEANUP_DEADLINE):
+            containers = await cli.call(
+                [
+                    "ps",
+                    "-a",
+                    "--filter",
+                    "label=vante.run",
+                    "--format",
+                    '{{.Names}}\t{{.Label "vante.expires"}}',
+                ]
+            )
+            if stale := _expired(containers, now):
+                await cli.call(["rm", "-f", *stale])
+            networks = await cli.call(
+                [
+                    "network",
+                    "ls",
+                    "--filter",
+                    "label=vante.run",
+                    "--format",
+                    '{{.Name}}\t{{.Label "vante.expires"}}',
+                ]
+            )
+            if stale := _expired(networks, now):
+                await cli.call(["network", "rm", *stale])
+
+
+def _expired(listed: Completed, now: float) -> list[str]:
+    """The names in `<name>\t<lease>` lines whose lease is past or unreadable."""
+    if listed.exit_status != 0:
+        return []
+    stale = []
+    for line in listed.stdout.splitlines():
+        name, _, lease = line.strip().partition("\t")
+        if name and (not lease.isdigit() or int(lease) < now):
+            stale.append(name)
+    return stale
 
 
 def _csv(fields: list[str]) -> str:
@@ -288,7 +577,7 @@ async def _run(
 ) -> ContainerRun:
     seconds = flags.limits.timeout.total_seconds()
     started_at = datetime.now(UTC)
-    process = await cli.run(flags.args(), stdin=stdin)
+    process = await cli.run(flags.args(), stdin=stdin, env=flags.route.env)
     records: list[ContractRecord] = []
     stderr = _Stderr()
     reading_stderr = asyncio.create_task(stderr.read(process.stderr))
@@ -477,14 +766,38 @@ class DockerCli:
     def __init__(self, binary: str) -> None:
         self._binary = binary
 
-    async def run(self, args: Sequence[str], *, stdin: bytes) -> ContainerProcess:
+    async def run(
+        self, args: Sequence[str], *, stdin: bytes, env: Mapping[str, str] | None = None
+    ) -> ContainerProcess:
         process = await self._start(
             *args,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=env,
         )
         return _Subprocess(process, stdin)
+
+    async def call(self, args: Sequence[str], *, env: Mapping[str, str] | None = None) -> Completed:
+        process = await self._start(
+            *args,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+        )
+        try:
+            stdout, stderr = await process.communicate()
+        except BaseException:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()
+            raise
+        return Completed(
+            exit_status=await process.wait(),
+            stdout=stdout.decode(errors="replace"),
+            stderr=stderr.decode(errors="replace"),
+        )
 
     async def kill(self, name: str) -> None:
         process = await self._start(
@@ -510,9 +823,17 @@ class DockerCli:
         )
         return await process.wait() == 0
 
-    async def _start(self, *args: str, **streams: int) -> asyncio.subprocess.Process:
+    async def _start(
+        self, *args: str, env: Mapping[str, str] | None = None, **streams: int
+    ) -> asyncio.subprocess.Process:
+        environment = None if env is None else {**os.environ, **env}
         try:
-            return await asyncio.create_subprocess_exec(self._binary, *args, **streams)  # ty: ignore[invalid-argument-type]
+            return await asyncio.create_subprocess_exec(
+                self._binary,
+                *args,
+                env=environment,
+                **streams,  # ty: ignore[invalid-argument-type]
+            )
         except FileNotFoundError:
             raise RunnerError(
                 f"the container CLI {self._binary!r} isn't installed or isn't on PATH; "

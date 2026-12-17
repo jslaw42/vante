@@ -1,7 +1,9 @@
 """`DockerCli`, the real `ContainerCli`, against a stand-in CLI script: pytest never runs Docker.
 
-The stand-in records its argv and stdin, answers `image inspect` for one known image, and for
-`run` prints its stdin back on stdout and a line on stderr before exiting with status 3.
+The stand-in records its argv and stdin, answers `image inspect` for one known image, for
+`run` prints its stdin back on stdout, and on stderr each `-e NAME`'s value and a line, before
+exiting with status 3, and
+for `printenv NAME` prints that variable and a line on stderr before exiting with status 4.
 """
 
 import asyncio
@@ -10,28 +12,36 @@ import json
 import os
 import signal
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
 
 from vante.adapters.base import RunnerError
-from vante.container_runner import DockerCli, _Subprocess
+from vante.container_runner import Completed, DockerCli, _Subprocess
 
 REAL_START = DockerCli._start
 KNOWN_IMAGE = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
 
 STAND_IN = f"""#!{sys.executable}
-import json, sys
+import json, os, sys
 from pathlib import Path
 
 calls = Path(__file__).with_name("calls.jsonl")
 stdin = sys.stdin.read() if sys.argv[1] == "run" else ""
 with calls.open("a") as log:
     log.write(json.dumps({{"argv": sys.argv[1:], "stdin": stdin}}) + "\\n")
+if sys.argv[1] == "printenv":
+    print(os.environ.get(sys.argv[2], "<unset>"))
+    sys.stderr.write("[INF] printed\\n")
+    sys.exit(4)
 if sys.argv[1] == "image":
     sys.exit(0 if sys.argv[-1] == {KNOWN_IMAGE!r} else 1)
 if sys.argv[1] == "run":
     sys.stdout.write(stdin)
+    for flag, name in zip(sys.argv, sys.argv[1:]):
+        if flag == "-e":
+            sys.stderr.write(f"{{name}}={{os.environ.get(name, '<unset>')}}\\n")
     sys.stderr.write("[INF] done\\n")
     sys.exit(3)
 """
@@ -78,6 +88,36 @@ async def test_has_image_inspects_without_pulling(cli: Path) -> None:
     ]
 
 
+async def test_call_runs_to_the_end_with_the_variables_added_to_the_environment(
+    cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PATH_STAYS", "yes")
+
+    done = await DockerCli(str(cli)).call(
+        ["printenv", "UPSTREAM_HOST"], env={"UPSTREAM_HOST": "proxy.example"}
+    )
+
+    assert done == Completed(exit_status=4, stdout="proxy.example\n", stderr="[INF] printed\n")
+    assert calls(cli) == [{"argv": ["printenv", "UPSTREAM_HOST"], "stdin": ""}]
+
+
+async def test_run_passes_variables_by_name_through_the_environment_not_argv(cli: Path) -> None:
+    docker = DockerCli(str(cli))
+    process = await docker.run(
+        ["run", "-e", "ADAPTER_PROXY", "image"], stdin=b"", env={"ADAPTER_PROXY": "socks5h://x"}
+    )
+    await process.stdout.read()
+    stderr = await process.stderr.read()
+    await process.wait()
+
+    unset = await docker.call(["printenv", "ADAPTER_PROXY"])
+
+    assert stderr == b"ADAPTER_PROXY=socks5h://x\n[INF] done\n"
+    assert calls(cli)[0]["argv"] == ["run", "-e", "ADAPTER_PROXY", "image"]
+    # Only that run's environment had it: vante's own is left alone.
+    assert unset.stdout == "<unset>\n"
+
+
 async def test_kill_names_the_container(cli: Path) -> None:
     await DockerCli(str(cli)).kill("vante-0123456789abcdef")
 
@@ -105,9 +145,9 @@ async def test_cancelling_kill_terminates_and_reaps_the_subprocess(
     started: list[asyncio.subprocess.Process] = []
 
     async def record_start(
-        self: DockerCli, *args: str, **streams: int
+        self: DockerCli, *args: str, env: Mapping[str, str] | None = None, **streams: int
     ) -> asyncio.subprocess.Process:
-        process = await REAL_START(self, *args, **streams)
+        process = await REAL_START(self, *args, env=env, **streams)
         started.append(process)
         return process
 

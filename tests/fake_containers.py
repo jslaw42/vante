@@ -5,6 +5,10 @@ files the container would write into the mounted run directory, then serves the 
 stdout and stderr and exits with the canned status. A run that hangs only ends when it is
 killed, like a container that outlasts its timeout. Like the real CLI, a run's process only
 exits once its stdout and stderr have been read to the end.
+
+The other commands a proxied run needs (`network create`, the forwarder's `run -d`, `exec`,
+`inspect` and so on) go through `call`, which answers from canned results. `log` keeps every
+command vante asked for, in order, so tests can assert the egress network's lifecycle.
 """
 
 import asyncio
@@ -13,6 +17,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from vante.container_runner import Completed
 from vante.schema import ContractRecord, serialize_record
 
 KILLED = 137
@@ -33,6 +38,16 @@ class FakeRun:
     stdin: bytes
     run_dir: Path
     """The host directory mounted at `/artifacts`."""
+    env: Mapping[str, str]
+    """The variables set for the CLI, which `-e NAME` passes into the container by name."""
+
+
+@dataclass
+class FakeCall:
+    """One other command vante asked the container CLI for."""
+
+    args: tuple[str, ...]
+    env: Mapping[str, str]
 
 
 class _FakeProcess:
@@ -99,19 +114,56 @@ class FakeContainerCli:
     """Anything else the container does to its run directory."""
     missing_images: set[str] = field(default_factory=set)
     """The image references that aren't present locally; every other one is."""
+    forwarder_ip: str = "172.30.0.2"
+    """What `inspect` answers for the forwarder's address on the egress network."""
+    daemon: str = "OrbStack\torbstack"
+    """What `info` answers: the daemon's operating system and name, tab-separated."""
+    leftovers: str = ""
+    """What `ps -a` answers: labelled containers, one `<name>\t<expires>` per line."""
+    leftover_networks: str = ""
+    """What `network ls` answers: labelled networks, one `<name>\t<expires>` per line."""
+    results: Mapping[str, Completed] = field(default_factory=dict)
+    """Canned results by command (`"network create"`, `"exec"`, ...), overriding the rest."""
+    hanging: set[str] = field(default_factory=set)
+    """Commands that never return, like a stalled container daemon."""
 
     runs: list[FakeRun] = field(default_factory=list)
     kills: list[str] = field(default_factory=list)
     inspected: list[str] = field(default_factory=list)
+    calls: list[FakeCall] = field(default_factory=list)
+    log: list[tuple[str, ...]] = field(default_factory=list)
+    """Every command vante asked for, in order, as the argv after the CLI binary."""
     _processes: dict[str, _FakeProcess] = field(default_factory=dict)
 
     async def has_image(self, reference: str) -> bool:
         self.inspected.append(reference)
+        self.log.append(("image", "inspect", "--format", "{{.Id}}", reference))
         return reference not in self.missing_images
 
-    async def run(self, args: Sequence[str], *, stdin: bytes) -> _FakeProcess:
-        run = FakeRun(args=tuple(args), stdin=stdin, run_dir=_mounted_run_dir(args))
+    async def call(self, args: Sequence[str], *, env: Mapping[str, str] | None = None) -> Completed:
+        self.calls.append(FakeCall(args=tuple(args), env=dict(env or {})))
+        self.log.append(tuple(args))
+        command = " ".join(args[:2]) if args[0] == "network" else args[0]
+        if command in self.hanging:
+            await asyncio.Event().wait()
+        if command in self.results:
+            return self.results[command]
+        answers = {
+            "inspect": self.forwarder_ip + "\n",
+            "info": self.daemon + "\n",
+            "ps": self.leftovers,
+            "network ls": self.leftover_networks,
+        }
+        return Completed(exit_status=0, stdout=answers.get(command, ""), stderr="")
+
+    async def run(
+        self, args: Sequence[str], *, stdin: bytes, env: Mapping[str, str] | None = None
+    ) -> _FakeProcess:
+        run = FakeRun(
+            args=tuple(args), stdin=stdin, run_dir=_mounted_run_dir(args), env=dict(env or {})
+        )
         self.runs.append(run)
+        self.log.append(tuple(args))
         for name, content in self.writes.items():
             path = run.run_dir / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -131,6 +183,7 @@ class FakeContainerCli:
 
     async def kill(self, name: str) -> None:
         self.kills.append(name)
+        self.log.append(("kill", name))
         if self.kill_hangs:
             await asyncio.Event().wait()
         if self.kills.count(name) <= self.ignore_kills:

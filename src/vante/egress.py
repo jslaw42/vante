@@ -12,6 +12,7 @@ names. Errors and evidence never show the proxy's credentials, and evidence neve
 host or port either (`Egress.label`).
 """
 
+import ipaddress
 import logging
 import os
 import re
@@ -173,6 +174,49 @@ async def check_reachable(
             f"({egress.redact(str(error))}); the run is refused rather than sent direct"
         ) from None
     await stream.aclose()
+
+
+def proxy_address(egress: Egress) -> tuple[str, int]:
+    """The proxy's host and port, the port spelled out; `ValueError` for ``direct``."""
+    if egress.proxy is None:
+        raise ValueError(f"the egress profile {DIRECT} has no proxy")
+    host = egress.proxy.host
+    if host is None:  # the config's ProxyUrl requires a host
+        raise ValueError(f"the egress profile {egress.profile} has no proxy host")
+    return host.removeprefix("[").removesuffix("]"), _port(egress.proxy)
+
+
+def is_loopback(host: str) -> bool:
+    """Whether `host` (as `proxy_address` gives it) names the machine's own loopback."""
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def proxy_via(egress: Egress, host: str, port: int) -> str:
+    """The egress's proxy URL, scheme and credentials kept, pointed at `host:port` instead.
+
+    A container adapter gets this as `ADAPTER_PROXY`, aimed at the egress forwarder.
+    """
+    url = egress.proxy
+    if url is None:
+        raise ValueError(f"the egress profile {DIRECT} has no proxy")
+    userinfo = ""
+    if url.username is not None or url.password is not None:
+        password = "" if url.password is None else f":{url.password}"
+        userinfo = f"{url.username or ''}{password}@"
+    address = f"[{host}]" if ":" in host else host
+    return f"{url.scheme}://{userinfo}{address}:{port}"
+
+
+def shown_proxy(egress: Egress) -> str:
+    """The proxy URL as an error message may show it: without credentials."""
+    if egress.proxy is None:
+        raise ValueError(f"the egress profile {DIRECT} has no proxy")
+    return _shown(egress.proxy)
 
 
 def _port(url: AnyUrl) -> int:
