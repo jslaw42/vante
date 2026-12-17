@@ -53,7 +53,7 @@ from vante.egress import (
     refuse_unproxyable,
     resolve_egress,
 )
-from vante.ingest import AdapterRunMetadata, AdapterRunSummary, ingest
+from vante.ingest import AdapterRunMetadata, AdapterRunSummary, RunnerArtifact, ingest
 from vante.project import INVESTIGATIONS_DIR
 from vante.schema import ContractRecord, VanteId
 from vante.store import Store, StoredEntity, UnknownIdError
@@ -202,8 +202,14 @@ async def _run_container(
             endpoint=None,
             image_digest=run.image_digest,
             exit_status=run.exit_status,
+            artifacts=_stderr_artifact(run.stderr),
         )
         return await ingest(store, metadata, run.records, artifact_dir=run.run_dir)
+
+
+def _stderr_artifact(stderr: bytes) -> tuple[RunnerArtifact, ...]:
+    """A container adapter run's stderr as an artifact on its evidence, if it wrote any."""
+    return (RunnerArtifact(content=stderr, media_type="text/plain"),) if stderr else ()
 
 
 async def _run[S](

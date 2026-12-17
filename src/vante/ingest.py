@@ -78,6 +78,22 @@ class IngestError(Exception):
 
 
 @dataclass(frozen=True, kw_only=True)
+class RunnerArtifact:
+    """An artifact vante itself captured from an adapter run, such as a container's stderr.
+
+    The adapter didn't declare it, so ingest doesn't check it against a record: it is
+    stored as it is and listed on the run's evidence after the adapter's own artifacts.
+    """
+
+    content: bytes
+    media_type: str
+
+    @property
+    def sha256(self) -> str:
+        return hashlib.sha256(self.content).hexdigest()
+
+
+@dataclass(frozen=True, kw_only=True)
 class AdapterRunMetadata:
     """What the runner knows about one adapter run, beyond the records it returned.
 
@@ -86,7 +102,7 @@ class AdapterRunMetadata:
     request a native adapter made, and must not contain credentials. `endpoint`
     is the API a native adapter queried; ingest redacts its userinfo and query
     string before storing it (ADR-0014). `image_digest` is `None` for a native
-    adapter.
+    adapter. `artifacts` are the ones vante captured itself (`RunnerArtifact`).
     """
 
     manifest: AdapterManifest
@@ -99,6 +115,7 @@ class AdapterRunMetadata:
     endpoint: str | None
     image_digest: str | None
     exit_status: int
+    artifacts: Sequence[RunnerArtifact] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -330,6 +347,8 @@ class _Batch:
         for (line, artifact), file in zip(self.artifacts, files, strict=True):
             if await store.put_artifact_file(file) != artifact.sha256:
                 raise IngestError(line, f"artifact {artifact.path!r} changed while it was stored")
+        for artifact in self.run.artifacts:
+            await store.put_artifact(artifact.content)
         async with store.write() as tx:
             evidence = await tx.record_evidence(self._evidence(header))
             writer = _Writer(tx, evidence)
@@ -353,6 +372,8 @@ class _Batch:
         # One artifact per content: two files with the same bytes are one artifact.
         artifacts: dict[str, ArtifactRef] = {}
         for _, artifact in self.artifacts:
+            artifacts.setdefault(artifact.sha256, ArtifactRef(artifact.sha256, artifact.media_type))
+        for artifact in run.artifacts:
             artifacts.setdefault(artifact.sha256, ArtifactRef(artifact.sha256, artifact.media_type))
         return AdapterRun(
             investigation=run.investigation,

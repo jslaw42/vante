@@ -7,7 +7,8 @@ killed, like a container that outlasts its timeout.
 """
 
 import asyncio
-from collections.abc import Mapping, Sequence
+import csv
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -65,7 +66,8 @@ class FakeContainerCli:
     """Replays one canned container run for every `run`, and records every call."""
 
     stdout: bytes = b""
-    stderr: bytes = b""
+    stderr: bytes | Callable[[FakeRun], bytes] = b""
+    """What the run writes to stderr, or a function of the run that returns it."""
     exit_status: int = 0
     hangs: bool = False
     """Whether the run keeps going until it is killed."""
@@ -84,11 +86,12 @@ class FakeContainerCli:
         return reference not in self.missing_images
 
     async def run(self, args: Sequence[str], *, stdin: bytes) -> _FakeProcess:
-        run_dir = _mounted_run_dir(args)
-        self.runs.append(FakeRun(args=tuple(args), stdin=stdin, run_dir=run_dir))
+        run = FakeRun(args=tuple(args), stdin=stdin, run_dir=_mounted_run_dir(args))
+        self.runs.append(run)
         for name, content in self.writes.items():
-            (run_dir / name).write_bytes(content)
-        process = _FakeProcess(self.stdout, self.stderr, self.exit_status, hangs=self.hangs)
+            (run.run_dir / name).write_bytes(content)
+        stderr = self.stderr if isinstance(self.stderr, bytes) else self.stderr(run)
+        process = _FakeProcess(self.stdout, stderr, self.exit_status, hangs=self.hangs)
         self._processes[args[args.index("--name") + 1]] = process
         return process
 
@@ -101,6 +104,7 @@ class FakeContainerCli:
 
 def _mounted_run_dir(args: Sequence[str]) -> Path:
     mount = args[args.index("--mount") + 1]
-    options = dict(option.split("=", 1) for option in mount.split(","))
+    [fields] = csv.reader([mount])
+    options = dict(option.split("=", 1) for option in fields)
     assert options["dst"] == "/artifacts", mount
     return Path(options["src"])
