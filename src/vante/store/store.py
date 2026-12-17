@@ -168,6 +168,8 @@ class Transaction:
         estimated_cost_usd: float | None = None,
     ) -> Lead:
         """Create a proposed lead with its subject entities and audit its proposal."""
+        # An LLM proposal can name the specialist, not just the rationale.
+        specialist = self._redactor.redact_text(specialist)
         rationale = self._redactor.redact_text(rationale)
         return await self._run(
             lambda conn: _writes.create_lead(
@@ -230,6 +232,7 @@ class Transaction:
         details: Mapping[str, JsonValue] | None = None,
     ) -> AuditEntry:
         """Append one immutable record to `investigation`'s audit log (ADR-0001)."""
+        action = self._redactor.redact_text(action)
         if details is not None:
             details = self._redactor.redact_attributes(details)
         return await self._run(
@@ -254,6 +257,8 @@ class Transaction:
         lead: VanteId | None = None,
     ) -> UsageRecord:
         """Record one LLM call's token counts for `investigation` and an optional `lead`."""
+        role = self._redactor.redact_text(role)
+        model = self._redactor.redact_text(model)
         return await self._run(
             lambda conn: _writes.record_usage(
                 conn,

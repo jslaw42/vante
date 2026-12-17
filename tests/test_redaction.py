@@ -1620,3 +1620,51 @@ def test_redacts_a_secret_with_spaces_encoded_by_quote_plus() -> None:
     redactor = Redactor({"keys.demo": "pass phrase/with+plus"})
 
     assert redactor.redact_text("q=pass+phrase%2Fwith%2Bplus") == "q=[REDACTED:keys.demo]"
+
+
+async def test_store_redacts_lead_specialist_audit_action_and_usage_role_and_model(
+    tmp_path: Path,
+) -> None:
+    from vante.schema import Entity, EntityType
+    from vante.store import Actor, AnalystInput, Store
+
+    secret = "shodan-names-secret-66"
+    redacted = "[REDACTED:keys.shodan]"
+    redactor = Redactor({"keys.shodan": secret})
+
+    async with await Store.open(tmp_path, redactor=redactor) as store:
+        async with store.write() as tx:
+            await tx.add_investigation("case-1")
+            ev = await tx.record_evidence(AnalystInput("case-1", "seed"))
+            domain = await tx.upsert_entity(
+                Entity(type=EntityType.DOMAIN, value="example.com"), evidence=ev
+            )
+            lead = await tx.create_lead(
+                "case-1",
+                specialist=f"infra-{secret}",  # an LLM proposal names it
+                subjects=[domain.id],
+                rationale="check the host",
+                proposed_by=Actor.LEAD_AGENT,
+            )
+            await tx.append_audit("case-1", actor=Actor.SYSTEM, action=f"note {secret}")
+            usage = await tx.record_usage(
+                "case-1",
+                role=f"lead {secret}",
+                model=f"anthropic:{secret}",
+                input_tokens=1,
+                output_tokens=2,
+                lead=lead.id,
+            )
+
+        assert lead.specialist == f"infra-{redacted}"
+        assert (await store.get_lead(lead.id)).specialist == f"infra-{redacted}"
+        entries = await store.audit_log("case-1")
+        proposed = next(entry for entry in entries if entry.action == "lead_proposed")
+        assert proposed.details["specialist"] == f"infra-{redacted}"
+        assert f"note {redacted}" in {entry.action for entry in entries}
+        assert (usage.role, usage.model) == (f"lead {redacted}", f"anthropic:{redacted}")
+        (stored_usage,) = await store.list_usage("case-1")
+        assert (stored_usage.role, stored_usage.model) == (usage.role, usage.model)
+
+    for db_file in tmp_path.glob("vante.db*"):
+        assert secret.encode("utf-8") not in db_file.read_bytes()
