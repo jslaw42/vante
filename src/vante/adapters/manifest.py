@@ -107,7 +107,7 @@ def read_manifest_file(path: Path) -> ManifestFile:
     """
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except tomllib.TOMLDecodeError as error:
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
         raise ManifestError(f"{path}:\n  - not valid TOML: {error}") from None
     try:
         return ManifestFile.model_validate(data)

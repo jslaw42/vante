@@ -199,3 +199,12 @@ def test_an_explicitly_empty_list_of_hardening_exceptions_is_allowed(tmp_path: P
     )
 
     assert registry.get("subfinder").runnable
+
+
+def test_a_manifest_that_isnt_utf_8_is_refused_naming_the_file(tmp_path: Path) -> None:
+    manifest = tmp_path / "adapters" / "subfinder" / "manifest.toml"
+    manifest.parent.mkdir(parents=True)
+    manifest.write_bytes(b'accepts = ["\xff"]\n')
+
+    with pytest.raises(ManifestError, match="not valid TOML"):
+        load_registry(adapters_dir=tmp_path / "adapters", lock=FIXTURES / "images.lock")

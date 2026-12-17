@@ -21,8 +21,8 @@ ADAPTER_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 """What an adapter or image name in `adapters/` may look like (adapters/AGENTS.md)."""
 
 _PIN = re.compile(
-    # A colon only as a registry port, in the first path segment.
-    r"(?P<repository>(?:[a-z0-9.-]+(?::[0-9]+)?/)?[a-z0-9][a-z0-9._/-]*)"
+    # Path segments are non-empty; a colon only as a registry port, in the first one.
+    r"(?P<repository>(?:[a-z0-9.-]+(?::[0-9]+)?/)?[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)*)"
     r":(?P<tag>[A-Za-z0-9_][A-Za-z0-9_.-]*-[0-9a-f]{12})"
     r"@(?P<digest>sha256:[0-9a-f]{64})"
 )
@@ -67,7 +67,7 @@ def read_images_lock(path: Path) -> Mapping[str, PinnedImage]:
     """
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except tomllib.TOMLDecodeError as error:
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
         raise ImagesLockError(f"{path}:\n  - not valid TOML: {error}") from None
     problems = [f"{key}: unknown key" for key in data if key != "images"]
     table = data.get("images")

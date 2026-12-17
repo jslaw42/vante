@@ -62,6 +62,8 @@ def test_the_shipped_lock_is_readable() -> None:
         f"ghcr.io/x/vante-adapter-subfinder:-0123456789ab@{DIGEST}",  # empty version
         f":2.6.7-0123456789ab@{DIGEST}",  # no repository
         f"r/x:junk:2.6.7-0123456789ab@{DIGEST}",  # a colon inside the repository
+        f"ghcr.io/x/:2.6.7-0123456789ab@{DIGEST}",  # a trailing slash
+        f"ghcr.io//x:2.6.7-0123456789ab@{DIGEST}",  # an empty path segment
         f"ghcr.io/x/vante-adapter-subfinder:2.6.7-0123456789ab@sha512:{'0' * 128}",  # not sha256
         f"ghcr.io/x/vante-adapter-subfinder:2.6.7-0123456789ab@{DIGEST.upper()}",  # uppercase
     ],
