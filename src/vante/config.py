@@ -356,8 +356,9 @@ def _non_empty_secret(value: SecretStr) -> SecretStr:
     return value
 
 
-KeyName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")]
-"""An adapter key's name, as manifests list it in `required_keys`."""
+KeyName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$")]
+"""An adapter key's name, as manifests list it in `required_keys`. Words are joined by single
+underscores: `VANTE_KEYS__<NAME>` would read a double one as nesting."""
 
 AdapterKeys = dict[KeyName, Annotated[SecretStr, AfterValidator(_non_empty_secret)]]
 """The API keys adapters need, by name (`[keys] <name> = "…"`): global-only (ADR-0014)."""

@@ -37,7 +37,7 @@ from pydantic_core import ErrorDetails, PydanticCustomError
 
 from vante.adapters.base import AdapterManifest, Resources, Scope
 from vante.adapters.images import PinnedImage
-from vante.config import MAX_TIMEOUT, ByteSize, Cpus
+from vante.config import MAX_TIMEOUT, ByteSize, Cpus, KeyName
 from vante.schema import EntityType
 
 MANIFEST_FILE = "manifest.toml"
@@ -70,7 +70,7 @@ class ManifestFile(_Model):
     batch: bool
     timeout: Annotated[int, Field(gt=0, le=MAX_TIMEOUT.total_seconds())]
     proxy: bool
-    required_keys: list[Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")]]
+    required_keys: list[KeyName]
     hardening_exceptions: list[str] = []
     resources: _Resources
 

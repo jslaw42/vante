@@ -852,8 +852,18 @@ def test_adapter_keys_are_refused_in_project_and_investigation_configs(
 
 
 def test_cli_overrides_refuse_adapter_keys(env: dict[str, str]) -> None:
-    with pytest.raises(ConfigError, match=r"keys\.hibp"):
+    with pytest.raises(ConfigError, match=r"keys\.hibp") as excinfo:
         load_config(env=env, overrides={"keys.hibp": "hibp-cli-key"})
+
+    assert "hibp-cli-key" not in str(excinfo.value)
+
+
+def test_an_adapter_key_name_with_a_double_underscore_is_refused(env: dict[str, str]) -> None:
+    # `VANTE_KEYS__FOO__BAR` would be read as a nested key, so it could never be set in env.
+    write(global_config(env), '[keys]\nfoo__bar = "a-key"\n')
+
+    with pytest.raises(ConfigError, match=r"keys"):
+        load_config(env=env)
 
 
 def test_an_adapter_key_never_appears_in_repr_or_dump(env: dict[str, str]) -> None:

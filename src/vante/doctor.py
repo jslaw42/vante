@@ -132,11 +132,19 @@ async def diagnose(
     leftovers = await _leftovers(cli) if runtime.usable else ()
     mount = await _mount_check(cli, config, project, runtime, registry, present)
     selected = {config.egress.profile, *config.egress.adapters.values()}
+    used = {chosen.profile for chosen in egress.values()}
+    used_by_containers = {
+        egress[adapter.name].profile
+        for adapter in registry
+        if isinstance(adapter, ContainerAdapter)
+    }
     profiles = [
         await _profile(
             name,
             config,
             selected=name in selected,
+            used=name in used,
+            used_by_containers=name in used_by_containers,
             env=env,
             network=network,
             cli=cli,
@@ -226,6 +234,11 @@ class _Profile:
 
     name: str
     selected: bool
+    """Whether the config names it, as the selected profile or in an egress pin."""
+    used: bool = False
+    """Whether some adapter runs under it: only then can its failure stop anything."""
+    used_by_containers: bool = False
+    """Whether some container adapter runs under it, through the egress forwarder."""
     shown: str | None = None
     """The proxy without its credentials; `None` for ``direct``."""
     host_error: str | None = None
@@ -238,9 +251,10 @@ class _Profile:
     @property
     def check(self) -> Check:
         prefix = "selected; " if self.selected else ""
-        failed = Status.FAILED if self.selected else Status.WARNING
+        failed = Status.FAILED if self.used else Status.WARNING
         if self.host_error is not None:
             return Check(name=self.name, status=failed, detail=prefix + self.host_error)
+        failed = Status.FAILED if self.used_by_containers else Status.WARNING
         if self.shown is None:
             return Check(name=self.name, status=Status.OK, detail=prefix + "no proxy")
         reachable = f"{prefix}{self.shown} is reachable from the host"
@@ -259,6 +273,8 @@ async def _profile(
     config: Config,
     *,
     selected: bool,
+    used: bool,
+    used_by_containers: bool,
     env: Mapping[str, str] | None,
     network: httpcore.AsyncNetworkBackend | None,
     cli: ContainerCli,
@@ -266,14 +282,15 @@ async def _profile(
     forwarder: PinnedImage | None,
 ) -> _Profile:
     """Check `name` from the host and, for a proxy profile, through the egress forwarder."""
+    found = _Profile(name=name, selected=selected, used=used, used_by_containers=used_by_containers)
     if name == DIRECT:
         try:
             refuse_environment_proxy(Egress(profile=DIRECT), env)
         except EgressError as error:
-            return _Profile(name=name, selected=selected, host_error=str(error))
-        return _Profile(name=name, selected=selected)
+            return replace(found, host_error=str(error))
+        return found
     egress = Egress(profile=name, proxy=config.egress.profiles[name].url)
-    found = _Profile(name=name, selected=selected, shown=shown_proxy(egress))
+    found = replace(found, shown=shown_proxy(egress))
     try:
         await check_reachable(egress, network)
     except EgressError as error:
@@ -287,7 +304,9 @@ async def _profile(
     try:
         await check_egress_path(cli, config, egress, forwarder)
     except RunnerError as error:
-        return replace(found, container_error=egress.redact(str(error)))
+        # The runner's messages already hide the proxy's credentials: redacting them again
+        # would garble them wherever a short password happens to appear.
+        return replace(found, container_error=str(error))
     return found
 
 
@@ -379,6 +398,20 @@ async def _runtime(cli: ContainerCli, binary: str) -> _Runtime:
             binary=binary, checks=(Check(name=binary, status=Status.FAILED, detail=detail),)
         )
 
+    context = None
+    if binary != "podman":
+        # The context first: a remote daemon is never contacted, not even by `info`.
+        try:
+            context = await _context(cli)
+        except RunnerError as error:
+            return failed(str(error))
+        if context.status is Status.FAILED:
+            skipped = Check(
+                name=binary,
+                status=Status.SKIPPED,
+                detail="found; its daemon wasn't asked, since vante doesn't use a remote one",
+            )
+            return _Runtime(binary=binary, checks=(skipped, context))
     try:
         info = await cli.call(["info", "--format", "{{json .}}"])
     except RunnerError as error:
@@ -412,7 +445,7 @@ async def _runtime(cli: ContainerCli, binary: str) -> _Runtime:
             status=Status.OK,
             detail=f"found; the daemon answers ({system}, version {version})",
         ),
-        await _context(cli),
+        context if context is not None else await _context(cli),
     ]
     rootless = any("name=rootless" in str(option) for option in daemon.get("SecurityOptions") or [])
     checks.append(

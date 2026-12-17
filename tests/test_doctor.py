@@ -193,6 +193,8 @@ async def test_a_remote_docker_context_is_unsupported_and_shown_without_credenti
     )
     assert check(report.adapters, "subfinder").status is Status.FAILED
     assert check(report.adapters, "dns").status is Status.OK
+    # A remote daemon is never contacted, which could send traffic around a proxy profile.
+    assert not [c for c in containers.log if c[0] != "context"]
 
 
 async def test_a_local_docker_context_and_rootful_daemon_are_reported_ok(
@@ -286,6 +288,21 @@ async def test_a_project_the_runtime_cant_mount_stops_container_adapters_with_a_
         "can't run: the project mount check failed (see Project)"
     )
     assert check(report.adapters, "dns").status is Status.OK
+
+
+async def test_a_project_vante_cant_write_run_directories_in_fails_the_mount_check_only(
+    pinned: Registry, project: Path
+) -> None:
+    (project / "artifacts").write_text("not a directory")
+
+    report = await diagnose(pinned, FakeContainerCli(), Config(), project=project, env={})
+
+    mounted = check(report.project, str(project))
+    assert mounted.status is Status.FAILED
+    assert mounted.detail.startswith("vante couldn't create a run directory in the project: ")
+    # The rest of the report is still there.
+    assert check(report.adapters, "dns").status is Status.OK
+    assert check(report.adapters, "subfinder").status is Status.FAILED
 
 
 async def test_outside_a_project_the_mount_check_is_skipped(pinned: Registry) -> None:
@@ -511,6 +528,76 @@ async def test_a_profile_nothing_selects_only_warns_when_it_doesnt_work(
     assert check(report.egress, "direct").detail == "selected; no proxy"
     assert check(report.egress, "local").status is Status.WARNING
     assert report.ok
+
+
+def pinned_direct(config: Config, adapter: str = "subfinder") -> Config:
+    """`config` with `adapter` pinned to direct, so no container adapter uses its profile."""
+    data = config.model_dump(mode="json")
+    data["egress"]["adapters"] = {adapter: "direct"}
+    return Config.model_validate(data)
+
+
+async def test_a_profile_only_native_adapters_use_only_warns_when_containers_cant_use_it(
+    pinned: Registry, project: Path
+) -> None:
+    # dns, a native adapter, can use an https proxy; subfinder is pinned to direct.
+    config = pinned_direct(proxied(url="https://proxy.corp.example:8443"))
+
+    report = await diagnose(
+        pinned, FakeContainerCli(), config, project=project, network=proxy(), env={}
+    )
+
+    assert check(report.egress, "local").status is Status.WARNING
+    assert statuses(report.adapters) == {"dns": Status.OK, "subfinder": Status.OK}
+    assert report.ok
+
+
+async def test_a_missing_forwarder_doesnt_fail_a_profile_no_container_adapter_uses(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli(missing_images={FORWARDER})
+    config = pinned_direct(proxied())
+
+    report = await diagnose(pinned, containers, config, project=project, network=proxy(), env={})
+
+    assert check(report.images, "egress-forwarder").status is Status.WARNING
+    assert check(report.egress, "local").status is Status.WARNING
+    assert statuses(report.adapters) == {"dns": Status.OK, "subfinder": Status.OK}
+    assert report.ok
+
+
+async def test_a_selected_profile_no_adapter_runs_under_only_warns_when_it_doesnt_work(
+    pinned: Registry, project: Path
+) -> None:
+    data = proxied().model_dump(mode="json")
+    data["egress"]["adapters"] = {"subfinder": "direct", "dns": "direct"}
+
+    report = await diagnose(
+        pinned,
+        FakeContainerCli(),
+        Config.model_validate(data),
+        project=project,
+        network=proxy(reachable=False),
+        env={},
+    )
+
+    assert check(report.egress, "local").status is Status.WARNING
+    assert report.ok
+
+
+async def test_a_short_proxy_password_doesnt_garble_vantes_own_messages(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli(missing_images={FORWARDER})
+    config = proxied(url="http://u:p@127.0.0.1:3128")
+
+    report = await diagnose(pinned, containers, config, project=project, network=proxy(), env={})
+
+    assert check(report.egress, "local").detail == (
+        "selected; http://***@127.0.0.1:3128 is reachable from the host, but not from a "
+        "container: the egress forwarder image isn't present locally; "
+        "run `vante tools pull egress-forwarder`"
+    )
 
 
 async def test_an_adapter_that_cant_use_a_proxy_gets_the_direct_pin_hint(

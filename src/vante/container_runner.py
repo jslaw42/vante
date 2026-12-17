@@ -396,7 +396,12 @@ async def check_mount(cli: ContainerCli, config: Config, project: Path, image: P
     )
     name = f"vante-{token}"
     run_dir = project.resolve() / RUNS_DIR / token
-    run_dir.mkdir(parents=True, mode=0o700)
+    try:
+        run_dir.mkdir(parents=True, mode=0o700)
+    except OSError as error:
+        raise RunnerError(
+            f"vante couldn't create a run directory in the project: {error}"
+        ) from None
     try:
         try:
             async with asyncio.timeout(_MOUNT_CHECK_DEADLINE):

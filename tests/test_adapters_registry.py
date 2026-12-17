@@ -162,6 +162,8 @@ def test_a_manifest_missing_a_key_is_refused_naming_the_key(tmp_path: Path) -> N
         ('tmpfs_size = "64m"', 'tmpfs_size = "64b"', "resources.tmpfs_size"),
         ("pids = 128", "pids = 12.5", "resources.pids"),
         ("required_keys = []", 'required_keys = ["Shodan Key"]', "required_keys[0]"),
+        # `VANTE_KEYS__FOO__BAR` would be read as a nested key, so it could never be set.
+        ("required_keys = []", 'required_keys = ["foo__bar"]', "required_keys[0]"),
         (
             "required_keys = []",
             'required_keys = []\nhardening_exceptions = ["privileged"]',
