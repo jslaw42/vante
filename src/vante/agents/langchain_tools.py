@@ -107,8 +107,8 @@ def langchain_tools(tools: AgentTools) -> list[BaseTool]:
             _describe(
                 "Search the project's knowledge base for entities, optionally by type and by "
                 "text in their value or normalized key. Without arguments it lists every "
-                "entity, oldest first. Each entity has its vante ID, type, value and the IDs "
-                "of the evidence it rests on.",
+                "entity, oldest first. Each entity has its vante ID, type, value, its "
+                "attributes if it has any, and the IDs of the evidence it rests on.",
                 _FACTS,
                 _CITED,
                 capped("entities"),
@@ -121,7 +121,8 @@ def langchain_tools(tools: AgentTools) -> list[BaseTool]:
             _describe(
                 "The relations from and to one entity, optionally only of one relation type, "
                 "and the entities at their other ends. Each relation is cited as "
-                "`source -[type]-> target` with the IDs of the evidence it rests on.",
+                "`source -[type]-> target` with its attributes if it has any and the IDs of "
+                "the evidence it rests on.",
                 _FACTS,
                 _CITED,
                 _REDIRECTS,

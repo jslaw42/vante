@@ -655,3 +655,33 @@ async def test_neighbors_caps_a_relations_evidence_ids_and_names_the_call_for_th
 async def test_an_offset_cannot_be_negative(tools: AgentTools, call: Any) -> None:
     with pytest.raises(AgentToolError, match="offset must be 0 or more, got -1"):
         await call(tools)
+
+
+async def test_entities_and_relations_carry_their_attributes_when_they_have_any(
+    store: Store, tools: AgentTools
+) -> None:
+    seed = await analyst_input(store)
+    async with store.write() as tx:
+        host = await tx.upsert_entity(
+            Entity(type=EntityType.DOMAIN, value="mail.acme.example", attributes={"ttl": 300}),
+            evidence=seed,
+        )
+        ip = await tx.upsert_entity(Entity(type=EntityType.IP, value="192.0.2.7"), evidence=seed)
+        await tx.upsert_relation(
+            Relation(RelationType.RESOLVES_TO, host.id, ip.id, {"record": "A"}), evidence=seed
+        )
+
+    [found] = (await tools.find_entities(EntityType.DOMAIN))["entities"]
+    result = await tools.neighbors(str(host.id))
+
+    assert found["attributes"] == {"ttl": 300}
+    assert result["relations"] == [
+        {
+            "relation": f"{host.id} -[resolves_to]-> {ip.id}",
+            "attributes": {"record": "A"},
+            "evidence": [str(seed)],
+        }
+    ]
+    assert result["neighbors"] == [
+        {"id": str(ip.id), "type": "ip", "value": "192.0.2.7", "evidence": [str(seed)]}
+    ]

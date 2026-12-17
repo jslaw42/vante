@@ -348,6 +348,8 @@ def _cite(relation: Relation | StoredRelation) -> str:
 
 def _relation(relation: StoredRelation) -> ToolResult:
     result: ToolResult = {"relation": _cite(relation)}
+    if relation.attributes:
+        result["attributes"] = relation.attributes
     _cite_evidence(result, _cite(relation), relation.evidence)
     return result
 
@@ -358,6 +360,8 @@ def _entity(entity: StoredEntity) -> ToolResult:
         "type": entity.type.value,
         "value": entity.value,
     }
+    if entity.attributes:
+        result["attributes"] = entity.attributes
     _cite_evidence(result, str(entity.id), entity.evidence)
     return result
 
