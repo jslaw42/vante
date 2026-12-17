@@ -31,7 +31,9 @@ async def analyst_input(store: Store, description: str = "seed") -> VanteId:
         return await tx.record_evidence(AnalystInput(INVESTIGATION, description))
 
 
-async def adapter_run(store: Store, adapter: str = "dns") -> VanteId:
+async def adapter_run(
+    store: Store, adapter: str = "dns", endpoint: str = "https://dns.quad9.net/dns-query"
+) -> VanteId:
     moment = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
     async with store.write() as tx:
         return await tx.record_evidence(
@@ -45,7 +47,7 @@ async def adapter_run(store: Store, adapter: str = "dns") -> VanteId:
                 started_at=moment,
                 ended_at=moment,
                 egress="direct",
-                endpoint="https://dns.quad9.net/dns-query",
+                endpoint=endpoint,
                 exit_status=0,
             )
         )
@@ -212,7 +214,7 @@ async def test_evidence_for_an_entity_follows_a_redirect_and_describes_each_reco
             "investigation": INVESTIGATION,
             "adapter": "rdap",
             "adapter_version": "1.0.0",
-            "started_at": "2026-12-17T12:00:00+00:00",
+            "started_at": "2026-12-17T12:00:00Z",
             "egress": "direct",
             "endpoint": "https://dns.quad9.net/dns-query",
             "exit_status": 0,
@@ -410,3 +412,70 @@ async def test_open_leads_says_when_it_truncated(store: Store) -> None:
 def test_agent_tools_need_room_for_at_least_one_result(store: Store, max_results: int) -> None:
     with pytest.raises(ValueError, match="max_results must be at least 1"):
         AgentTools(store, INVESTIGATION, max_results=max_results)
+
+
+async def test_evidence_for_never_shows_the_agent_credentials_in_an_endpoint(
+    store: Store, tools: AgentTools
+) -> None:
+    run = await adapter_run(store, "shodan", "https://user:pw@api.example/host?key=secret")
+    host = await add_entity(store, EntityType.DOMAIN, "acme.example", run)
+
+    result = await tools.evidence_for(host)
+
+    assert result["evidence"][0]["endpoint"] == "https://***@api.example/host?***"
+
+
+async def test_an_entity_cites_at_most_ten_evidence_ids_and_says_where_the_rest_are(
+    store: Store, tools: AgentTools
+) -> None:
+    runs = [await adapter_run(store) for _ in range(11)]
+    domain = await add_entity(store, EntityType.DOMAIN, "acme.example", runs[0])
+    for run in runs[1:]:
+        await add_entity(store, EntityType.DOMAIN, "acme.example", run)
+
+    [entity] = (await tools.find_entities(text="acme"))["entities"]
+
+    assert entity["id"] == domain
+    assert entity["evidence"] == [str(run) for run in runs[:10]]
+    assert entity["evidence_truncated"] == "Showing 10 of 11; evidence_for lists them all."
+
+
+async def test_a_lead_lists_at_most_ten_subjects_in_the_backlog_and_the_cap_in_get_lead(
+    store: Store,
+) -> None:
+    seed = await analyst_input(store)
+    hosts = [
+        await add_entity(store, EntityType.DOMAIN, f"h{n}.acme.example", seed) for n in range(12)
+    ]
+    lead = await add_lead(store, hosts)
+
+    [backlog_entry] = (await AgentTools(store, INVESTIGATION).open_leads())["leads"]
+    detail = await AgentTools(store, INVESTIGATION, max_results=11).get_lead(lead)
+
+    assert backlog_entry["subjects"] == hosts[:10]
+    assert backlog_entry["subjects_truncated"] == "Showing 10 of 12; get_lead lists more."
+    assert detail["subjects"] == hosts[:11]
+    assert detail["subjects_truncated"] == "Showing 11 of 12."
+
+
+async def test_evidence_for_a_relation_follows_a_redirect_on_either_end(
+    store: Store, tools: AgentTools
+) -> None:
+    seed = await analyst_input(store)
+    run = await adapter_run(store, "rdap")
+    jane = await add_entity(store, EntityType.PERSON, "Jane Doe", seed)
+    j_doe = await add_entity(store, EntityType.PERSON, "J. Doe", seed)
+    email = await add_entity(store, EntityType.EMAIL, "jane@acme.example", seed)
+    await relate(store, RelationType.OWNS, j_doe, email, run)
+    await merge(store, jane, j_doe, seed)
+
+    result = await tools.evidence_for(f"{j_doe} -[owns]-> {email}")
+
+    assert result["item"] == f"{jane} -[owns]-> {email}"
+    assert result["redirected"] == f"{j_doe} was merged into {jane}; this answers for {jane}."
+    assert [r["id"] for r in result["evidence"]] == [str(run)]
+
+
+async def test_open_leads_explains_an_investigation_that_does_not_exist(store: Store) -> None:
+    with pytest.raises(AgentToolError, match="no investigation named 'gone'"):
+        await AgentTools(store, "gone").open_leads()

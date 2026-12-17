@@ -14,10 +14,14 @@ from collections.abc import Awaitable, Callable
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from pydantic import BaseModel, Field
 
-from vante.agent_tools import AgentToolError, AgentTools, ToolResult
+from vante.agent_tools import MAX_CITED_IDS, AgentToolError, AgentTools, ToolResult
 from vante.schema import EntityType, RelationType
 
 _ENTITY_ID = "An entity's vante ID, such as e42."
+_CITED = (
+    f"Each list of evidence IDs stops at {MAX_CITED_IDS}; an `evidence_truncated` field "
+    "says when there are more, and evidence_for lists them all. "
+)
 _REDIRECTS = (
     "If the ID was merged into another entity, the answer is about the surviving entity "
     "and a `redirected` field says so."
@@ -28,7 +32,9 @@ class _FindEntitiesArgs(BaseModel):
     type: EntityType | None = Field(default=None, description="Only entities of this type.")
     text: str | None = Field(
         default=None,
-        description="Only entities whose value contains this text, ignoring case.",
+        description=(
+            "Only entities whose value or normalized key contains this text, ignoring case."
+        ),
     )
 
 
@@ -72,9 +78,9 @@ def langchain_tools(tools: AgentTools) -> list[BaseTool]:
             find_entities,
             "find_entities",
             "Search the project's knowledge base for entities, optionally by type and by "
-            "text in their value. Without arguments it lists every entity, oldest first. "
-            "Each entity has its vante ID, type, value and the IDs of the evidence it rests on."
-            + capped("entities"),
+            "text in their value or normalized key. Without arguments it lists every entity, "
+            "oldest first. Each entity has its vante ID, type, value and the IDs of the "
+            "evidence it rests on. " + _CITED + capped("entities"),
             _FindEntitiesArgs,
         ),
         _tool(
@@ -83,6 +89,7 @@ def langchain_tools(tools: AgentTools) -> list[BaseTool]:
             "The relations from and to one entity, optionally only of one relation type, "
             "and the entities at their other ends. Each relation is cited as "
             "`source -[type]-> target` with the IDs of the evidence it rests on. "
+            + _CITED
             + _REDIRECTS
             + capped("relations"),
             _NeighborsArgs,
@@ -109,7 +116,8 @@ def langchain_tools(tools: AgentTools) -> list[BaseTool]:
             "get_lead",
             "One lead of this investigation in any state, with its specialist's report if it "
             "is done, its error if it failed, and the evidence IDs of the adapter runs it "
-            "produced.",
+            f"produced. Lists at most {cap} subjects and runs; if there are more, "
+            "`subjects_truncated` or `runs_truncated` says so.",
             _GetLeadArgs,
         ),
     ]
@@ -135,6 +143,3 @@ def _tool(
         args_schema=args_schema,
         handle_tool_error=True,
     )
-
-
-__all__ = ["langchain_tools"]

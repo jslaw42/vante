@@ -6,13 +6,13 @@ structured knowledge through these graph queries rather than retrieval (ADR-0012
 """
 
 import re
-from collections.abc import Generator
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from typing import Any
 
+from vante.export import serialize_evidence
 from vante.schema import EntityType, IdKind, RelationType, VanteId
 from vante.store import (
-    AdapterRun,
     Evidence,
     Lead,
     LeadState,
@@ -35,6 +35,27 @@ _RELATION = re.compile(r"\s*(\w+)\s*-\[\s*(\w+)\s*\]->\s*(\w+)\s*")
 OPEN_LEAD_STATES = (LeadState.PROPOSED, LeadState.APPROVED, LeadState.RUNNING, LeadState.FAILED)
 """An open lead is not yet done or dismissed; a failed one waits to be approved again."""
 
+MAX_CITED_IDS = 10
+"""How many IDs a list inside a listed item cites, such as an entity's evidence."""
+
+_EVIDENCE_KEYS = (
+    "id",
+    "kind",
+    "recorded_at",
+    "investigation",
+    "description",
+    "adapter",
+    "adapter_version",
+    "started_at",
+    "egress",
+    "endpoint",
+    "exit_status",
+    "artifacts",
+)
+"""What an agent sees of an evidence record. The full command line is left out for size."""
+
+_EVIDENCE_FOR_LISTS_ALL = "evidence_for lists them all"
+
 _KIND_NAMES = {
     IdKind.ENTITY: ("an entity", "e42"),
     IdKind.EVIDENCE: ("an evidence", "v103"),
@@ -53,7 +74,9 @@ class AgentTools:
     The graph queries see the whole project's knowledge base; the lead queries see only the
     bound investigation's leads. Every method takes and returns vante IDs as text, returns a
     `ToolResult` and raises `AgentToolError` with a message for the agent when it can't answer.
-    A list longer than `max_results` is cut there, and the result's `truncated` field says so.
+    A list longer than `max_results` is cut there, and the result's `truncated` field says so;
+    a list of IDs inside a listed item is cut at `MAX_CITED_IDS`, and a `<list>_truncated`
+    field next to it says so.
     """
 
     def __init__(
@@ -80,12 +103,15 @@ class AgentTools:
         entities = await self._store.list_entities(
             entity_type=entity_type, query=text, limit=self._max_results + 1
         )
-        result: ToolResult = {"entities": [_entity(e) for e in entities[: self._max_results]]}
-        if len(entities) > self._max_results:
-            result["truncated"] = (
-                f"Showing the first {self._max_results} entities; more match. "
-                "Narrow the search with type or text."
-            )
+        result: ToolResult = {}
+        self._cap(
+            result,
+            "entities",
+            entities,
+            _entity,
+            f"Showing the first {self._max_results} entities; more match. "
+            "Narrow the search with type or text.",
+        )
         return result
 
     async def neighbors(self, entity_id: str, relation: RelationType | None = None) -> ToolResult:
@@ -101,17 +127,17 @@ class AgentTools:
             )
         root = subgraph.root
         result: ToolResult = {"entity": _entity(root)}
-        if root.id != asked:
-            result["redirected"] = _redirect_note(asked, root.id)
-        relations = subgraph.relations[: self._max_results]
-        shown = {end for r in relations for end in (r.source, r.target)} - {root.id}
-        result["relations"] = [_relation(r) for r in relations]
-        result["neighbors"] = [_entity(e) for e in subgraph.entities if e.id in shown]
-        if len(subgraph.relations) > self._max_results:
-            result["truncated"] = (
-                f"Showing the first {self._max_results} relations; more exist. "
-                "Narrow the query with relation."
-            )
+        _note_redirects(result, [(asked, root.id)])
+        relations = self._cap(
+            result,
+            "relations",
+            subgraph.relations,
+            _relation,
+            f"Showing the first {self._max_results} relations; more exist. "
+            "Narrow the query with relation.",
+        )
+        ends = {end for r in relations for end in (r.source, r.target)} - {root.id}
+        result["neighbors"] = [_entity(e) for e in subgraph.entities if e.id in ends]
         return result
 
     async def evidence_for(self, item: str) -> ToolResult:
@@ -125,38 +151,37 @@ class AgentTools:
                 asked = _parse_id(item, IdKind.ENTITY)
                 entity = await self._store.get_entity(asked)
                 result: ToolResult = {"item": str(entity.id)}
-                if entity.id != asked:
-                    result["redirected"] = _redirect_note(asked, entity.id)
+                _note_redirects(result, [(asked, entity.id)])
                 records = await self._store.evidence_for(entity.id)
             else:
                 relation_type = _relation_type(match[2])
-                asked_ends = [_parse_id(match[n], IdKind.ENTITY) for n in (1, 3)]
-                source, target = [(await self._store.get_entity(end)).id for end in asked_ends]
+                ends = [_parse_id(match[n], IdKind.ENTITY) for n in (1, 3)]
+                source, target = [(await self._store.get_entity(end)).id for end in ends]
                 relation = Relation(relation_type, source, target)
                 result = {"item": _cite(relation)}
-                notes = [
-                    _redirect_note(a, c)
-                    for a, c in zip(asked_ends, (source, target), strict=True)
-                    if a != c
-                ]
-                if notes:
-                    result["redirected"] = " ".join(notes)
+                _note_redirects(result, zip(ends, (source, target), strict=True))
                 records = await self._store.evidence_for(relation)
-        result["evidence"] = [_evidence(e) for e in records[: self._max_results]]
-        if len(records) > self._max_results:
-            result["truncated"] = (
-                f"Showing the first {self._max_results} evidence records of {len(records)}."
-            )
+        self._cap(
+            result,
+            "evidence",
+            records,
+            _evidence,
+            f"Showing the first {self._max_results} evidence records of {len(records)}.",
+        )
         return result
 
     async def open_leads(self) -> ToolResult:
         """The investigation's open leads, oldest first, without reports or errors."""
-        leads = await self._store.list_leads(self._investigation, state=OPEN_LEAD_STATES)
-        result: ToolResult = {"leads": [_lead(lead) for lead in leads[: self._max_results]]}
-        if len(leads) > self._max_results:
-            result["truncated"] = (
-                f"Showing the oldest {self._max_results} of {len(leads)} open leads."
-            )
+        with _unknown_ids():
+            leads = await self._store.list_leads(self._investigation, state=OPEN_LEAD_STATES)
+        result: ToolResult = {}
+        self._cap(
+            result,
+            "leads",
+            leads,
+            lambda lead: _lead(lead, MAX_CITED_IDS, "get_lead lists more"),
+            f"Showing the oldest {self._max_results} of {len(leads)} open leads.",
+        )
         return result
 
     async def get_lead(self, lead_id: str) -> ToolResult:
@@ -166,15 +191,33 @@ class AgentTools:
             lead = await self._store.get_lead(asked)
         if lead.investigation != self._investigation:
             raise AgentToolError(f"no lead {asked} in this investigation")
-        result = _lead(lead)
+        result = _lead(lead, self._max_results)
         if lead.estimated_cost_usd is not None:
             result["estimated_cost_usd"] = lead.estimated_cost_usd
         if lead.result_summary is not None:
             result["report"] = lead.result_summary
         if lead.error is not None:
             result["error"] = lead.error
-        result["runs"] = [str(r) for r in lead.runs]
+        _cite_ids(result, "runs", lead.runs, self._max_results)
         return result
+
+    def _cap[T](
+        self,
+        result: ToolResult,
+        key: str,
+        items: Sequence[T],
+        describe: Callable[[T], ToolResult],
+        note: str,
+    ) -> Sequence[T]:
+        """List the first `max_results` items under `key`; if there are more, say `note`.
+
+        Returns the items it listed.
+        """
+        shown = items[: self._max_results]
+        result[key] = [describe(item) for item in shown]
+        if len(items) > self._max_results:
+            result["truncated"] = note
+        return shown
 
 
 @contextmanager
@@ -207,8 +250,27 @@ def _relation_type(text: str) -> RelationType:
         raise AgentToolError(f"unknown relation type {text!r}; use one of: {known}") from None
 
 
-def _redirect_note(asked: VanteId, current: VanteId) -> str:
-    return f"{asked} was merged into {current}; this answers for {current}."
+def _note_redirects(
+    result: ToolResult, asked_and_current: Iterable[tuple[VanteId, VanteId]]
+) -> None:
+    """Say in `redirected` which asked-for IDs were merged into the entity answered for."""
+    notes = [
+        f"{asked} was merged into {current}; this answers for {current}."
+        for asked, current in asked_and_current
+        if asked != current
+    ]
+    if notes:
+        result["redirected"] = " ".join(notes)
+
+
+def _cite_ids(
+    result: ToolResult, key: str, ids: Sequence[VanteId], limit: int, where: str = ""
+) -> None:
+    """Cite up to `limit` IDs under `key`; when there are more, `<key>_truncated` says so."""
+    result[key] = [str(i) for i in ids[:limit]]
+    if len(ids) > limit:
+        shown = f"Showing {limit} of {len(ids)}"
+        result[f"{key}_truncated"] = f"{shown}; {where}." if where else f"{shown}."
 
 
 def _cite(relation: Relation | StoredRelation) -> str:
@@ -216,49 +278,38 @@ def _cite(relation: Relation | StoredRelation) -> str:
 
 
 def _relation(relation: StoredRelation) -> ToolResult:
-    return {"relation": _cite(relation), "evidence": [str(v) for v in relation.evidence]}
+    result: ToolResult = {"relation": _cite(relation)}
+    _cite_ids(result, "evidence", relation.evidence, MAX_CITED_IDS, _EVIDENCE_FOR_LISTS_ALL)
+    return result
 
 
 def _entity(entity: StoredEntity) -> ToolResult:
-    return {
+    result: ToolResult = {
         "id": str(entity.id),
         "type": entity.type.value,
         "value": entity.value,
-        "evidence": [str(v) for v in entity.evidence],
     }
+    _cite_ids(result, "evidence", entity.evidence, MAX_CITED_IDS, _EVIDENCE_FOR_LISTS_ALL)
+    return result
 
 
 def _evidence(evidence: Evidence) -> ToolResult:
-    record = evidence.record
-    described: ToolResult = {
-        "id": str(evidence.id),
-        "kind": evidence.kind.value,
-        "investigation": record.investigation,
-        "recorded_at": evidence.recorded_at.isoformat(),
-    }
-    if isinstance(record, AdapterRun):
-        described |= {
-            "adapter": record.adapter,
-            "adapter_version": record.adapter_version,
-            "started_at": record.started_at.isoformat(),
-            "egress": record.egress,
-            "endpoint": record.endpoint,
-            "exit_status": record.exit_status,
-            "artifacts": [a.sha256 for a in record.artifacts],
-        }
-    else:
-        described["description"] = record.description
-    return described
+    """The export's view of the record (endpoint redacted, times in UTC), trimmed for an agent."""
+    exported = serialize_evidence(evidence)
+    return {key: exported[key] for key in _EVIDENCE_KEYS if key in exported}
 
 
-def _lead(lead: Lead) -> ToolResult:
-    return {
+def _lead(lead: Lead, max_subjects: int, where: str = "") -> ToolResult:
+    result: ToolResult = {
         "id": str(lead.id),
         "state": lead.state.value,
         "specialist": lead.specialist,
-        "subjects": [str(s) for s in lead.subjects],
+    }
+    _cite_ids(result, "subjects", lead.subjects, max_subjects, where)
+    result |= {
         "rationale": lead.rationale,
         "scope": lead.scope.value,
         "proposed_by": lead.proposed_by.value,
         "depth": lead.depth,
     }
+    return result
