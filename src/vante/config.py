@@ -400,7 +400,11 @@ DEFAULT_MAX_DEPTH = 2
 
 
 class BlackboardSettings(_Section):
-    """How far the blackboard proposes leads on its own (ADR-0023). Project config only."""
+    """How far the blackboard proposes leads on its own (ADR-0023).
+
+    Set in the project config or by ``VANTE_*`` variables only, never in the global or an
+    investigation's config.
+    """
 
     max_depth: Annotated[int, Field(ge=0)] = DEFAULT_MAX_DEPTH
     """The deepest lead the blackboard proposes; seeds are depth 0."""

@@ -17,7 +17,7 @@ and `vante.config` owns reading the `vante.toml` files.
 
 import re
 import shutil
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -216,7 +216,7 @@ async def new_investigation(
     seeds: Sequence[str],
     *,
     purpose: str = "",
-    blackboard: Blackboard | None = None,
+    blackboard: Callable[[], Awaitable[Blackboard]] | None = None,
 ) -> NewInvestigation:
     """Create an investigation in `project` with seeds written as `type:value`.
 
@@ -224,14 +224,18 @@ async def new_investigation(
     one leaves no directory or store rows behind. Each seed is stored as an
     entity resting on an analyst input, linked to the investigation, and
     recorded in the audit log alongside the investigation's creation and purpose.
-    `blackboard`, if given, proposes leads for the seeds in the same transaction,
-    even for seeds the project already knew (ADR-0027).
+    `blackboard`, if given, loads the blackboard that proposes leads for the seeds
+    in the same transaction, even for seeds the project already knew (ADR-0027). It
+    is called only once the name and seeds are valid and the investigation doesn't
+    exist yet, since loading it may ask the container runtime, and only if there are
+    seeds.
     """
     check_investigation_name(name)
     entities = parse_seeds(seeds)
     path = project / INVESTIGATIONS_DIR / name
     if path.exists():
         raise ProjectError(f"an investigation named {name!r} already exists: {path}")
+    board = await blackboard() if blackboard is not None and entities else None
     async with await Store.open(project) as store:
         created = False
         added: list[StoredEntity] = []
@@ -267,8 +271,8 @@ async def new_investigation(
                             "value": stored.value,
                         },
                     )
-                if blackboard is not None:
-                    proposals = await blackboard.propose_for_seeds(tx, name, added)
+                if board is not None:
+                    proposals = await board.propose_for_seeds(tx, name, added)
                 path.mkdir(parents=True)
                 created = True
                 _write_investigation_files(path, name)

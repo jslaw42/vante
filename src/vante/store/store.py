@@ -251,16 +251,16 @@ class Transaction:
         row_number = _rows.number(lead, IdKind.LEAD)
         return await self._run(lambda conn: _rows.lead(conn, row_number))
 
-    async def leads_with_subjects(
-        self, investigation: str, *, specialist: str, subjects: Collection[VanteId]
-    ) -> list[Lead]:
-        """The investigation's leads for `specialist` with exactly this subject set, in any
-        state, oldest first. Merged-away subjects count as the entity they were merged into."""
+    async def lead_subjects_of_specialist(
+        self, investigation: str, *, specialist: str
+    ) -> set[VanteId]:
+        """Every subject of the investigation's leads for `specialist`, in any state.
+        Merged-away subjects count as the entity they were merged into."""
         return await self._run(
-            lambda conn: _rows.leads_with_subjects(conn, investigation, specialist, subjects)
+            lambda conn: _rows.lead_subjects_of_specialist(conn, investigation, specialist)
         )
 
-    async def new_entities(self, lead: VanteId) -> list[StoredEntity]:
+    async def new_entities_of_lead(self, lead: VanteId) -> list[StoredEntity]:
         """The lead's new entities, oldest first: those whose first evidence (lowest evidence
         ID) is a run from any attempt of the lead (ADR-0023). Merges aren't new."""
         row_number = _rows.number(lead, IdKind.LEAD)

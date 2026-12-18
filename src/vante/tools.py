@@ -54,9 +54,9 @@ async def list_tools(registry: Registry, cli: ContainerCli) -> list[ToolRow]:
             ToolRow(
                 name=adapter.name,
                 kind=adapter.kind,
-                scope=_scope(adapter),
-                accepts=_sorted(_accepts(adapter)),
-                produces=_sorted(_produces(adapter)),
+                scope=adapter.scope,
+                accepts=_sorted(adapter.accepts),
+                produces=_sorted(adapter.produces),
                 pulled=await _pulled(adapter, cli),
                 download_size=None if image is None else download_size(image),
             )
@@ -75,24 +75,6 @@ async def _pulled(adapter: RegisteredAdapter, cli: ContainerCli) -> Pulled:
 
 def _image(adapter: RegisteredAdapter) -> PinnedImage | None:
     return None if adapter.manifest is None else adapter.manifest.image
-
-
-def _scope(adapter: RegisteredAdapter) -> Scope:
-    if isinstance(adapter, ContainerAdapter):
-        return adapter.manifest_file.scope
-    return adapter.manifest.scope
-
-
-def _accepts(adapter: RegisteredAdapter) -> Collection[EntityType]:
-    if isinstance(adapter, ContainerAdapter):
-        return adapter.manifest_file.accepts
-    return adapter.manifest.accepts
-
-
-def _produces(adapter: RegisteredAdapter) -> Collection[EntityType]:
-    if isinstance(adapter, ContainerAdapter):
-        return adapter.manifest_file.produces
-    return adapter.manifest.produces
 
 
 def _sorted(types: Collection[EntityType]) -> tuple[EntityType, ...]:
@@ -151,9 +133,9 @@ def tool_info(registry: Registry, name: str, config: Config, source: SettingSour
     egress_key = f"egress.adapters.{name}" if pin is not None else "egress.profile"
     common = {
         "name": name,
-        "scope": _scope(adapter),
-        "accepts": _sorted(_accepts(adapter)),
-        "produces": _sorted(_produces(adapter)),
+        "scope": adapter.scope,
+        "accepts": _sorted(adapter.accepts),
+        "produces": _sorted(adapter.produces),
         "egress": config.egress.profile if pin is None else pin,
         "egress_pinned": pin is not None,
         "egress_source": source(egress_key),

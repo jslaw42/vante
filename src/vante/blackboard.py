@@ -11,8 +11,10 @@ The blackboard proposes leads by a fixed rule, with no LLM, at three moments:
 
 An adapter run inside a lead proposes nothing by itself. Each time, for every enabled
 specialist, the entities of the types it accepts for proposing become **one** lead with them
-as subjects, unless the investigation already has a lead with that specialist and subject set
-in any state, or the lead would be deeper than ``blackboard.max_depth``.
+as subjects, leaving out entities that are already subjects of a lead of that specialist in
+the investigation, in any state. Nothing is proposed when none are left, or when the lead
+would be deeper than ``blackboard.max_depth``. So a failed lead that is retried proposes only
+what its failed attempt didn't, and a dismissed lead's subjects stay dismissed.
 
 Every lead, whoever proposes it, is created through `propose_lead`, which applies the
 auto-approve policy in the same transaction.
@@ -82,15 +84,29 @@ class Blackboard:
 
     specialists: Sequence[SpecialistCapabilities]
     """Every specialist's capabilities; only enabled ones are proposed for."""
-    policy: AutoApprovePolicy = AutoApprovePolicy.OFF
+    policy: AutoApprovePolicy
     max_depth: int
     """The deepest lead the blackboard proposes; seeds are depth 0."""
+
+    @classmethod
+    def from_config(
+        cls, config: Config, specialists: Sequence[SpecialistCapabilities]
+    ) -> "Blackboard":
+        """The blackboard under `config`'s policy and depth cap, for `specialists`."""
+        return cls(
+            specialists=specialists,
+            policy=config.auto_approve,
+            max_depth=config.blackboard.max_depth,
+        )
 
     async def propose_for_seeds(
         self, tx: Transaction, investigation: str, seeds: Sequence[StoredEntity]
     ) -> list[Lead]:
         """Propose leads at depth 0 for `seeds`, the seeds just added to `investigation`."""
-        return await self._propose(tx, investigation, seeds, depth=0, origin="seeds")
+        # A seed is new to the investigation, not always to the project (ADR-0027).
+        return await self._propose(
+            tx, investigation, seeds, depth=0, origin="new seeds", entities_new=False
+        )
 
     async def propose_for_run(
         self,
@@ -109,7 +125,7 @@ class Blackboard:
     async def propose_for_lead(self, tx: Transaction, lead: VanteId) -> list[Lead]:
         """Propose leads one hop deeper than `lead` for its new entities."""
         finished = await tx.get_lead(lead)
-        entities = await tx.new_entities(lead)
+        entities = await tx.new_entities_of_lead(lead)
         return await self._propose(
             tx,
             finished.investigation,
@@ -126,6 +142,7 @@ class Blackboard:
         *,
         depth: int,
         origin: str,
+        entities_new: bool = True,
     ) -> list[Lead]:
         if depth > self.max_depth or not entities:
             return []
@@ -133,20 +150,20 @@ class Blackboard:
         for capabilities in self.specialists:
             if not capabilities.enabled:
                 continue
-            accepts = capabilities.effective_accepts
-            subjects = list(dict.fromkeys(e for e in entities if e.type in accepts))
-            if not subjects:
-                continue
             name = capabilities.specialist.name
-            ids = [e.id for e in subjects]
-            if await tx.leads_with_subjects(investigation, specialist=name, subjects=ids):
+            accepts = capabilities.effective_accepts
+            taken = await tx.lead_subjects_of_specialist(investigation, specialist=name)
+            subjects = list(
+                {e.id: e for e in entities if e.type in accepts and e.id not in taken}.values()
+            )
+            if not subjects:
                 continue
             lead = await propose_lead(
                 tx,
                 investigation,
                 specialist=name,
-                subjects=ids,
-                rationale=_rationale(subjects, origin),
+                subjects=[e.id for e in subjects],
+                rationale=_rationale(subjects, origin, entities_new=entities_new),
                 scope=capabilities.scope,
                 proposed_by=Actor.BLACKBOARD,
                 depth=depth,
@@ -174,11 +191,7 @@ async def load_blackboard(
     found = await specialist_capabilities(
         config, registry, cli, specialists=specialists, source=source, env=env, uid=uid
     )
-    return Blackboard(
-        specialists=found,
-        policy=config.auto_approve,
-        max_depth=config.blackboard.max_depth,
-    )
+    return Blackboard.from_config(config, found)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -196,9 +209,9 @@ async def finish_lead(
     *,
     report: str | None = None,
     error: str | None = None,
-    actor: Actor = Actor.SYSTEM,
 ) -> FinishedLead:
-    """Mark a running lead done with its `report`, or failed with its `error`, and propose.
+    """Mark a running lead done with its `report`, or failed with its `error`, as vante
+    (`system`), and propose.
 
     One transaction holds the lead's new state, its report or error, the blackboard's
     proposals from the lead's new entities, their auto-approvals and every audit entry
@@ -210,7 +223,7 @@ async def finish_lead(
     state = LeadState.DONE if report is not None else LeadState.FAILED
     async with store.write() as tx:
         finished = await tx.transition_lead(
-            lead, state, actor=actor, result_summary=report, error=error
+            lead, state, actor=Actor.SYSTEM, result_summary=report, error=error
         )
         proposals = await blackboard.propose_for_lead(tx, lead)
     return FinishedLead(lead=finished, proposals=tuple(proposals))
@@ -222,12 +235,14 @@ _DISPLAY_NAMES: Mapping[EntityType, str] = {
 }
 
 
-def _rationale(subjects: Collection[StoredEntity], origin: str) -> str:
-    """A short, rule-based reason, such as "200 new Domains from lead l1"."""
+def _rationale(subjects: Collection[StoredEntity], origin: str, *, entities_new: bool) -> str:
+    """A short, rule-based reason, such as "200 new Domains from lead l1", or, when the
+    entities aren't all new to the project, "1 Domain from new seeds"."""
     counts = Counter(e.type for e in subjects)
+    new = "new " if entities_new else ""
     parts = []
     for entity_type, count in counts.items():
         name = _DISPLAY_NAMES.get(entity_type, entity_type.value.capitalize())
-        parts.append(f"{count} new {name}{'' if count == 1 else 's'}")
+        parts.append(f"{count} {new}{name}{'' if count == 1 else 's'}")
     listed = parts[0] if len(parts) == 1 else f"{', '.join(parts[:-1])} and {parts[-1]}"
     return f"{listed} from {origin}"

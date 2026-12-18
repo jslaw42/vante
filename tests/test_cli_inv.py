@@ -408,7 +408,7 @@ def test_inv_new_with_a_domain_seed_proposes_an_infra_mapper_lead(project: Path)
 
     assert result.exit_code == 0, result.output
     assert result.output.endswith(
-        "Proposed leads:\nl1  infra-mapper  proposed  1 new Domain from seeds\n"
+        "Proposed leads:\nl1  infra-mapper  proposed  1 Domain from new seeds\n"
     )
     (lead,) = leads(project, "acme")
     assert lead.specialist == "infra-mapper"
@@ -426,15 +426,25 @@ def test_inv_new_with_a_domain_seed_proposes_an_infra_mapper_lead(project: Path)
     ]
 
 
-def test_inv_new_proposes_even_when_subfinders_image_isnt_pulled(
-    project: Path, containers: FakeContainerCli
+def test_inv_new_proposes_for_a_specialist_whose_only_image_isnt_pulled(
+    project: Path,
+    tmp_path: Path,
+    containers: FakeContainerCli,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    specialists = tmp_path / "specialists"
+    specialists.mkdir()
+    (specialists / "finder.md").write_text(
+        '+++\nname = "finder"\ndescription = "Finds subdomains"\naccepts = ["domain"]\n'
+        'adapters = ["subfinder"]\n+++\nRun subfinder and report.\n'
+    )
+    monkeypatch.setattr(cli, "specialists_dir", lambda: specialists)
     containers.missing_images.add(SUBFINDER)
 
     result = runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"])
 
     assert result.exit_code == 0, result.output
-    assert [lead.specialist for lead in leads(project, "acme")] == ["infra-mapper"]
+    assert [lead.specialist for lead in leads(project, "acme")] == ["finder"]
     assert containers.pulls == []
 
 
@@ -453,7 +463,7 @@ def test_under_a_passive_project_policy_the_seed_lead_is_auto_approved(project: 
     result = runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"])
 
     assert result.exit_code == 0, result.output
-    assert "l1  infra-mapper  approved  1 new Domain from seeds\n" in result.output
+    assert "l1  infra-mapper  approved  1 Domain from new seeds\n" in result.output
     log = read_store(project, lambda store: store.audit_log("acme"))
     assert [(e.actor, e.action) for e in log][-2:] == [
         (Actor.BLACKBOARD, "lead_proposed"),
@@ -477,4 +487,16 @@ def test_inv_new_without_seeds_doesnt_ask_the_container_cli(
     result = runner.invoke(app, ["inv", "new", "acme"])
 
     assert result.exit_code == 0, result.output
+    assert containers.log == []
+
+
+@pytest.mark.parametrize("name", ["Not A Name", "acme"])
+def test_inv_new_with_seeds_checks_the_name_before_asking_the_container_cli(
+    project: Path, containers: FakeContainerCli, name: str
+) -> None:
+    assert runner.invoke(app, ["inv", "new", "acme"]).exit_code == 0
+
+    result = runner.invoke(app, ["inv", "new", name, "--seed", "domain:example.com"])
+
+    assert result.exit_code != 0
     assert containers.log == []

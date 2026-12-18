@@ -41,8 +41,6 @@ from vante.schema import EntityType, Scope
 from vante.specialists.definition import (
     Specialist,
     UnknownSpecialistError,
-    adapter_accepts,
-    adapter_scope,
     bundled_specialists,
 )
 from vante.tools import SettingSource
@@ -156,8 +154,12 @@ class SpecialistCapabilities:
     @property
     def scope(self) -> Scope:
         """The scope of a lead for this specialist (ADR-0023): active if any adapter on its
-        allowlist for proposing is active, else passive."""
-        if any(a.scope is Scope.ACTIVE for a in self.proposing_allowlist):
+        whole allowlist is active, whether or not it can run now, else passive.
+
+        Unavailable adapters count too: one may become available before the lead starts, and
+        an auto-approved passive lead must never get to run an active adapter.
+        """
+        if any(a.scope is Scope.ACTIVE for a in self.adapters):
             return Scope.ACTIVE
         return Scope.PASSIVE
 
@@ -263,8 +265,8 @@ class _AdapterChecker:
             name=name,
             state=state,
             reason=reason,
-            accepts=frozenset(adapter_accepts(adapter)),
-            scope=adapter_scope(adapter),
+            accepts=frozenset(adapter.accepts),
+            scope=adapter.scope,
         )
         self._adapters[name] = result
         return result

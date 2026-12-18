@@ -3,11 +3,11 @@
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import override
 
 import pytest
 from fake_containers import FakeContainerCli
 
-from vante import blackboard as blackboard_module
 from vante.adapters.base import AdapterManifest, InputEntity
 from vante.adapters.registry import Registry, load_registry
 from vante.blackboard import Blackboard, finish_lead, load_blackboard, propose_lead
@@ -24,7 +24,8 @@ from vante.schema import (
     Scope,
     VanteId,
 )
-from vante.store import Actor, AnalystInput, Lead, LeadState, Store, StoredEntity
+from vante.specialists import Specialist
+from vante.store import Actor, AnalystInput, Lead, LeadState, Store, StoredEntity, Transaction
 
 INVESTIGATION = "acme"
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
@@ -38,20 +39,41 @@ def fixture_registry() -> Registry:
     )
 
 
+def specialist(name: str, *adapters: str) -> Specialist:
+    """A specialist that accepts Domains and may use `adapters`."""
+    return Specialist(
+        name=name,
+        description=f"{name} specialist",
+        accepts=frozenset({EntityType.DOMAIN}),
+        adapters=adapters,
+        prompt=f"Run {', '.join(adapters)} and report.",
+    )
+
+
 async def blackboard(
     *,
     policy: AutoApprovePolicy = AutoApprovePolicy.OFF,
     max_depth: int = 2,
     specialists: tuple[str, ...] | None = None,
+    catalog: dict[str, Specialist] | None = None,
+    registry: Registry | None = None,
     containers: FakeContainerCli | None = None,
 ) -> Blackboard:
+    """The blackboard over `catalog` (default: the built-in specialists) and `registry`."""
     config = Config(
         auto_approve=policy,
         blackboard=BlackboardSettings(max_depth=max_depth),
         specialists=specialists,
     )
     cli = FakeContainerCli() if containers is None else containers
-    return await load_blackboard(config, fixture_registry(), cli, env={}, uid=1000)
+    return await load_blackboard(
+        config,
+        fixture_registry() if registry is None else registry,
+        cli,
+        specialists=catalog,
+        env={},
+        uid=1000,
+    )
 
 
 @pytest.fixture
@@ -178,18 +200,52 @@ async def test_a_seed_batch_proposes_one_lead_per_specialist_with_the_seeds_it_a
     assert lead.depth == 0
     assert lead.scope is Scope.PASSIVE
     assert lead.state is LeadState.PROPOSED
-    assert lead.rationale == "2 new Domains from seeds"
+    assert lead.rationale == "2 Domains from new seeds"
     assert await store.list_leads(INVESTIGATION) == proposed
 
 
-async def test_a_specialist_with_an_unpulled_image_is_still_proposed_for(store: Store) -> None:
+async def test_a_specialist_whose_only_image_isnt_pulled_is_still_proposed_for(
+    store: Store,
+) -> None:
     seeds = await add_seeds(store, domain("example.com"))
-    board = await blackboard(containers=FakeContainerCli(missing_images={SUBFINDER}))
+    board = await blackboard(
+        catalog={"finder": specialist("finder", "subfinder")},
+        containers=FakeContainerCli(missing_images={SUBFINDER}),
+    )
 
     async with store.write() as tx:
         proposed = await board.propose_for_seeds(tx, INVESTIGATION, seeds)
 
-    assert [lead.specialist for lead in proposed] == ["infra-mapper"]
+    assert [lead.specialist for lead in proposed] == ["finder"]
+
+
+def active_subfinder_registry(tmp_path: Path) -> Registry:
+    """The fixture registry, but with subfinder active instead of passive."""
+    adapters_dir = tmp_path / "adapters"
+    (adapters_dir / "subfinder").mkdir(parents=True)
+    manifest = (REGISTRY_FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
+    (adapters_dir / "subfinder" / "manifest.toml").write_text(
+        manifest.replace('scope = "passive"', 'scope = "active"')
+    )
+    return load_registry(adapters_dir=adapters_dir, lock=REGISTRY_FIXTURES / "images.lock")
+
+
+async def test_under_passive_an_unavailable_active_adapter_keeps_the_lead_for_the_analyst(
+    store: Store, tmp_path: Path
+) -> None:
+    seeds = await add_seeds(store, domain("example.com"))
+    board = await blackboard(
+        policy=AutoApprovePolicy.PASSIVE,
+        catalog={"mapper": specialist("mapper", "dns", "subfinder")},
+        registry=active_subfinder_registry(tmp_path),
+        containers=FakeContainerCli(not_installed=True),
+    )
+
+    async with store.write() as tx:
+        (lead,) = await board.propose_for_seeds(tx, INVESTIGATION, seeds)
+
+    assert lead.scope is Scope.ACTIVE
+    assert lead.state is LeadState.PROPOSED
 
 
 async def test_a_disabled_specialist_gets_no_proposals(store: Store) -> None:
@@ -228,7 +284,9 @@ async def test_under_passive_the_blackboards_lead_is_approved_with_an_audit_entr
     ]
 
 
-async def test_the_same_specialist_and_subject_set_is_never_proposed_twice(store: Store) -> None:
+async def test_a_subject_already_in_a_lead_of_the_specialist_is_never_proposed_again(
+    store: Store,
+) -> None:
     seeds = await add_seeds(store, domain("example.com"), domain("example.org"))
     board = await blackboard()
     async with store.write() as tx:
@@ -240,11 +298,23 @@ async def test_the_same_specialist_and_subject_set_is_never_proposed_twice(store
         only_one = await board.propose_for_seeds(tx, INVESTIGATION, seeds[:1])
 
     assert again == []
-    assert [lead.subjects for lead in only_one] == [(seeds[0].id,)]
-    assert [lead.state for lead in await store.list_leads(INVESTIGATION)] == [
-        LeadState.DISMISSED,
-        LeadState.PROPOSED,
-    ]
+    assert only_one == []
+    assert [lead.state for lead in await store.list_leads(INVESTIGATION)] == [LeadState.DISMISSED]
+
+
+async def test_a_proposal_leaves_out_subjects_of_the_specialists_earlier_leads(
+    store: Store,
+) -> None:
+    seeds = await add_seeds(store, domain("example.com"), domain("example.org"))
+    board = await blackboard()
+    async with store.write() as tx:
+        await board.propose_for_seeds(tx, INVESTIGATION, seeds[:1])
+
+    async with store.write() as tx:
+        (lead,) = await board.propose_for_seeds(tx, INVESTIGATION, seeds)
+
+    assert lead.subjects == (seeds[1].id,)
+    assert lead.rationale == "1 Domain from new seeds"
 
 
 async def test_a_lead_in_another_investigation_doesnt_block_a_proposal(store: Store) -> None:
@@ -380,6 +450,45 @@ async def test_a_failed_lead_proposes_for_what_it_found_before_failing(
     assert [p.rationale for p in finished.proposals] == [f"1 new Domain from lead {lead.id}"]
 
 
+async def retry(store: Store, lead: Lead) -> None:
+    """Approve a failed lead again and start it, as the analyst and the dispatcher would."""
+    async with store.write() as tx:
+        await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
+        await tx.transition_lead(lead.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+
+
+async def test_a_retried_failed_lead_proposes_only_what_its_failed_attempt_didnt(
+    store: Store, tmp_path: Path
+) -> None:
+    seeds = await add_seeds(store, domain("example.com"))
+    lead = await running_lead(store, seeds)
+    first = await run_in_lead(store, tmp_path, lead, "subfinder", domain("a.example.com"))
+    failed = await finish_lead(store, lead.id, await blackboard(), error="step limit reached")
+    await retry(store, lead)
+    second = await run_in_lead(store, tmp_path, lead, "subfinder", domain("b.example.com"))
+
+    done = await finish_lead(store, lead.id, await blackboard(), report="done")
+
+    assert [p.subjects for p in failed.proposals] == [first.new_entities]
+    assert [p.subjects for p in done.proposals] == [second.new_entities]
+    assert [p.rationale for p in done.proposals] == [f"1 new Domain from lead {lead.id}"]
+
+
+async def test_a_retried_lead_that_found_nothing_more_proposes_nothing(
+    store: Store, tmp_path: Path
+) -> None:
+    seeds = await add_seeds(store, domain("example.com"))
+    lead = await running_lead(store, seeds)
+    await run_in_lead(store, tmp_path, lead, "subfinder", domain("a.example.com"))
+    await finish_lead(store, lead.id, await blackboard(), error="step limit reached")
+    await retry(store, lead)
+
+    done = await finish_lead(store, lead.id, await blackboard(), report="done")
+
+    assert done.proposals == ()
+    assert len(await store.list_leads(INVESTIGATION)) == 2
+
+
 async def test_a_lead_interrupted_after_its_run_proposes_those_domains_when_it_finishes(
     store: Store, tmp_path: Path
 ) -> None:
@@ -446,20 +555,23 @@ async def test_under_passive_a_finished_leads_proposals_are_auto_approved_and_au
     ]
 
 
-async def test_finishing_a_lead_is_one_transaction(
-    store: Store, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+class BrokenBlackboard(Blackboard):
+    """A blackboard that fails while proposing, after the lead's transition is written."""
+
+    @override
+    async def propose_for_lead(self, tx: Transaction, lead: VanteId) -> list[Lead]:
+        raise RuntimeError("the disk is full")
+
+
+async def test_finishing_a_lead_is_one_transaction(store: Store, tmp_path: Path) -> None:
     seeds = await add_seeds(store, domain("example.com"))
     lead = await running_lead(store, seeds)
     await run_in_lead(store, tmp_path, lead, "subfinder", domain("www.example.com"))
     log_before = await store.audit_log(INVESTIGATION)
+    board = BrokenBlackboard(specialists=(), policy=AutoApprovePolicy.OFF, max_depth=2)
 
-    async def broken(*args: object, **kwargs: object) -> Lead:
-        raise RuntimeError("the disk is full")
-
-    monkeypatch.setattr(blackboard_module, "propose_lead", broken)
     with pytest.raises(RuntimeError, match="the disk is full"):
-        await finish_lead(store, lead.id, await blackboard(), report="done")
+        await finish_lead(store, lead.id, board, report="done")
 
     assert (await store.get_lead(lead.id)).state is LeadState.RUNNING
     assert await store.audit_log(INVESTIGATION) == log_before

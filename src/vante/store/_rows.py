@@ -595,21 +595,22 @@ def list_leads(
     return _leads(conn, where, params)
 
 
-def leads_with_subjects(
-    conn: sqlite3.Connection,
-    investigation: str,
-    specialist: str,
-    subjects: Collection[VanteId],
-) -> list[Lead]:
-    """The investigation's leads for `specialist` whose subject set is `subjects`, any state."""
+def lead_subjects_of_specialist(
+    conn: sqlite3.Connection, investigation: str, specialist: str
+) -> set[VanteId]:
+    """Every subject of the investigation's leads for `specialist`, in any state, as the
+    entities they are now (a merged-away subject counts as the entity it was merged into)."""
     inv_id = investigation_number(conn, investigation)
-    wanted = {resolve(conn, number(s, IdKind.ENTITY)) for s in subjects}
-    candidates = _leads(
-        conn, "leads.investigation_id = ? AND leads.specialist = ?", [inv_id, specialist]
-    )
-    return [
-        lead for lead in candidates if {number(s, IdKind.ENTITY) for s in lead.subjects} == wanted
-    ]
+    rows = conn.execute(
+        """
+        SELECT DISTINCT coalesce(entities.merged_into, entities.id) AS id
+        FROM lead_subjects JOIN leads ON leads.id = lead_subjects.lead_id
+        JOIN entities ON entities.id = lead_subjects.entity_id
+        WHERE leads.investigation_id = ? AND leads.specialist = ?
+        """,
+        (inv_id, specialist),
+    ).fetchall()
+    return {VanteId(IdKind.ENTITY, row_id(row)) for row in rows}
 
 
 def new_entities_of_lead(conn: sqlite3.Connection, lead_number: int) -> list[StoredEntity]:

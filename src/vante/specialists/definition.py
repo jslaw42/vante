@@ -19,7 +19,7 @@ that name the file and the offending key or type.
 """
 
 import tomllib
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
@@ -27,9 +27,9 @@ from typing import Annotated, Any
 from pydantic import BaseModel, ConfigDict, Field, Strict, ValidationError, field_validator
 from pydantic_core import ErrorDetails, PydanticCustomError
 
-from vante.adapters.registry import ContainerAdapter, RegisteredAdapter, Registry
+from vante.adapters.registry import Registry
 from vante.config import ModelId, SpecialistName
-from vante.schema import EntityType, Scope
+from vante.schema import EntityType
 
 DEFAULT_MAX_STEPS = 20
 """Default step limit for a specialist run when its definition omits ``max_steps``."""
@@ -163,20 +163,6 @@ def bundled_specialists(registry: Registry) -> Mapping[str, Specialist]:
     return load_specialists(bundled_specialists_dir(), registry)
 
 
-def adapter_accepts(adapter: RegisteredAdapter) -> Collection[EntityType]:
-    """The entity types `adapter` takes, even when a container adapter isn't pinned yet."""
-    if isinstance(adapter, ContainerAdapter):
-        return adapter.manifest_file.accepts
-    return adapter.manifest.accepts
-
-
-def adapter_scope(adapter: RegisteredAdapter) -> Scope:
-    """Whether `adapter` is passive or active, even when a container adapter isn't pinned yet."""
-    if isinstance(adapter, ContainerAdapter):
-        return adapter.manifest_file.scope
-    return adapter.manifest.scope
-
-
 def _split_front_matter(path: Path, text: str) -> tuple[str, str]:
     lines = text.splitlines()
     if not lines or lines[0] != _DELIMITER:
@@ -214,7 +200,7 @@ def _validate_against_registry(
         return problems
     covered: set[EntityType] = set()
     for name in allowlisted:
-        covered.update(adapter_accepts(registry.adapters[name]))
+        covered.update(registry.adapters[name].accepts)
     allowlist = ", ".join(allowlisted)
     problems.extend(
         f"accepts[{index}]: entity type {entity_type.value!r} is not accepted by any "

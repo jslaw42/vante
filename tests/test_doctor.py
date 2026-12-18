@@ -17,6 +17,7 @@ from fake_containers import DAEMON_DOWN, DOCKER_INFO, FakeContainerCli
 from fake_proxy import FakeProxy
 from keyring.backend import KeyringBackend
 
+from vante import container_runner
 from vante.adapters.registry import Registry, load_registry
 from vante.config import Config
 from vante.container_runner import Completed
@@ -210,6 +211,21 @@ async def test_a_docker_info_that_exits_0_without_a_daemon_is_a_daemon_that_does
     assert docker.detail == f"found, but its daemon doesn't answer: {reason}"
     assert check(report.adapters, "subfinder").status is Status.FAILED
     assert not report.ok
+
+
+async def test_a_daemon_that_doesnt_answer_in_time_fails_the_runtime_check(
+    monkeypatch: pytest.MonkeyPatch, pinned: Registry, project: Path
+) -> None:
+    monkeypatch.setattr(container_runner, "DAEMON_DEADLINE", 0.05)
+    containers = FakeContainerCli(hanging={"info"})
+
+    report = await diagnose(pinned, containers, Config(), project=project, env={})
+
+    docker = check(report.runtime, "docker")
+    assert docker.status is Status.FAILED
+    assert docker.detail == (
+        "found, but its daemon doesn't answer: `docker info` took longer than 0.05 s"
+    )
 
 
 async def test_a_docker_info_that_isnt_json_is_a_daemon_that_doesnt_answer(
