@@ -6,6 +6,7 @@ and the LLM provider is the real client over a fake transport.
 
 import logging
 import os
+import re
 import tomllib
 from pathlib import Path
 from typing import Any, override
@@ -515,7 +516,8 @@ def test_the_yes_help_says_the_key_prompt_reads_the_terminal_and_how_to_script_t
     result = runner.invoke(app, ["setup", "--help"])
 
     assert result.exit_code == 0, result.output
-    shown = " ".join(" ".join(line.strip("│ ") for line in result.output.splitlines()).split())
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", result.output)
+    shown = " ".join(" ".join(line.strip("│ ") for line in plain.splitlines()).split())
     assert "standard input" not in shown
     assert (
         "Answer yes to every question, for scripts. It still asks at the terminal for a key "
