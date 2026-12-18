@@ -595,6 +595,50 @@ def list_leads(
     return _leads(conn, where, params)
 
 
+def lead_subjects_of_specialist(
+    conn: sqlite3.Connection, investigation: str, specialist: str
+) -> set[VanteId]:
+    """Every subject of the investigation's leads for `specialist`, in any state, as the
+    entities they are now (a merged-away subject counts as the entity it was merged into)."""
+    inv_id = investigation_number(conn, investigation)
+    rows = conn.execute(
+        """
+        SELECT DISTINCT coalesce(entities.merged_into, entities.id) AS id
+        FROM lead_subjects JOIN leads ON leads.id = lead_subjects.lead_id
+        JOIN entities ON entities.id = lead_subjects.entity_id
+        WHERE leads.investigation_id = ? AND leads.specialist = ?
+        """,
+        (inv_id, specialist),
+    ).fetchall()
+    return {VanteId(IdKind.ENTITY, row_id(row)) for row in rows}
+
+
+def new_entities_of_lead(conn: sqlite3.Connection, lead_number: int) -> list[StoredEntity]:
+    """Current entities whose first evidence (lowest ID) is a run of the lead, oldest first.
+
+    Every attempt's runs count, so what an interrupted attempt stored first still counts
+    when a later attempt finds it again (ADR-0023).
+    """
+    lead(conn, lead_number)  # raises UnknownIdError if there is none
+    rows = conn.execute(
+        """
+        SELECT entity_evidence.entity_id AS id
+        FROM entity_evidence JOIN entities ON entities.id = entity_evidence.entity_id
+        WHERE entities.merged_into IS NULL AND entity_evidence.entity_id IN (
+            SELECT entity_id FROM entity_evidence
+            WHERE evidence_id IN (SELECT evidence_id FROM lead_runs WHERE lead_id = :lead)
+        )
+        GROUP BY entity_evidence.entity_id
+        HAVING min(entity_evidence.evidence_id) IN (
+            SELECT evidence_id FROM lead_runs WHERE lead_id = :lead
+        )
+        ORDER BY entity_evidence.entity_id
+        """,
+        {"lead": lead_number},
+    ).fetchall()
+    return [entity(conn, row_id(row)) for row in rows]
+
+
 def audit_entry(conn: sqlite3.Connection, row_number: int) -> AuditEntry:
     row = conn.execute(
         """

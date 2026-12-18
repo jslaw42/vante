@@ -1068,6 +1068,11 @@ def test_cli_redacts_secrets_from_error_output(
     )
     monkeypatch.setattr(cli_module, "adapter_registry", lambda: registry)
     monkeypatch.setattr(cli_module, "container_cli", lambda: failing_cli)
+    # The built-in specialists name adapters this fake registry lacks; `dev run`'s blackboard
+    # (ADR-0023) would refuse them before the run.
+    no_specialists = tmp_path / "specialists"
+    no_specialists.mkdir()
+    monkeypatch.setattr(cli_module, "specialists_dir", lambda: no_specialists)
 
     result = CliRunner().invoke(cli_module.app, ["dev", "run", "leaky-tool", "e1"])
 

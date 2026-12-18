@@ -9,11 +9,12 @@ from fake_containers import DAEMON_DOWN, FakeContainerCli
 from keyring.backend import KeyringBackend
 from pydantic import SecretStr
 
+from vante import container_runner
 from vante.adapters.base import RunnerError
 from vante.adapters.registry import Registry, load_registry
 from vante.config import Config, ContainerSettings, EgressProfile, EgressSettings
 from vante.container_runner import Completed
-from vante.schema import EntityType
+from vante.schema import EntityType, Scope
 from vante.specialists import (
     AdapterState,
     SessionPulls,
@@ -440,6 +441,45 @@ async def test_effective_accepts_narrows_to_types_an_adapter_for_proposing_takes
     assert cap.effective_accepts == frozenset({EntityType.DOMAIN})
 
 
+async def test_a_specialists_scope_is_passive_when_every_adapter_for_proposing_is(
+    tmp_path: Path,
+) -> None:
+    [mapper] = await specialist_capabilities(Config(), fixture_registry(), FakeContainerCli())
+
+    assert [(a.name, a.scope) for a in mapper.adapters] == [
+        ("dns", Scope.PASSIVE),
+        ("subfinder", Scope.PASSIVE),
+    ]
+    assert mapper.scope is Scope.PASSIVE
+
+
+async def test_a_specialists_scope_is_active_when_any_allowlisted_adapter_is_even_unavailable(
+    tmp_path: Path,
+) -> None:
+    adapters_dir = tmp_path / "adapters"
+    (adapters_dir / "subfinder").mkdir(parents=True)
+    manifest = (REGISTRY_FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
+    (adapters_dir / "subfinder" / "manifest.toml").write_text(
+        manifest.replace('scope = "passive"', 'scope = "active"')
+    )
+    registry = load_registry(adapters_dir=adapters_dir, lock=REGISTRY_FIXTURES / "images.lock")
+    mapper = make_specialist("mapper", {EntityType.DOMAIN}, ("dns", "subfinder"))
+
+    [active] = await specialist_capabilities(
+        Config(), registry, FakeContainerCli(), specialists={"mapper": mapper}
+    )
+    [unavailable] = await specialist_capabilities(
+        Config(),
+        registry,
+        FakeContainerCli(not_installed=True),
+        specialists={"mapper": mapper},
+    )
+
+    assert active.scope is Scope.ACTIVE
+    assert [a.name for a in unavailable.proposing_allowlist] == ["dns"]
+    assert unavailable.scope is Scope.ACTIVE
+
+
 def test_capabilities_submodule_stays_importable_as_a_module() -> None:
     import vante.specialists.capabilities as module
 
@@ -467,6 +507,26 @@ async def test_dead_container_daemon_makes_container_adapters_unavailable_not_pu
     assert by_name["subfinder"].reason == (
         "docker's daemon doesn't answer: Cannot connect to the Docker daemon at "
         "unix:///var/run/docker.sock. Is the docker daemon running?"
+    )
+    assert [a.name for a in mapper.proposing_allowlist] == ["dns"]
+
+
+async def test_a_daemon_that_doesnt_answer_in_time_makes_container_adapters_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Unbounded, a wedged daemon would hang even `vante inv new --seed`.
+    monkeypatch.setattr(container_runner, "DAEMON_DEADLINE", 0.05)
+    registry = fixture_registry()
+    cli = FakeContainerCli(hanging={"info"})
+
+    [mapper] = await specialist_capabilities(
+        Config(), registry, cli, specialists=bundled_specialists(registry)
+    )
+
+    by_name = {a.name: a for a in mapper.adapters}
+    assert by_name["subfinder"].state is AdapterState.UNAVAILABLE
+    assert by_name["subfinder"].reason == (
+        "docker's daemon doesn't answer: `docker info` took longer than 0.05 s"
     )
     assert [a.name for a in mapper.proposing_allowlist] == ["dns"]
 

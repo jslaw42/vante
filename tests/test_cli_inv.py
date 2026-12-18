@@ -6,14 +6,40 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import pytest
+from fake_containers import FakeContainerCli
 from typer.testing import CliRunner
 
+from vante import cli
 from vante.cli import app
 from vante.config import Config, load_config
-from vante.schema import EntityType
-from vante.store import Actor, AnalystInput, Evidence, Investigation, Store, StoredEntity
+from vante.schema import EntityType, IdKind, Scope, VanteId
+from vante.store import (
+    Actor,
+    AnalystInput,
+    Evidence,
+    Investigation,
+    Lead,
+    LeadState,
+    Store,
+    StoredEntity,
+)
 
 runner = CliRunner()
+
+SUBFINDER = (
+    "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:"
+    "607cf26766c1dad7d09111613cc2af0da5ae3f865a0394cd0f4143845a55277d"
+)
+"""The subfinder image the shipped images.lock pins, by digest."""
+
+
+@pytest.fixture(autouse=True)
+def containers(monkeypatch: pytest.MonkeyPatch) -> FakeContainerCli:
+    """A container CLI that never runs Docker; every pinned image is pulled."""
+    fake = FakeContainerCli()
+    monkeypatch.setattr(cli, "container_cli", lambda: fake)
+    return fake
+
 
 _COMMENTED_SETTING = re.compile(r"^# (\[[a-z_.]+\]|[a-z_]+ = .+)$", re.MULTILINE)
 
@@ -333,9 +359,9 @@ def test_inv_new_purpose_stores_and_audits_purpose_and_seeds(project: Path) -> N
 
     stored_seeds = seeds(project, "acme")
     entries = read_store(project, lambda s: s.audit_log("acme"))
-    assert len(entries) == 3
+    assert len(entries) == 4
 
-    created, first_seed, second_seed = entries
+    created, first_seed, second_seed, proposed = entries
     assert created.actor is Actor.ANALYST
     assert created.action == "investigation_created"
     assert created.subject is None
@@ -353,6 +379,9 @@ def test_inv_new_purpose_stores_and_audits_purpose_and_seeds(project: Path) -> N
     assert second_seed.details["type"] == "email"
     assert second_seed.details["seed"] == "email:jane@acme.com"
 
+    assert proposed.actor is Actor.BLACKBOARD
+    assert proposed.action == "lead_proposed"
+
 
 def test_inv_new_without_purpose_stores_empty_purpose_and_audits_creation(project: Path) -> None:
     result = runner.invoke(app, ["inv", "new", "acme"])
@@ -366,3 +395,108 @@ def test_inv_new_without_purpose_stores_empty_purpose_and_audits_creation(projec
     assert entry.action == "investigation_created"
     assert entry.subject is None
     assert entry.details == {"purpose": ""}
+
+
+def leads(project: Path, investigation: str) -> list[Lead]:
+    return read_store(project, lambda store: store.list_leads(investigation))
+
+
+def test_inv_new_with_a_domain_seed_proposes_an_infra_mapper_lead(project: Path) -> None:
+    result = runner.invoke(
+        app, ["inv", "new", "acme", "--seed", "domain:example.com", "--seed", "email:j@x.com"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.output.endswith(
+        "Proposed leads:\nl1  infra-mapper  proposed  1 Domain from new seeds\n"
+    )
+    (lead,) = leads(project, "acme")
+    assert lead.specialist == "infra-mapper"
+    assert lead.subjects == (VanteId(IdKind.ENTITY, 1),)
+    assert lead.depth == 0
+    assert lead.scope is Scope.PASSIVE
+    assert lead.proposed_by is Actor.BLACKBOARD
+    assert lead.state is LeadState.PROPOSED
+    log = read_store(project, lambda store: store.audit_log("acme"))
+    assert [(e.actor, e.action) for e in log] == [
+        (Actor.ANALYST, "investigation_created"),
+        (Actor.ANALYST, "seed_added"),
+        (Actor.ANALYST, "seed_added"),
+        (Actor.BLACKBOARD, "lead_proposed"),
+    ]
+
+
+def test_inv_new_proposes_for_a_specialist_whose_only_image_isnt_pulled(
+    project: Path,
+    tmp_path: Path,
+    containers: FakeContainerCli,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    specialists = tmp_path / "specialists"
+    specialists.mkdir()
+    (specialists / "finder.md").write_text(
+        '+++\nname = "finder"\ndescription = "Finds subdomains"\naccepts = ["domain"]\n'
+        'adapters = ["subfinder"]\n+++\nRun subfinder and report.\n'
+    )
+    monkeypatch.setattr(cli, "specialists_dir", lambda: specialists)
+    containers.missing_images.add(SUBFINDER)
+
+    result = runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"])
+
+    assert result.exit_code == 0, result.output
+    assert [lead.specialist for lead in leads(project, "acme")] == ["finder"]
+    assert containers.pulls == []
+
+
+def test_inv_new_proposes_for_a_seed_the_project_already_knew(project: Path) -> None:
+    runner.invoke(app, ["inv", "new", "first", "--seed", "domain:example.com"])
+
+    result = runner.invoke(app, ["inv", "new", "second", "--seed", "domain:example.com"])
+
+    assert result.exit_code == 0, result.output
+    assert [lead.subjects for lead in leads(project, "second")] == [(VanteId(IdKind.ENTITY, 1),)]
+
+
+def test_under_a_passive_project_policy_the_seed_lead_is_auto_approved(project: Path) -> None:
+    (project / "vante.toml").write_text('auto_approve = "passive"\n')
+
+    result = runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"])
+
+    assert result.exit_code == 0, result.output
+    assert "l1  infra-mapper  approved  1 Domain from new seeds\n" in result.output
+    log = read_store(project, lambda store: store.audit_log("acme"))
+    assert [(e.actor, e.action) for e in log][-2:] == [
+        (Actor.BLACKBOARD, "lead_proposed"),
+        (Actor.AUTO_APPROVE, "lead_approved"),
+    ]
+
+
+def test_inv_new_proposes_nothing_for_disabled_specialists(project: Path) -> None:
+    (project / "vante.toml").write_text("specialists = []\n")
+
+    result = runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"])
+
+    assert result.exit_code == 0, result.output
+    assert "Proposed leads" not in result.output
+    assert leads(project, "acme") == []
+
+
+def test_inv_new_without_seeds_doesnt_ask_the_container_cli(
+    project: Path, containers: FakeContainerCli
+) -> None:
+    result = runner.invoke(app, ["inv", "new", "acme"])
+
+    assert result.exit_code == 0, result.output
+    assert containers.log == []
+
+
+@pytest.mark.parametrize("name", ["Not A Name", "acme"])
+def test_inv_new_with_seeds_checks_the_name_before_asking_the_container_cli(
+    project: Path, containers: FakeContainerCli, name: str
+) -> None:
+    assert runner.invoke(app, ["inv", "new", "acme"]).exit_code == 0
+
+    result = runner.invoke(app, ["inv", "new", name, "--seed", "domain:example.com"])
+
+    assert result.exit_code != 0
+    assert containers.log == []

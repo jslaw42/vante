@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fake_containers import FakeContainerCli
 from test_adapters_dns import RESOLVER, replay_fixtures
 from test_export_graphml import data_map, graph_of, parse_xml, tag
 from typer.testing import CliRunner
@@ -27,6 +28,12 @@ _EXPECTED_DNS_RELATIONS = [
     ("name_server", "example.com", "ns1.example.com"),
     ("name_server", "example.com", "ns2.example.com"),
 ]
+
+
+@pytest.fixture(autouse=True)
+def fake_containers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`inv new` asks the container CLI which specialists can propose: a fake answers."""
+    monkeypatch.setattr(cli, "container_cli", FakeContainerCli)
 
 
 @pytest.fixture

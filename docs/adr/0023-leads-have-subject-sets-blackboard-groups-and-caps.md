@@ -6,7 +6,7 @@ One subfinder run can return hundreds of hosts. If every new Domain proposed its
 
 **Depth.** Each lead records how many hops its subjects are from a seed. Seeds are depth 0, and a lead proposed from the output of a depth-*n* lead is depth *n* + 1. The blackboard stops proposing beyond `blackboard.max_depth` (default 2, project config). The lead agent and the analyst can still propose deeper leads, because they choose deliberately.
 
-**No duplicates.** The blackboard never proposes a lead whose specialist and subject set match an existing lead of the same investigation, whatever that lead's state. A dismissed lead stays dismissed.
+**No duplicates.** The blackboard never proposes a lead whose specialist and subject set match an existing lead of the same investigation, whatever that lead's state. A dismissed lead stays dismissed. (The 2026-12-17 amendment below tightens this: no subject already in a lead of that specialist is proposed again.)
 
 **Lifecycle.** proposed → approved → running → done or failed, and dismissed from proposed or approved. *Failed* keeps the error, and approving a failed lead again retries it. A lead that is running when its session ends, or when vante dies, goes back to *approved*.
 
@@ -27,6 +27,10 @@ One subfinder run can return hundreds of hosts. If every new Domain proposed its
 **The blackboard proposes once per lead, when it finishes**, done or failed, instead of after each adapter run. It collects the lead's new entities and proposes one lead per specialist that accepts any of them, at the finished lead's depth plus one. infra-mapper's `dns` and `subfinder` results become one follow-up proposal rather than several overlapping ones. Seed batches and runs outside any lead (`vante dev run`, depth 0) still propose once per batch or run.
 
 **A lead's new entities** are those whose first evidence is a run from any attempt of that lead: the entity's lowest evidence ID in the store is one of the lead's runs. An interrupted lead that runs again re-finds what its first attempt stored, and ingest sees those entities as merges; counting every attempt keeps them from being lost. The duplicate rule above still prevents a second proposal.
+
+**No overlapping proposals.** The duplicate rule is widened from the same subject set to any shared subject: when the blackboard proposes for a specialist, it leaves out entities that are already subjects of a lead for that specialist in the same investigation, whatever that lead's state, and proposes nothing if none are left. A failed lead proposes for what it found, and approving it again retries it, so the retry finds those entities again plus new ones. Exact-set matching would then propose a second lead that overlaps the first, and the blackboard would no longer propose once per lead. Now the retry proposes only the new ones. A subset of a dismissed lead's subjects isn't proposed again either.
+
+**A lead's scope** is active if any adapter on its specialist's allowlist is active, whether or not that adapter can run when the lead is proposed. An adapter that is unavailable then, for example for a missing key, can become available before the lead starts, and a lead the `passive` policy approved must never get to run an active adapter.
 
 **What a specialist accepts for proposals** is narrowed to the entity types at least one of its adapters available for proposals takes (ADR-0024). An adapter whose image isn't pulled counts as available for proposals everywhere, so seeds added by `vante inv new` get their proposals even before any image is pulled.
 

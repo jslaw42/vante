@@ -29,6 +29,7 @@ from vante.adapters.base import AdapterRunError
 from vante.adapters.images import ImagesLockError
 from vante.adapters.manifest import ManifestError
 from vante.adapters.registry import Registry, UnknownAdapterError, bundled_registry
+from vante.blackboard import Blackboard
 from vante.config import (
     Config,
     ConfigError,
@@ -67,13 +68,14 @@ from vante.schema import EntityType, IdKind, RelationType, VanteId
 from vante.setup import run_setup
 from vante.specialists import (
     AdapterState,
+    SpecialistCapabilities,
     SpecialistError,
     UnknownSpecialistError,
     bundled_specialists_dir,
     load_specialists,
     specialist_capabilities,
 )
-from vante.store import ClaimStatus, Direction, EvidenceKind, StoredEntity, StoreError
+from vante.store import ClaimStatus, Direction, EvidenceKind, Lead, StoredEntity, StoreError
 from vante.telemetry import apply_process_tracing
 from vante.tools import (
     Pulled,
@@ -237,8 +239,28 @@ def inv_new(
     try:
         project = find_project(Path.cwd())
         check_project_config(project)
-        created = asyncio.run(new_investigation(project, name, seeds or [], purpose=purpose))
-    except (ConfigError, ProjectError, StoreError, OSError) as error:
+        # New seeds propose leads (ADR-0027). The new investigation's own config is all
+        # commented out, so the project's config is the one that applies.
+        created = asyncio.run(
+            new_investigation(
+                project,
+                name,
+                seeds or [],
+                purpose=purpose,
+                blackboard=lambda: _blackboard(project, None, adapter_registry()),
+            )
+        )
+    except (
+        ProjectError,
+        StoreError,
+        SpecialistError,
+        UnknownSpecialistError,
+        ManifestError,
+        ImagesLockError,
+        ConfigError,
+        RunnerError,
+        OSError,
+    ) as error:
         _fail(str(error))
     typer.echo(f"Created investigation {name} in {created.path}")
     if created.purpose:
@@ -246,6 +268,7 @@ def inv_new(
     if created.seeds:
         typer.echo("Seeds:")
         _echo_entities(created.seeds, normalized=True)
+    _echo_proposals(created.proposals)
 
 
 class ExportFormat(StrEnum):
@@ -886,6 +909,11 @@ def dev_run(
     try:
         project = find_project(Path.cwd())
         name = asyncio.run(choose_investigation(project, Path.cwd(), investigation))
+        registry = adapter_registry()
+        # A run outside any lead proposes leads for what it created (ADR-0023).
+        blackboard = asyncio.run(
+            _blackboard(project, project / INVESTIGATIONS_DIR / name, registry)
+        )
         result = asyncio.run(
             run_adapter(
                 project,
@@ -893,11 +921,14 @@ def dev_run(
                 entity_id,
                 name,
                 transport=dev_run_transport(),
-                registry=adapter_registry(),
+                registry=registry,
                 containers=container_cli(),
+                blackboard=blackboard,
             )
         )
     except (
+        SpecialistError,
+        UnknownSpecialistError,
         ManifestError,
         ImagesLockError,
         ProjectError,
@@ -922,6 +953,7 @@ def dev_run(
         _echo_entities(result.merged_entities)
     if not result.new_entities and not result.merged_entities:
         typer.echo("It found no entities.")
+    _echo_proposals(result.proposals)
 
 
 def specialists_dir() -> Path:
@@ -937,20 +969,7 @@ def dev_specialists() -> None:
     """Print each specialist's status, effective allowlists and unavailable adapters."""
     try:
         project, investigation = _config_dirs()
-        config = load_config(project_dir=project, investigation_dir=investigation)
-        registry = adapter_registry()
-        loaded = load_specialists(specialists_dir(), registry)
-        found = asyncio.run(
-            specialist_capabilities(
-                config,
-                registry,
-                _containers(config),
-                specialists=loaded,
-                source=lambda key: setting_source(
-                    key, project_dir=project, investigation_dir=investigation
-                ),
-            )
-        )
+        _, found = asyncio.run(_capabilities(project, investigation, adapter_registry()))
     except (
         SpecialistError,
         UnknownSpecialistError,
@@ -1007,6 +1026,45 @@ def _entity_id(text: str) -> VanteId:
     if entity_id is None or entity_id.kind is not IdKind.ENTITY:
         _fail(f"{text!r} is not an entity ID; entity IDs look like e42")
     return entity_id
+
+
+async def _capabilities(
+    project: Path | None, investigation_dir: Path | None, registry: Registry
+) -> tuple[Config, tuple[SpecialistCapabilities, ...]]:
+    """The config of `project` and `investigation_dir` (each optional), and every specialist's
+    capabilities under it, asking the configured container CLI."""
+    config = load_config(project_dir=project, investigation_dir=investigation_dir)
+    found = await specialist_capabilities(
+        config,
+        registry,
+        _containers(config),
+        specialists=load_specialists(specialists_dir(), registry),
+        source=lambda key: setting_source(
+            key, project_dir=project, investigation_dir=investigation_dir
+        ),
+    )
+    return config, found
+
+
+async def _blackboard(
+    project: Path, investigation_dir: Path | None, registry: Registry
+) -> Blackboard:
+    """The blackboard under the config of `project` and, if given, an investigation in it."""
+    config, found = await _capabilities(project, investigation_dir, registry)
+    return Blackboard.from_config(config, found)
+
+
+def _echo_proposals(leads: Sequence[Lead]) -> None:
+    """Print the leads the blackboard proposed: ID, specialist, state and rationale."""
+    if not leads:
+        return
+    typer.echo("Proposed leads:")
+    rows = [(str(lead.id), lead.specialist, lead.state.value, lead.rationale) for lead in leads]
+    widths = [max(len(row[column]) for row in rows) for column in range(3)]
+    for lead_id, specialist, state, rationale in rows:
+        typer.echo(
+            f"{lead_id:<{widths[0]}}  {specialist:<{widths[1]}}  {state:<{widths[2]}}  {rationale}"
+        )
 
 
 def _echo_entities(entities: Sequence[StoredEntity], *, normalized: bool = False) -> None:

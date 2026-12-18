@@ -388,6 +388,33 @@ SpecialistList = Annotated[tuple[SpecialistName, ...], BeforeValidator(_parse_js
 """Enabled specialist names in a project config (`None` defaults to all built-in, ADR-0024)."""
 
 
+class AutoApprovePolicy(StrEnum):
+    """Which proposed leads approve themselves without the analyst (ADR-0023).
+
+    M3 knows ``off`` and ``passive``; M4 adds cost thresholds once budgets exist.
+    """
+
+    OFF = "off"
+    """Every lead waits for the analyst."""
+    PASSIVE = "passive"
+    """A passive lead is approved as soon as it is proposed, whoever proposed it."""
+
+
+DEFAULT_MAX_DEPTH = 2
+"""How many hops from a seed the blackboard proposes leads by default (ADR-0023)."""
+
+
+class BlackboardSettings(_Section):
+    """How far the blackboard proposes leads on its own (ADR-0023).
+
+    Set in the project config or by ``VANTE_*`` variables only, never in the global or an
+    investigation's config.
+    """
+
+    max_depth: Annotated[int, Field(ge=0)] = DEFAULT_MAX_DEPTH
+    """The deepest lead the blackboard proposes; seeds are depth 0."""
+
+
 class LlmSettings(_Section):
     """How vante reaches LLM providers: its own global-only egress profile (ADR-0025)."""
 
@@ -406,6 +433,8 @@ class _EnvironmentLayer(_Section):
     providers: ProvidersSettings = ProvidersSettings()
     keys: AdapterKeys = Field(default={}, repr=False)
     specialists: SpecialistList | None = None
+    auto_approve: AutoApprovePolicy = AutoApprovePolicy.OFF
+    blackboard: BlackboardSettings = BlackboardSettings()
 
 
 class Config(_EnvironmentLayer):
@@ -450,12 +479,15 @@ class _ProjectLayer(_Section):
     egress: _ProjectEgress = _ProjectEgress()
     models: ModelsSettings = ModelsSettings()
     specialists: SpecialistList | None = None
+    auto_approve: AutoApprovePolicy = AutoApprovePolicy.OFF
+    blackboard: BlackboardSettings = BlackboardSettings()
 
 
 class _InvestigationLayer(_Section):
     adapters: dict[str, AdapterSettings] = {}
     egress: _EgressSelection = _EgressSelection()
     models: ModelsSettings = ModelsSettings()
+    auto_approve: AutoApprovePolicy = AutoApprovePolicy.OFF
 
 
 class _OverridesLayer(_Section):

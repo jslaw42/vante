@@ -38,6 +38,7 @@ from vante.store import (
     Relation,
     Store,
     StoredRelation,
+    Transaction,
     UnknownIdError,
 )
 
@@ -740,6 +741,40 @@ async def test_a_run_whose_records_stop_with_an_error_stores_nothing(
     assert await store.snapshot() == before
     with pytest.raises(UnknownIdError):
         store.artifact_path(good.sha256)
+
+
+async def test_after_sees_the_stored_run_and_its_writes_commit_with_it(
+    store: Store, artifact_dir: Path
+) -> None:
+    seen: list[tuple[AdapterRunSummary, str]] = []
+
+    async def after(tx: Transaction, summary: AdapterRunSummary) -> None:
+        [entity_id] = summary.new_entities
+        seen.append((summary, (await tx.get_entity(entity_id)).value))
+        await tx.record_evidence(AnalystInput(INVESTIGATION, "noted after the run"))
+
+    summary = await ingest(
+        store, metadata(), [header(), ACME], artifact_dir=artifact_dir, after=after
+    )
+
+    assert seen == [(summary, "acme.com")]
+    notes = [e.record for e in (await store.snapshot()).evidence]
+    assert AnalystInput(INVESTIGATION, "noted after the run") in notes
+
+
+async def test_a_failing_after_rolls_back_the_whole_run(store: Store, artifact_dir: Path) -> None:
+    claim = claimed(EntityRecord(ref="jane", type=EntityType.PERSON, value="Jane Doe"))
+
+    async def after(tx: Transaction, summary: AdapterRunSummary) -> None:
+        raise RuntimeError("proposing failed")
+
+    before = await store.snapshot()
+    with pytest.raises(RuntimeError, match="proposing failed"):
+        await ingest(
+            store, metadata(), [header(), ACME, claim], artifact_dir=artifact_dir, after=after
+        )
+
+    assert await store.snapshot() == before
 
 
 async def test_a_relation_to_an_input_entity_the_store_does_not_know_is_refused(

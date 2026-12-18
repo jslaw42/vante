@@ -31,7 +31,14 @@ which is the automatic merge of ADR-0008 and ADR-0017.
 
 import asyncio
 import hashlib
-from collections.abc import AsyncGenerator, AsyncIterable, Iterable, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    Awaitable,
+    Callable,
+    Iterable,
+    Sequence,
+)
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -140,12 +147,17 @@ class AdapterRunSummary:
     claims: tuple[VanteId, ...]
 
 
+type AfterIngest = Callable[[Transaction, AdapterRunSummary], Awaitable[None]]
+"""More writes that belong with an ingested run, such as the blackboard's proposals."""
+
+
 async def ingest(
     store: Store,
     run: AdapterRunMetadata,
     records: AsyncIterable[ContractRecord] | Iterable[ContractRecord],
     *,
     artifact_dir: Path,
+    after: AfterIngest | None = None,
 ) -> AdapterRunSummary:
     """Check one adapter run's records, then store them with the run's evidence in one go.
 
@@ -154,6 +166,8 @@ async def ingest(
     written nothing, if the record stream fails or any record breaks a rule.
     Stored artifact files are content-addressed and may outlive a transaction
     that fails after them, but nothing in the database refers to them then.
+    `after`, if given, runs in the same transaction once the run is stored, so
+    its writes commit or roll back with the run's. Ingest itself proposes no leads.
     """
     try:
         batch = _Batch(run)
@@ -164,7 +178,7 @@ async def ingest(
             raise IngestError(1, "no records; the output must start with a header record")
         await batch.check_relations(store)
         files = await asyncio.to_thread(batch.check_artifacts, artifact_dir)
-        return await batch.write(store, batch.header, files)
+        return await batch.write(store, batch.header, files, after)
     except IngestError as error:
         redacted = store.redactor.redact_text(error.message)
         if redacted != error.message:
@@ -353,7 +367,7 @@ class _Batch:
         return files
 
     async def write(
-        self, store: Store, header: HeaderRecord, files: list[Path]
+        self, store: Store, header: HeaderRecord, files: list[Path], after: AfterIngest | None
     ) -> AdapterRunSummary:
         """Store the artifacts, then everything else in one transaction."""
         # One artifact per stored content: two files with the same bytes (before or after
@@ -383,12 +397,15 @@ class _Batch:
                 await writer.claim(claim, entity)
             for _, claim, relation in self.relation_claims:
                 await writer.claim(claim, relation)
-        return AdapterRunSummary(
-            evidence=evidence,
-            new_entities=tuple(writer.new),
-            merged_entities=tuple(writer.merged),
-            claims=tuple(writer.claims),
-        )
+            summary = AdapterRunSummary(
+                evidence=evidence,
+                new_entities=tuple(writer.new),
+                merged_entities=tuple(writer.merged),
+                claims=tuple(writer.claims),
+            )
+            if after is not None:
+                await after(tx, summary)
+        return summary
 
     def _evidence(self, header: HeaderRecord, artifacts: tuple[ArtifactRef, ...]) -> AdapterRun:
         run = self.run

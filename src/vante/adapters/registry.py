@@ -7,7 +7,7 @@ adapter: the registry keeps its pin apart. A container adapter that has a manife
 known, but can't run.
 """
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -18,6 +18,7 @@ from vante.adapters.dns import DnsAdapter
 from vante.adapters.images import ADAPTER_NAME, PinnedImage, read_images_lock
 from vante.adapters.manifest import MANIFEST_FILE, ManifestError, ManifestFile, read_manifest_file
 from vante.config import Config, DnsSettings
+from vante.schema import EntityType, Scope
 
 
 class AdapterKind(StrEnum):
@@ -54,6 +55,18 @@ class NativeAdapter[S]:
     def runnable(self) -> bool:
         return True
 
+    @property
+    def scope(self) -> Scope:
+        return self.manifest.scope
+
+    @property
+    def accepts(self) -> Collection[EntityType]:
+        return self.manifest.accepts
+
+    @property
+    def produces(self) -> Collection[EntityType]:
+        return self.manifest.produces
+
 
 @dataclass(frozen=True, kw_only=True)
 class ContainerAdapter:
@@ -72,6 +85,21 @@ class ContainerAdapter:
     def runnable(self) -> bool:
         """Whether its image is pinned, so a run of it can start."""
         return self.manifest is not None
+
+    @property
+    def scope(self) -> Scope:
+        """Its scope, from its manifest file, even before its image is pinned."""
+        return self.manifest_file.scope
+
+    @property
+    def accepts(self) -> Collection[EntityType]:
+        """The entity types it takes, from its manifest file, even before its image is pinned."""
+        return self.manifest_file.accepts
+
+    @property
+    def produces(self) -> Collection[EntityType]:
+        """The entity types it yields, from its manifest file, even before its image is pinned."""
+        return self.manifest_file.produces
 
 
 type RegisteredAdapter = NativeAdapter[Any] | ContainerAdapter
