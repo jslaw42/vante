@@ -8,12 +8,15 @@ stderr before exiting with status 4.
 
 import asyncio
 import contextlib
+import gc
 import json
 import os
 import signal
 import sys
-from collections.abc import Mapping
+import time
+from collections.abc import Coroutine, Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -423,3 +426,207 @@ async def test_sigint_to_vantes_process_group_during_teardown_still_completes_rm
     assert sum(args[:2] == ["network", "rm"] for args in completed) == runs
     assert completed[0][:2] == ["rm", "-f"]
     assert completed[-1][:2] == ["network", "rm"]
+
+
+def _write_forking_stub(
+    path: Path,
+    ready: Path,
+    *,
+    detach: bool = False,
+    probe: Path | None = None,
+    result: Path | None = None,
+) -> None:
+    if detach and probe is not None and result is not None:
+        child_body = (
+            "    os.setsid()\n"
+            f"    probe = Path({str(probe)!r})\n"
+            f"    result = Path({str(result)!r})\n"
+            "    deadline = time.monotonic() + 10\n"
+            "    while not probe.exists() and time.monotonic() < deadline:\n"
+            "        time.sleep(0.01)\n"
+            "    try:\n"
+            "        os.write(1, b'x')\n"
+            "        state = 'open'\n"
+            "    except BrokenPipeError:\n"
+            "        state = 'closed'\n"
+            "    tmp = result.with_suffix('.tmp')\n"
+            "    tmp.write_text(state, encoding='utf-8')\n"
+            "    os.replace(tmp, result)\n"
+            "    os._exit(0)\n"
+        )
+    else:
+        child_body = (
+            "    # Hold inherited stdout open past the caller's deadline.\n"
+            "    time.sleep(60)\n"
+            "    os._exit(0)\n"
+        )
+    path.write_text(
+        f"#!{sys.executable}\n"
+        "import os, signal, time\n"
+        "from pathlib import Path\n"
+        "signal.signal(signal.SIGPIPE, signal.SIG_IGN)\n"
+        f"ready = Path({str(ready)!r})\n"
+        "child = os.fork()\n"
+        "if child == 0:\n"
+        f"{child_body}"
+        "tmp = ready.with_suffix('.tmp')\n"
+        "tmp.write_text(str(child), encoding='utf-8')\n"
+        "os.replace(tmp, ready)\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+
+
+async def _wait_for_file(path: Path, *, timeout: float = 5.0) -> None:
+    async with asyncio.timeout(timeout):
+        while not path.exists():
+            await asyncio.sleep(0.01)
+
+
+async def _wait_until_gone(pid: int, *, timeout: float = 2.0) -> None:
+    # Wait briefly for init/launchd to reap the SIGKILLed grandchild.
+    async with asyncio.timeout(timeout):
+        while True:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            await asyncio.sleep(0.01)
+
+
+def _kill_recorded_child(ready: Path) -> None:
+    if ready.exists():
+        with contextlib.suppress(ProcessLookupError, ValueError):
+            os.kill(int(ready.read_text(encoding="utf-8")), signal.SIGKILL)
+
+
+async def _timeout_after_ready(coro: Coroutine[Any, Any, object], ready: Path) -> float:
+    loop = asyncio.get_running_loop()
+    armed_at: float | None = None
+
+    async def arm_deadline(deadline: asyncio.Timeout) -> None:
+        nonlocal armed_at
+        while not ready.exists():
+            await asyncio.sleep(0.01)
+        armed_at = time.monotonic()
+        deadline.reschedule(loop.time() + 0.05)
+
+    async def run_with_deadline() -> None:
+        async with asyncio.timeout(5) as deadline:
+            trigger = asyncio.create_task(arm_deadline(deadline))
+            try:
+                await coro
+            finally:
+                trigger.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await trigger
+
+    with pytest.raises(TimeoutError):
+        await run_with_deadline()
+
+    assert armed_at is not None
+    return time.monotonic() - armed_at
+
+
+@pytest.mark.filterwarnings("error")
+async def test_timing_out_call_kills_process_group_and_closes_pipes(cli: Path) -> None:
+    ready = cli.with_name("child.pid")
+    stub = cli.with_name("forking-docker")
+    _write_forking_stub(stub, ready)
+
+    try:
+        elapsed = await _timeout_after_ready(DockerCli(str(stub)).call(["hang"]), ready)
+        assert elapsed < 2.0
+
+        child_pid = int(ready.read_text(encoding="utf-8"))
+        await _wait_until_gone(child_pid)
+        gc.collect()
+    finally:
+        _kill_recorded_child(ready)
+
+
+@pytest.mark.filterwarnings("error")
+async def test_timing_out_call_closes_pipes_even_if_detached_child_holds_stdout_open(
+    cli: Path,
+) -> None:
+    ready = cli.with_name("detached.pid")
+    probe = cli.with_name("probe")
+    result = cli.with_name("result")
+    stub = cli.with_name("detached-docker")
+    _write_forking_stub(stub, ready, detach=True, probe=probe, result=result)
+
+    try:
+        elapsed = await _timeout_after_ready(DockerCli(str(stub)).call(["hang"]), ready)
+        assert elapsed < 2.0
+
+        probe.touch()
+        await _wait_for_file(result, timeout=2.0)
+        assert result.read_text(encoding="utf-8") == "closed"
+        gc.collect()
+    finally:
+        _kill_recorded_child(ready)
+
+
+@pytest.mark.filterwarnings("error")
+async def test_timing_out_pull_kills_process_group_and_closes_pipes(cli: Path) -> None:
+    ready = cli.with_name("pull-child.pid")
+    stub = cli.with_name("forking-pull-docker")
+    _write_forking_stub(stub, ready)
+
+    try:
+        elapsed = await _timeout_after_ready(DockerCli(str(stub)).pull(KNOWN_IMAGE), ready)
+        assert elapsed < 2.0
+
+        child_pid = int(ready.read_text(encoding="utf-8"))
+        await _wait_until_gone(child_pid)
+        gc.collect()
+    finally:
+        _kill_recorded_child(ready)
+
+
+@pytest.mark.filterwarnings("error")
+@pytest.mark.parametrize("method", ["kill", "has_image"])
+async def test_timing_out_kill_and_has_image_kills_process_group(cli: Path, method: str) -> None:
+    ready = cli.with_name(f"{method}-child.pid")
+    stub = cli.with_name(f"forking-{method}-docker")
+    _write_forking_stub(stub, ready)
+
+    docker = DockerCli(str(stub))
+    call = (
+        docker.kill("vante-0123456789abcdef") if method == "kill" else docker.has_image(KNOWN_IMAGE)
+    )
+
+    try:
+        elapsed = await _timeout_after_ready(call, ready)
+        assert elapsed < 2.0
+
+        child_pid = int(ready.read_text(encoding="utf-8"))
+        await _wait_until_gone(child_pid)
+        gc.collect()
+    finally:
+        _kill_recorded_child(ready)
+
+
+@pytest.mark.filterwarnings("error")
+async def test_subprocess_kill_local_kills_process_group_and_close_closes_pipes(
+    cli: Path,
+) -> None:
+    ready = cli.with_name("run-child.pid")
+    stub = cli.with_name("forking-run-docker")
+    _write_forking_stub(stub, ready)
+
+    process = await DockerCli(str(stub)).run(["run", "image"], stdin=b"payload")
+    assert isinstance(process, _Subprocess)
+    try:
+        await _wait_for_file(ready)
+        child_pid = int(ready.read_text(encoding="utf-8"))
+
+        process.kill_local()
+        await process.wait()
+        await process.close()
+
+        await _wait_until_gone(child_pid)
+        gc.collect()
+    finally:
+        _kill_recorded_child(ready)

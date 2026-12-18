@@ -1078,6 +1078,8 @@ async def _kill(
             if not task.done():
                 task.cancel()
         await asyncio.gather(wait_task, drain_stdout, drain_stderr, return_exceptions=True)
+        if isinstance(process, _Subprocess):
+            await process.close()
 
 
 async def _drain(stream: asyncio.StreamReader) -> None:
@@ -1181,6 +1183,36 @@ def _remove(run_dir: Path) -> None:
     shutil.rmtree(run_dir)
 
 
+def _kill_process_group(process: asyncio.subprocess.Process) -> None:
+    """Kill `process` and its process group, unless `process` has already been reaped."""
+    if process.returncode is not None:
+        return
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            process.kill()
+
+
+def _close_transport(process: asyncio.subprocess.Process) -> None:
+    """Close `process`'s transport and pipes so nothing leaks or emits a `ResourceWarning`."""
+    transport = getattr(process, "_transport", None)
+    if transport is not None:
+        transport.close()
+
+
+async def _stop_process(process: asyncio.subprocess.Process) -> None:
+    """Kill `process`'s whole process group, reap `process`, and close its pipes."""
+    _kill_process_group(process)
+    try:
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(_KILL_DEADLINE):
+                await process.wait()
+    finally:
+        _close_transport(process)
+    await asyncio.sleep(0)
+
+
 class DockerCli:
     """The real container CLI: `container.cli` (`docker` by default) run as a subprocess."""
 
@@ -1210,9 +1242,7 @@ class DockerCli:
         try:
             stdout, stderr = await process.communicate()
         except BaseException:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
+            await _stop_process(process)
             raise
         return Completed(
             exit_status=await process.wait(),
@@ -1227,9 +1257,7 @@ class DockerCli:
         try:
             await process.wait()
         except BaseException:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
+            await _stop_process(process)
             raise
 
     async def has_image(self, reference: str) -> bool:
@@ -1245,9 +1273,7 @@ class DockerCli:
         try:
             return await process.wait() == 0
         except BaseException:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
+            await _stop_process(process)
             raise
 
     async def image_size(self, reference: str) -> int | None:
@@ -1286,9 +1312,7 @@ class DockerCli:
             _, stderr = await asyncio.gather(report(process.stdout), process.stderr.read())
             exit_status = await process.wait()
         except BaseException:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
+            await _stop_process(process)
             raise
         if exit_status != 0:
             tail = stderr.decode(errors="replace").splitlines()[-STDERR_TAIL_LINES:]
@@ -1342,9 +1366,20 @@ class _Subprocess:
                 await writer.wait_closed()
 
     def kill_local(self) -> None:
-        """Kill the local CLI subprocess if `docker kill` didn't stop it before the deadline."""
-        with contextlib.suppress(ProcessLookupError):
-            self._process.kill()
+        """Kill the local CLI process group if `docker kill` didn't stop it before the deadline."""
+        _kill_process_group(self._process)
+
+    async def close(self) -> None:
+        """Stop writing stdin and close the subprocess transport and its pipes."""
+        if not self._stdin.done():
+            self._stdin.cancel()
+            stdin = self._process.stdin
+            if stdin is not None and stdin.transport.get_write_buffer_size() > 0:
+                stdin.transport.abort()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._stdin
+        _close_transport(self._process)
+        await asyncio.sleep(0)
 
     async def wait(self) -> int:
         status = await self._process.wait()
