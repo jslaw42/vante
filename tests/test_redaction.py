@@ -1820,10 +1820,9 @@ def test_an_error_redacted_by_replacement_names_its_type_once() -> None:
 
     shown = str(redact_exception(subprocess.CalledProcessError(3, ["tool", secret])))
 
-    assert shown == (
-        "CalledProcessError: Command ['tool', '[REDACTED:keys.demo]'] "
-        "returned non-zero exit status 3."
-    )
+    # Python versions word the message differently; the stdlib's own wording is the reference.
+    redacted = subprocess.CalledProcessError(3, ["tool", "[REDACTED:keys.demo]"])
+    assert shown == f"CalledProcessError: {redacted}"
 
 
 def test_unraisable_errors_reach_the_unraisablehook_redacted(
