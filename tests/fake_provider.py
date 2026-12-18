@@ -16,10 +16,20 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from vante import llm
 from vante.config import Config, ModelRole
 
+_ERRORS = {
+    401: ("authentication_error", "invalid x-api-key"),
+    403: ("permission_error", "Your API key does not have permission to use the specified model."),
+    404: ("not_found_error", "model: claude-sonnet-5-5"),
+    429: ("rate_limit_error", "Number of request tokens has exceeded your per-minute rate limit"),
+    529: ("overloaded_error", "Overloaded"),
+}
+"""The error type and message Anthropic's API answers each status with; others are 500's."""
+
 
 @dataclass
 class FakeProvider:
-    """Answers Anthropic API requests: `status` 200 accepts the key, anything else refuses it."""
+    """Answers Anthropic API requests: `status` 200 accepts the key, anything else is the error
+    Anthropic answers with that status."""
 
     status: int = 200
     requests: list[httpx2.Request] = field(default_factory=list)
@@ -28,12 +38,10 @@ class FakeProvider:
         self.requests.append(request)
         if self.status == 200:
             return httpx2.Response(200, json={"input_tokens": 9})
+        error_type, message = _ERRORS.get(self.status, ("api_error", "Internal server error"))
         return httpx2.Response(
             self.status,
-            json={
-                "type": "error",
-                "error": {"type": "authentication_error", "message": "invalid x-api-key"},
-            },
+            json={"type": "error", "error": {"type": error_type, "message": message}},
         )
 
     def install(self, monkeypatch: pytest.MonkeyPatch) -> None:

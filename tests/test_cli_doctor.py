@@ -202,24 +202,47 @@ def test_doctor_names_the_vante_variable_when_the_key_comes_from_it(
     assert "sk-ant-from-the-environment" not in result.output
 
 
-def test_doctor_only_warns_without_a_key_and_that_anthropic_api_key_is_ignored(
-    containers: FakeContainerCli, fake_keyring: MemoryKeyring, monkeypatch: pytest.MonkeyPatch
+IGNORED_KEY = (
+    "vante's Anthropic key comes only from VANTE_PROVIDERS__ANTHROPIC__API_KEY, the global "
+    "config or the OS keychain"
+)
+IGNORED_ENDPOINT = "vante's Anthropic calls go only to https://api.anthropic.com"
+IGNORED_PROXY = (
+    "vante's Anthropic calls go out through the egress profile llm.egress names in the global "
+    "config"
+)
+
+
+@pytest.mark.parametrize(
+    ("variable", "value", "replacement"),
+    [
+        ("ANTHROPIC_API_KEY", "sk-ant-someone-elses-key", IGNORED_KEY),
+        ("ANTHROPIC_AUTH_TOKEN", "tok-someone-elses-token", IGNORED_KEY),
+        ("ANTHROPIC_BASE_URL", "https://llm-gateway.corp.example", IGNORED_ENDPOINT),
+        ("ANTHROPIC_API_URL", "https://llm-gateway.corp.example", IGNORED_ENDPOINT),
+        ("ANTHROPIC_PROXY", "http://proxy.corp.example:3128", IGNORED_PROXY),
+    ],
+)
+def test_doctor_only_warns_without_a_key_and_that_a_provider_variable_is_ignored(
+    containers: FakeContainerCli,
+    fake_keyring: MemoryKeyring,
+    monkeypatch: pytest.MonkeyPatch,
+    variable: str,
+    value: str,
+    replacement: str,
 ) -> None:
     fake_keyring.delete_password("vante", "providers.anthropic.api_key")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-someone-elses-key")
+    monkeypatch.setenv(variable, value)
 
     result = runner.invoke(app, ["doctor"])
 
     # Adapters and the dev commands work without a key, so its absence doesn't fail doctor.
     assert result.exit_code == 0, result.output
     shown = lines(result.stdout)
-    assert (
-        "! ANTHROPIC_API_KEY is set, but vante ignores it: vante's Anthropic key comes only from "
-        "VANTE_PROVIDERS__ANTHROPIC__API_KEY, the global config or the OS keychain"
-    ) in shown
+    assert f"! {variable} is set, but vante ignores it: {replacement}" in shown
     assert (
         "! anthropic no key is configured, so sessions can't start; run `vante setup` to store "
         "one in the OS keychain, or set VANTE_PROVIDERS__ANTHROPIC__API_KEY"
     ) in shown
     assert "Everything selected can run." in shown
-    assert "sk-ant-someone-elses-key" not in result.output
+    assert value not in result.output

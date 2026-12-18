@@ -44,12 +44,15 @@ from vante.egress import (
     shown_proxy,
 )
 from vante.keys import (
-    IGNORED_PROVIDER_VARIABLES,
     KEYRING_SERVICE,
+    PROVIDER_ENDPOINTS,
     PROVIDER_NAMES,
+    IgnoredVariable,
     adapter_key,
     configured_providers,
+    ignored_variables_in,
     keyring_account,
+    provider_key_advice,
     provider_key_source,
     provider_key_variable,
 )
@@ -188,7 +191,7 @@ async def diagnose(
                 for provider in configured_providers(config)
                 for check in (
                     *ignored_variables(provider, env),
-                    api_key_check(provider, config, env),
+                    provider_key_check(provider, config, env),
                 )
             ),
         ),
@@ -555,20 +558,28 @@ async def _image_check(cli: ContainerCli, name: str, image: PinnedImage, *, need
 
 def ignored_variables(provider: str, env: Mapping[str, str] | None = None) -> tuple[Check, ...]:
     """A warning for each variable of `provider`'s SDK that is set, since vante ignores it."""
-    environment = os.environ if env is None else env
+    name = PROVIDER_NAMES[provider]
+    replacements = {
+        IgnoredVariable.KEY: f"vante's {name} key comes only from "
+        f"{provider_key_variable(provider)}, the global config or the OS keychain",
+        IgnoredVariable.ENDPOINT: f"vante's {name} calls go only to {PROVIDER_ENDPOINTS[provider]}",
+        IgnoredVariable.PROXY: f"vante's {name} calls go out through the egress profile "
+        "llm.egress names in the global config",
+    }
+    ignored = ignored_variables_in(provider, os.environ if env is None else env)
     return tuple(
         Check(
             name=variable,
             status=Status.WARNING,
-            detail=f"is set, but vante ignores it: vante's {PROVIDER_NAMES[provider]} key comes "
-            f"only from {provider_key_variable(provider)}, the global config or the OS keychain",
+            detail=f"is set, but vante ignores it: {replacements[kind]}",
         )
-        for variable in IGNORED_PROVIDER_VARIABLES[provider]
-        if environment.get(variable, "") != ""
+        for variable, kind in ignored.items()
     )
 
 
-def api_key_check(provider: str, config: Config, env: Mapping[str, str] | None = None) -> Check:
+def provider_key_check(
+    provider: str, config: Config, env: Mapping[str, str] | None = None
+) -> Check:
     """Whether `provider`'s API key resolves under `config`, and from where; never the key.
 
     A missing key is a warning, not a failure: adapters and the ``dev`` commands run without
@@ -579,8 +590,8 @@ def api_key_check(provider: str, config: Config, env: Mapping[str, str] | None =
         return Check(
             name=provider,
             status=Status.WARNING,
-            detail="no key is configured, so sessions can't start; run `vante setup` to store "
-            f"one in the OS keychain, or set {provider_key_variable(provider)}",
+            detail="no key is configured, so sessions can't start; "
+            + provider_key_advice(provider),
         )
     return Check(name=provider, status=Status.OK, detail=f"a key is configured, from {source}")
 

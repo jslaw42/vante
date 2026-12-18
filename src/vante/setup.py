@@ -29,10 +29,18 @@ from vante.adapters.images import PinnedImage, download_size
 from vante.adapters.registry import Registry
 from vante.config import Config, ModelRole, ModelsSettings
 from vante.container_runner import ContainerCli, PullError
-from vante.doctor import Check, Runtime, Status, api_key_check, check_runtime, ignored_variables
+from vante.doctor import (
+    Check,
+    Runtime,
+    Status,
+    check_runtime,
+    ignored_variables,
+    provider_key_check,
+)
 from vante.keys import (
     PROVIDER_NAMES,
     configured_providers,
+    keychain_chains_a_file_keyring,
     keychain_entry,
     keychain_usable,
     provider_account,
@@ -200,7 +208,7 @@ def _provider(
 ) -> bool:
     """Make sure `provider`'s key resolves, asking for one and storing it if it doesn't."""
     ignored = ignored_variables(provider, env)
-    configured = api_key_check(provider, config, env)
+    configured = provider_key_check(provider, config, env)
     if configured.status is Status.OK:
         prompter.report("LLM provider", [*ignored, configured])
         return True
@@ -218,7 +226,7 @@ def _provider(
     if verify:
         from vante import llm  # loads LangChain, which only this step needs
 
-        problem = llm.check_api_key(provider, key, config)
+        problem = llm.check_provider_key(provider, key, config)
         if problem is not None:
             detail = f"not stored: {problem}"
             prompter.report(None, [Check(name=provider, status=Status.FAILED, detail=detail)])
@@ -236,6 +244,15 @@ def _provider(
 
 def _no_keychain(provider: str) -> Check:
     variable = provider_key_variable(provider)
+    if keychain_chains_a_file_keyring():
+        return Check(
+            name=provider,
+            status=Status.FAILED,
+            detail="your keyring chains a file keyring, such as one from keyrings.alt, that "
+            "could write the key to disk, so setup stored the key nowhere; set "
+            f"PYTHON_KEYRING_BACKEND to your OS keychain's backend, or set {variable} in your "
+            "environment instead",
+        )
     return Check(
         name=provider,
         status=Status.FAILED,

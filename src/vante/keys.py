@@ -11,14 +11,15 @@ logged unredacted (ADR-0014). Nothing here imports LangChain, so `vante doctor`,
 and `vante init` can say where a key comes from without loading it (ADR-0005).
 """
 
+import contextlib
 from collections.abc import Callable, Iterator, Mapping
+from enum import Enum
 
 import keyring
 import keyring.errors
+from keyring.backends.chainer import ChainerBackend
 
 from vante.adapters import registry as adapter_registry
-from vante.adapters.images import ImagesLockError
-from vante.adapters.manifest import ManifestError
 from vante.adapters.registry import ContainerAdapter, Registry
 from vante.config import (
     KEYRING_SERVICE,
@@ -36,10 +37,31 @@ from vante.redaction import configure_redactor, register_secret
 PROVIDER_NAMES = {"anthropic": "Anthropic"}
 """Each LLM provider's name as the analyst reads it."""
 
+PROVIDER_ENDPOINTS = {"anthropic": "https://api.anthropic.com"}
+"""Each LLM provider's own API, the only place vante sends its calls (ADR-0025)."""
+
+
+class IgnoredVariable(Enum):
+    """Why vante ignores one of a provider SDK's variables: what replaces it."""
+
+    KEY = "key"
+    """A key or a token: vante's own key sources replace it."""
+    ENDPOINT = "endpoint"
+    """The URL calls go to: vante pins the provider's own API."""
+    PROXY = "proxy"
+    """A proxy: the egress profile ``llm.egress`` names replaces it."""
+
+
 IGNORED_PROVIDER_VARIABLES = {
-    "anthropic": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"),
+    "anthropic": {
+        "ANTHROPIC_API_KEY": IgnoredVariable.KEY,
+        "ANTHROPIC_AUTH_TOKEN": IgnoredVariable.KEY,
+        "ANTHROPIC_BASE_URL": IgnoredVariable.ENDPOINT,
+        "ANTHROPIC_API_URL": IgnoredVariable.ENDPOINT,
+        "ANTHROPIC_PROXY": IgnoredVariable.PROXY,
+    },
 }
-"""Each provider SDK's variables that vante pins away (ADR-0025); `vante setup` and
+"""Each provider SDK's variables that vante pins away (ADR-0025), and why; `vante setup` and
 `vante doctor` say so when one is set, so its being ignored isn't a surprise."""
 
 
@@ -67,6 +89,24 @@ def provider_account(provider: str) -> str:
 def provider_key_variable(provider: str) -> str:
     """The ``VANTE_*`` variable that holds `provider`'s API key."""
     return f"VANTE_PROVIDERS__{provider.upper()}__API_KEY"
+
+
+def ignored_variables_in(provider: str, env: Mapping[str, str]) -> dict[str, IgnoredVariable]:
+    """The variables of `provider`'s SDK that are set in the environment `env`, although vante
+    ignores them, each with why."""
+    return {
+        name: kind
+        for name, kind in IGNORED_PROVIDER_VARIABLES[provider].items()
+        if env.get(name, "")
+    }
+
+
+def provider_key_advice(provider: str) -> str:
+    """How the analyst gives vante `provider`'s provider key, wherever one is missing."""
+    return (
+        "run `vante setup` to store one in the OS keychain, or set "
+        f"{provider_key_variable(provider)}"
+    )
 
 
 def configured_providers(config: Config) -> list[str]:
@@ -133,16 +173,19 @@ def register_process_secrets(
             register_secret(path, value)
     else:
         configure_redactor(config)
+    # A broken keychain reports its error where the command actually reads it.
     for provider in KNOWN_PROVIDERS:
-        if config is None:
-            _registered(provider_account(provider), None)
-        else:
-            provider_key(provider, config)
+        with contextlib.suppress(Exception):
+            if config is None:
+                _registered(provider_account(provider), None)
+            else:
+                provider_key(provider, config)
     for name in key_names:
-        if config is None:
-            _registered(keyring_account(name), None)
-        else:
-            adapter_key(name, config)
+        with contextlib.suppress(Exception):
+            if config is None:
+                _registered(keyring_account(name), None)
+            else:
+                adapter_key(name, config)
 
 
 def _required_keys(registry: Callable[[], Registry] | None) -> Iterator[str]:
@@ -150,7 +193,7 @@ def _required_keys(registry: Callable[[], Registry] | None) -> Iterator[str]:
     load lists none here and reports its error where it is used."""
     try:
         adapters = (registry or adapter_registry.bundled_registry)()
-    except (ManifestError, ImagesLockError):
+    except Exception:  # any load failure is reported by the command that uses the registry
         return
     for adapter in adapters:
         if isinstance(adapter, ContainerAdapter):
@@ -163,9 +206,32 @@ def keychain_usable() -> bool:
     """Whether `keyring` has a real OS keychain to store keys in.
 
     Backends below priority 1 are `keyring`'s placeholders for "none" and the plaintext files
-    of ``keyrings.alt``, which would write the key to disk.
+    of ``keyrings.alt``, which would write the key to disk. A chainer, which `keyring` ranks 10
+    whatever it chains, stores the key in the first backend it chains that doesn't raise
+    `NotImplementedError`, so every one it chains must rank 1 or more; otherwise a read-only
+    keychain could pass the key on to a file. A backend that raises when asked its priority, as
+    SecretService does without D-Bus, isn't usable: `keyring` itself deems such a backend not
+    viable.
     """
-    return float(keyring.get_keyring().priority) >= 1
+    try:
+        backend = keyring.get_keyring()
+        chained = backend.backends if isinstance(backend, ChainerBackend) else [backend]
+        return bool(chained) and all(float(each.priority) >= 1 for each in chained)
+    except Exception:  # whatever a backend raises, as `keyring`'s own `viable` does
+        return False
+
+
+def keychain_chains_a_file_keyring() -> bool:
+    """Whether `keyring` chains a real OS keychain with a backend below priority 1, such as a
+    ``keyrings.alt`` file, which is why `keychain_usable` refuses it."""
+    try:
+        backend = keyring.get_keyring()
+        if not isinstance(backend, ChainerBackend):
+            return False
+        priorities = [float(each.priority) for each in backend.backends]
+    except Exception:  # whatever a backend raises, as in `keychain_usable`
+        return False
+    return any(p >= 1 for p in priorities) and any(p < 1 for p in priorities)
 
 
 def store_provider_key(provider: str, key: str) -> None:

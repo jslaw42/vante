@@ -145,6 +145,45 @@ def test_missing_key_fails_with_setup_hint_and_ignores_anthropic_api_key(
     assert "sk-foreign-key-never-use" not in message
 
 
+def test_missing_key_error_names_only_the_ignored_key_variables_not_the_proxy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in [name for name in os.environ if name.startswith("ANTHROPIC_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "tok-someone-elses")
+    monkeypatch.setenv("ANTHROPIC_PROXY", "http://proxy.corp.example:3128")
+
+    with pytest.raises(LlmError) as excinfo:
+        chat_model("lead", _config_with_key(tmp_path))
+
+    assert str(excinfo.value) == (
+        "no API key configured for provider 'anthropic' (ANTHROPIC_AUTH_TOKEN is set in the "
+        "environment, but vante ignores it by design); run `vante setup` to store one in the "
+        "OS keychain, or set VANTE_PROVIDERS__ANTHROPIC__API_KEY"
+    )
+
+
+@pytest.mark.parametrize(
+    ("variable", "value"),
+    [
+        ("ANTHROPIC_PROXY", "http://proxy.corp.example:3128"),
+        ("ANTHROPIC_BASE_URL", "https://llm-gateway.corp.example"),
+        ("ANTHROPIC_API_URL", "https://llm-gateway.corp.example"),
+    ],
+)
+def test_missing_key_error_with_only_a_proxy_or_endpoint_set_has_no_note(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, value: str
+) -> None:
+    for name in [name for name in os.environ if name.startswith("ANTHROPIC_")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv(variable, value)
+
+    with pytest.raises(LlmError) as excinfo:
+        chat_model("lead", _config_with_key(tmp_path))
+
+    assert variable not in str(excinfo.value)
+
+
 def test_unavailable_keyring_falls_through_to_missing_key_error(tmp_path: Path) -> None:
     original = keyring.get_keyring()
     keyring.set_keyring(_UnavailableKeyring())
