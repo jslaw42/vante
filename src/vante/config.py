@@ -505,6 +505,13 @@ def load_config(
     return config
 
 
+def check_project_config(project_dir: Path) -> None:
+    """Raise `ConfigError` if the project's ``vante.toml`` holds a key it can't, such as a
+    secret (ADR-0014), or a value that isn't valid. Checks that file alone, not the global
+    config or ``VANTE_*``."""
+    _file_layer(project_dir / "vante.toml", "project").check()
+
+
 def setting_source(
     key: str,
     *,

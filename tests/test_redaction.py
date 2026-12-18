@@ -258,7 +258,7 @@ def test_process_secrets_cover_every_registered_adapters_keychain_only_keys(
     fake_keyring.set_password(KEYRING_SERVICE, "keys.hibp", "hibp-keychain-only-31")
 
     register_process_secrets(
-        {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}, registry=_registry_needing_keys("hibp")
+        {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}, registry=lambda: _registry_needing_keys("hibp")
     )
 
     assert process_redactor().redact_text("purpose: hibp-keychain-only-31") == (
@@ -269,17 +269,14 @@ def test_process_secrets_cover_every_registered_adapters_keychain_only_keys(
 def test_an_invalid_global_config_still_registers_adapters_keychain_only_keys(
     tmp_path: Path, fake_keyring: MemoryKeyring
 ) -> None:
-    from vante.config import ConfigError
-
     xdg = tmp_path / "xdg"
     (xdg / "vante").mkdir(parents=True)
     (xdg / "vante" / "config.toml").write_text("[container]\ncli = 42\n", encoding="utf-8")
     fake_keyring.set_password(KEYRING_SERVICE, "keys.hibp", "hibp-keychain-only-32")
 
-    with pytest.raises(ConfigError):
-        register_process_secrets(
-            {"XDG_CONFIG_HOME": str(xdg)}, registry=_registry_needing_keys("hibp")
-        )
+    register_process_secrets(
+        {"XDG_CONFIG_HOME": str(xdg)}, registry=lambda: _registry_needing_keys("hibp")
+    )
 
     assert process_redactor().redact_text("hibp-keychain-only-32") == "[REDACTED:keys.hibp]"
 
@@ -1148,7 +1145,7 @@ def test_late_child_handler_receives_redacted_structured_fields() -> None:
     )
 
 
-def test_invalid_config_blocks_writes_before_seeds_can_leak(
+def test_a_seed_quoting_a_secret_is_refused_even_with_an_invalid_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from typer.testing import CliRunner
@@ -1860,3 +1857,71 @@ def test_unraisable_errors_reach_the_unraisablehook_redacted(
     reported = seen[-1]
     assert reported.object is None
     assert reported.err_msg == "failed [REDACTED:keys.demo]: <leaky [REDACTED:keys.demo]>"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["init", "other"], ["ls"], ["graph"], ["export"], ["inv", "new", "case"]],
+)
+def test_commands_that_need_no_global_config_run_with_an_invalid_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str]
+) -> None:
+    from typer.testing import CliRunner
+
+    from vante.cli import app
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    runner = CliRunner()
+    assert runner.invoke(app, ["init"]).exit_code == 0
+    _global_config(tmp_path, monkeypatch, "[container]\ncli = 42\n")
+
+    result = runner.invoke(app, args)
+
+    assert result.exit_code == 0, result.output
+    assert "container.cli" not in result.output
+
+
+def test_an_invalid_global_config_still_redacts_its_and_the_keychains_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_keyring: MemoryKeyring
+) -> None:
+    from typer.testing import CliRunner
+
+    from vante.cli import app
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    runner = CliRunner()
+    assert runner.invoke(app, ["init"]).exit_code == 0
+    in_file, in_env = "fixture-file-secret-12", "fixture-env-secret-13"
+    in_keychain = "sk-ant-keychain-secret-14"
+    _global_config(tmp_path, monkeypatch, f'[keys]\nhibp = "{in_file}"\n[container]\ncli = 42\n')
+    monkeypatch.setenv("VANTE_KEYS__SHODAN", in_env)
+    fake_keyring.set_password(KEYRING_SERVICE, "providers.anthropic.api_key", in_keychain)
+    purpose = f"quotes {in_file}, {in_env} and {in_keychain}"
+
+    result = runner.invoke(app, ["inv", "new", "case", "--purpose", purpose])
+
+    assert result.exit_code == 0, result.output
+    stored = (tmp_path / "vante.db").read_bytes()
+    for secret in (in_file, in_env, in_keychain):
+        assert secret.encode() not in stored
+        assert secret not in result.output
+    assert b"[REDACTED:keys.hibp]" in stored
+
+
+def test_the_cli_registers_the_keys_of_the_adapters_it_knows_at_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_keyring: MemoryKeyring
+) -> None:
+    from typer.testing import CliRunner
+
+    from vante import cli as cli_module
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setattr(cli_module, "adapter_registry", lambda: _registry_needing_keys("hibp"))
+    fake_keyring.set_password(KEYRING_SERVICE, "keys.hibp", "hibp-keychain-only-15")
+
+    CliRunner().invoke(cli_module.app, ["ls"])
+
+    assert process_redactor().redact_text("hibp-keychain-only-15") == "[REDACTED:keys.hibp]"

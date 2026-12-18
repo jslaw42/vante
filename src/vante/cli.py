@@ -10,7 +10,7 @@ the machine ready.
 import asyncio
 import sys
 from collections.abc import Callable, Coroutine, Generator, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
@@ -29,7 +29,14 @@ from vante.adapters.base import AdapterRunError
 from vante.adapters.images import ImagesLockError
 from vante.adapters.manifest import ManifestError
 from vante.adapters.registry import Registry, UnknownAdapterError, bundled_registry
-from vante.config import Config, ConfigError, global_config_path, load_config, setting_source
+from vante.config import (
+    Config,
+    ConfigError,
+    check_project_config,
+    global_config_path,
+    load_config,
+    setting_source,
+)
 from vante.container_runner import ContainerCli, DockerCli, PullError
 from vante.doctor import Check, Status, diagnose
 from vante.export import export_graphml, export_json
@@ -79,9 +86,6 @@ from vante.tools import (
     tool_info,
 )
 
-_SUBCOMMAND = "vante.subcommand"
-"""`ctx.meta` key: the subcommand the root group resolved, with the arguments left for it."""
-
 
 @contextmanager
 def _redacted_usage_errors(ctx: typer.Context) -> Generator[None]:
@@ -91,8 +95,7 @@ def _redacted_usage_errors(ctx: typer.Context) -> Generator[None]:
     except typer.TyperException as error:  # Click's usage errors, which Typer shows itself
         # Root parsing and command lookup can fail before the app callback runs.
         if ctx.invoked_subcommand is None:
-            with suppress(ConfigError):  # the config error then registers what it can
-                register_process_secrets()
+            register_process_secrets(registry=adapter_registry)
         redact_exception(error)
         raise
 
@@ -115,35 +118,9 @@ class _RedactingGroup(TyperGroup):
             return super().parse_args(ctx, args)
 
     @override
-    def resolve_command(self, ctx: Any, args: list[str]) -> tuple[str | None, Any, list[str]]:
-        resolved = super().resolve_command(ctx, args)
-        ctx.meta[_SUBCOMMAND] = resolved
-        return resolved
-
-    @override
     def invoke(self, ctx: Any) -> Any:
         with _redacted_usage_errors(ctx):
             return super().invoke(ctx)
-
-
-def _check_usage(ctx: typer.Context) -> None:
-    """Resolve and parse the rest of the command line without running it.
-
-    Raises the usage error, such as an unknown command or option, that running it would, so
-    that error wins over an invalid config. Vante's command groups take no options of their
-    own, so the arguments left after a group are those its subcommand gets.
-    """
-    resolved = ctx.meta.get(_SUBCOMMAND)
-    if resolved is None:
-        return
-    name, command, rest = resolved
-    parent = ctx
-    while command is not None:
-        probe = command.make_context(name, list(rest), parent=parent)
-        if not isinstance(command, TyperGroup) or not rest:
-            return
-        name, command, rest = command.resolve_command(probe, rest)
-        parent = probe
 
 
 app = typer.Typer(
@@ -181,7 +158,6 @@ def _fail(message: str) -> NoReturn:
 
 @app.callback()
 def main(
-    ctx: typer.Context,
     version: Annotated[
         bool,
         typer.Option(
@@ -194,11 +170,7 @@ def main(
 ) -> None:
     """Agent harness for OSINT investigations."""
     apply_process_tracing()
-    try:
-        register_process_secrets()
-    except ConfigError as error:
-        _check_usage(ctx)  # a mistyped command is reported as such, not as the config error
-        _fail(str(error))
+    register_process_secrets(registry=adapter_registry)
 
 
 @app.command()
@@ -264,11 +236,9 @@ def inv_new(
     """Create an investigation in the current project, with its seeds and optional purpose."""
     try:
         project = find_project(Path.cwd())
-        load_config(project_dir=project)
+        check_project_config(project)
         created = asyncio.run(new_investigation(project, name, seeds or [], purpose=purpose))
-    except ConfigError as error:
-        _fail(str(error))
-    except (ProjectError, StoreError, OSError) as error:
+    except (ConfigError, ProjectError, StoreError, OSError) as error:
         _fail(str(error))
     typer.echo(f"Created investigation {name} in {created.path}")
     if created.purpose:
