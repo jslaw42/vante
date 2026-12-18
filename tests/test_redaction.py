@@ -1936,3 +1936,23 @@ def test_overlapping_secrets_are_redacted_whole() -> None:
     )
     assert redactor.redact_bytes(b"\xffABCDEFGHIJKL") == b"\xff[REDACTED:keys.a]"
     assert b"".join(redactor.redact_chunks([b"ABCDEF", b"GHIJ", b"KL!"])) == (b"[REDACTED:keys.a]!")
+
+
+def test_an_invalid_global_config_withholds_a_key_written_as_a_number(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from vante.cli import app
+
+    _global_config(
+        tmp_path,
+        monkeypatch,
+        '[keys]\nhibp = 12345678901\n[container]\nextra_args = ["12345678901"]\n',
+    )
+
+    result = CliRunner().invoke(app, ["doctor"])
+
+    assert result.exit_code == 1
+    assert "12345678901" not in result.output
+    assert "[REDACTED:keys.hibp]" in result.output

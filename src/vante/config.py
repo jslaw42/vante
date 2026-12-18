@@ -721,8 +721,9 @@ def unvalidated_secrets(env: Mapping[str, str] | None = None) -> list[tuple[str,
 
     A config that fails validation yields no `Config` to find its secrets in, yet its
     `ConfigError` must still name the file and the key (ADR-0014). These values let the
-    redactor withhold any secret that error would echo: strings at a secret-typed key, such
-    as ``keys.<name>``, and the password of any URL. Unreadable sources yield nothing.
+    redactor withhold any secret that error would echo: the value at a secret-typed key, such
+    as ``keys.<name>``, as text even if TOML read it as a number, and the password of any URL.
+    Unreadable sources yield nothing.
     """
     if env is None:
         env = os.environ
@@ -740,13 +741,14 @@ def _secret_leaves(data: Mapping[str, Any], path: tuple[str, ...]) -> Iterator[t
         loc = (*path, str(key))
         if isinstance(value, dict):
             yield from _secret_leaves(value, loc)
-        elif isinstance(value, str):
-            if _mentions_secret(_annotation_at(_GlobalLayer, loc)):
-                yield ".".join(loc), value
-            elif (password := _url_password(value)) is not None:
-                yield ".".join(loc), password
-                if unquote(password) != password:
-                    yield ".".join(loc), unquote(password)
+        elif _mentions_secret(_annotation_at(_GlobalLayer, loc)):
+            # A key written as a TOML number fails validation, and the error may echo it.
+            if isinstance(value, (str, int, float, Decimal)) and not isinstance(value, bool):
+                yield ".".join(loc), str(value)
+        elif isinstance(value, str) and (password := _url_password(value)) is not None:
+            yield ".".join(loc), password
+            if unquote(password) != password:
+                yield ".".join(loc), unquote(password)
 
 
 def _mentions_secret(annotation: object) -> bool:
