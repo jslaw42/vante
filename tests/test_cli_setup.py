@@ -212,6 +212,25 @@ def test_a_failed_pull_says_so_and_exits_1(
     assert "Setup isn't finished; see what failed above." in shown
 
 
+def test_pull_progress_and_errors_are_shown_redacted(
+    containers: FakeContainerCli, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = "fixture-pull-secret-11"  # noqa: S105 -- a fake key
+    monkeypatch.setenv("VANTE_KEYS__DEMO", secret)
+    containers.pull_output = [f"auth to registry as {secret}"]
+    containers.pull_errors = {SUBFINDER: f"denied for {secret}"}
+
+    result = runner.invoke(app, ["setup", "--no-verify"], input=f"y\n{KEY}\n")
+
+    assert result.exit_code == 1, result.output
+    assert secret not in result.output
+    shown = lines(result.output)
+    assert "auth to registry as [REDACTED:keys.demo]" in shown
+    assert "✗ images couldn't pull subfinder: denied for [REDACTED:keys.demo]; run " in (
+        result.output
+    )
+
+
 def test_without_a_usable_runtime_setup_gives_doctors_advice_and_exits_1(
     containers: FakeContainerCli, provider: FakeProvider
 ) -> None:

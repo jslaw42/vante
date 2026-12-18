@@ -169,8 +169,13 @@ def _print_version(value: bool) -> None:
         raise typer.Exit
 
 
+def _echo(text: str, *, err: bool = False) -> None:
+    """Show `text` with every secret the process knows redacted (ADR-0014)."""
+    typer.echo(process_redactor().redact_text(text), err=err)
+
+
 def _fail(message: str) -> NoReturn:
-    typer.echo(f"error: {process_redactor().redact_text(message)}", err=True)
+    _echo(f"error: {message}", err=True)
     raise typer.Exit(1)
 
 
@@ -628,11 +633,11 @@ def tools_pull(
                     image,
                     platform=config.container.platform,
                     pulling=partial(typer.echo, f"{name}: pulling {image.by_digest}"),
-                    progress=lambda line: typer.echo(process_redactor().redact_text(f"  {line}")),
+                    progress=lambda line: _echo(f"  {line}"),
                 )
             )
         except PullError as error:
-            typer.echo(process_redactor().redact_text(f"error: {name}: {error}"), err=True)
+            _echo(f"error: {name}: {error}", err=True)
             failed = True
             continue
         except RunnerError as error:
@@ -644,7 +649,7 @@ def tools_pull(
     for name in plan.unpinned:
         message = f"{name}: images.lock pins no image for it yet, so there is nothing to pull"
         if names:
-            typer.echo(f"error: {process_redactor().redact_text(message)}", err=True)
+            _echo(f"error: {message}", err=True)
             failed = True
         else:
             typer.echo(message)
@@ -821,7 +826,7 @@ class _TerminalPrompter:
         _print_checks(self._console, title, checks)
 
     def say(self, line: str) -> None:
-        typer.echo(line)
+        _echo(line)
 
     def confirm(self, question: str) -> bool:
         if self._yes:
