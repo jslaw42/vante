@@ -39,6 +39,7 @@ from vante.keys import (
     provider_key_variable,
     store_provider_key,
 )
+from vante.redaction import register_secret
 from vante.tools import format_size, pull_image, pull_plan
 
 
@@ -208,6 +209,8 @@ def _provider(
         prompter.report(None, [_no_keychain(provider)])
         return False
     key = prompter.secret(f"{PROVIDER_NAMES[provider]} API key (input is hidden)").strip()
+    if key:
+        register_secret(provider_account(provider), key)  # verifying it may echo it (ADR-0014)
     if not key:
         detail = "no key entered; run `vante setup` again to enter one"
         prompter.report(None, [Check(name=provider, status=Status.FAILED, detail=detail)])

@@ -347,6 +347,17 @@ def test_no_verify_stores_the_key_without_asking_the_provider(
     assert keyring.get_password("vante", ACCOUNT) == KEY
 
 
+def test_the_entered_key_is_redacted_from_the_rest_of_the_run(
+    containers: FakeContainerCli, provider: FakeProvider
+) -> None:
+    from vante.redaction import process_redactor
+
+    result = runner.invoke(app, ["setup", "--minimal", "--no-verify"], input=f"{KEY}\n")
+
+    assert result.exit_code == 0, result.output
+    assert process_redactor().redact_text(f"echo {KEY}") == f"echo [REDACTED:{ACCOUNT}]"
+
+
 def test_without_a_keychain_setup_explains_the_variable_and_writes_the_key_nowhere(
     containers: FakeContainerCli, provider: FakeProvider, global_config: Path, tmp_path: Path
 ) -> None:
