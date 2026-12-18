@@ -474,13 +474,39 @@ def redact_exception(error: BaseException, redactor: Redactor | None = None) -> 
     redactor = redactor if redactor is not None else process_redactor()
     if redactor.is_empty:
         return error
-    seen: set[int] = set()
-    _redact_in_place(error, redactor, seen)
+    _redact_in_place(error, redactor, set())
+    safe = _replace_unredactable(error, redactor)
+    # Last, the whole traceback as it would be shown, for anything the rest didn't reach.
+    shown = _formatted(safe)
+    if redactor.redact_text(shown) != shown:
+        return RedactedError(redactor.redact_text(shown).strip())
+    return safe
+
+
+def _replace_unredactable(error: BaseException, redactor: Redactor) -> BaseException:
+    """`error`, or a `RedactedError` in its place if its text still shows a secret; a group
+    with any such member is copied with that member replaced."""
+    if isinstance(error, BaseExceptionGroup):
+        members = [_replace_unredactable(member, redactor) for member in error.exceptions]
+        if any(new is not old for new, old in zip(members, error.exceptions, strict=True)):
+            group = error.derive(members)
+            # `derive` copies none of these; `split` and `subgroup` do the same by hand.
+            group.__cause__, group.__context__ = error.__cause__, error.__context__
+            group.__suppress_context__ = error.__suppress_context__
+            if hasattr(error, "__notes__"):
+                group.__notes__ = error.__notes__
+            error = group.with_traceback(error.__traceback__)
     shown = _shown(error)
-    safe = redactor.redact_text(shown)
-    if safe != shown:
-        return RedactedError(f"{type(error).__name__}: {safe}")
-    return error
+    if redactor.redact_text(shown) == shown:
+        return error
+    try:
+        message = str(error)
+    except Exception:
+        message = repr(error.args)
+    replacement = RedactedError(f"{type(error).__name__}: {redactor.redact_text(message).strip()}")
+    for note in getattr(error, "__notes__", None) or ():
+        replacement.add_note(redactor.redact_text(str(note)))
+    return replacement.with_traceback(error.__traceback__)
 
 
 def _redact_in_place(error: BaseException, redactor: Redactor, seen: set[int]) -> None:
@@ -511,6 +537,13 @@ def _redact_in_place(error: BaseException, redactor: Redactor, seen: set[int]) -
             # A chained exception that still shows a secret is dropped, not shown.
             error.__cause__ = None
             error.__suppress_context__ = True
+
+
+def _formatted(error: BaseException) -> str:
+    try:
+        return "".join(traceback.format_exception(error))
+    except Exception:
+        return _shown(error)
 
 
 def _shown(error: BaseException) -> str:

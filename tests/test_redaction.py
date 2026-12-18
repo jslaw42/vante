@@ -1794,3 +1794,36 @@ async def test_store_redacts_lead_specialist_audit_action_and_usage_role_and_mod
 
     for db_file in tmp_path.glob("vante.db*"):
         assert secret.encode("utf-8") not in db_file.read_bytes()
+
+
+def test_an_exception_group_is_redacted_with_its_members() -> None:
+    import subprocess
+    import sys
+
+    from vante.redaction import redact_exception
+
+    secret = "fixture-group-secret-7"
+    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": secret}))
+    member = subprocess.CalledProcessError(3, [sys.executable, "-c", "pass", secret])
+    group = ExceptionGroup("tasks failed", [member, ValueError(f"plain {secret}")])
+
+    shown = "".join(traceback.format_exception(redact_exception(group)))
+
+    assert secret not in shown
+    assert "[REDACTED:keys.demo]" in shown
+
+
+def test_an_error_redacted_by_replacement_names_its_type_once() -> None:
+    import subprocess
+
+    from vante.redaction import redact_exception
+
+    secret = "fixture-replaced-secret-8"
+    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": secret}))
+
+    shown = str(redact_exception(subprocess.CalledProcessError(3, ["tool", secret])))
+
+    assert shown == (
+        "CalledProcessError: Command ['tool', '[REDACTED:keys.demo]'] "
+        "returned non-zero exit status 3."
+    )
