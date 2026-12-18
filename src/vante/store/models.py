@@ -251,7 +251,7 @@ class AuditEntry:
 
     id: int
     recorded_at: datetime
-    investigation: str
+    investigation: str | None
     actor: Actor
     action: str
     subject: VanteId | None = None

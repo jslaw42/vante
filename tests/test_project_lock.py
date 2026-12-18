@@ -416,3 +416,162 @@ async def test_project_lock_refuses_missing_directory(tmp_path: Path) -> None:
     with pytest.raises(ProjectError, match="not a project directory"):
         async with project_lock(tmp_path / "missing"):
             pass
+
+
+async def test_acquiring_lock_removes_leftover_run_directories_and_records_system_audit(
+    tmp_path: Path,
+) -> None:
+    project = await init_project(tmp_path / "case")
+    runs_dir = project / "artifacts" / ".runs"
+    runs_dir.mkdir(parents=True)
+
+    first = runs_dir / "feedface"
+    nested = first / "nested"
+    nested.mkdir(parents=True)
+    raw = nested / "raw.txt"
+    raw.write_text("unredacted-secret", encoding="utf-8")
+    raw.chmod(0o400)
+    nested.chmod(0o000)
+
+    second = runs_dir / "deadbeef"
+    second.mkdir()
+    (second / "capture.json").write_text("{}", encoding="utf-8")
+    second.chmod(0o000)
+
+    async with project_lock(project) as lock:
+        assert lock.removed_run_dirs == ("deadbeef", "feedface")
+        assert runs_dir.is_dir()
+        assert list(runs_dir.iterdir()) == []
+
+    async with await Store.open(project) as store:
+        [entry] = await store.audit_log()
+
+    assert entry.investigation is None
+    assert entry.actor is Actor.SYSTEM
+    assert entry.action == "run_directories_removed"
+    assert entry.subject is None
+    assert entry.details == {"count": 2, "directories": ["deadbeef", "feedface"]}
+
+
+async def test_acquiring_lock_with_missing_or_empty_runs_dir_writes_no_audit_entry(
+    tmp_path: Path,
+) -> None:
+    project = await init_project(tmp_path / "case")
+    runs_dir = project / "artifacts" / ".runs"
+    assert not runs_dir.exists()
+
+    async with project_lock(project) as lock:
+        assert lock.removed_run_dirs == ()
+    assert not runs_dir.exists()
+
+    runs_dir.mkdir(parents=True)
+    async with project_lock(project) as lock:
+        assert lock.removed_run_dirs == ()
+    assert runs_dir.is_dir()
+
+    async with await Store.open(project) as store:
+        assert await store.audit_log() == []
+
+
+async def test_run_directory_cleanup_never_follows_symlinks_outside_project(
+    tmp_path: Path,
+) -> None:
+    import stat
+
+    project = await init_project(tmp_path / "case")
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    outside_file = outside_dir / "keep.txt"
+    outside_file.write_text("safe", encoding="utf-8")
+    outside_file.chmod(0o400)
+    outside_dir.chmod(0o500)
+
+    runs_dir = project / "artifacts" / ".runs"
+    runs_dir.mkdir(parents=True)
+    nested_run = runs_dir / "run1"
+    nested_run.mkdir()
+    (nested_run / "link-file").symlink_to(outside_file)
+    (nested_run / "link-dir").symlink_to(outside_dir)
+    (runs_dir / "top-link").symlink_to(outside_dir)
+
+    try:
+        async with project_lock(project) as lock:
+            assert lock.removed_run_dirs == ("run1", "top-link")
+            assert list(runs_dir.iterdir()) == []
+
+        assert outside_dir.is_dir()
+        assert stat.S_IMODE(outside_dir.stat().st_mode) == 0o500
+        assert outside_file.read_text(encoding="utf-8") == "safe"
+        assert stat.S_IMODE(outside_file.stat().st_mode) == 0o400
+    finally:
+        outside_dir.chmod(0o700)
+        outside_file.chmod(0o600)
+
+
+async def test_run_directory_cleanup_refuses_symlinked_runs_directory(tmp_path: Path) -> None:
+    project = await init_project(tmp_path / "case")
+    outside_dir = tmp_path / "outside_runs"
+    outside_dir.mkdir()
+    sentinel = outside_dir / "important"
+    sentinel.mkdir()
+    (sentinel / "data.txt").write_text("keep", encoding="utf-8")
+
+    runs_link = project / "artifacts" / ".runs"
+    runs_link.symlink_to(outside_dir)
+
+    async with project_lock(project) as lock:
+        assert lock.removed_run_dirs == ()
+
+    assert runs_link.is_symlink()
+    assert (sentinel / "data.txt").read_text(encoding="utf-8") == "keep"
+    async with await Store.open(project) as store:
+        assert await store.audit_log() == []
+
+
+def test_cli_readonly_commands_keep_leftover_run_dirs_while_writing_command_removes_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from fake_containers import FakeContainerCli
+    from typer.testing import CliRunner
+
+    from vante import cli
+    from vante.cli import app
+
+    runner = CliRunner()
+    for name in list(os.environ):
+        if name.startswith("VANTE_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setattr(cli, "container_cli", FakeContainerCli)
+
+    project = asyncio.run(init_project(tmp_path / "case"))
+    asyncio.run(new_investigation(project, "acme", ["domain:example.com"]))
+    monkeypatch.chdir(project)
+
+    leftover = project / "artifacts" / ".runs" / "crashed01"
+    leftover.mkdir(parents=True)
+    raw = leftover / "raw.jsonl"
+    raw.write_text('{"raw": "unredacted"}\n', encoding="utf-8")
+
+    # Read-only commands must not remove leftover run directories.
+    for args in (["ls"], ["export"], ["doctor"]):
+        result = runner.invoke(app, args)
+        assert result.exit_code == 0, f"{args!r} failed: {result.output}"
+        assert raw.is_file(), f"{args!r} removed the leftover run directory"
+
+    # A writing command takes project_lock, removes the leftover, and audits it.
+    write_result = runner.invoke(app, ["inv", "new", "beta"])
+    assert write_result.exit_code == 0, write_result.output
+    assert not leftover.exists()
+
+    async def check_audit() -> None:
+        async with await Store.open(project) as store:
+            entries = [e for e in await store.audit_log() if e.action == "run_directories_removed"]
+            assert len(entries) == 1
+            assert entries[0].investigation is None
+            assert entries[0].actor is Actor.SYSTEM
+            assert entries[0].details == {"count": 1, "directories": ["crashed01"]}
+
+    asyncio.run(check_audit())

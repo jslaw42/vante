@@ -643,7 +643,7 @@ def audit_entry(conn: sqlite3.Connection, row_number: int) -> AuditEntry:
     row = conn.execute(
         """
         SELECT audit_log.*, investigations.name AS investigation
-        FROM audit_log JOIN investigations ON investigations.id = audit_log.investigation_id
+        FROM audit_log LEFT JOIN investigations ON investigations.id = audit_log.investigation_id
         WHERE audit_log.id = ?
         """,
         (row_number,),
@@ -667,13 +667,22 @@ def _audit_entry_from_row(row: sqlite3.Row) -> AuditEntry:
 
 
 def audit_log(
-    conn: sqlite3.Connection, investigation: str, *, limit: int | None = None
+    conn: sqlite3.Connection, investigation: str | None = None, *, limit: int | None = None
 ) -> list[AuditEntry]:
     if limit is not None:
         _check_positive("limit", limit)
-    inv_id = investigation_number(conn, investigation)
-    sql = "SELECT *, ? AS investigation FROM audit_log WHERE investigation_id = ? ORDER BY id"
-    params: list[object] = [investigation, inv_id]
+    if investigation is None:
+        sql = (
+            "SELECT audit_log.*, investigations.name AS investigation "
+            "FROM audit_log "
+            "LEFT JOIN investigations ON investigations.id = audit_log.investigation_id "
+            "ORDER BY audit_log.id"
+        )
+        params: list[object] = []
+    else:
+        inv_id = investigation_number(conn, investigation)
+        sql = "SELECT *, ? AS investigation FROM audit_log WHERE investigation_id = ? ORDER BY id"
+        params = [investigation, inv_id]
     if limit is not None:
         sql += " LIMIT ?"
         params.append(limit)

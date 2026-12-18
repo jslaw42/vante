@@ -1164,8 +1164,57 @@ def _failure(manifest: AdapterManifest, flags: _Flags, exit_status: int, tail: l
     return message
 
 
+def _runs_directory(project: Path) -> Path | None:
+    """`<project>/artifacts/.runs` if it is a real directory under a real `artifacts/` directory.
+
+    Refuses to follow a symlinked `artifacts` or `.runs` directory so cleanup and inspection
+    never touch anything outside the project.
+    """
+    artifacts_dir = project / ARTIFACTS_DIR
+    if artifacts_dir.is_symlink() or not artifacts_dir.is_dir():
+        return None
+    runs_dir = project / RUNS_DIR
+    if runs_dir.is_symlink() or not runs_dir.is_dir():
+        return None
+    return runs_dir
+
+
+def leftover_run_directories(project: Path) -> tuple[str, ...]:
+    """Sorted names of leftover entries under `<project>/artifacts/.runs/`, read-only."""
+    runs_dir = _runs_directory(project)
+    if runs_dir is None:
+        return ()
+    with os.scandir(runs_dir) as entries:
+        return tuple(sorted(entry.name for entry in entries))
+
+
+def remove_leftover_run_directories(project: Path) -> tuple[str, ...]:
+    """Remove every leftover entry under `<project>/artifacts/.runs/` without following symlinks.
+
+    Returns the sorted names of the entries removed; leaves `<project>/artifacts/.runs/` itself
+    in place.
+    """
+    runs_dir = _runs_directory(project)
+    if runs_dir is None:
+        return ()
+    with os.scandir(runs_dir) as entries:
+        found = sorted(entries, key=lambda entry: entry.name)
+    removed: list[str] = []
+    for entry in found:
+        path = Path(entry.path)
+        if entry.is_symlink() or not entry.is_dir(follow_symlinks=False):
+            path.unlink()
+        else:
+            _remove(path)
+        removed.append(entry.name)
+    return tuple(removed)
+
+
 def _remove(run_dir: Path) -> None:
     """Remove the run directory, even if the container left directories unreadable or read-only."""
+    if run_dir.is_symlink():
+        run_dir.unlink()
+        return
     if not run_dir.exists():
         return
     # Restore owner rwx top-down on `run_dir` and every real subdirectory inside it without

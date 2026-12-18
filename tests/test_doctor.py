@@ -451,6 +451,70 @@ async def test_without_leftovers_there_is_nothing_to_clean_up(
     ]
 
 
+async def test_leftover_run_directories_are_reported_without_removing_them(
+    pinned: Registry, project: Path
+) -> None:
+    runs_dir = project / "artifacts" / ".runs"
+    first = runs_dir / "feedface"
+    first.mkdir(parents=True)
+    raw = first / "raw.txt"
+    raw.write_text("unredacted", encoding="utf-8")
+    second = runs_dir / "deadbeef"
+    second.mkdir()
+
+    report = await diagnose(pinned, FakeContainerCli(), Config(), project=project, env={})
+
+    expected_detail = (
+        "left alone under artifacts/.runs: a live run may still use it, or a killed run left "
+        "it behind; the next writing command removes it"
+    )
+    assert [(c.name, c.status, c.detail) for c in report.leftovers] == [
+        ("run directory deadbeef", Status.WARNING, expected_detail),
+        ("run directory feedface", Status.WARNING, expected_detail),
+    ]
+    assert report.ok
+    # Doctor is read-only for run directories, even after running the mount check.
+    assert raw.read_text(encoding="utf-8") == "unredacted"
+    assert second.is_dir()
+
+
+async def test_leftover_run_directories_are_reported_even_without_a_container_runtime(
+    pinned: Registry, project: Path
+) -> None:
+    leftover = project / "artifacts" / ".runs" / "deadbeef"
+    leftover.mkdir(parents=True)
+
+    report = await diagnose(
+        pinned, FakeContainerCli(not_installed=True), Config(), project=project, env={}
+    )
+
+    assert [(c.name, c.status) for c in report.leftovers] == [
+        ("run directory deadbeef", Status.WARNING)
+    ]
+    assert leftover.is_dir()
+
+
+async def test_unreadable_runs_directory_is_reported_as_a_warning_without_crashing(
+    pinned: Registry, project: Path
+) -> None:
+    if os.getuid() == 0:  # pragma: no cover - root bypasses 0o000 permissions
+        pytest.skip("root can read 0o000 directories")
+    runs_dir = project / "artifacts" / ".runs"
+    runs_dir.mkdir(parents=True)
+    runs_dir.chmod(0o000)
+    try:
+        report = await diagnose(
+            pinned, FakeContainerCli(not_installed=True), Config(), project=project, env={}
+        )
+    finally:
+        runs_dir.chmod(0o700)
+
+    [warning] = report.leftovers
+    assert warning.name == "run directories"
+    assert warning.status is Status.WARNING
+    assert warning.detail.startswith("not checked: ")
+
+
 async def test_direct_is_reported_with_no_proxy(pinned: Registry, project: Path) -> None:
     report = await diagnose(pinned, FakeContainerCli(), Config(), project=project, env={})
 

@@ -356,3 +356,28 @@ def test_doctor_honors_project_specialists_config_and_fails_on_unknown_specialis
     assert bad.exit_code == 1
     assert "unknown-specialist" in bad.stderr
     assert "infra-mapper" in bad.stderr
+
+
+def test_doctor_reports_leftover_run_directories_without_removing_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, containers: FakeContainerCli
+) -> None:
+    monkeypatch.setenv("COLUMNS", "300")
+    assert runner.invoke(app, ["init", "case"]).exit_code == 0
+    project = tmp_path / "case"
+    leftover = project / "artifacts" / ".runs" / "deadbeef"
+    leftover.mkdir(parents=True)
+    raw = leftover / "raw.txt"
+    raw.write_text("raw", encoding="utf-8")
+    monkeypatch.chdir(project)
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 0, result.output
+    shown = lines(result.stdout)
+    assert "Leftovers" in shown
+    assert (
+        "! run directory deadbeef left alone under artifacts/.runs: a live run may still use "
+        "it, or a killed run left it behind; the next writing command removes it"
+    ) in shown
+    assert "✓ leftovers none" not in shown
+    assert raw.read_text(encoding="utf-8") == "raw"

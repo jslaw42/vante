@@ -18,6 +18,7 @@ owns what is inside `vante.db` and `artifacts/`, `vante.agents` owns `checkpoint
 `vante.config` owns reading the `vante.toml` files.
 """
 
+import asyncio
 import errno
 import fcntl
 import os
@@ -30,6 +31,7 @@ from pathlib import Path
 
 from vante.blackboard import Blackboard
 from vante.config import DEFAULT_MAX_DEPTH, DIRECT, QUAD9_DOH
+from vante.container_runner import remove_leftover_run_directories
 from vante.schema import Entity, EntityType, InvalidIdentifierError, normalized_key
 from vante.store import Actor, AnalystInput, Lead, LeadState, Store, StoredEntity, StoreError
 from vante.store._db import checkpoint_wal
@@ -148,6 +150,7 @@ class ProjectLock:
     path: Path
     pid: int
     recovered_leads: tuple[Lead, ...] = ()
+    removed_run_dirs: tuple[str, ...] = ()
 
 
 @asynccontextmanager
@@ -156,8 +159,9 @@ async def project_lock(project: Path) -> AsyncGenerator[ProjectLock]:
 
     Raises `ProjectLockedError` at once if another writer holds the lock, naming its PID.
     On acquiring the lock, any leads still in `running` state transition back to `approved`
-    with a `system` audit entry. On release, checkpoints and truncates the write-ahead logs
-    of `vante.db` and (if present) `checkpoints.db`.
+    and any leftover run directories under `artifacts/.runs/` are removed, each with a
+    `system` audit entry. On release, checkpoints and truncates the write-ahead logs of
+    `vante.db` and (if present) `checkpoints.db`.
     """
     project = project.resolve()
     if not project.is_dir():
@@ -167,12 +171,18 @@ async def project_lock(project: Path) -> AsyncGenerator[ProjectLock]:
     try:
         pid = os.getpid()
         _write_pid(fd, pid)
-        recovered = await _recover_running_leads(project)
+        recovered, removed_run_dirs = await _recover_project(project)
     except BaseException:
         _release_lock_fd(fd)
         raise
     try:
-        yield ProjectLock(project=project, path=lock_path, pid=pid, recovered_leads=recovered)
+        yield ProjectLock(
+            project=project,
+            path=lock_path,
+            pid=pid,
+            recovered_leads=recovered,
+            removed_run_dirs=removed_run_dirs,
+        )
     finally:
         try:
             _checkpoint_project_databases(project)
@@ -188,16 +198,18 @@ def _checkpoint_project_databases(project: Path) -> None:
         checkpoint_wal(project / CHECKPOINTS_NAME)
 
 
-async def _recover_running_leads(project: Path) -> tuple[Lead, ...]:
-    """Reset leads left `running` by a crashed session back to `approved` (ADR-0004)."""
+async def _recover_project(project: Path) -> tuple[tuple[Lead, ...], tuple[str, ...]]:
+    """Recover crash leftovers on acquiring the lock: running leads and `artifacts/.runs/*`."""
     if not (project / DATABASE_NAME).is_file():
-        return ()
+        removed = await asyncio.to_thread(remove_leftover_run_directories, project)
+        return (), removed
     async with await Store.open(project) as store:
         running: list[Lead] = []
         for investigation in await store.investigations():
             running.extend(await store.list_leads(investigation.name, state=LeadState.RUNNING))
-        if not running:
-            return ()
+        removed = await asyncio.to_thread(remove_leftover_run_directories, project)
+        if not running and not removed:
+            return (), ()
         recovered: list[Lead] = []
         async with store.write() as tx:
             for lead in running:
@@ -209,7 +221,14 @@ async def _recover_running_leads(project: Path) -> tuple[Lead, ...]:
                         details={"reason": "recovered"},
                     )
                 )
-        return tuple(recovered)
+            if removed:
+                await tx.append_audit(
+                    None,
+                    actor=Actor.SYSTEM,
+                    action="run_directories_removed",
+                    details={"count": len(removed), "directories": list(removed)},
+                )
+        return tuple(recovered), removed
 
 
 def _acquire_lock_fd(lock_path: Path) -> int:

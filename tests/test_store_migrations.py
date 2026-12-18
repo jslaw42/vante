@@ -199,3 +199,63 @@ async def test_migrating_a_v2_database_preserves_seeds(tmp_path: Path) -> None:
         assert await store.list_leads("acme") == []
         assert await store.audit_log("acme") == []
         assert await store.list_usage("acme") == []
+
+
+def _build_v3_database(project_dir: Path) -> None:
+    """Create a vante.db at schema version 3 with an existing investigation audit row."""
+    _build_v2_database(project_dir)
+    sql = (
+        resources.files("vante.store.migrations")
+        .joinpath("0003_leads_audit_brief_usage.sql")
+        .read_text(encoding="utf-8")
+    )
+    conn = sqlite3.connect(project_dir / "vante.db", isolation_level=None)
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("BEGIN IMMEDIATE")
+        for statement in _statements(sql):
+            conn.execute(statement)
+        conn.execute("PRAGMA user_version = 3")
+        conn.execute(
+            """
+            INSERT INTO audit_log (
+                recorded_at, investigation_id, actor, action, subject_id, details
+            )
+            VALUES ('2026-01-01T00:03:00+00:00', 1, 'analyst', 'investigation_created', NULL, '{}')
+            """
+        )
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+
+
+async def test_migrating_a_v3_database_preserves_audit_log_and_allows_project_level_entries(
+    tmp_path: Path,
+) -> None:
+    _build_v3_database(tmp_path)
+
+    async with await Store.open(tmp_path) as store:
+        [existing] = await store.audit_log("acme")
+        assert existing.investigation == "acme"
+        assert existing.actor is Actor.ANALYST
+        assert existing.action == "investigation_created"
+
+        async with store.write() as tx:
+            project_entry = await tx.append_audit(
+                None,
+                actor=Actor.SYSTEM,
+                action="run_directories_removed",
+                details={"count": 1},
+            )
+
+        assert project_entry.investigation is None
+        assert await store.audit_log() == [existing, project_entry]
+        assert await store.audit_log("acme") == [existing]
+
+    # Append-only triggers must remain intact after rebuilding audit_log.
+    conn = sqlite3.connect(tmp_path / "vante.db")
+    try:
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            conn.execute("DELETE FROM audit_log WHERE id = ?", (existing.id,))
+    finally:
+        conn.close()

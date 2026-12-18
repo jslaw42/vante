@@ -775,7 +775,7 @@ def mark_lead_reported(conn: sqlite3.Connection, lead_id: VanteId) -> Lead:
 
 def append_audit(
     conn: sqlite3.Connection,
-    investigation: str,
+    investigation: str | None = None,
     *,
     actor: Actor,
     action: str,
@@ -783,7 +783,7 @@ def append_audit(
     details: Mapping[str, JsonValue] | None = None,
 ) -> AuditEntry:
     """Append one immutable record to the project's audit log (ADR-0001)."""
-    inv_id = _rows.investigation_number(conn, investigation)
+    inv_id = None if investigation is None else _rows.investigation_number(conn, investigation)
     return _insert_audit(
         conn,
         inv_id,
@@ -796,7 +796,7 @@ def append_audit(
 
 def _insert_audit(
     conn: sqlite3.Connection,
-    investigation_id: int,
+    investigation_id: int | None,
     *,
     actor: Actor,
     action: str,

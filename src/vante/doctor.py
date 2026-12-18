@@ -34,6 +34,7 @@ from vante.container_runner import (
     ask_daemon,
     check_egress_path,
     check_mount,
+    leftover_run_directories,
     remove_stale,
 )
 from vante.egress import (
@@ -161,7 +162,7 @@ async def diagnose(
             for name in sorted(registry.images)
         )
     present = {check.name: check.status is Status.OK for check in images}
-    leftovers = await _leftovers(cli) if runtime.usable else ()
+    leftovers = await _leftovers(cli, project, runtime_usable=runtime.usable)
     mount = await _mount_check(cli, config, project, runtime, registry, present)
     selected = {config.egress.profile, *config.egress.adapters.values()}
     used = {chosen.profile for chosen in egress.values()} | {config.llm.egress}
@@ -486,28 +487,58 @@ _LEFTOVERS = {
 }
 
 
-async def _leftovers(cli: ContainerCli) -> tuple[Check, ...]:
-    """Remove the stale leftovers of earlier runs, as a run does first, and report them all."""
-    try:
-        async with asyncio.timeout(_CLEANUP_DEADLINE):
-            found = await remove_stale(cli)
-    except TimeoutError:
-        return (
-            Check(
-                name="leftovers",
-                status=Status.WARNING,
-                detail=f"not checked: listing them took longer than {_CLEANUP_DEADLINE:g} s",
-            ),
-        )
-    except RunnerError as error:
-        return (Check(name="leftovers", status=Status.WARNING, detail=f"not checked: {error}"),)
-    if not found:
+_LEFTOVER_RUN_DIR_DETAIL = (
+    "left alone under artifacts/.runs: a live run may still use it, or a killed run left "
+    "it behind; the next writing command removes it"
+)
+
+
+async def _leftovers(
+    cli: ContainerCli, project: Path | None, *, runtime_usable: bool
+) -> tuple[Check, ...]:
+    """Remove stale container/network leftovers and report leftover run directories read-only."""
+    checks: list[Check] = []
+    if runtime_usable:
+        try:
+            async with asyncio.timeout(_CLEANUP_DEADLINE):
+                found = await remove_stale(cli)
+        except TimeoutError:
+            checks.append(
+                Check(
+                    name="leftovers",
+                    status=Status.WARNING,
+                    detail=f"not checked: listing them took longer than {_CLEANUP_DEADLINE:g} s",
+                )
+            )
+        except RunnerError as error:
+            checks.append(
+                Check(name="leftovers", status=Status.WARNING, detail=f"not checked: {error}")
+            )
+        else:
+            checks.extend(
+                Check(name=f"{leftover.kind} {leftover.name}", status=status, detail=detail)
+                for leftover in found
+                for status, detail in [_LEFTOVERS[leftover.state]]
+            )
+    if project is not None:
+        checks.extend(await asyncio.to_thread(_run_directory_leftovers, project))
+    if not checks and runtime_usable:
         return (Check(name="leftovers", status=Status.OK, detail="none"),)
-    return tuple(
-        Check(name=f"{leftover.kind} {leftover.name}", status=status, detail=detail)
-        for leftover in found
-        for status, detail in [_LEFTOVERS[leftover.state]]
-    )
+    return tuple(checks)
+
+
+def _run_directory_leftovers(project: Path) -> list[Check]:
+    """Read-only checks for leftover entries under `<project>/artifacts/.runs/`."""
+    try:
+        names = leftover_run_directories(project)
+    except OSError as error:
+        return [
+            Check(name="run directories", status=Status.WARNING, detail=f"not checked: {error}")
+        ]
+    return [
+        Check(name=f"run directory {name}", status=Status.WARNING, detail=_LEFTOVER_RUN_DIR_DETAIL)
+        for name in names
+    ]
 
 
 async def _mount_check(

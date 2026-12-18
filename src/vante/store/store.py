@@ -224,14 +224,14 @@ class Transaction:
 
     async def append_audit(
         self,
-        investigation: str,
+        investigation: str | None = None,
         *,
         actor: Actor,
         action: str,
         subject: VanteId | None = None,
         details: Mapping[str, JsonValue] | None = None,
     ) -> AuditEntry:
-        """Append one immutable record to `investigation`'s audit log (ADR-0001)."""
+        """Append an audit record for `investigation` or the project (ADR-0001)."""
         action = self._redactor.redact_text(action)
         if details is not None:
             details = self._redactor.redact_attributes(details)
@@ -553,8 +553,10 @@ class Store:
         """Leads of `investigation`, oldest first, optionally filtered by state(s)."""
         return await self._read(lambda conn: _rows.list_leads(conn, investigation, state=state))
 
-    async def audit_log(self, investigation: str, *, limit: int | None = None) -> list[AuditEntry]:
-        """Audit log entries for `investigation`, oldest first."""
+    async def audit_log(
+        self, investigation: str | None = None, *, limit: int | None = None
+    ) -> list[AuditEntry]:
+        """Audit log entries, oldest first, for `investigation` or the whole project."""
         return await self._read(lambda conn: _rows.audit_log(conn, investigation, limit=limit))
 
     async def list_usage(

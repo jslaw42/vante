@@ -104,6 +104,33 @@ async def test_audit_log_appends_and_reads_entries_oldest_first(store: Store) ->
     assert await store.audit_log("other") == [other_entry]
 
 
+async def test_audit_log_supports_project_level_entries_without_investigation(
+    tmp_path: Path,
+) -> None:
+    async with await Store.open(tmp_path) as store:
+        async with store.write() as tx:
+            project_entry = await tx.append_audit(
+                None,
+                actor=Actor.SYSTEM,
+                action="run_directories_removed",
+                details={"count": 2, "directories": ["aaa", "bbb"]},
+            )
+            await tx.add_investigation(INVESTIGATION)
+            inv_entry = await tx.append_audit(
+                INVESTIGATION,
+                actor=Actor.ANALYST,
+                action="investigation_created",
+            )
+
+        assert project_entry.investigation is None
+        assert project_entry.actor is Actor.SYSTEM
+        assert project_entry.action == "run_directories_removed"
+        assert project_entry.details == {"count": 2, "directories": ["aaa", "bbb"]}
+        assert await store.audit_log() == [project_entry, inv_entry]
+        assert await store.audit_log(limit=1) == [project_entry]
+        assert await store.audit_log(INVESTIGATION) == [inv_entry]
+
+
 async def test_audit_log_validates_inputs(store: Store) -> None:
     with pytest.raises(UnknownIdError, match="no investigation named 'nope'"):
         await store.audit_log("nope")
