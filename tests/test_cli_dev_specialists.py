@@ -198,7 +198,8 @@ def test_dev_specialists_fails_on_invalid_specialist_definition(
 def test_dev_specialists_is_listed_under_hidden_dev_group() -> None:
     top_help = runner.invoke(app, ["--help"])
     assert top_help.exit_code == 0
-    assert "specialists" not in top_help.stdout
+    assert "│ specialists " not in top_help.stdout
+    assert runner.invoke(app, ["specialists", "--help"]).exit_code != 0
 
     dev_help = runner.invoke(app, ["dev", "--help"])
     assert dev_help.exit_code == 0

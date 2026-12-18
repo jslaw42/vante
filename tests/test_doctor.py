@@ -22,6 +22,8 @@ from vante.adapters.registry import Registry, load_registry
 from vante.config import Config
 from vante.container_runner import Completed
 from vante.doctor import Check, Report, Status, diagnose
+from vante.schema import EntityType
+from vante.specialists import Specialist, bundled_specialists
 
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
@@ -49,16 +51,21 @@ def pinned(registry: Registry) -> Registry:
 
 
 def pinned_holehe(tmp_path: Path, *, required_keys: str) -> Registry:
-    """A registry with holehe, which can't use a proxy, pinned along with the forwarder."""
+    """A registry with holehe (unproxyable), subfinder and the forwarder pinned."""
     adapters = tmp_path / "adapters"
-    (adapters / "holehe").mkdir(parents=True)
-    manifest = (REGISTRY_FIXTURES / "adapters" / "holehe" / "manifest.toml").read_text()
-    manifest = manifest.replace('required_keys = ["hibp"]', f"required_keys = {required_keys}")
-    (adapters / "holehe" / "manifest.toml").write_text(manifest)
+    for name in ("subfinder", "holehe"):
+        (adapters / name).mkdir(parents=True)
+        manifest = (REGISTRY_FIXTURES / "adapters" / name / "manifest.toml").read_text()
+        if name == "holehe":
+            manifest = manifest.replace(
+                'required_keys = ["hibp"]', f"required_keys = {required_keys}"
+            )
+        (adapters / name / "manifest.toml").write_text(manifest)
     repository = "ghcr.io/jslaw42/vante-adapter"
     lock = tmp_path / "images.lock"
     lock.write_text(
         "[images]\n"
+        f'subfinder = "{repository}-subfinder:2.6.7-0123456789ab@sha256:{"ab" * 32}"\n'
         f'holehe = "{repository}-holehe:2.0.0-0123456789ab@sha256:{"cd" * 32}"\n'
         f'egress-forwarder = "{repository}-egress-forwarder:1.0.0-aaaaaaaaaaaa@sha256:{"1" * 64}"\n'
     )
@@ -988,3 +995,177 @@ async def test_a_missing_provider_key_is_a_warning_that_points_at_setup(
     assert missing.status is Status.WARNING
     assert "run `vante setup`" in missing.detail
     assert report.ok
+
+
+def _specialist(name: str, accepts: set[EntityType], *adapters: str) -> Specialist:
+    return Specialist(
+        name=name,
+        description=f"{name} specialist",
+        accepts=frozenset(accepts),
+        adapters=adapters,
+        prompt=f"Run {', '.join(adapters)} and report.",
+    )
+
+
+async def test_doctor_reports_enabled_specialists_without_extra_docker_calls(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli()
+    catalog = {
+        **bundled_specialists(pinned),
+        "sub-only": _specialist("sub-only", {EntityType.DOMAIN}, "subfinder"),
+    }
+
+    report = await diagnose(
+        pinned, containers, Config(), project=project, env={}, specialists=catalog
+    )
+
+    assert report.specialists == (
+        Check(name="infra-mapper", status=Status.OK, detail="enabled (adapters: dns, subfinder)"),
+        Check(name="sub-only", status=Status.OK, detail="enabled (adapters: subfinder)"),
+    )
+    assert report.ok
+    # `info` and each `image inspect` run once in doctor, not a second time for specialists.
+    assert sum(1 for call in containers.log if call[0] == "info") == 1
+    assert containers.inspected.count(SUBFINDER) == 1
+
+
+@pytest.mark.parametrize(
+    ("containers", "expected_reason", "expected_info_calls"),
+    [
+        (
+            FakeContainerCli(
+                results={"info": Completed(exit_status=1, stdout="", stderr=f"{DAEMON_DOWN}\n")},
+                missing_images={SUBFINDER},
+            ),
+            f"docker's daemon doesn't answer: {DAEMON_DOWN}",
+            1,
+        ),
+        (
+            FakeContainerCli(not_installed=True, missing_images={SUBFINDER}),
+            "the container CLI 'docker' isn't installed or isn't on PATH; "
+            "install Docker, OrbStack, Colima or Podman, or set container.cli",
+            0,
+        ),
+    ],
+    ids=["daemon-not-running", "cli-missing"],
+)
+async def test_doctor_reports_disabled_container_only_specialist_when_runtime_is_unavailable(
+    pinned: Registry,
+    project: Path,
+    containers: FakeContainerCli,
+    expected_reason: str,
+    expected_info_calls: int,
+) -> None:
+    catalog = {
+        **bundled_specialists(pinned),
+        "sub-only": _specialist("sub-only", {EntityType.DOMAIN}, "subfinder"),
+    }
+
+    report = await diagnose(
+        pinned, containers, Config(), project=project, env={}, specialists=catalog
+    )
+
+    sub_only = check(report.specialists, "sub-only")
+    assert sub_only.status is Status.WARNING
+    assert sub_only.detail == (
+        "disabled, proposes nothing: no runnable or pullable adapters "
+        f"(subfinder: {expected_reason})"
+    )
+    mapper = check(report.specialists, "infra-mapper")
+    assert mapper.status is Status.WARNING
+    assert mapper.detail == f"enabled (adapters: dns; unavailable: subfinder: {expected_reason})"
+    assert not report.ok
+    assert sum(1 for call in containers.log if call[0] == "info") == expected_info_calls
+    assert containers.inspected == []
+
+
+async def test_doctor_reports_pullable_container_only_specialist_as_enabled_not_disabled(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli(missing_images={SUBFINDER})
+    catalog = {
+        **bundled_specialists(pinned),
+        "sub-only": _specialist("sub-only", {EntityType.DOMAIN}, "subfinder"),
+    }
+
+    report = await diagnose(
+        pinned, containers, Config(), project=project, env={}, specialists=catalog
+    )
+
+    assert check(report.specialists, "sub-only") == Check(
+        name="sub-only", status=Status.WARNING, detail="enabled (adapters: subfinder (not pulled))"
+    )
+    assert check(report.specialists, "infra-mapper") == Check(
+        name="infra-mapper",
+        status=Status.WARNING,
+        detail="enabled (adapters: dns, subfinder (not pulled))",
+    )
+
+
+async def test_doctor_reports_specialist_disabled_by_missing_required_key(
+    needs_a_key: Registry, project: Path
+) -> None:
+    catalog = {
+        "email-recon": _specialist("email-recon", {EntityType.EMAIL}, "holehe"),
+    }
+
+    report = await diagnose(
+        needs_a_key, FakeContainerCli(), Config(), project=project, env={}, specialists=catalog
+    )
+
+    email = check(report.specialists, "email-recon")
+    assert email.status is Status.WARNING
+    assert email.detail == (
+        "disabled, proposes nothing: no runnable or pullable adapters "
+        "(holehe: missing required key: hibp)"
+    )
+
+
+async def test_doctor_marks_config_deselected_specialist_skipped_without_failing_report(
+    pinned: Registry, project: Path
+) -> None:
+    catalog = {
+        **bundled_specialists(pinned),
+        "sub-only": _specialist("sub-only", {EntityType.DOMAIN}, "subfinder"),
+    }
+    config = Config(specialists=("infra-mapper",))
+
+    report = await diagnose(
+        pinned,
+        FakeContainerCli(),
+        config,
+        project=project,
+        env={},
+        specialists=catalog,
+        source=lambda key: "project config /case/vante.toml" if key == "specialists" else None,
+    )
+
+    assert check(report.specialists, "infra-mapper") == Check(
+        name="infra-mapper", status=Status.OK, detail="enabled (adapters: dns, subfinder)"
+    )
+    assert check(report.specialists, "sub-only") == Check(
+        name="sub-only",
+        status=Status.SKIPPED,
+        detail="disabled: not selected by specialists in project config /case/vante.toml",
+    )
+    assert report.ok
+
+
+async def test_doctor_disables_container_only_specialist_under_remote_context_without_contacting_it(
+    pinned: Registry, project: Path
+) -> None:
+    containers = FakeContainerCli(context_host="tcp://analyst:hunter22@build.example:2376")
+    catalog = {
+        "sub-only": _specialist("sub-only", {EntityType.DOMAIN}, "subfinder"),
+    }
+
+    report = await diagnose(
+        pinned, containers, Config(), project=project, env={}, specialists=catalog
+    )
+
+    sub_only = check(report.specialists, "sub-only")
+    assert sub_only.status is Status.WARNING
+    assert "remote Docker contexts" in sub_only.detail
+    assert "hunter22" not in sub_only.detail
+    assert not [c for c in containers.log if c[0] != "context"]

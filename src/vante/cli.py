@@ -718,11 +718,12 @@ _MARKS = {
 @app.command()
 def doctor() -> None:
     """Check what can run here, and why not: the container runtime, the project's mount,
-    images, egress profiles and adapters. Removes stale leftovers of earlier runs."""
+    images, egress profiles, adapters and specialists. Removes stale leftovers of earlier runs."""
     try:
         project, investigation = _config_dirs()
         config = load_config(project_dir=project, investigation_dir=investigation)
         registry = adapter_registry()
+        specialists = load_specialists(specialists_dir(), registry)
         report = asyncio.run(
             diagnose(
                 registry,
@@ -730,9 +731,20 @@ def doctor() -> None:
                 config,
                 project=project,
                 network=egress_network(),
+                specialists=specialists,
+                source=lambda key: setting_source(
+                    key, project_dir=project, investigation_dir=investigation
+                ),
             )
         )
-    except (ManifestError, ImagesLockError, ConfigError, OSError) as error:
+    except (
+        ManifestError,
+        ImagesLockError,
+        SpecialistError,
+        UnknownSpecialistError,
+        ConfigError,
+        OSError,
+    ) as error:
         _fail(str(error))
     source = setting_source("egress.profile", project_dir=project, investigation_dir=investigation)
     selected = "the default" if source is None else f"selected by {source}"
@@ -747,6 +759,7 @@ def doctor() -> None:
             f"Adapters, under the egress profile {config.egress.profile} ({selected})",
             report.adapters,
         ),
+        ("Specialists", report.specialists),
     )
     console = Console()
     for title, checks in sections:

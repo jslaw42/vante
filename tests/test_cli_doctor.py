@@ -10,13 +10,15 @@ from pathlib import Path
 import httpx
 import pytest
 from conftest import MemoryKeyring
-from fake_containers import FakeContainerCli
+from fake_containers import DAEMON_DOWN, FakeContainerCli
 from fake_proxy import FakeProxy
 from typer.testing import CliRunner
 
 from vante import cli
 from vante.adapters.registry import Registry, load_registry
 from vante.cli import app
+from vante.container_runner import Completed
+from vante.specialists import bundled_specialists_dir
 
 runner = CliRunner()
 
@@ -94,6 +96,8 @@ def test_doctor_says_what_can_run_section_by_section_and_exits_0(
         "Adapters, under the egress profile direct (the default)",
         "✓ dns can run",
         "✓ subfinder can run",
+        "Specialists",
+        "✓ infra-mapper enabled (adapters: dns, subfinder)",
         "Everything selected can run.",
     ):
         assert line in shown, line
@@ -246,3 +250,109 @@ def test_doctor_only_warns_without_a_key_and_that_a_provider_variable_is_ignored
     ) in shown
     assert "Everything selected can run." in shown
     assert value not in result.output
+
+
+def specialists_with_container_only(tmp_path: Path) -> Path:
+    """A specialists directory with built-in infra-mapper and a container-only specialist."""
+    directory = tmp_path / "specialists"
+    directory.mkdir()
+    for path in bundled_specialists_dir().glob("*.md"):
+        (directory / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+    (directory / "sub-only.md").write_text(
+        "+++\n"
+        'name = "sub-only"\n'
+        'description = "Enumerates subdomains with subfinder"\n'
+        'accepts = ["domain"]\n'
+        'adapters = ["subfinder"]\n'
+        "+++\n"
+        "Run subfinder and report.\n",
+        encoding="utf-8",
+    )
+    return directory
+
+
+@pytest.mark.parametrize(
+    ("fake_cli", "expected_reason"),
+    [
+        (
+            FakeContainerCli(
+                results={"info": Completed(exit_status=1, stdout="", stderr=f"{DAEMON_DOWN}\n")},
+                missing_images={SUBFINDER},
+            ),
+            f"docker's daemon doesn't answer: {DAEMON_DOWN}",
+        ),
+        (
+            FakeContainerCli(not_installed=True, missing_images={SUBFINDER}),
+            "the container CLI 'docker' isn't installed or isn't on PATH; "
+            "install Docker, OrbStack, Colima or Podman, or set container.cli",
+        ),
+    ],
+    ids=["daemon-not-running", "cli-missing"],
+)
+def test_doctor_reports_disabled_container_only_specialist_when_runtime_is_unavailable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_cli: FakeContainerCli,
+    expected_reason: str,
+) -> None:
+    monkeypatch.setenv("COLUMNS", "500")
+    monkeypatch.setattr(cli, "container_cli", lambda: fake_cli)
+    monkeypatch.setattr(cli, "specialists_dir", lambda: specialists_with_container_only(tmp_path))
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 1, result.output
+    shown = lines(result.stdout)
+    assert "Specialists" in shown
+    assert (
+        f"! infra-mapper enabled (adapters: dns; unavailable: subfinder: {expected_reason})"
+    ) in shown
+    assert (
+        "! sub-only disabled, proposes nothing: no runnable or pullable adapters "
+        f"(subfinder: {expected_reason})"
+    ) in shown
+    assert "Something selected can't run." in shown
+
+
+def test_doctor_reports_container_only_specialist_enabled_when_runtime_is_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, containers: FakeContainerCli
+) -> None:
+    monkeypatch.setattr(cli, "specialists_dir", lambda: specialists_with_container_only(tmp_path))
+
+    result = runner.invoke(app, ["doctor"])
+
+    assert result.exit_code == 0, result.output
+    shown = lines(result.stdout)
+    assert "Specialists" in shown
+    assert "✓ infra-mapper enabled (adapters: dns, subfinder)" in shown
+    assert "✓ sub-only enabled (adapters: subfinder)" in shown
+    assert "Everything selected can run." in shown
+
+
+def test_doctor_honors_project_specialists_config_and_fails_on_unknown_specialist(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, containers: FakeContainerCli
+) -> None:
+    monkeypatch.setenv("COLUMNS", "500")
+    specs = specialists_with_container_only(tmp_path)
+    monkeypatch.setattr(cli, "specialists_dir", lambda: specs)
+    assert runner.invoke(app, ["init", "case"]).exit_code == 0
+    project_toml = tmp_path / "case" / "vante.toml"
+    project_toml.write_text('specialists = ["infra-mapper"]\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path / "case")
+
+    ok = runner.invoke(app, ["doctor"])
+
+    assert ok.exit_code == 0, ok.output
+    shown = lines(ok.stdout)
+    assert "✓ infra-mapper enabled (adapters: dns, subfinder)" in shown
+    assert (
+        f"- sub-only disabled: not selected by specialists in project config {project_toml}"
+    ) in shown
+    assert "Everything selected can run." in shown
+
+    project_toml.write_text('specialists = ["unknown-specialist"]\n', encoding="utf-8")
+    bad = runner.invoke(app, ["doctor"])
+
+    assert bad.exit_code == 1
+    assert "unknown-specialist" in bad.stderr
+    assert "infra-mapper" in bad.stderr

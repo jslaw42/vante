@@ -131,7 +131,7 @@ The file that declares a specialist: its name, the entity types it accepts, its 
 _Avoid_: Specialist config, agent spec, manifest
 
 **Effective allowlist**:
-The adapters on a specialist's allowlist that it can use right now. For proposing leads it holds the runnable and pullable adapters; for starting a lead, the runnable ones plus, in a session, the pullable ones the analyst agreed to pull. A specialist is enabled exactly when its effective allowlist for proposing isn't empty.
+The adapters on a specialist's allowlist that it can use right now. For proposing leads it holds the runnable and pullable adapters; for starting a lead, the runnable ones plus, in a session, the pullable ones the analyst agreed to pull. A specialist is enabled exactly when its effective allowlist for proposing isn't empty; a disabled specialist proposes nothing, and `vante doctor` (and session start) reports it and why.
 _Avoid_: Available tools, available adapters, active adapters
 
 **Agent tools**:
@@ -177,11 +177,11 @@ An adapter that can run right now: a native adapter, or a container adapter whos
 _Avoid_: Available, installed, ready
 
 **Pullable**:
-A container adapter whose image `images.lock` pins but that isn't pulled yet, and that would otherwise be runnable. In a session, vante asks the analyst before pulling it; elsewhere it can't run until `vante tools pull`.
+A container adapter whose image `images.lock` pins but that isn't pulled yet, and that would otherwise be runnable (so a container runtime must be running; a missing or stopped runtime leaves it *unavailable*, not *pullable*). In a session, vante asks the analyst before pulling it; elsewhere it can't run until `vante tools pull`.
 _Avoid_: Missing, not installed
 
 **Unavailable**:
-An adapter that is neither runnable nor pullable, always with the reason: vante would refuse to run it (no pinned image, a missing required key, an egress it can't use, a container runtime it can't use), or the analyst declined to pull it this session.
+An adapter that is neither runnable nor pullable, always with the reason: vante would refuse to run it (no pinned image, a missing required key, an egress it can't use, a missing or stopped container runtime, or a runtime setup it can't use), or the analyst declined to pull it this session.
 _Avoid_: Disabled (that is what a specialist is), broken, missing
 
 **Run context**:

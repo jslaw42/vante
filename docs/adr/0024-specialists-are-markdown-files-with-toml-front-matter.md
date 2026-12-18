@@ -37,3 +37,11 @@ A specialist is enabled when at least one adapter is on its effective allowlist 
 **Accepted types must be taken by an adapter.** Loading a specialist definition fails when an entity type in `accepts` isn't taken by any adapter on its allowlist, naming the file and the type. So infra-mapper accepts only Domain in M3: neither `dns` nor `subfinder` takes an IP, and IP returns with the adapters that do. The example above shows infra-mapper as it will be then.
 
 **Subjects an adapter doesn't take.** A specialist's `run_adapter` call with subjects of a type the adapter doesn't take runs the adapter on the subjects it does take and tells the model which it skipped and why, rather than refusing the whole call.
+
+## Amendment (2026-12-18): container-only specialists when no container runtime is running
+
+A missing container CLI or a stopped container daemon leaves every container adapter *unavailable*, not *pullable*: vante cannot pull images without a running container runtime, and advertising them as pullable would mislead lazy-pull prompts in a session (ADR-0020) and contradict what *pullable* means.
+
+As a result, a specialist whose allowlist contains only container adapters has an empty effective allowlist for proposing: it is disabled and proposes nothing (for seeds, after `vante dev run`, or when a lead finishes) until the container runtime is available.
+
+To keep that silence visible rather than quiet, `vante doctor` — and session start in `vante open` — reports every disabled specialist and why.

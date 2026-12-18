@@ -698,3 +698,55 @@ async def test_an_info_that_isnt_json_makes_container_adapters_unavailable(binar
     assert by_name["subfinder"].reason == (
         f"{binary}'s daemon doesn't answer: `{binary} info` printed no JSON object"
     )
+
+
+@pytest.mark.parametrize(
+    ("cli", "expected_reason"),
+    [
+        (
+            FakeContainerCli(
+                results={"info": Completed(exit_status=1, stdout="", stderr=f"{DAEMON_DOWN}\n")},
+                missing_images={SUBFINDER},
+            ),
+            f"docker's daemon doesn't answer: {DAEMON_DOWN}",
+        ),
+        (
+            FakeContainerCli(not_installed=True, missing_images={SUBFINDER}),
+            "the container CLI 'docker' isn't installed or isn't on PATH; "
+            "install Docker, OrbStack, Colima or Podman, or set container.cli",
+        ),
+    ],
+    ids=["daemon-not-running", "cli-missing"],
+)
+async def test_container_only_specialist_is_disabled_without_runtime(
+    cli: FakeContainerCli, expected_reason: str
+) -> None:
+    registry = fixture_registry()
+    catalog = {
+        **bundled_specialists(registry),
+        "sub-only": make_specialist("sub-only", {EntityType.DOMAIN}, ("subfinder",)),
+    }
+
+    caps = await specialist_capabilities(Config(), registry, cli, specialists=catalog)
+    by_specialist = {c.specialist.name: c for c in caps}
+
+    sub_only = by_specialist["sub-only"]
+    assert sub_only.enabled is False
+    assert sub_only.adapters[0].state is AdapterState.UNAVAILABLE
+    assert sub_only.adapters[0].reason == expected_reason
+    assert (
+        sub_only.disabled_reason
+        == f"no runnable or pullable adapters (subfinder: {expected_reason})"
+    )
+    assert sub_only.proposing_allowlist == ()
+    assert sub_only.starting_allowlist == ()
+    assert sub_only.effective_accepts == frozenset()
+
+    mapper = by_specialist["infra-mapper"]
+    assert mapper.enabled is True
+    assert mapper.disabled_reason is None
+    assert [(a.name, a.state) for a in mapper.adapters] == [
+        ("dns", AdapterState.RUNNABLE),
+        ("subfinder", AdapterState.UNAVAILABLE),
+    ]
+    assert [a.name for a in mapper.proposing_allowlist] == ["dns"]

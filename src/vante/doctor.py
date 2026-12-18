@@ -1,15 +1,16 @@
-"""`vante doctor`: what can run here, and why not (design §5, ADR-0020, ADR-0021).
+"""`vante doctor`: what can run here, and why not (design §5, ADR-0020, ADR-0021, ADR-0024).
 
 `diagnose` checks the container runtime, whether the project can be mounted, the pinned
-images, every egress profile, the stale leftovers of earlier runs and where each LLM
-provider's key comes from (never the key), and says for each adapter whether it can run under
-the effective config. It never pulls an image and never
-talks to a registry; under a proxy profile it sends nothing direct.
+images, every egress profile, the stale leftovers of earlier runs, where each LLM provider's
+key comes from (never the key), each adapter, and every specialist's capabilities under the
+effective config (including which specialists are disabled and why). It never pulls an image
+and never talks to a registry; under a proxy profile it sends nothing direct.
 """
 
 import asyncio
+import json
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -26,7 +27,9 @@ from vante.adapters.registry import (
 )
 from vante.config import DIRECT, Config
 from vante.container_runner import (
+    Completed,
     ContainerCli,
+    ContainerProcess,
     LeftoverState,
     ask_daemon,
     check_egress_path,
@@ -56,6 +59,13 @@ from vante.keys import (
     provider_key_source,
     provider_key_variable,
 )
+from vante.specialists import (
+    AdapterState,
+    Specialist,
+    SpecialistCapabilities,
+    specialist_capabilities,
+)
+from vante.tools import SettingSource
 
 _CLEANUP_DEADLINE = 30.0
 """Seconds listing and removing stale leftovers may take."""
@@ -94,6 +104,7 @@ class Report:
     leftovers: tuple[Check, ...]
     llm: tuple[Check, ...]
     adapters: tuple[Check, ...]
+    specialists: tuple[Check, ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -108,6 +119,7 @@ class Report:
                 *self.leftovers,
                 *self.llm,
                 *self.adapters,
+                *self.specialists,
             )
         )
 
@@ -120,12 +132,15 @@ async def diagnose(
     project: Path | None,
     network: httpcore.AsyncNetworkBackend | None = None,
     env: Mapping[str, str] | None = None,
+    specialists: Mapping[str, Specialist] | None = None,
+    source: SettingSource | None = None,
 ) -> Report:
     """Check what can run here under `config`, and remove the stale leftovers of earlier runs.
 
     `project` is the project whose mounting is checked, `None` outside one. `network` is the
     network proxies are checked over, and `env` the process environment; both are the real
-    ones when `None`, and tests pass fakes.
+    ones when `None`, and tests pass fakes. `specialists` defaults to the built-in specialists
+    validated against `registry`; `source` names the config layer that set a key, for messages.
     """
     runtime = await check_runtime(cli, Path(config.container.cli).name)
     egress = {adapter.name: resolve_egress(config, adapter.name) for adapter in registry}
@@ -178,6 +193,19 @@ async def diagnose(
         profiles={profile.name: profile for profile in profiles},
     )
     adapters = tuple(found.adapter(adapter, egress[adapter.name]) for adapter in registry)
+    present_by_digest = (
+        {image.by_digest: present[name] for name, image in registry.images.items()}
+        if runtime.usable
+        else {}
+    )
+    capabilities = await specialist_capabilities(
+        config,
+        registry,
+        _CheckedCli(cli, runtime, present_by_digest),
+        specialists=specialists,
+        source=source,
+        env=env,
+    )
     return Report(
         runtime=runtime.checks,
         project=(mount,),
@@ -196,7 +224,89 @@ async def diagnose(
             ),
         ),
         adapters=adapters,
+        specialists=tuple(_specialist_check(cap) for cap in capabilities),
     )
+
+
+def _specialist_check(cap: SpecialistCapabilities) -> Check:
+    """One specialist's status for `vante doctor`: enabled, degraded, deselected, or disabled."""
+    name = cap.specialist.name
+    if cap.deselected_by is not None:
+        return Check(name=name, status=Status.SKIPPED, detail=f"disabled: {cap.disabled_reason}")
+    if not cap.enabled:
+        return Check(
+            name=name,
+            status=Status.WARNING,
+            detail=f"disabled, proposes nothing: {cap.disabled_reason}",
+        )
+    proposing = ", ".join(
+        f"{a.name} (not pulled)" if a.pullable else a.name for a in cap.proposing_allowlist
+    )
+    unavailable = [a for a in cap.adapters if a.state is AdapterState.UNAVAILABLE]
+    if unavailable:
+        reasons = "; ".join(f"{a.name}: {a.reason}" for a in unavailable)
+        return Check(
+            name=name,
+            status=Status.WARNING,
+            detail=f"enabled (adapters: {proposing}; unavailable: {reasons})",
+        )
+    if any(a.pullable for a in cap.proposing_allowlist):
+        return Check(name=name, status=Status.WARNING, detail=f"enabled (adapters: {proposing})")
+    return Check(name=name, status=Status.OK, detail=f"enabled (adapters: {proposing})")
+
+
+class _CheckedCli:
+    """Read-only `ContainerCli` backed by what `diagnose` already checked.
+
+    `specialist_capabilities` reads daemon reachability and image presence through this so
+    `diagnose` makes no duplicate `info` or `image inspect` calls and never contacts a remote
+    Docker daemon.
+    """
+
+    def __init__(
+        self,
+        cli: ContainerCli,
+        runtime: "Runtime",
+        present_by_digest: Mapping[str, bool],
+    ) -> None:
+        self._cli = cli
+        self._runtime = runtime
+        self._present = present_by_digest
+
+    async def call(self, args: Sequence[str], *, env: Mapping[str, str] | None = None) -> Completed:
+        if args and args[0] == "info":
+            if self._runtime.error is not None:
+                raise RunnerError(self._runtime.error)
+            payload = {"host": {}} if self._runtime.podman else {"ServerVersion": "ok"}
+            return Completed(exit_status=0, stdout=json.dumps(payload), stderr="")
+        return await self._cli.call(args, env=env)
+
+    async def has_image(self, reference: str) -> bool:
+        if reference in self._present:
+            return self._present[reference]
+        if self._runtime.error is not None:
+            raise RunnerError(self._runtime.error)
+        return await self._cli.has_image(reference)
+
+    async def run(
+        self, args: Sequence[str], *, stdin: bytes, env: Mapping[str, str] | None = None
+    ) -> ContainerProcess:
+        raise AssertionError("specialist_capabilities never runs containers")
+
+    async def kill(self, name: str) -> None:
+        raise AssertionError("specialist_capabilities never kills containers")
+
+    async def image_size(self, reference: str) -> int | None:
+        raise AssertionError("specialist_capabilities never inspects image sizes")
+
+    async def pull(
+        self,
+        reference: str,
+        *,
+        platform: str | None = None,
+        progress: Callable[[str], None] | None = None,
+    ) -> None:
+        raise AssertionError("specialist_capabilities never pulls images")
 
 
 def _llm_egress(found: "_Found") -> Check:
@@ -437,6 +547,8 @@ class Runtime:
     binary: str
     podman: bool = False
     checks: tuple[Check, ...]
+    error: str | None = None
+    """Why container adapters can't run through this runtime; `None` when usable."""
 
     @property
     def usable(self) -> bool:
@@ -450,9 +562,11 @@ async def check_runtime(cli: ContainerCli, binary: str) -> Runtime:
     `vante doctor` and `vante setup` both show these checks, so the advice is the same.
     """
 
-    def failed(detail: str) -> Runtime:
+    def failed(detail: str, *, error: str | None = None) -> Runtime:
         return Runtime(
-            binary=binary, checks=(Check(name=binary, status=Status.FAILED, detail=detail),)
+            binary=binary,
+            checks=(Check(name=binary, status=Status.FAILED, detail=detail),),
+            error=detail if error is None else error,
         )
 
     context = None
@@ -468,13 +582,16 @@ async def check_runtime(cli: ContainerCli, binary: str) -> Runtime:
                 status=Status.SKIPPED,
                 detail="found; its daemon wasn't asked, since vante doesn't use a remote one",
             )
-            return Runtime(binary=binary, checks=(skipped, context))
+            return Runtime(binary=binary, checks=(skipped, context), error=context.detail)
     try:
         answer = await ask_daemon(cli, binary)
     except RunnerError as error:
         return failed(str(error))
     if answer.down is not None:
-        return failed(f"found, but its daemon doesn't answer: {answer.down}")
+        return failed(
+            f"found, but its daemon doesn't answer: {answer.down}",
+            error=f"{binary}'s daemon doesn't answer: {answer.down}",
+        )
     daemon = answer.info
     if answer.podman:
         version = daemon.get("version")
@@ -508,7 +625,11 @@ async def check_runtime(cli: ContainerCli, binary: str) -> Runtime:
         if rootless
         else Check(name="rootless", status=Status.OK, detail="no")
     )
-    return Runtime(binary=binary, checks=tuple(checks))
+    return Runtime(
+        binary=binary,
+        checks=tuple(checks),
+        error="vante doesn't support rootless Docker yet" if rootless else None,
+    )
 
 
 async def _context(cli: ContainerCli) -> Check:

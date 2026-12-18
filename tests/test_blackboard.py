@@ -6,12 +6,13 @@ from pathlib import Path
 from typing import override
 
 import pytest
-from fake_containers import FakeContainerCli
+from fake_containers import DAEMON_DOWN, FakeContainerCli
 
 from vante.adapters.base import AdapterManifest, InputEntity
 from vante.adapters.registry import Registry, load_registry
 from vante.blackboard import Blackboard, finish_lead, load_blackboard, propose_lead
 from vante.config import AutoApprovePolicy, BlackboardSettings, Config
+from vante.container_runner import Completed
 from vante.ingest import AdapterRunMetadata, AdapterRunSummary, ingest
 from vante.schema import (
     CONTRACT_VERSION,
@@ -24,7 +25,7 @@ from vante.schema import (
     Scope,
     VanteId,
 )
-from vante.specialists import Specialist
+from vante.specialists import Specialist, bundled_specialists
 from vante.store import Actor, AnalystInput, Lead, LeadState, Store, StoredEntity, Transaction
 
 INVESTIGATION = "acme"
@@ -589,3 +590,35 @@ async def test_finishing_a_lead_needs_exactly_one_of_a_report_and_an_error(
         await finish_lead(store, lead.id, board)
     with pytest.raises(ValueError, match="report or an error"):
         await finish_lead(store, lead.id, board, report="done", error="failed")
+
+
+@pytest.mark.parametrize(
+    "containers",
+    [
+        FakeContainerCli(
+            results={"info": Completed(exit_status=1, stdout="", stderr=f"{DAEMON_DOWN}\n")},
+            missing_images={SUBFINDER},
+        ),
+        FakeContainerCli(not_installed=True, missing_images={SUBFINDER}),
+    ],
+    ids=["daemon-not-running", "cli-missing"],
+)
+async def test_container_only_specialist_proposes_nothing_without_runtime(
+    store: Store, tmp_path: Path, containers: FakeContainerCli
+) -> None:
+    registry = fixture_registry()
+    catalog = {
+        **bundled_specialists(registry),
+        "sub-only": specialist("sub-only", "subfinder"),
+    }
+    board = await blackboard(catalog=catalog, registry=registry, containers=containers)
+
+    seeds = await add_seeds(store, domain("example.com"))
+    async with store.write() as tx:
+        from_seeds = await board.propose_for_seeds(tx, INVESTIGATION, seeds)
+    assert [lead.specialist for lead in from_seeds] == ["infra-mapper"]
+
+    lead = await running_lead(store, seeds)
+    await run_in_lead(store, tmp_path, lead, "dns", domain("www.example.com"))
+    finished = await finish_lead(store, lead.id, board, report="done")
+    assert [proposal.specialist for proposal in finished.proposals] == ["infra-mapper"]
