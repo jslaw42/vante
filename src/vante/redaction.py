@@ -9,12 +9,14 @@ LangGraph checkpoint serializer can all share one `Redactor`.
 
 import logging
 import re
+import sys
 import threading
 import traceback
 import warnings
 from collections.abc import Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from types import TracebackType
 from typing import Any, override
 from urllib.parse import quote, unquote
 
@@ -348,12 +350,14 @@ class _LogFields(dict[str, Any]):
 
 
 def install_logging_redaction() -> None:
-    """Install process-wide logging and warnings redaction (idempotent).
+    """Install process-wide logging, warnings and uncaught-error redaction (idempotent).
 
     Wraps the stdlib `LogRecord` factory once so records emitted on any logger — including child
     loggers, third-party libraries and handlers added later — are redacted before any handler
     formats them, and attaches `RedactingFilter` to root handlers for any extra attributes.
-    Also wraps `warnings.formatwarning`, so a printed or logged warning is redacted too.
+    Also wraps `warnings.formatwarning`, so a printed or logged warning is redacted too, and
+    `sys.excepthook` and `threading.excepthook`, so an error nothing catches is redacted
+    before it is shown.
     """
     global _logging_installed
     with _process_lock:
@@ -389,12 +393,48 @@ def install_logging_redaction() -> None:
             # ty types the module attribute as that one function, not as its signature.
             warnings.formatwarning = _redacting_formatwarning  # ty: ignore[invalid-assignment]
             _logging_installed = True
+        _install_excepthooks()
         root = logging.getLogger()
         if _root_filter not in root.filters:
             root.addFilter(_root_filter)
         for handler in root.handlers:
             if _root_filter not in handler.filters:
                 handler.addFilter(_root_filter)
+
+
+_REDACTING_HOOK = "_vante_redacting"
+"""Marks an excepthook as vante's, so one that something else replaced is wrapped again."""
+
+
+def _install_excepthooks() -> None:
+    if not getattr(sys.excepthook, _REDACTING_HOOK, False):
+        previous_hook = sys.excepthook
+
+        def _redacting_excepthook(
+            kind: type[BaseException], value: BaseException, tb: TracebackType | None
+        ) -> None:
+            safe = _redacted_uncaught(value, tb)
+            previous_hook(type(safe), safe, safe.__traceback__)
+
+        setattr(_redacting_excepthook, _REDACTING_HOOK, True)
+        sys.excepthook = _redacting_excepthook
+    if not getattr(threading.excepthook, _REDACTING_HOOK, False):
+        previous_thread_hook = threading.excepthook
+
+        def _redacting_thread_excepthook(args: threading.ExceptHookArgs) -> None:
+            if args.exc_value is not None:
+                safe = _redacted_uncaught(args.exc_value, args.exc_traceback)
+                args = threading.ExceptHookArgs([type(safe), safe, safe.__traceback__, args.thread])
+            previous_thread_hook(args)
+
+        setattr(_redacting_thread_excepthook, _REDACTING_HOOK, True)
+        threading.excepthook = _redacting_thread_excepthook
+
+
+def _redacted_uncaught(error: BaseException, tb: TracebackType | None) -> BaseException:
+    """`error` redacted for an excepthook, keeping the traceback it was raised with."""
+    safe = redact_exception(error, _process_redactor)
+    return safe if safe is error else safe.with_traceback(tb)
 
 
 class RedactedError(Exception):

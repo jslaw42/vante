@@ -15,6 +15,7 @@ from conftest import MemoryKeyring
 from keyring.backend import KeyringBackend
 from pydantic import JsonValue
 
+from vante.adapters.registry import Registry
 from vante.config import load_config
 from vante.keys import KEYRING_SERVICE, adapter_key, provider_key, register_process_secrets
 from vante.redaction import (
@@ -219,6 +220,83 @@ def test_process_secrets_read_each_providers_keychain_key_by_its_own_config(
     assert process_redactor().redact_text("a=sk-ant-env-key-41 b=second-keychain-42") == (
         "a=[REDACTED:providers.anthropic.api_key] b=[REDACTED:providers.second.api_key]"
     )
+
+
+def _registry_needing_keys(*names: str) -> Registry:
+    from collections.abc import AsyncIterator
+    from datetime import timedelta
+
+    from vante.adapters.base import AdapterManifest, RunContext, Scope
+    from vante.adapters.registry import NativeAdapter
+    from vante.config import Config
+    from vante.schema import ContractRecord, EntityType
+
+    class _Native:
+        manifest = AdapterManifest(
+            name="keyed",
+            version="0.1.0",
+            accepts=frozenset({EntityType.DOMAIN}),
+            produces=frozenset({EntityType.DOMAIN}),
+            scope=Scope.PASSIVE,
+            batch=False,
+            timeout=timedelta(seconds=30),
+            proxy=True,
+            required_keys=frozenset(names),
+        )
+
+        async def run(self, context: RunContext[Config]) -> AsyncIterator[ContractRecord]:
+            raise AssertionError("never run")
+            yield  # pragma: no cover
+
+    adapter = NativeAdapter(adapter=_Native(), settings=lambda c: c, endpoint=lambda _s: None)
+    return Registry(adapters={"keyed": adapter})
+
+
+def test_process_secrets_cover_every_registered_adapters_keychain_only_keys(
+    tmp_path: Path, fake_keyring: MemoryKeyring
+) -> None:
+    fake_keyring.set_password(KEYRING_SERVICE, "keys.hibp", "hibp-keychain-only-31")
+
+    register_process_secrets(
+        {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}, registry=_registry_needing_keys("hibp")
+    )
+
+    assert process_redactor().redact_text("purpose: hibp-keychain-only-31") == (
+        "purpose: [REDACTED:keys.hibp]"
+    )
+
+
+def test_an_invalid_global_config_still_registers_adapters_keychain_only_keys(
+    tmp_path: Path, fake_keyring: MemoryKeyring
+) -> None:
+    from vante.config import ConfigError
+
+    xdg = tmp_path / "xdg"
+    (xdg / "vante").mkdir(parents=True)
+    (xdg / "vante" / "config.toml").write_text("[container]\ncli = 42\n", encoding="utf-8")
+    fake_keyring.set_password(KEYRING_SERVICE, "keys.hibp", "hibp-keychain-only-32")
+
+    with pytest.raises(ConfigError):
+        register_process_secrets(
+            {"XDG_CONFIG_HOME": str(xdg)}, registry=_registry_needing_keys("hibp")
+        )
+
+    assert process_redactor().redact_text("hibp-keychain-only-32") == "[REDACTED:keys.hibp]"
+
+
+def test_process_secrets_cover_the_bundled_adapters_by_default(
+    tmp_path: Path, fake_keyring: MemoryKeyring, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vante.adapters import registry as registry_module
+
+    monkeypatch.setattr(
+        registry_module, "bundled_registry", lambda: _registry_needing_keys("shodan")
+    )
+    fake_keyring.set_password(KEYRING_SERVICE, "keys.shodan", "shodan-keychain-only-33")
+
+    register_process_secrets({"XDG_CONFIG_HOME": str(tmp_path / "xdg")})
+
+    assert process_redactor().redact_text("shodan-keychain-only-33") == "[REDACTED:keys.shodan]"
 
 
 def test_keychain_keys_resolved_later_are_registered_on_process_redactor(
@@ -1579,6 +1657,47 @@ def test_warnings_are_formatted_redacted() -> None:
 
     assert "fixture-warning-3" not in shown
     assert "deprecated [REDACTED:keys.demo]" in shown
+
+
+def test_uncaught_errors_reach_the_excepthook_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+
+    seen: list[BaseException] = []
+    monkeypatch.setattr(sys, "excepthook", lambda _t, value, _tb: seen.append(value))
+    secret = "fixture-uncaught-5"
+    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": secret}))
+
+    try:
+        raise ValueError(f"boom {secret}")
+    except ValueError as error:
+        sys.excepthook(type(error), error, error.__traceback__)
+
+    [shown] = seen
+    assert secret not in "".join(traceback.format_exception(shown))
+    assert "boom [REDACTED:keys.demo]" in str(shown)
+
+
+def test_uncaught_thread_errors_reach_the_thread_excepthook_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    seen: list[BaseException | None] = []
+    monkeypatch.setattr(threading, "excepthook", lambda args: seen.append(args.exc_value))
+    secret = "fixture-uncaught-6"
+    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": secret}))
+
+    def explode() -> None:
+        raise ValueError(f"thread {secret}")
+
+    thread = threading.Thread(target=explode)
+    thread.start()
+    thread.join()
+
+    [shown] = seen
+    assert shown is not None
+    assert secret not in "".join(traceback.format_exception(shown))
+    assert "thread [REDACTED:keys.demo]" in str(shown)
 
 
 def test_a_malformed_log_call_is_reported_by_logging_not_raised_into_the_caller(

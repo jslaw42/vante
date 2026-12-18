@@ -8,7 +8,7 @@ The refusal doesn't rely on spotting secret-looking keys. Secret fields are type
 
 ## Amendment (2026-12-17): configured secrets are redacted before anything is stored
 
-A key can still reach the project when a tool or API echoes it back, in a URL, an error message or a log line. So every secret in the effective config, keys resolved from the keychain included, is replaced with `[REDACTED:<config key>]` before anything is stored: evidence, artifacts, logs and checkpoints, and the error messages shown to the analyst or an agent. Values shorter than 8 characters aren't redacted, since replacing them would mangle ordinary text. Containers get secrets only as `-e NAME` (ADR-0020).
+A key can still reach the project when a tool or API echoes it back, in a URL, an error message or a log line. So every secret in the effective config, keys resolved from the keychain included, is replaced with `[REDACTED:<config key>]` before anything is stored: evidence, artifacts, logs and checkpoints, and the error messages shown to the analyst or an agent. At start, vante resolves every provider key and every key a registered adapter requires, keychain included, so a key held only in the keychain is redacted even from a command that never uses it, such as an investigation's purpose. Values shorter than 8 characters aren't redacted, since replacing them would mangle ordinary text. Containers get secrets only as `-e NAME` (ADR-0020).
 
 ## Amendment (2026-12-17): where adapter keys live
 

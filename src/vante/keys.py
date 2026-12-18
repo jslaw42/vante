@@ -11,11 +11,15 @@ logged unredacted (ADR-0014). Nothing here imports LangChain, so `vante doctor`,
 and `vante init` can say where a key comes from without loading it (ADR-0005).
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 
 import keyring
 import keyring.errors
 
+from vante.adapters import registry as adapter_registry
+from vante.adapters.images import ImagesLockError
+from vante.adapters.manifest import ManifestError
+from vante.adapters.registry import ContainerAdapter, Registry
 from vante.config import (
     KEYRING_SERVICE,
     KNOWN_PROVIDERS,
@@ -103,16 +107,20 @@ def providers_without_key(config: Config) -> list[str]:
     return [p for p in configured_providers(config) if provider_key(p, config) is None]
 
 
-def register_process_secrets(env: Mapping[str, str] | None = None) -> None:
-    """Build the process redactor at CLI start: the global config's secrets and provider keys.
+def register_process_secrets(
+    env: Mapping[str, str] | None = None, *, registry: Registry | None = None
+) -> None:
+    """Build the process redactor at CLI start: the global config's secrets, provider keys and
+    the adapter keys of every adapter in `registry` (the bundled adapters when `None`).
 
-    Provider keys are resolved now, the keychain included, because any command may echo one.
-    An adapter key held only in the keychain is registered when something resolves it.
+    Every key is resolved now, the keychain included, because any command may echo one: an
+    investigation's purpose or a claim note can quote a key no adapter run has resolved yet.
 
     Re-raises the `ConfigError` of global settings that fail validation, after registering
-    their unvalidated secrets and the keychain's provider keys, so the error can name the
-    file and key without echoing a secret value.
+    their unvalidated secrets and the keychain's keys, so the error can name the file and key
+    without echoing a secret value.
     """
+    key_names = sorted(set(_required_keys(registry)))
     try:
         config = load_config(env=env)
     except ConfigError:
@@ -120,10 +128,29 @@ def register_process_secrets(env: Mapping[str, str] | None = None) -> None:
             register_secret(path, value)
         for provider in KNOWN_PROVIDERS:
             _registered(provider_account(provider), None)
+        for name in key_names:
+            _registered(keyring_account(name), None)
         raise
     configure_redactor(config)
     for provider in KNOWN_PROVIDERS:
         provider_key(provider, config)
+    for name in key_names:
+        adapter_key(name, config)
+
+
+def _required_keys(registry: Registry | None) -> Iterator[str]:
+    """The adapter keys `registry`'s adapters list in `required_keys`; a bundled registry that
+    fails to load lists none here and reports its error where it is used."""
+    if registry is None:
+        try:
+            registry = adapter_registry.bundled_registry()
+        except (ManifestError, ImagesLockError):
+            return
+    for adapter in registry:
+        if isinstance(adapter, ContainerAdapter):
+            yield from adapter.manifest_file.required_keys
+        else:
+            yield from adapter.manifest.required_keys
 
 
 def keychain_usable() -> bool:
