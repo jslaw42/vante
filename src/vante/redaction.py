@@ -366,11 +366,10 @@ def install_logging_redaction() -> None:
 
             def _redacting_record_factory(*args: Any, **kwargs: Any) -> logging.LogRecord:
                 record = previous_factory(*args, **kwargs)
-                # httpx must scrub URL objects before formatting loses the query boundary.
-                # Its logger runs our filter immediately afterwards (see egress).
-                if record.name != "httpx" or not any(
-                    isinstance(f, RedactingFilter) for f in logging.getLogger("httpx").filters
-                ):
+                # A logger with its own `RedactingFilter` redacts the record as it handles it,
+                # after any filter before it, such as egress's, which strips the query from
+                # httpx's and httpx2's URL arguments: flattening them here would hide those.
+                if not _redacts_itself(record.name):
                     _redact_log_record(record, _process_redactor)
                 if not _process_redactor.is_empty:
                     record.__dict__ = _LogFields(record.__dict__)
@@ -400,6 +399,14 @@ def install_logging_redaction() -> None:
         for handler in root.handlers:
             if _root_filter not in handler.filters:
                 handler.addFilter(_root_filter)
+
+
+def _redacts_itself(name: str) -> bool:
+    """Whether the logger `name` runs a `RedactingFilter` on the records it handles."""
+    # Look it up without `getLogger`, which would create a logger for any record's name.
+    logger = logging.Logger.manager.loggerDict.get(name)
+    filters = logger.filters if isinstance(logger, logging.Logger) else ()
+    return any(isinstance(f, RedactingFilter) for f in filters)
 
 
 _REDACTING_HOOK = "_vante_redacting"

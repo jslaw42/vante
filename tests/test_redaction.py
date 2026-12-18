@@ -1079,18 +1079,22 @@ def test_cli_redacts_secrets_from_error_output(
     assert "[REDACTED:keys.shodan]" in result.output
 
 
+@pytest.mark.parametrize("library", ["httpx", "httpx2"])
 def test_httpx_logging_still_hides_the_entire_query(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, library: str
 ) -> None:
+    import importlib
+
     from vante.egress import install_log_scrubbing
 
+    url_type = importlib.import_module(library).URL
     install_log_scrubbing()
     configure_redactor(
         load_config(env={"XDG_CONFIG_HOME": str(tmp_path), "VANTE_KEYS__TEST": "configured-key"})
     )
-    with caplog.at_level(logging.INFO, logger="httpx"):
-        logging.getLogger("httpx").info(
-            "GET %s", httpx.URL("https://example.org/?key=configured-key&private=other")
+    with caplog.at_level(logging.INFO, logger=library):
+        logging.getLogger(library).info(
+            "GET %s", url_type("https://example.org/?key=configured-key&private=other")
         )
     assert "https://example.org/?***" in caplog.text
     assert "private=other" not in caplog.text
