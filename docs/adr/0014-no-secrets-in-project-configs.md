@@ -8,7 +8,7 @@ The refusal doesn't rely on spotting secret-looking keys. Secret fields are type
 
 ## Amendment (2026-12-17): configured secrets are redacted before anything is stored
 
-A key can still reach the project when a tool or API echoes it back, in a URL, an error message or a log line. So every secret in the effective config, keys resolved from the keychain included, is replaced with `[REDACTED:<config key>]` before anything is stored: evidence, artifacts, logs and checkpoints, and the error messages shown to the analyst or an agent. At start, vante resolves every provider key and every key a registered adapter requires, keychain included, so a key held only in the keychain is redacted even from a command that never uses it, such as an investigation's purpose. Values shorter than 8 characters aren't redacted, since replacing them would mangle ordinary text. Containers get secrets only as `-e NAME` (ADR-0020).
+A key can still reach the project when a tool or API echoes it back, in a URL, an error message or a log line. So every secret in the effective config, keys resolved from the keychain included, is replaced with `[REDACTED:<config key>]` before anything is stored or shown: evidence, artifacts and logs, and the error messages shown to the analyst. LangGraph checkpoints and the text handed to an agent are to be redacted the same way once the agent runtime that writes them exists. Values shorter than 8 characters aren't redacted, since replacing them would mangle ordinary text. Containers get secrets only as `-e NAME` (ADR-0020).
 
 ## Amendment (2026-12-17): where adapter keys live
 
@@ -17,3 +17,11 @@ An adapter's manifest names the keys it requires (`required_keys`). Each is a se
 ## Amendment (2026-12-17): redaction applies to binary artifacts too
 
 Redaction replaces a secret's UTF-8 bytes in every artifact, not only in those that decode as text. A key echoed into a binary capture, say a PDF or a zip, would otherwise be stored as is. The placeholder isn't the secret's length, so this can break formats that record byte offsets, such as a PDF's cross-reference table or a zip's central directory. We accept that: an artifact that no longer opens is recoverable by running the adapter again, while a stored key is a leak. Artifacts are addressed by the hash of their redacted bytes.
+
+## Amendment (2026-12-18): every command reads the keychain at start
+
+Redaction can only replace a key it knows. A key held only in the OS keychain is otherwise known once something uses it, yet any command may echo it before then: an investigation's purpose or a claim note can quote a key no adapter run has resolved. So every command except `vante --help` and `vante --version` reads the keychain at start, a subcommand's `--help` included: once for each known provider whose key the global config and `VANTE_*` don't set, and once for each key an adapter vante knows requires. That includes read-only commands such as `vante ls`.
+
+The cost is a keychain read per key on every run. On macOS a keychain item's access list names the Python binary that stored it, so after a Python upgrade, `vante ls` can raise a keychain prompt where before only a command that used the key would. We accept that, since a prompt is visible and a stored key is a leak.
+
+A global config or `VANTE_*` variable that fails validation doesn't stop this, and doesn't stop a command that doesn't need it, such as `vante init` or `vante ls`; a command that loads the config reports what is wrong. vante registers the secrets it can find in the unvalidated config instead: the value at each secret-typed key, as text even if TOML reads it as a number, the password of each URL, and the keychain's keys. A global config that isn't valid TOML has no values to register, so its secrets aren't redacted until it parses.
