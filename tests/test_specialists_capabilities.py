@@ -5,7 +5,7 @@ from types import ModuleType
 from typing import override
 
 import pytest
-from fake_containers import FakeContainerCli
+from fake_containers import DAEMON_DOWN, FakeContainerCli
 from keyring.backend import KeyringBackend
 from pydantic import SecretStr
 
@@ -571,12 +571,6 @@ async def test_running_as_root_makes_container_adapters_unavailable_but_keeps_na
     ]
 
 
-DAEMON_DOWN = (
-    "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
-    "Is the docker daemon running?"
-)
-
-
 @pytest.mark.parametrize(
     ("info", "reason"),
     [
@@ -584,7 +578,10 @@ DAEMON_DOWN = (
             {"ServerErrors": [DAEMON_DOWN], "ServerVersion": ""},
             f"docker's daemon doesn't answer: {DAEMON_DOWN}",
         ),
-        ({"ServerVersion": ""}, "docker's daemon doesn't answer: docker info names no version"),
+        (
+            {"ServerVersion": ""},
+            "docker's daemon doesn't answer: `docker info` names no version",
+        ),
     ],
 )
 async def test_daemon_errors_in_docker_info_make_container_adapters_unavailable(
@@ -592,7 +589,7 @@ async def test_daemon_errors_in_docker_info_make_container_adapters_unavailable(
 ) -> None:
     registry = fixture_registry()
     specialists = bundled_specialists(registry)
-    # Older Docker CLIs report a dead daemon inside `info`'s JSON and still exit 0.
+    # Docker CLIs before 28.1 report a dead daemon inside `info`'s JSON and exit 0.
     cli = FakeContainerCli(info=info, missing_images={SUBFINDER})
 
     [mapper] = await specialist_capabilities(Config(), registry, cli, specialists=specialists)
@@ -625,3 +622,19 @@ async def test_container_cli_failing_partway_makes_the_rest_unavailable(tmp_path
         ("subfinder", AdapterState.RUNNABLE, None),
         ("holehe", AdapterState.UNAVAILABLE, "docker stopped answering"),
     ]
+
+
+@pytest.mark.parametrize("binary", ["podman", "docker"])
+async def test_an_info_that_isnt_json_makes_container_adapters_unavailable(binary: str) -> None:
+    registry = fixture_registry()
+    specialists = bundled_specialists(registry)
+    cli = FakeContainerCli(results={"info": Completed(exit_status=0, stdout="not json", stderr="")})
+    config = Config(container=ContainerSettings(cli=binary))
+
+    [mapper] = await specialist_capabilities(config, registry, cli, specialists=specialists)
+
+    by_name = {a.name: a for a in mapper.adapters}
+    assert by_name["subfinder"].state is AdapterState.UNAVAILABLE
+    assert by_name["subfinder"].reason == (
+        f"{binary}'s daemon doesn't answer: `{binary} info` printed no JSON"
+    )

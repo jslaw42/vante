@@ -385,9 +385,9 @@ class _Runtime:
 
 async def _ask_runtime(cli: ContainerCli, binary: str) -> _Runtime:
     try:
-        daemon = await ask_daemon(cli, binary)
+        answer = await ask_daemon(cli, binary)
     except RunnerError as error:
         return _Runtime(error=str(error))
-    if daemon.down is not None:
-        return _Runtime(error=f"{Path(binary).name}'s daemon doesn't answer: {daemon.down}")
-    return _Runtime(podman=daemon.podman)
+    if answer.down is not None:
+        return _Runtime(error=f"{Path(binary).name}'s daemon doesn't answer: {answer.down}")
+    return _Runtime(podman=answer.podman)

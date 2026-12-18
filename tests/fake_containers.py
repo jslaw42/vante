@@ -26,6 +26,12 @@ from vante.schema import ContractRecord, serialize_record
 KILLED = 137
 """The exit status `docker run` reports for a container stopped by `docker kill`."""
 
+DAEMON_DOWN = (
+    "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
+    "Is the docker daemon running?"
+)
+"""What a Docker CLI says when it can't reach the daemon."""
+
 DOCKER_INFO = {
     "ServerVersion": "29.8.2",
     "OperatingSystem": "OrbStack",

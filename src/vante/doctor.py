@@ -513,7 +513,7 @@ async def _context(cli: ContainerCli) -> Check:
     inspected = await cli.call(["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
     host = inspected.stdout.strip()
     if inspected.exit_status != 0 or not host:
-        error = _last_line(inspected.stderr) or f"exit status {inspected.exit_status}"
+        error = inspected.reason
         return Check(
             name="context",
             status=Status.WARNING,
@@ -526,11 +526,6 @@ async def _context(cli: ContainerCli) -> Check:
         status=Status.FAILED,
         detail=f"remote ({redact_url(host)}): vante doesn't support remote Docker contexts yet",
     )
-
-
-def _last_line(text: str) -> str:
-    lines = text.strip().splitlines()
-    return lines[-1].strip() if lines else ""
 
 
 async def _image_check(cli: ContainerCli, name: str, image: PinnedImage, *, needed: bool) -> Check:
