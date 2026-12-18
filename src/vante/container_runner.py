@@ -1194,16 +1194,32 @@ def _kill_process_group(process: asyncio.subprocess.Process) -> None:
             process.kill()
 
 
+def _close_pipes(process: asyncio.subprocess.Process) -> None:
+    """Close `process`'s pipe transports so `wait()` doesn't wait on inherited pipe fds
+    (on Python 3.12, `BaseSubprocessTransport` only finishes `wait()` once every pipe is
+    disconnected). `asyncio.subprocess.Process` exposes no public way to close its pipes."""
+    transport = getattr(process, "_transport", None)
+    if transport is None:
+        return
+    for fd in (0, 1, 2):
+        pipe = transport.get_pipe_transport(fd)
+        if pipe is not None:
+            pipe.close()
+
+
 def _close_transport(process: asyncio.subprocess.Process) -> None:
-    """Close `process`'s transport and pipes so nothing leaks or emits a `ResourceWarning`."""
+    """Close `process`'s transport and pipes so nothing leaks or emits a `ResourceWarning`.
+    `asyncio.subprocess.Process` exposes no public close method."""
     transport = getattr(process, "_transport", None)
     if transport is not None:
-        transport.close()
+        with contextlib.suppress(PermissionError):
+            transport.close()
 
 
 async def _stop_process(process: asyncio.subprocess.Process) -> None:
-    """Kill `process`'s whole process group, reap `process`, and close its pipes."""
+    """Kill `process`'s whole process group, close its pipes, and reap `process`."""
     _kill_process_group(process)
+    _close_pipes(process)
     try:
         with contextlib.suppress(TimeoutError):
             async with asyncio.timeout(_KILL_DEADLINE):
@@ -1371,14 +1387,19 @@ class _Subprocess:
 
     async def close(self) -> None:
         """Stop writing stdin and close the subprocess transport and its pipes."""
-        if not self._stdin.done():
-            self._stdin.cancel()
-            stdin = self._process.stdin
-            if stdin is not None and stdin.transport.get_write_buffer_size() > 0:
-                stdin.transport.abort()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._stdin
-        _close_transport(self._process)
+        try:
+            if not self._stdin.done():
+                self._stdin.cancel()
+                stdin = self._process.stdin
+                if stdin is not None and stdin.transport.get_write_buffer_size() > 0:
+                    stdin.transport.abort()
+                try:
+                    await self._stdin
+                except asyncio.CancelledError:
+                    if not self._stdin.cancelled():
+                        raise
+        finally:
+            _close_transport(self._process)
         await asyncio.sleep(0)
 
     async def wait(self) -> int:

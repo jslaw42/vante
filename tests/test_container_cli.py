@@ -436,9 +436,16 @@ def _write_forking_stub(
     probe: Path | None = None,
     result: Path | None = None,
 ) -> None:
-    if detach and probe is not None and result is not None:
+    if detach:
+        if probe is None or result is None:
+            raise ValueError("detach=True requires both probe and result paths")
+        # Write `ready` from the child AFTER `os.setsid()`, so the test cannot signal
+        # the parent's process group before the child has detached into its own session.
         child_body = (
             "    os.setsid()\n"
+            "    tmp = ready.with_suffix('.tmp')\n"
+            "    tmp.write_text(str(os.getpid()), encoding='utf-8')\n"
+            "    os.replace(tmp, ready)\n"
             f"    probe = Path({str(probe)!r})\n"
             f"    result = Path({str(result)!r})\n"
             "    deadline = time.monotonic() + 10\n"
@@ -454,11 +461,18 @@ def _write_forking_stub(
             "    os.replace(tmp, result)\n"
             "    os._exit(0)\n"
         )
+        parent_body = "time.sleep(60)\n"
     else:
         child_body = (
             "    # Hold inherited stdout open past the caller's deadline.\n"
             "    time.sleep(60)\n"
             "    os._exit(0)\n"
+        )
+        parent_body = (
+            "tmp = ready.with_suffix('.tmp')\n"
+            "tmp.write_text(str(child), encoding='utf-8')\n"
+            "os.replace(tmp, ready)\n"
+            "time.sleep(60)\n"
         )
     path.write_text(
         f"#!{sys.executable}\n"
@@ -469,10 +483,7 @@ def _write_forking_stub(
         "child = os.fork()\n"
         "if child == 0:\n"
         f"{child_body}"
-        "tmp = ready.with_suffix('.tmp')\n"
-        "tmp.write_text(str(child), encoding='utf-8')\n"
-        "os.replace(tmp, ready)\n"
-        "time.sleep(60)\n",
+        f"{parent_body}",
         encoding="utf-8",
     )
     path.chmod(0o755)
@@ -616,17 +627,24 @@ async def test_subprocess_kill_local_kills_process_group_and_close_closes_pipes(
     stub = cli.with_name("forking-run-docker")
     _write_forking_stub(stub, ready)
 
-    process = await DockerCli(str(stub)).run(["run", "image"], stdin=b"payload")
-    assert isinstance(process, _Subprocess)
+    process: _Subprocess | None = None
     try:
+        started = await DockerCli(str(stub)).run(["run", "image"], stdin=b"payload")
+        assert isinstance(started, _Subprocess)
+        process = started
         await _wait_for_file(ready)
         child_pid = int(ready.read_text(encoding="utf-8"))
 
         process.kill_local()
         await process.wait()
         await process.close()
+        process = None
+        del started
 
         await _wait_until_gone(child_pid)
         gc.collect()
     finally:
+        if process is not None:
+            process.kill_local()
+            await process.close()
         _kill_recorded_child(ready)
