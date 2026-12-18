@@ -1102,7 +1102,7 @@ async def test_file_redaction_streams_split_secrets_and_verifies_original_digest
 ) -> None:
     import hashlib
 
-    from vante.store import Store, artifacts
+    from vante.store import ArtifactChangedError, Store, artifacts
 
     monkeypatch.setattr(artifacts, "_CHUNK", 5)
     redactor = Redactor({"keys.short": "abcdefgh", "keys.long": "abcdefghijk"})
@@ -1119,7 +1119,7 @@ async def test_file_redaction_streams_split_secrets_and_verifies_original_digest
         assert digest == hashlib.sha256(expected).hexdigest()
         assert store.artifact_path(digest).read_bytes() == expected
         source.write_bytes(b"changed")
-        with pytest.raises(ValueError, match="changed"):
+        with pytest.raises(ArtifactChangedError):
             await store.put_artifact_file(source, expected_sha256=hashlib.sha256(data).hexdigest())
         assert list((project / "artifacts").iterdir()) == [store.artifact_path(digest)]
 

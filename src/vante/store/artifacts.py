@@ -1,4 +1,5 @@
-"""Content-addressed artifacts: raw captures kept as `<project>/artifacts/<sha256>` (ADR-0004).
+"""Content-addressed artifacts: redacted captures kept as `<project>/artifacts/<sha256>`
+(ADR-0004, ADR-0014).
 
 A file's name is the SHA-256 of its content, so storing the same bytes twice is a
 no-op and a stored artifact can be checked against its name. Files are written
@@ -15,7 +16,7 @@ from pathlib import Path
 from typing import IO
 
 from vante.redaction import Redactor
-from vante.store.models import UnknownIdError
+from vante.store.models import ArtifactChangedError, UnknownIdError
 
 DIRECTORY_NAME = "artifacts"
 
@@ -38,7 +39,10 @@ class ArtifactDirectory:
     def put_file(
         self, source: Path, *, redactor: Redactor | None = None, expected_sha256: str | None = None
     ) -> str:
-        """Verify the original bytes and hash the redacted stream before publishing it."""
+        """Verify the original bytes and hash the redacted stream before publishing it.
+
+        Raises `ArtifactChangedError` if the file's bytes don't have `expected_sha256`.
+        """
 
         def copy(out: _HashingWriter) -> None:
             raw = hashlib.sha256()
@@ -54,7 +58,7 @@ class ArtifactDirectory:
             for chunk in data if redactor is None else redactor.redact_chunks(data):
                 out.write(chunk)
             if expected_sha256 is not None and raw.hexdigest() != expected_sha256:
-                raise ValueError("artifact changed while it was stored")
+                raise ArtifactChangedError(f"{source} changed while it was stored")
 
         return self._put(copy)
 

@@ -57,6 +57,7 @@ from vante.schema import (
 )
 from vante.store import (
     AdapterRun,
+    ArtifactChangedError,
     ArtifactRef,
     Relation,
     Store,
@@ -361,7 +362,7 @@ class _Batch:
         for (line, artifact), file in zip(self.artifacts, files, strict=True):
             try:
                 stored_sha = await store.put_artifact_file(file, expected_sha256=artifact.sha256)
-            except ValueError as error:
+            except ArtifactChangedError as error:
                 raise IngestError(
                     line, f"artifact {artifact.path!r} changed while it was stored"
                 ) from error

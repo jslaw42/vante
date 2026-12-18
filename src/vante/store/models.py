@@ -17,6 +17,10 @@ class UnknownIdError(StoreError, LookupError):
     """No entity, evidence, claim, lead or investigation exists under the given ID or name."""
 
 
+class ArtifactChangedError(StoreError):
+    """A file stored as an artifact no longer has the SHA-256 it was checked with."""
+
+
 class InvalidTransitionError(StoreError):
     """A lead cannot move directly from its current state to the requested state."""
 
