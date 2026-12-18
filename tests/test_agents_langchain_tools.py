@@ -170,6 +170,11 @@ async def test_the_lead_tools_need_no_arguments_but_a_lead_id(store: Store) -> N
             "invalid relation 'resolves'; use one of: resolves_to, mail_handled_by, ",
         ),
         ("evidence_for", {"item": "e1", "offset": -1}, "invalid offset -1: "),
+        (
+            "find_entities",
+            {"entity_type": "domain"},
+            "unknown argument entity_type; the arguments are: type, text, offset",
+        ),
     ],
 )
 async def test_a_tool_answers_an_invalid_argument_with_the_valid_values(

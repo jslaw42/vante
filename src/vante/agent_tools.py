@@ -13,7 +13,15 @@ from contextlib import contextmanager
 from typing import Any
 
 from vante.export import serialize_evidence
-from vante.schema import EntityType, IdKind, RelationType, VanteId
+from vante.schema import (
+    HARD_IDENTIFIER_TYPES,
+    EntityType,
+    IdKind,
+    InvalidIdentifierError,
+    RelationType,
+    VanteId,
+    normalized_key,
+)
 from vante.store import (
     Evidence,
     EvidenceKind,
@@ -57,7 +65,11 @@ _ADAPTER_RUN_KEYS = (
     "exit_status",
     "artifacts",
 )
-"""What an agent sees of an adapter run. The full command line is left out for size."""
+"""What an agent sees of an adapter run.
+
+The command line is left out for size, and `contract_version`, `image_digest` and `ended_at`
+because they don't help an agent decide what to do next; `vante export` keeps all of it.
+"""
 
 _OR_A_RELATION = ", or a relation in the form `e1 -[owns]-> e5`"
 
@@ -82,7 +94,11 @@ class AgentTools:
     when it can't answer.
     A list longer than `max_results` is cut there, and the result's `truncated` field names the
     call, with an offset, that lists the next page; a list of IDs inside a listed item is cut at
-    `MAX_CITED_IDS`, and a `<list>_truncated` field next to it names that call.
+    `MAX_CITED_IDS`, and a `<list>_truncated` field next to it names that call. An offset past
+    the end of a list gets a note in the same field saying how long the list is.
+
+    The notes are written for the model, so they name the LangChain tools `vante.agents` makes
+    of these methods, with those tools' argument names, such as `find_entities(type=...)`.
     """
 
     def __init__(
@@ -102,19 +118,28 @@ class AgentTools:
     async def find_entities(
         self, entity_type: EntityType | None = None, text: str | None = None, offset: int = 0
     ) -> ToolResult:
-        """Current entities, oldest first, of `entity_type` and whose value contains `text`.
+        """Current entities of `entity_type` whose value contains `text`.
 
-        `text` matches the value or the normalized key as a substring, ignoring case. `offset`
-        skips that many matches, to page through them.
+        `text` matches the value or the normalized key as a substring, ignoring case. A hard
+        identifier is also found however `text` spells it, such as a phone number written with
+        spaces or a domain with a trailing dot; those matches come first, the substring matches
+        follow oldest first. `offset` skips that many matches, to page through them.
         """
         _check_offset(offset)
-        entities = await self._store.list_entities(
-            entity_type=entity_type, query=text, limit=offset + self._max_results + 1
+        spelled = await self._hard_identifiers(entity_type, text)
+        substring = await self._store.list_entities(
+            entity_type=entity_type,
+            query=text,
+            limit=offset + self._max_results + 1 + len(spelled),
         )
+        seen = {entity.id for entity in spelled}
+        entities = spelled + [entity for entity in substring if entity.id not in seen]
         result: ToolResult = {}
         shown = entities[offset : offset + self._max_results]
         result["entities"] = [_entity(entity) for entity in shown]
-        if len(entities) > offset + len(shown):
+        if offset and offset >= len(entities):
+            result["truncated"] = _past_end(offset, len(entities), "matching entities")
+        elif len(entities) > offset + len(shown):
             call = _call(
                 "find_entities",
                 type=None if entity_type is None else entity_type.value,
@@ -126,6 +151,22 @@ class AgentTools:
                 "next page, or narrow the search with type or text."
             )
         return result
+
+    async def _hard_identifiers(
+        self, entity_type: EntityType | None, text: str | None
+    ) -> list[StoredEntity]:
+        """The entities whose normalized key is `text`'s, for each hard type it is valid as."""
+        if text is None:
+            return []
+        types = HARD_IDENTIFIER_TYPES if entity_type is None else {entity_type}
+        found: list[StoredEntity] = []
+        for candidate in sorted(types & HARD_IDENTIFIER_TYPES):
+            try:
+                normalized_key(candidate, text)
+            except InvalidIdentifierError:
+                continue
+            found += await self._store.find_entities(candidate, text)
+        return found
 
     async def neighbors(
         self, entity_id: str, relation: RelationType | None = None, offset: int = 0
@@ -273,12 +314,18 @@ def _page[T](
     """
     shown = items[offset : offset + limit]
     result[key] = [describe(item) for item in shown]
-    if offset + len(shown) < len(items):
+    if offset and offset >= len(items):
+        result[note] = _past_end(offset, len(items), what or key)
+    elif offset + len(shown) < len(items):
         result[note] = (
             f"Showing {what or key} {_span(offset, shown)} of {len(items)}. "
             f"Call {next_call(offset + len(shown))} for the next page."
         )
     return shown
+
+
+def _past_end(offset: int, total: int, what: str) -> str:
+    return f"Offset {offset} is past the end: {total} {what} in total."
 
 
 def _check_offset(offset: int, name: str = "offset") -> None:

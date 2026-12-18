@@ -15,7 +15,7 @@ from enum import StrEnum
 from typing import Any, get_args
 
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from vante.agent_tools import MAX_CITED_IDS, AgentToolError, AgentTools, ToolResult
 from vante.schema import EntityType, RelationType
@@ -26,13 +26,19 @@ _CITED = (
     "`evidence_truncated` field names the evidence_for call that lists the next page."
 )
 _FACTS = (
-    "Only evidence-backed facts are listed, never unconfirmed claims or guesses. A relation "
+    "Only evidence-backed facts are listed, never unconfirmed claims. A relation "
     "or entity that isn't listed was not found so far, which doesn't mean it doesn't exist."
 )
 _REDIRECTS = (
     "If the ID was merged into another entity, the answer is about the surviving entity "
     "and a `redirected` field says so."
 )
+
+
+class _Args(BaseModel):
+    """A tool's arguments; an argument the tool doesn't take is refused, not ignored."""
+
+    model_config = ConfigDict(extra="forbid")
 
 
 def _offset(items: str, name: str = "offset") -> Any:
@@ -46,24 +52,26 @@ def _offset(items: str, name: str = "offset") -> Any:
     )
 
 
-class _FindEntitiesArgs(BaseModel):
+class _FindEntitiesArgs(_Args):
     type: EntityType | None = Field(default=None, description="Only entities of this type.")
     text: str | None = Field(
         default=None,
         description=(
-            "Only entities whose value or normalized key contains this text, ignoring case."
+            "Only entities whose value or normalized key contains this text, ignoring case. "
+            "A hard identifier such as a phone number, email address, domain or IP address is "
+            "also found however it is written."
         ),
     )
     offset: int = _offset("matching entities")
 
 
-class _NeighborsArgs(BaseModel):
+class _NeighborsArgs(_Args):
     entity_id: str = Field(description=_ENTITY_ID)
     relation: RelationType | None = Field(default=None, description="Only relations of this type.")
     offset: int = _offset("relations")
 
 
-class _EvidenceForArgs(BaseModel):
+class _EvidenceForArgs(_Args):
     item: str = Field(
         description=(
             "An entity's vante ID such as e42, or a relation as the other tools cite it, "
@@ -73,11 +81,11 @@ class _EvidenceForArgs(BaseModel):
     offset: int = _offset("evidence records")
 
 
-class _OpenLeadsArgs(BaseModel):
+class _OpenLeadsArgs(_Args):
     offset: int = _offset("open leads")
 
 
-class _GetLeadArgs(BaseModel):
+class _GetLeadArgs(_Args):
     lead_id: str = Field(description="A lead's vante ID, such as l12.")
     subjects_offset: int = _offset("subjects", "subjects_offset")
     runs_offset: int = _offset("runs", "runs_offset")
@@ -107,7 +115,8 @@ def langchain_tools(tools: AgentTools) -> list[BaseTool]:
             _describe(
                 "Search the project's knowledge base for entities, optionally by type and by "
                 "text in their value or normalized key. Without arguments it lists every "
-                "entity, oldest first. Each entity has its vante ID, type, value, its "
+                "entity, oldest first; with text, a hard identifier matching it however it is "
+                "written comes first. Each entity has its vante ID, type, value, its "
                 "attributes if it has any, and the IDs of the evidence it rests on.",
                 _FACTS,
                 _CITED,
@@ -150,8 +159,8 @@ def langchain_tools(tools: AgentTools) -> list[BaseTool]:
                 "This investigation's lead backlog, oldest first: every lead that is "
                 "proposed, approved, running or failed, with its specialist, subjects, "
                 "rationale, scope, who proposed it and its depth. A lead's rationale is why "
-                "someone proposed it, not a finding. Done and dismissed leads are left out; "
-                "get_lead reads any lead.",
+                "someone proposed it and may be LLM-written; it is not evidence. Done and "
+                "dismissed leads are left out; get_lead reads any lead.",
                 f"Each lead lists at most {MAX_CITED_IDS} subjects; when there are more, a "
                 "`subjects_truncated` field names the get_lead call that lists the next page.",
                 capped("leads"),
@@ -165,6 +174,8 @@ def langchain_tools(tools: AgentTools) -> list[BaseTool]:
                 "One lead of this investigation in any state, with its estimated cost if it "
                 "has one, its specialist's report if it is done, its error if it failed, and "
                 "the evidence IDs of the adapter runs it produced.",
+                "Its rationale is why someone proposed it and may be LLM-written; it is not "
+                "evidence.",
                 "The `report` is the specialist's own LLM-written summary, not a fact: what it "
                 "found is in the knowledge base, and neighbors and evidence_for show it.",
                 f"Lists at most {cap} subjects and {cap} runs; when there are more, "
@@ -212,6 +223,9 @@ def _invalid_arguments(error: ValidationError, args_schema: type[BaseModel]) -> 
         choices = _choices(args_schema, name)
         if problem["type"] == "enum" and choices:
             problems.append(f"invalid {name} {given!r}; use one of: {', '.join(choices)}")
+        elif problem["type"] == "extra_forbidden":
+            known = ", ".join(args_schema.model_fields)
+            problems.append(f"unknown argument {name}; the arguments are: {known}")
         elif problem["type"] == "missing":
             problems.append(f"missing {name}")
         else:

@@ -685,3 +685,72 @@ async def test_entities_and_relations_carry_their_attributes_when_they_have_any(
     assert result["neighbors"] == [
         {"id": str(ip.id), "type": "ip", "value": "192.0.2.7", "evidence": [str(seed)]}
     ]
+
+
+@pytest.mark.parametrize(
+    ("entity_type", "stored", "asked"),
+    [
+        (EntityType.PHONE, "+14155550100", "+1 415-555-0100"),
+        (EntityType.DOMAIN, "acme.example", "ACME.example."),
+        (EntityType.IP, "2001:db8::1", "2001:0db8:0000:0000:0000:0000:0000:0001"),
+    ],
+)
+async def test_find_entities_finds_a_hard_identifier_however_it_is_spelled(
+    store: Store, tools: AgentTools, entity_type: EntityType, stored: str, asked: str
+) -> None:
+    evidence = await analyst_input(store)
+    found = await add_entity(store, entity_type, stored, evidence)
+
+    typed = await tools.find_entities(entity_type, asked)
+    untyped = await tools.find_entities(text=asked)
+
+    assert [e["id"] for e in typed["entities"]] == [found]
+    assert [e["id"] for e in untyped["entities"]] == [found]
+
+
+async def test_find_entities_lists_the_identifier_spelled_otherwise_first_and_once(
+    store: Store,
+) -> None:
+    evidence = await analyst_input(store)
+    sub = await add_entity(store, EntityType.DOMAIN, "mail.acme.example", evidence)
+    other = await add_entity(store, EntityType.DOMAIN, "www.acme.example", evidence)
+    acme = await add_entity(store, EntityType.DOMAIN, "acme.example", evidence)
+    tools = AgentTools(store, INVESTIGATION, max_results=2)
+
+    first = await tools.find_entities(EntityType.DOMAIN, "ACME.example")
+    second = await tools.find_entities(EntityType.DOMAIN, "ACME.example", offset=2)
+
+    assert [e["id"] for e in first["entities"]] == [acme, sub]
+    assert [e["id"] for e in second["entities"]] == [other]
+    assert "truncated" not in second
+
+
+@pytest.mark.parametrize(
+    ("call", "note", "message"),
+    [
+        (
+            lambda tools: tools.find_entities(offset=5),
+            "truncated",
+            "Offset 5 is past the end: 1 matching entities in total.",
+        ),
+        (
+            lambda tools: tools.evidence_for("e1", offset=3),
+            "truncated",
+            "Offset 3 is past the end: 1 evidence records in total.",
+        ),
+        (
+            lambda tools: tools.neighbors("e1", offset=1),
+            "truncated",
+            "Offset 1 is past the end: 0 relations in total.",
+        ),
+    ],
+)
+async def test_an_offset_past_the_end_says_so(
+    store: Store, tools: AgentTools, call: Any, note: str, message: str
+) -> None:
+    evidence = await analyst_input(store)
+    await add_entity(store, EntityType.DOMAIN, "acme.example", evidence)
+
+    result = await call(tools)
+
+    assert result[note] == message
