@@ -14,6 +14,7 @@ from collections.abc import Mapping
 
 import keyring
 import keyring.errors
+from keyring.backends.chainer import ChainerBackend
 
 from vante.config import Config, ModelRole, parse_model_id, setting_source
 
@@ -24,7 +25,12 @@ PROVIDER_NAMES = {"anthropic": "Anthropic"}
 """Each LLM provider's name as the analyst reads it."""
 
 IGNORED_PROVIDER_VARIABLES = {
-    "anthropic": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"),
+    "anthropic": (
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_PROXY",
+    ),
 }
 """Each provider SDK's variables that vante pins away (ADR-0025); `vante setup` and
 `vante doctor` say so when one is set, so its being ignored isn't a surprise."""
@@ -54,6 +60,20 @@ def provider_account(provider: str) -> str:
 def provider_key_variable(provider: str) -> str:
     """The ``VANTE_*`` variable that holds `provider`'s API key."""
     return f"VANTE_PROVIDERS__{provider.upper()}__API_KEY"
+
+
+def ignored_variables_set(provider: str, env: Mapping[str, str]) -> list[str]:
+    """The variables of `provider`'s SDK that are set in the environment `env`, although vante
+    ignores them."""
+    return [name for name in IGNORED_PROVIDER_VARIABLES[provider] if env.get(name, "")]
+
+
+def provider_key_advice(provider: str) -> str:
+    """How the analyst gives vante `provider`'s Provider key, wherever one is missing."""
+    return (
+        "run `vante setup` to store one in the OS keychain, or set "
+        f"{provider_key_variable(provider)}"
+    )
 
 
 def configured_providers(config: Config) -> list[str]:
@@ -100,9 +120,21 @@ def keychain_usable() -> bool:
     """Whether `keyring` has a real OS keychain to store keys in.
 
     Backends below priority 1 are `keyring`'s placeholders for "none" and the plaintext files
-    of ``keyrings.alt``, which would write the key to disk.
+    of ``keyrings.alt``, which would write the key to disk. A chainer, which `keyring` ranks 10
+    whatever it chains, stores the key in the first backend it chains, so that one must rank 1
+    or more. A backend that raises when asked its priority, as SecretService does without
+    D-Bus, isn't usable: `keyring` itself deems such a backend not viable.
     """
-    return float(keyring.get_keyring().priority) >= 1
+    try:
+        backend = keyring.get_keyring()
+        if isinstance(backend, ChainerBackend):
+            chained = backend.backends
+            if not chained:
+                return False
+            backend = chained[0]
+        return float(backend.priority) >= 1
+    except Exception:  # whatever a backend raises, as `keyring`'s own `viable` does
+        return False
 
 
 def store_provider_key(provider: str, key: str) -> None:

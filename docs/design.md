@@ -29,7 +29,7 @@ The scenario crosses all three domains on purpose. The point of the harness is c
 ## 2. CLI and interaction
 
 - `vante setup`: one-time global step, safe to run again: it shows what is done already and asks only about the rest (`--yes` answers for scripts). Checks the container runtime with `vante doctor`'s checks, pulls the adapter images that aren't pulled after showing their total download size (`--minimal` skips this), stores the LLM provider's API key in the OS keychain once one free authenticated request has accepted it (`--no-verify` skips the check), and writes default models to the global config where it names none (ADR-0025). Without a usable keychain it says to set the `VANTE_*` variable instead and writes the key nowhere. Inside a session, a lead that needs an image that isn't pulled asks before pulling it.
-- `vante init`: creates a project in the current directory, like `git init`, and offers to run `setup` first when no LLM provider key is configured.
+- `vante init`: creates a project in the current directory, like `git init`, and offers to run `setup` first when no LLM provider key is configured. It checks that it can create the project before offering, and nothing in the offer, a setup error or Ctrl-C included, stops it creating the project.
 - `vante inv new <name> --seed type:value … [--purpose TEXT]`, `vante open <investigation>`: create an investigation, optionally recording its purpose (ADR-0001), and open its session.
 - Inspection and scripting subcommands: `vante ls`, `vante export`, `vante graph`, `vante doctor`, `vante tools pull|list|info` (`update` and `prune` come later).
 

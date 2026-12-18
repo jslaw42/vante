@@ -8,7 +8,7 @@ import logging
 import os
 import tomllib
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import httpx
 import keyring
@@ -16,10 +16,14 @@ import pytest
 from fake_containers import FakeContainerCli
 from fake_provider import FakeProvider
 from fake_proxy import FakeProxy, Tunnel
-from keyring.backends import fail
+from keyring.backend import KeyringBackend
+from keyring.backends import chainer, fail
+from keyring.compat import properties
+from keyring.errors import PasswordSetError
 from typer.testing import CliRunner
 
 from vante import cli, llm
+from vante.adapters.manifest import ManifestError
 from vante.adapters.registry import Registry, load_registry
 from vante.cli import app
 from vante.config import Config, ModelRole
@@ -505,3 +509,253 @@ def test_the_size_shown_is_for_the_platform_extra_args_pulls_for(
     assert result.exit_code == 0, result.output
     assert "subfinder 40.1 MB" in lines(result.output)
     assert containers.pull_platforms == ["linux/arm64", "linux/arm64"]
+
+
+def test_the_yes_help_says_the_key_prompt_reads_the_terminal_and_how_to_script_the_key() -> None:
+    result = runner.invoke(app, ["setup", "--help"])
+
+    assert result.exit_code == 0, result.output
+    shown = " ".join(" ".join(line.strip("│ ") for line in result.output.splitlines()).split())
+    assert "standard input" not in shown
+    assert (
+        "Answer yes to every question, for scripts. It still asks at the terminal for a key "
+        "that isn't configured; to give a script the key, set it in VANTE_PROVIDERS__<PROVIDER>"
+        "__API_KEY instead." in shown
+    ), shown
+
+
+@pytest.mark.usefixtures("interactive")
+def test_init_in_an_existing_project_fails_before_offering_setup(
+    containers: FakeContainerCli, provider: FakeProvider, tmp_path: Path
+) -> None:
+    keyring.set_password("vante", ACCOUNT, KEY)
+    assert runner.invoke(app, ["init", "case"]).exit_code == 0
+    keyring.get_keyring().delete_password("vante", ACCOUNT)
+
+    result = runner.invoke(app, ["init", "case"], input="y\ny\n")
+
+    assert result.exit_code == 1, result.output
+    assert "already holds a project: vante.toml exists" in result.output
+    assert "vante setup" not in result.output
+    assert containers.log == []
+
+
+@pytest.mark.usefixtures("interactive")
+def test_init_creates_the_project_when_setup_fails_with_an_error(
+    containers: FakeContainerCli,
+    provider: FakeProvider,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken() -> Registry:
+        raise ManifestError("adapters/subfinder/manifest.toml: timeout must be positive")
+
+    monkeypatch.setattr(cli, "adapter_registry", broken)
+
+    result = runner.invoke(app, ["init", "case"], input="y\n")
+
+    assert result.exit_code == 0, result.output
+    shown = lines(result.output)
+    assert "error: adapters/subfinder/manifest.toml: timeout must be positive" in shown
+    assert "Setup stopped; creating the project anyway. Run `vante setup` to finish it." in shown
+    assert (tmp_path / "case" / "vante.db").is_file()
+
+
+@pytest.mark.usefixtures("interactive")
+def test_init_creates_the_project_when_the_key_prompt_is_ended_with_ctrl_d(
+    containers: FakeContainerCli, provider: FakeProvider, tmp_path: Path
+) -> None:
+    result = runner.invoke(app, ["init", "case"], input="y\ny\n")  # then end of input
+
+    assert result.exit_code == 0, result.output
+    assert "Setup stopped; creating the project anyway. Run `vante setup` to finish it." in lines(
+        result.output
+    )
+    assert keyring.get_password("vante", ACCOUNT) is None
+    assert (tmp_path / "case" / "vante.db").is_file()
+
+
+@pytest.mark.usefixtures("interactive")
+def test_init_creates_the_project_when_setup_is_interrupted_with_ctrl_c(
+    containers: FakeContainerCli,
+    provider: FakeProvider,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def interrupted(reference: str, **kwargs: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(containers, "pull", interrupted)
+
+    result = runner.invoke(app, ["init", "case"], input="y\ny\n")
+
+    assert result.exit_code == 0, result.output
+    assert "Setup stopped; creating the project anyway. Run `vante setup` to finish it." in lines(
+        result.output
+    )
+    assert (tmp_path / "case" / "vante.db").is_file()
+
+
+class FileKeyring(KeyringBackend):
+    """A plaintext file keyring, like `keyrings.alt`'s, which keyring ranks below 1."""
+
+    priority = 0.5
+
+    def __init__(self) -> None:
+        self.passwords: dict[tuple[str, str], str] = {}
+
+    @override
+    def get_password(self, service: str, username: str) -> str | None:
+        return self.passwords.get((service, username))
+
+    @override
+    def set_password(self, service: str, username: str, password: str) -> None:
+        self.passwords[(service, username)] = password
+
+    @override
+    def delete_password(self, service: str, username: str) -> None:
+        self.passwords.pop((service, username), None)
+
+
+NO_KEYCHAIN = (
+    "✗ anthropic no usable OS keychain here, so setup stored the key nowhere; set "
+    "VANTE_PROVIDERS__ANTHROPIC__API_KEY in your environment instead, for example in your "
+    "shell profile"
+)
+
+
+def test_a_chain_of_file_keyrings_is_not_a_usable_keychain(
+    containers: FakeContainerCli, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = [FileKeyring(), FileKeyring()]
+    monkeypatch.setattr("keyring.backend.get_all_keyring", lambda: files)
+    keyring.set_keyring(chainer.ChainerBackend())
+    assert keyring.get_keyring().priority == 10
+
+    result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
+
+    assert result.exit_code == 1, result.output
+    assert NO_KEYCHAIN in lines(result.output)
+    assert [file.passwords for file in files] == [{}, {}]
+
+
+class SecretServiceWithoutDBus(FileKeyring):
+    """SecretService forced on a host without D-Bus: asking its priority raises, as keyring's
+    own backend does."""
+
+    @override
+    @properties.classproperty
+    def priority(cls) -> float:
+        raise RuntimeError(
+            "The Secret Service daemon is neither running nor activatable through D-Bus"
+        )
+
+
+def test_a_keychain_that_cant_start_gives_the_variable_advice_not_a_traceback(
+    containers: FakeContainerCli, provider: FakeProvider
+) -> None:
+    backend = SecretServiceWithoutDBus()
+    keyring.set_keyring(backend)
+
+    result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
+
+    assert result.exit_code == 1, result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.exception
+    assert NO_KEYCHAIN in lines(result.output)
+    assert backend.passwords == {}
+
+
+def test_a_chain_whose_first_keyring_is_a_real_keychain_stores_the_key_there(
+    containers: FakeContainerCli, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class OsKeychain(FileKeyring):
+        priority = 5
+
+    keychain, file = OsKeychain(), FileKeyring()
+    monkeypatch.setattr("keyring.backend.get_all_keyring", lambda: [file, keychain])
+    keyring.set_keyring(chainer.ChainerBackend())
+
+    result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
+
+    assert result.exit_code == 0, result.output
+    assert keychain.passwords == {("vante", ACCOUNT): KEY}
+    assert file.passwords == {}
+
+
+def test_a_keychain_that_refuses_to_store_the_key_gives_the_variable_advice(
+    containers: FakeContainerCli, provider: FakeProvider, tmp_path: Path
+) -> None:
+    class LockedKeychain(FileKeyring):
+        priority = 5
+
+        @override
+        def set_password(self, service: str, username: str, password: str) -> None:
+            raise PasswordSetError("Can't store password on keychain: (-25308, 'Unknown Error')")
+
+    keyring.set_keyring(LockedKeychain())
+
+    result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
+
+    assert result.exit_code == 1, result.output
+    assert NO_KEYCHAIN in lines(result.output)
+    assert provider.api_keys() == [KEY]
+    assert KEY not in result.output
+    assert not any(KEY in path.read_text() for path in tmp_path.rglob("*") if path.is_file())
+
+
+def test_a_proxy_variable_under_direct_llm_egress_stops_the_key_being_stored(
+    containers: FakeContainerCli, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.corp.example:3128")
+
+    result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
+
+    assert result.exit_code == 1, result.output
+    assert (
+        "✗ anthropic not stored: HTTPS_PROXY is set, but the egress is direct: the run would "
+        "bypass that proxy and expose your address. Unset it, or define an egress profile for "
+        "the proxy and select it."
+    ) in lines(result.output)
+    assert provider.requests == []
+    assert keyring.get_password("vante", ACCOUNT) is None
+
+
+def test_setup_warns_that_anthropic_proxy_is_ignored(
+    containers: FakeContainerCli, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_PROXY", "http://proxy.corp.example:3128")
+
+    result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
+
+    assert result.exit_code == 0, result.output
+    assert (
+        "! ANTHROPIC_PROXY is set, but vante ignores it: vante's Anthropic calls go out through "
+        "the egress profile llm.egress names in the global config"
+    ) in lines(result.output)
+    assert keyring.get_password("vante", ACCOUNT) == KEY
+
+
+@pytest.mark.parametrize(
+    ("status", "answer"),
+    [
+        (429, "Number of request tokens has exceeded your per-minute rate limit"),
+        (404, "model: claude-sonnet-5-5"),
+        (529, "Overloaded"),
+    ],
+)
+def test_a_provider_answer_that_doesnt_judge_the_key_points_at_no_verify(
+    containers: FakeContainerCli, provider: FakeProvider, status: int, answer: str
+) -> None:
+    provider.status = status
+
+    result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
+
+    assert result.exit_code == 1, result.output
+    [shown] = [line for line in lines(result.output) if line.startswith("✗ anthropic")]
+    assert shown.startswith(f"✗ anthropic not stored: the provider answered with HTTP {status}: ")
+    assert answer in shown
+    assert shown.endswith(
+        "; run `vante setup` again later, or `vante setup --no-verify` to store the key without "
+        "checking it"
+    ), shown
+    assert keyring.get_password("vante", ACCOUNT) is None

@@ -103,17 +103,24 @@ class ProjectError(Exception):
     """A project or investigation can't be created or found where it was asked for."""
 
 
-async def init_project(directory: Path) -> Path:
-    """Create a project in `directory`, creating the directory if needed, and return its path.
-
-    Refuses if the directory already holds a project config or store.
-    """
+def check_project_target(directory: Path) -> Path:
+    """`directory` resolved, if `init_project` can create a project there; raises
+    `ProjectError` if it isn't a directory or already holds a project config or store."""
     directory = directory.resolve()
     if directory.exists() and not directory.is_dir():
         raise ProjectError(f"{directory} is not a directory")
     for name in (CONFIG_NAME, DATABASE_NAME):
         if (directory / name).exists():
             raise ProjectError(f"{directory} already holds a project: {name} exists")
+    return directory
+
+
+async def init_project(directory: Path) -> Path:
+    """Create a project in `directory`, creating the directory if needed, and return its path.
+
+    Refuses if the directory already holds a project config or store.
+    """
+    directory = check_project_target(directory)
     directory.mkdir(parents=True, exist_ok=True)
     config = directory / CONFIG_NAME
     try:

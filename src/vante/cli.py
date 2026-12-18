@@ -46,6 +46,7 @@ from vante.project import (
     CONFIG_NAME,
     INVESTIGATIONS_DIR,
     ProjectError,
+    check_project_target,
     choose_investigation,
     find_project,
     init_project,
@@ -123,6 +124,10 @@ def init(
 ) -> None:
     """Create a project: its config, knowledge base and artifact store. Offers to run
     `vante setup` first when no LLM provider key is configured."""
+    try:
+        check_project_target(directory)
+    except ProjectError as error:
+        _fail(str(error))
     _offer_setup()
     try:
         project = asyncio.run(init_project(directory))
@@ -150,8 +155,18 @@ def _offer_setup() -> None:
             "No LLM provider key is configured; run `vante setup` before you open a session."
         )
         return
-    if typer.confirm("No LLM provider key is configured. Run `vante setup` first?", default=True):
-        _run_setup()
+    # Nothing in the offer stops `init`: it needs neither the key nor the images.
+    try:
+        if typer.confirm(
+            "No LLM provider key is configured. Run `vante setup` first?", default=True
+        ):
+            _run_setup()
+        return
+    except _SETUP_ERRORS as error:
+        typer.echo(f"error: {error}", err=True)
+    except (typer.Abort, KeyboardInterrupt):  # Ctrl-D or Ctrl-C
+        typer.echo()
+    typer.echo("Setup stopped; creating the project anyway. Run `vante setup` to finish it.")
 
 
 @inv.command("new")
@@ -761,32 +776,40 @@ def setup(
         typer.Option(
             "--yes",
             "-y",
-            help="Answer yes to every question, for scripts. A key that isn't configured is "
-            "still read from standard input.",
+            help="Answer yes to every question, for scripts. It still asks at the terminal for "
+            "a key that isn't configured; to give a script the key, set it in "
+            "VANTE_PROVIDERS__<PROVIDER>__API_KEY instead.",
         ),
     ] = False,
 ) -> None:
     """Get this machine ready: check the container runtime, pull the adapter images, store the
     LLM provider's API key in the OS keychain and write default models to the global config.
     Safe to run again: it only asks about what isn't done yet."""
-    if not _run_setup(minimal=minimal, verify=verify, yes=yes):
+    try:
+        ready = _run_setup(minimal=minimal, verify=verify, yes=yes)
+    except _SETUP_ERRORS as error:
+        _fail(str(error))
+    if not ready:
         raise typer.Exit(1)
 
 
+_SETUP_ERRORS = (ManifestError, ImagesLockError, ConfigError, OSError)
+"""What stops `vante setup` before it finishes, other than the analyst."""
+
+
 def _run_setup(*, minimal: bool = False, verify: bool = True, yes: bool = False) -> bool:
-    try:
-        config = load_config()
-        ready = run_setup(
-            _TerminalPrompter(yes=yes),
-            registry=adapter_registry(),
-            containers=_containers(config),
-            config=config,
-            global_config=global_config_path(),
-            minimal=minimal,
-            verify=verify,
-        )
-    except (ManifestError, ImagesLockError, ConfigError, OSError) as error:
-        _fail(str(error))
+    """Run `vante setup` in the terminal and say whether this machine is ready; raises one of
+    `_SETUP_ERRORS` when setup can't go on."""
+    config = load_config()
+    ready = run_setup(
+        _TerminalPrompter(yes=yes),
+        registry=adapter_registry(),
+        containers=_containers(config),
+        config=config,
+        global_config=global_config_path(),
+        minimal=minimal,
+        verify=verify,
+    )
     if ready:
         Console().print(Text("vante is ready.", style="green"))
     else:

@@ -43,10 +43,10 @@ from vante.egress import (
     resolve_llm_egress,
 )
 from vante.keys import (
-    IGNORED_PROVIDER_VARIABLES,
+    ignored_variables_set,
     provider_account,
     provider_key,
-    provider_key_variable,
+    provider_key_advice,
 )
 from vante.telemetry import configure_tracing
 
@@ -125,7 +125,7 @@ def chat_model(
     raise LlmError(f"unsupported provider {provider!r}")
 
 
-def check_api_key(provider: str, key: str, config: Config) -> str | None:
+def check_provider_key(provider: str, key: str, config: Config) -> str | None:
     """Why `provider` doesn't accept `key`, or `None` if it does.
 
     Sends one authenticated request that costs nothing, counting a prompt's tokens, with the
@@ -149,9 +149,13 @@ def check_api_key(provider: str, key: str, config: Config) -> str | None:
     except anthropic.PermissionDeniedError:
         return f"the key may not use {config.models.for_role(role)}"
     except anthropic.APIStatusError as error:
-        answer = f"the provider answered with HTTP {error.status_code}: {error.message}"
-        if error.status_code >= 500:
-            answer += "; try again later, or run `vante setup --no-verify` to store it unchecked"
+        # Any other answer, a rate limit or an unknown model included, says nothing about
+        # whether the key is good, so the analyst may want to store it anyway.
+        answer = (
+            f"the provider answered with HTTP {error.status_code}: {error.message}; run "
+            "`vante setup` again later, or `vante setup --no-verify` to store the key without "
+            "checking it"
+        )
         return _redact(answer, key, provider)
     except anthropic.APIConnectionError:
         route = (
@@ -186,17 +190,14 @@ def _parse_role(role: ModelRole | str) -> ModelRole:
 
 
 def _missing_key_message(provider: str) -> str:
-    ignored = [name for name in IGNORED_PROVIDER_VARIABLES[provider] if os.environ.get(name, "")]
+    ignored = ignored_variables_set(provider, os.environ)
     note = (
         f" ({' and '.join(ignored)} {'is' if len(ignored) == 1 else 'are'} set in the "
         "environment, but vante ignores it by design)"
         if ignored
         else ""
     )
-    return (
-        f"no API key configured for provider {provider!r}{note}; "
-        f"run `vante setup` to store one in your keychain, or set {provider_key_variable(provider)}"
-    )
+    return f"no API key configured for provider {provider!r}{note}; {provider_key_advice(provider)}"
 
 
 def _build_anthropic_model(
