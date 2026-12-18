@@ -21,7 +21,6 @@ A specialist is enabled exactly when its allowlist for proposing isn't empty; it
 the `specialists` setting (default: every built-in) leaves the specialist out.
 """
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
@@ -35,7 +34,7 @@ from vante.adapters.registry import (
     Registry,
 )
 from vante.config import DIRECT, Config
-from vante.container_runner import ContainerCli, refuse_root
+from vante.container_runner import ContainerCli, ask_daemon, refuse_root
 from vante.egress import Egress, EgressError, refuse_environment_proxy, resolve_egress
 from vante.keys import adapter_key
 from vante.schema import EntityType
@@ -386,27 +385,9 @@ class _Runtime:
 
 async def _ask_runtime(cli: ContainerCli, binary: str) -> _Runtime:
     try:
-        info = await cli.call(["info", "--format", "{{json .}}"])
+        daemon = await ask_daemon(cli, binary)
     except RunnerError as error:
         return _Runtime(error=str(error))
-    name = Path(binary).name
-    if info.exit_status != 0:
-        lines = info.stderr.strip().splitlines()
-        detail = lines[-1].strip() if lines else f"exit status {info.exit_status}"
-        return _Runtime(error=f"{name}'s daemon doesn't answer: {detail}")
-    try:
-        daemon = json.loads(info.stdout)
-    except ValueError:
-        daemon = None
-    if not isinstance(daemon, dict):
-        daemon = {}
-    # Podman answers `info` with a `host` object, even behind a binary called `docker`.
-    if name == "podman" or isinstance(daemon.get("host"), dict):
-        return _Runtime(podman=True)
-    # Older Docker CLIs exit 0 when the daemon doesn't answer, and say so in the JSON instead.
-    if errors := daemon.get("ServerErrors"):
-        detail = str(errors[-1] if isinstance(errors, list) else errors).strip()
-        return _Runtime(error=f"{name}'s daemon doesn't answer: {detail}")
-    if not daemon.get("ServerVersion"):
-        return _Runtime(error=f"{name}'s daemon doesn't answer: {name} info names no version")
-    return _Runtime()
+    if daemon.down is not None:
+        return _Runtime(error=f"{Path(binary).name}'s daemon doesn't answer: {daemon.down}")
+    return _Runtime(podman=daemon.podman)

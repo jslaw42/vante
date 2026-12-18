@@ -263,6 +263,45 @@ def refuse_root(adapter: str, uid: int | None = None) -> None:
         )
 
 
+@dataclass(frozen=True, kw_only=True)
+class Daemon:
+    """What the container daemon said about itself, through `info`."""
+
+    down: str | None = None
+    """Why the daemon doesn't answer, in the CLI's own words; `None` when it answers."""
+    podman: bool = False
+    info: Mapping[str, Any] = field(default_factory=dict)
+    """`info`'s JSON; empty when the daemon doesn't answer."""
+
+
+async def ask_daemon(cli: ContainerCli, binary: str) -> Daemon:
+    """Ask the container daemon behind `binary` about itself: whether it answers, and whether
+    it is Podman. `RunnerError` if the CLI can't be started at all.
+
+    Exiting 0 isn't enough: older Docker CLIs (around 20.10) print `info`'s JSON with
+    `ServerErrors` and exit 0 when the daemon doesn't answer.
+    """
+    info = await cli.call(["info", "--format", "{{json .}}"])
+    name = Path(binary).name
+    if info.exit_status != 0:
+        lines = info.stderr.strip().splitlines()
+        return Daemon(down=lines[-1].strip() if lines else f"exit status {info.exit_status}")
+    try:
+        daemon = json.loads(info.stdout)
+    except ValueError:
+        daemon = None
+    if not isinstance(daemon, dict):
+        return Daemon(down=f"`{name} info` answered with something other than JSON")
+    # Podman answers `info` with a `host` object, even behind a binary called `docker`.
+    if name == "podman" or isinstance(daemon.get("host"), dict):
+        return Daemon(podman=True, info=daemon)
+    if errors := daemon.get("ServerErrors"):
+        return Daemon(down=str(errors[-1] if isinstance(errors, list) else errors).strip())
+    if not daemon.get("ServerVersion"):
+        return Daemon(down=f"{name} info names no version")
+    return Daemon(info=daemon)
+
+
 @contextlib.asynccontextmanager
 async def container_run(
     cli: ContainerCli,

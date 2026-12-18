@@ -8,7 +8,6 @@ talks to a registry; under a proxy profile it sends nothing direct.
 """
 
 import asyncio
-import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
@@ -29,6 +28,7 @@ from vante.config import DIRECT, Config
 from vante.container_runner import (
     ContainerCli,
     LeftoverState,
+    ask_daemon,
     check_egress_path,
     check_mount,
     remove_stale,
@@ -467,19 +467,13 @@ async def check_runtime(cli: ContainerCli, binary: str) -> Runtime:
             )
             return Runtime(binary=binary, checks=(skipped, context))
     try:
-        info = await cli.call(["info", "--format", "{{json .}}"])
+        answer = await ask_daemon(cli, binary)
     except RunnerError as error:
         return failed(str(error))
-    if info.exit_status != 0:
-        error = _last_line(info.stderr) or f"exit status {info.exit_status}"
-        return failed(f"found, but its daemon doesn't answer: {error}")
-    try:
-        daemon = json.loads(info.stdout)
-        if not isinstance(daemon, dict):
-            raise TypeError
-    except (ValueError, TypeError):
-        return failed(f"found, but `{binary} info` answered with something other than JSON")
-    if binary == "podman" or isinstance(daemon.get("host"), dict):
+    if answer.down is not None:
+        return failed(f"found, but its daemon doesn't answer: {answer.down}")
+    daemon = answer.info
+    if answer.podman:
         version = daemon.get("version")
         number = version.get("Version") if isinstance(version, dict) else None
         detail = (

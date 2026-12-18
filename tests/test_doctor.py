@@ -187,6 +187,36 @@ async def test_a_daemon_that_doesnt_answer_is_named_with_the_clis_error(
     assert check(report.adapters, "subfinder").status is Status.FAILED
 
 
+DAEMON_DOWN = (
+    "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. "
+    "Is the docker daemon running?"
+)
+
+
+@pytest.mark.parametrize(
+    ("info", "reason"),
+    [
+        ({"ServerErrors": [DAEMON_DOWN], "ServerVersion": ""}, DAEMON_DOWN),
+        ({"ServerVersion": ""}, "docker info names no version"),
+        ({}, "docker info names no version"),
+    ],
+    ids=["server-errors", "empty-server-version", "empty-json"],
+)
+async def test_a_docker_info_that_exits_0_without_a_daemon_is_a_daemon_that_doesnt_answer(
+    info: dict[str, object], reason: str, pinned: Registry, project: Path
+) -> None:
+    # Older Docker CLIs (around 20.10) report a dead daemon inside `info`'s JSON and exit 0.
+    containers = FakeContainerCli(info=info)
+
+    report = await diagnose(pinned, containers, Config(), project=project, env={})
+
+    docker = check(report.runtime, "docker")
+    assert docker.status is Status.FAILED
+    assert docker.detail == f"found, but its daemon doesn't answer: {reason}"
+    assert check(report.adapters, "subfinder").status is Status.FAILED
+    assert not report.ok
+
+
 async def test_a_remote_docker_context_is_unsupported_and_shown_without_credentials(
     pinned: Registry, project: Path
 ) -> None:
