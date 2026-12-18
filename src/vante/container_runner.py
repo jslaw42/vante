@@ -166,7 +166,8 @@ class Completed:
 
     @property
     def reason(self) -> str:
-        """Why the command failed: its last line on stderr, or its exit status."""
+        """What the command said last: its last line on stderr, or its exit status if stderr is
+        empty. Used to say why a command failed or gave no useful answer."""
         lines = self.stderr.strip().splitlines()
         return lines[-1].strip() if lines else f"exit status {self.exit_status}"
 
@@ -301,7 +302,7 @@ async def ask_daemon(cli: ContainerCli, binary: str) -> DaemonAnswer:
     except ValueError:
         daemon = None
     if not isinstance(daemon, dict):
-        return DaemonAnswer(down=f"`{name} info` printed no JSON")
+        return DaemonAnswer(down=f"`{name} info` printed no JSON object")
     # Podman answers `info` with a `host` object, even behind a binary called `docker`.
     if name == "podman" or isinstance(daemon.get("host"), dict):
         return DaemonAnswer(podman=True, info=daemon)
@@ -947,8 +948,7 @@ async def remove_stale(cli: ContainerCli) -> list[Leftover]:
             ]
         )
         if listed.exit_status != 0:
-            error = listed.stderr.strip().splitlines()[-1:] or [f"exit {listed.exit_status}"]
-            raise RunnerError(f"vante couldn't list the leftover {kind}s: {error[0]}")
+            raise RunnerError(f"vante couldn't list the leftover {kind}s: {listed.reason}")
         listings.append((kind, removal, _leases(listed.stdout)))
     found = []
     for kind, removal, leases in listings:

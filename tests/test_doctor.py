@@ -223,7 +223,10 @@ async def test_a_docker_info_that_isnt_json_is_a_daemon_that_doesnt_answer(
 
     docker = check(report.runtime, "docker")
     assert docker.status is Status.FAILED
-    assert docker.detail == "found, but its daemon doesn't answer: `docker info` printed no JSON"
+    assert (
+        docker.detail
+        == "found, but its daemon doesn't answer: `docker info` printed no JSON object"
+    )
 
 
 async def test_a_remote_docker_context_is_unsupported_and_shown_without_credentials(

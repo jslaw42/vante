@@ -22,7 +22,7 @@ from fake_containers import FakeContainerCli, FakeRun, jsonl
 from vante import container_runner
 from vante.adapters.base import AdapterRunError, RunnerError
 from vante.adapters.registry import Registry, load_registry
-from vante.container_runner import Completed, remove_stale
+from vante.container_runner import Completed, DaemonAnswer, remove_stale
 from vante.ingest import IngestError
 from vante.project import init_project, new_investigation
 from vante.runner import run_adapter
@@ -1631,3 +1631,24 @@ async def test_leftovers_are_only_removed_once_both_containers_and_networks_are_
         await remove_stale(containers)
 
     assert not [c for c in containers.calls if c.args[0] == "rm"]
+
+
+@pytest.mark.parametrize(
+    ("stderr", "reason"),
+    [
+        ("Error: first\n  Error: last  \n", "Error: last"),
+        ("", "exit status 3"),
+        ("  \n", "exit status 3"),
+    ],
+)
+def test_a_completed_command_gives_its_last_stderr_line_or_its_exit_status(
+    stderr: str, reason: str
+) -> None:
+    assert Completed(exit_status=3, stdout="", stderr=stderr).reason == reason
+
+
+def test_a_daemon_answer_that_is_down_carries_nothing_else() -> None:
+    with pytest.raises(ValueError, match="doesn't answer"):
+        DaemonAnswer(down="Cannot connect", podman=True)
+    with pytest.raises(ValueError, match="doesn't answer"):
+        DaemonAnswer(down="Cannot connect", info={"ServerVersion": "28.0.0"})

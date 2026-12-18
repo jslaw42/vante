@@ -636,5 +636,5 @@ async def test_an_info_that_isnt_json_makes_container_adapters_unavailable(binar
     by_name = {a.name: a for a in mapper.adapters}
     assert by_name["subfinder"].state is AdapterState.UNAVAILABLE
     assert by_name["subfinder"].reason == (
-        f"{binary}'s daemon doesn't answer: `{binary} info` printed no JSON"
+        f"{binary}'s daemon doesn't answer: `{binary} info` printed no JSON object"
     )
