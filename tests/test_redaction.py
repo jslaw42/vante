@@ -1511,6 +1511,7 @@ def test_invalid_global_config_withholds_secret_values_its_errors_would_echo(
 def test_usage_errors_win_over_an_invalid_global_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], usage_error: str
 ) -> None:
+    from rich.text import Text
     from typer.testing import CliRunner
 
     from vante.cli import app
@@ -1520,8 +1521,10 @@ def test_usage_errors_win_over_an_invalid_global_config(
     result = CliRunner().invoke(app, args)
 
     assert result.exit_code == 2
-    assert usage_error in result.output
-    assert "container.cli" not in result.output
+    # Rich colours the usage error when it detects CI, splitting the text with ANSI codes.
+    rendered = Text.from_ansi(result.output).plain
+    assert usage_error in rendered
+    assert "container.cli" not in rendered
 
 
 def test_help_wins_over_an_invalid_global_config(
