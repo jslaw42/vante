@@ -1925,3 +1925,14 @@ def test_the_cli_registers_the_keys_of_the_adapters_it_knows_at_start(
     CliRunner().invoke(cli_module.app, ["ls"])
 
     assert process_redactor().redact_text("hibp-keychain-only-15") == "[REDACTED:keys.hibp]"
+
+
+def test_overlapping_secrets_are_redacted_whole() -> None:
+    redactor = Redactor({"keys.a": "ABCDEFGH", "keys.b": "EFGHIJKL"})
+
+    assert redactor.redact_text("x ABCDEFGHIJKL y") == "x [REDACTED:keys.a] y"
+    assert (
+        redactor.redact_text("x EFGHIJKLMN ABCDEFGH") == "x [REDACTED:keys.b]MN [REDACTED:keys.a]"
+    )
+    assert redactor.redact_bytes(b"\xffABCDEFGHIJKL") == b"\xff[REDACTED:keys.a]"
+    assert b"".join(redactor.redact_chunks([b"ABCDEF", b"GHIJ", b"KL!"])) == (b"[REDACTED:keys.a]!")

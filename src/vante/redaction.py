@@ -1,8 +1,8 @@
 """Redact configured and keychain secrets before storage or output (ADR-0014).
 
 Every secret value of at least `MIN_SECRET_LENGTH` characters is replaced with
-``[REDACTED:<config key>]``, matching longest values first in a single pass, also where a
-URL percent-encodes it.
+``[REDACTED:<config key>]``, matching longest values first, also where a URL
+percent-encodes it. Secrets that overlap in the text are redacted together, as one run.
 This module is framework-free (ADR-0005) so the store, runner, logging and future
 LangGraph checkpoint serializer can all share one `Redactor`.
 """
@@ -13,7 +13,7 @@ import sys
 import threading
 import traceback
 import warnings
-from collections.abc import Generator, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from types import TracebackType
@@ -54,6 +54,38 @@ class _Compiled:
 
 
 _EMPTY = _Compiled(pattern=None)
+
+
+def _spans[T: (str, bytes)](
+    pattern: re.Pattern[T], data: T
+) -> Iterator[tuple[int, int, re.Match[T]]]:
+    """``(start, end, first match)`` for each run of overlapping secrets in `data`.
+
+    Matches don't overlap, so a secret starting inside another one's match, and ending past
+    it, extends the run; the run is redacted whole, under the first secret's key.
+    """
+    pos = 0
+    while (match := pattern.search(data, pos)) is not None:
+        start, end = match.span()
+        inner = start + 1
+        while inner < end:
+            if (extension := pattern.match(data, inner)) is not None:
+                end = max(end, extension.end())
+            inner += 1
+        yield start, end, match
+        pos = end
+
+
+def _substituted[T: (str, bytes)](
+    pattern: re.Pattern[T], data: T, placeholder: Callable[[re.Match[T]], T]
+) -> Iterator[T]:
+    """`data` in pieces, with each run `_spans` finds replaced by its `placeholder`."""
+    pos = 0
+    for start, end, match in _spans(pattern, data):
+        yield data[pos:start]
+        yield placeholder(match)
+        pos = end
+    yield data[pos:]
 
 
 class Redactor:
@@ -105,14 +137,14 @@ class Redactor:
         compiled = self._compiled
         if compiled.pattern is None or not text:
             return text
-        return compiled.pattern.sub(compiled.text_placeholder, text)
+        return "".join(_substituted(compiled.pattern, text, compiled.text_placeholder))
 
     def redact_bytes(self, data: bytes) -> bytes:
         """Replace exact UTF-8 secret sequences even in otherwise binary data."""
         compiled = self._compiled
         if compiled.byte_pattern is None:
             return data
-        return compiled.byte_pattern.sub(compiled.byte_placeholder, data)
+        return b"".join(_substituted(compiled.byte_pattern, data, compiled.byte_placeholder))
 
     def redact_chunks(self, chunks: Iterable[bytes]) -> Iterator[bytes]:
         """Keep enough undecided bytes for the longest secret spanning a chunk boundary."""
@@ -124,22 +156,25 @@ class Redactor:
         pending = b""
         for chunk in chunks:
             data = pending + chunk
+            # A match starting before the cutoff is wholly in `data`; one after may not be yet.
             cutoff = max(0, len(data) - compiled.overlap)
-            # Finish any match starting before the cutoff, even if it ends beyond it.
             start = 0
+            undecided = cutoff
             out = bytearray()
-            for match in pattern.finditer(data):
-                if match.start() >= cutoff:
+            for span_start, span_end, match in _spans(pattern, data):
+                if span_end > cutoff:
+                    # Another match starting past the cutoff could still extend this span.
+                    undecided = min(span_start, cutoff)
                     break
-                out.extend(data[start : match.start()])
+                out.extend(data[start:span_start])
                 out.extend(compiled.byte_placeholder(match))
-                start = match.end()
-            out.extend(data[start:cutoff])
-            pending = data[max(start, cutoff) :]
+                start = span_end
+            out.extend(data[start:undecided])
+            pending = data[max(start, undecided) :]
             if out:
                 yield bytes(out)
         if pending:
-            yield pattern.sub(compiled.byte_placeholder, pending)
+            yield b"".join(_substituted(pattern, pending, compiled.byte_placeholder))
 
     def redact_json(self, value: JsonValue) -> JsonValue:
         """Recursively redact every string (keys and values) in a JSON value."""
