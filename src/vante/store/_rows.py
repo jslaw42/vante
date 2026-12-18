@@ -595,6 +595,49 @@ def list_leads(
     return _leads(conn, where, params)
 
 
+def leads_with_subjects(
+    conn: sqlite3.Connection,
+    investigation: str,
+    specialist: str,
+    subjects: Collection[VanteId],
+) -> list[Lead]:
+    """The investigation's leads for `specialist` whose subject set is `subjects`, any state."""
+    inv_id = investigation_number(conn, investigation)
+    wanted = {resolve(conn, number(s, IdKind.ENTITY)) for s in subjects}
+    candidates = _leads(
+        conn, "leads.investigation_id = ? AND leads.specialist = ?", [inv_id, specialist]
+    )
+    return [
+        lead for lead in candidates if {number(s, IdKind.ENTITY) for s in lead.subjects} == wanted
+    ]
+
+
+def new_entities_of_lead(conn: sqlite3.Connection, lead_number: int) -> list[StoredEntity]:
+    """Current entities whose first evidence (lowest ID) is a run of the lead, oldest first.
+
+    Every attempt's runs count, so what an interrupted attempt stored first still counts
+    when a later attempt finds it again (ADR-0023).
+    """
+    lead(conn, lead_number)  # raises UnknownIdError if there is none
+    rows = conn.execute(
+        """
+        SELECT entity_evidence.entity_id AS id
+        FROM entity_evidence JOIN entities ON entities.id = entity_evidence.entity_id
+        WHERE entities.merged_into IS NULL AND entity_evidence.entity_id IN (
+            SELECT entity_id FROM entity_evidence
+            WHERE evidence_id IN (SELECT evidence_id FROM lead_runs WHERE lead_id = :lead)
+        )
+        GROUP BY entity_evidence.entity_id
+        HAVING min(entity_evidence.evidence_id) IN (
+            SELECT evidence_id FROM lead_runs WHERE lead_id = :lead
+        )
+        ORDER BY entity_evidence.entity_id
+        """,
+        {"lead": lead_number},
+    ).fetchall()
+    return [entity(conn, row_id(row)) for row in rows]
+
+
 def audit_entry(conn: sqlite3.Connection, row_number: int) -> AuditEntry:
     row = conn.execute(
         """

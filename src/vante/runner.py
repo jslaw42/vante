@@ -46,6 +46,7 @@ from vante.adapters.registry import (
     UnknownAdapterError,
     bundled_registry,
 )
+from vante.blackboard import Blackboard
 from vante.config import Config, load_config
 from vante.container_runner import ContainerCli, DockerCli, container_run
 from vante.egress import (
@@ -58,10 +59,16 @@ from vante.egress import (
     refuse_unproxyable,
     resolve_egress,
 )
-from vante.ingest import AdapterRunMetadata, AdapterRunSummary, RunnerArtifact, ingest
+from vante.ingest import (
+    AdapterRunMetadata,
+    AdapterRunSummary,
+    AfterIngest,
+    RunnerArtifact,
+    ingest,
+)
 from vante.project import INVESTIGATIONS_DIR
 from vante.schema import ContractRecord, VanteId
-from vante.store import Store, StoredEntity, UnknownIdError
+from vante.store import Lead, Store, StoredEntity, Transaction, UnknownIdError
 
 USER_AGENT = f"vante/{__version__}"
 
@@ -77,6 +84,8 @@ class AdapterRunResult:
     """The entities the run created, as stored, in `summary.new_entities` order."""
     merged_entities: tuple[StoredEntity, ...]
     """The known entities the run merged a hard identifier into, as stored."""
+    proposals: tuple[Lead, ...] = ()
+    """The leads the blackboard proposed for the run's new entities, in its transaction."""
 
 
 async def run_adapter(
@@ -89,6 +98,7 @@ async def run_adapter(
     network: httpcore.AsyncNetworkBackend | None = None,
     registry: Registry | None = None,
     containers: ContainerCli | None = None,
+    blackboard: Blackboard | None = None,
 ) -> AdapterRunResult:
     """Run the adapter named `adapter`, native or container, against `entity` in `investigation`.
 
@@ -100,6 +110,9 @@ async def run_adapter(
     `registry` is where `adapter` is looked up; `None` is the adapters this release ships.
     `containers` is the container CLI a container adapter runs through; `None` is the
     configured `container.cli`.
+    `blackboard` proposes leads for the run's new entities, in the run's transaction, for a
+    run outside any lead such as ``vante dev run``; `None` proposes nothing, as for a run
+    inside a lead, whose proposals come when the lead finishes (ADR-0023).
     """
     install_log_scrubbing()
     registry = bundled_registry() if registry is None else registry
@@ -123,6 +136,20 @@ async def run_adapter(
         )
         egress = resolve_egress(config, manifest.name)
         inputs = (InputEntity(id=target.id, type=target.type, value=target.value),)
+        proposals: list[Lead] = []
+
+        async def propose(tx: Transaction, summary: AdapterRunSummary) -> None:
+            if blackboard is not None:
+                proposals.extend(
+                    await blackboard.propose_for_run(
+                        tx,
+                        investigation,
+                        adapter=manifest.name,
+                        evidence=summary.evidence,
+                        new_entities=summary.new_entities,
+                    )
+                )
+
         if native is not None and transport is not None and egress.proxy is not None:
             raise RunnerError(
                 f"a test transport replaces the egress, so it can't be used under the egress "
@@ -140,17 +167,29 @@ async def run_adapter(
                 raise RunnerError(str(error)) from None
             if transport is None:
                 transport = egress_transport(egress, network)
-            summary = await _run(native, config, store, inputs, investigation, egress, transport)
+            summary = await _run(
+                native, config, store, inputs, investigation, egress, transport, propose
+            )
         else:
             cli = DockerCli(config.container.cli) if containers is None else containers
             summary = await _run_container(
-                cli, config, manifest, store, inputs, investigation, project, egress, registry
+                cli,
+                config,
+                manifest,
+                store,
+                inputs,
+                investigation,
+                project,
+                egress,
+                registry,
+                propose,
             )
         return AdapterRunResult(
             input=target,
             summary=summary,
             new_entities=tuple([await store.get_entity(e) for e in summary.new_entities]),
             merged_entities=tuple([await store.get_entity(e) for e in summary.merged_entities]),
+            proposals=tuple(proposals),
         )
 
 
@@ -181,6 +220,7 @@ async def _run_container(
     project: Path,
     egress: Egress,
     registry: Registry,
+    after: AfterIngest,
 ) -> AdapterRunSummary:
     async with container_run(
         cli,
@@ -204,7 +244,7 @@ async def _run_container(
             exit_status=run.exit_status,
             artifacts=_stderr_artifact(run.stderr),
         )
-        return await ingest(store, metadata, run.records, artifact_dir=run.run_dir)
+        return await ingest(store, metadata, run.records, artifact_dir=run.run_dir, after=after)
 
 
 def _stderr_artifact(stderr: bytes) -> tuple[RunnerArtifact, ...]:
@@ -220,6 +260,7 @@ async def _run[S](
     investigation: str,
     egress: Egress,
     transport: httpx.AsyncBaseTransport,
+    after: AfterIngest,
 ) -> AdapterRunSummary:
     manifest = native.adapter.manifest
     settings = native.settings(config)
@@ -251,7 +292,7 @@ async def _run[S](
             image_digest=None,
             exit_status=0,
         )
-        return await ingest(store, run, records, artifact_dir=artifact_dir)
+        return await ingest(store, run, records, artifact_dir=artifact_dir, after=after)
 
 
 def _command(manifest: AdapterManifest, inputs: Sequence[InputEntity]) -> str:

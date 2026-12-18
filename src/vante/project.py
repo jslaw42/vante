@@ -18,12 +18,13 @@ and `vante.config` owns reading the `vante.toml` files.
 import re
 import shutil
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from vante.config import DIRECT, QUAD9_DOH
+from vante.blackboard import Blackboard
+from vante.config import DEFAULT_MAX_DEPTH, DIRECT, QUAD9_DOH
 from vante.schema import Entity, EntityType, InvalidIdentifierError, normalized_key
-from vante.store import Actor, AnalystInput, Store, StoredEntity, StoreError
+from vante.store import Actor, AnalystInput, Lead, Store, StoredEntity, StoreError
 from vante.store.artifacts import DIRECTORY_NAME as ARTIFACTS_DIR
 from vante.store.store import DATABASE_NAME
 
@@ -47,6 +48,16 @@ _PROJECT_CONFIG = f"""\
 
 # Specialists enabled for this project. Defaults to every built-in specialist.
 # specialists = ["infra-mapper"]
+
+# The auto-approve policy: "off" leaves every lead for you to approve;
+# "passive" approves passive leads as soon as they are proposed. An
+# investigation's vante.toml can choose another.
+# auto_approve = "off"
+
+# How many hops from a seed the blackboard proposes leads on its own. Seeds
+# are depth 0; the lead agent and you can still propose deeper leads.
+# [blackboard]
+# max_depth = {DEFAULT_MAX_DEPTH}
 
 # The DNS-over-HTTPS resolver used for lookups.
 # [dns]
@@ -81,6 +92,9 @@ _INVESTIGATION_CONFIG = f"""\
 # Never put secrets here; vante refuses to load a secret from this file.
 #
 # Settings left at the project's choice are commented out.
+
+# The auto-approve policy for this investigation: "off" or "passive".
+# auto_approve = "off"
 
 # The egress profile adapter runs take: "{DIRECT}", or the name of a profile
 # defined under [egress.profiles.<name>] in the global config. The project's
@@ -192,10 +206,17 @@ class NewInvestigation:
     path: Path
     seeds: list[StoredEntity]
     purpose: str = ""
+    proposals: list[Lead] = field(default_factory=list)
+    """The leads the blackboard proposed for the seeds."""
 
 
 async def new_investigation(
-    project: Path, name: str, seeds: Sequence[str], *, purpose: str = ""
+    project: Path,
+    name: str,
+    seeds: Sequence[str],
+    *,
+    purpose: str = "",
+    blackboard: Blackboard | None = None,
 ) -> NewInvestigation:
     """Create an investigation in `project` with seeds written as `type:value`.
 
@@ -203,6 +224,8 @@ async def new_investigation(
     one leaves no directory or store rows behind. Each seed is stored as an
     entity resting on an analyst input, linked to the investigation, and
     recorded in the audit log alongside the investigation's creation and purpose.
+    `blackboard`, if given, proposes leads for the seeds in the same transaction,
+    even for seeds the project already knew (ADR-0027).
     """
     check_investigation_name(name)
     entities = parse_seeds(seeds)
@@ -211,6 +234,8 @@ async def new_investigation(
         raise ProjectError(f"an investigation named {name!r} already exists: {path}")
     async with await Store.open(project) as store:
         created = False
+        added: list[StoredEntity] = []
+        proposals: list[Lead] = []
         try:
             async with store.write() as tx:
                 try:
@@ -230,6 +255,7 @@ async def new_investigation(
                     stored = await tx.upsert_entity(entity, evidence=evidence)
                     if not await tx.add_seed(name, stored.id):
                         continue
+                    added.append(stored)
                     await tx.append_audit(
                         name,
                         actor=Actor.ANALYST,
@@ -241,6 +267,8 @@ async def new_investigation(
                             "value": stored.value,
                         },
                     )
+                if blackboard is not None:
+                    proposals = await blackboard.propose_for_seeds(tx, name, added)
                 path.mkdir(parents=True)
                 created = True
                 _write_investigation_files(path, name)
@@ -248,7 +276,7 @@ async def new_investigation(
             if created:
                 shutil.rmtree(path, ignore_errors=True)
             raise
-        return NewInvestigation(path, await store.seeds(name), purpose=purpose)
+        return NewInvestigation(path, await store.seeds(name), purpose=purpose, proposals=proposals)
 
 
 def check_investigation_name(name: str) -> None:

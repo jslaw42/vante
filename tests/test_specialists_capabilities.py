@@ -13,7 +13,7 @@ from vante.adapters.base import RunnerError
 from vante.adapters.registry import Registry, load_registry
 from vante.config import Config, ContainerSettings, EgressProfile, EgressSettings
 from vante.container_runner import Completed
-from vante.schema import EntityType
+from vante.schema import EntityType, Scope
 from vante.specialists import (
     AdapterState,
     SessionPulls,
@@ -438,6 +438,44 @@ async def test_effective_accepts_narrows_to_types_an_adapter_for_proposing_takes
 
     assert cap.enabled is True
     assert cap.effective_accepts == frozenset({EntityType.DOMAIN})
+
+
+async def test_a_specialists_scope_is_passive_when_every_adapter_for_proposing_is(
+    tmp_path: Path,
+) -> None:
+    [mapper] = await specialist_capabilities(Config(), fixture_registry(), FakeContainerCli())
+
+    assert [(a.name, a.scope) for a in mapper.adapters] == [
+        ("dns", Scope.PASSIVE),
+        ("subfinder", Scope.PASSIVE),
+    ]
+    assert mapper.scope is Scope.PASSIVE
+
+
+async def test_a_specialists_scope_is_active_when_an_adapter_for_proposing_is_active(
+    tmp_path: Path,
+) -> None:
+    adapters_dir = tmp_path / "adapters"
+    (adapters_dir / "subfinder").mkdir(parents=True)
+    manifest = (REGISTRY_FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
+    (adapters_dir / "subfinder" / "manifest.toml").write_text(
+        manifest.replace('scope = "passive"', 'scope = "active"')
+    )
+    registry = load_registry(adapters_dir=adapters_dir, lock=REGISTRY_FIXTURES / "images.lock")
+    mapper = make_specialist("mapper", {EntityType.DOMAIN}, ("dns", "subfinder"))
+
+    [active] = await specialist_capabilities(
+        Config(), registry, FakeContainerCli(), specialists={"mapper": mapper}
+    )
+    [unavailable] = await specialist_capabilities(
+        Config(),
+        registry,
+        FakeContainerCli(not_installed=True),
+        specialists={"mapper": mapper},
+    )
+
+    assert active.scope is Scope.ACTIVE
+    assert unavailable.scope is Scope.PASSIVE
 
 
 def test_capabilities_submodule_stays_importable_as_a_module() -> None:

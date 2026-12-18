@@ -37,11 +37,12 @@ from vante.config import DIRECT, Config
 from vante.container_runner import ContainerCli, ask_daemon, refuse_root
 from vante.egress import Egress, EgressError, refuse_environment_proxy, resolve_egress
 from vante.keys import adapter_key
-from vante.schema import EntityType
+from vante.schema import EntityType, Scope
 from vante.specialists.definition import (
     Specialist,
     UnknownSpecialistError,
     adapter_accepts,
+    adapter_scope,
     bundled_specialists,
 )
 from vante.tools import SettingSource
@@ -87,6 +88,8 @@ class AdapterCapability:
     """Why the adapter is unavailable; `None` when runnable or pullable."""
     accepts: frozenset[EntityType] = frozenset()
     """Entity types this adapter takes, from its manifest."""
+    scope: Scope = Scope.PASSIVE
+    """Whether the adapter only queries third parties or touches the subject's systems."""
 
     @property
     def runnable(self) -> bool:
@@ -149,6 +152,14 @@ class SpecialistCapabilities:
         takes (ADR-0023): what the blackboard proposes it for."""
         covered = frozenset().union(*(a.accepts for a in self.proposing_allowlist))
         return self.specialist.accepts & covered
+
+    @property
+    def scope(self) -> Scope:
+        """The scope of a lead for this specialist (ADR-0023): active if any adapter on its
+        allowlist for proposing is active, else passive."""
+        if any(a.scope is Scope.ACTIVE for a in self.proposing_allowlist):
+            return Scope.ACTIVE
+        return Scope.PASSIVE
 
 
 async def specialist_capabilities(
@@ -249,7 +260,11 @@ class _AdapterChecker:
         adapter = self._registry.get(name)
         state, reason = await self._state(adapter)
         result = AdapterCapability(
-            name=name, state=state, reason=reason, accepts=frozenset(adapter_accepts(adapter))
+            name=name,
+            state=state,
+            reason=reason,
+            accepts=frozenset(adapter_accepts(adapter)),
+            scope=adapter_scope(adapter),
         )
         self._adapters[name] = result
         return result

@@ -241,6 +241,31 @@ class Transaction:
             )
         )
 
+    async def get_entity(self, entity: VanteId) -> StoredEntity:
+        """The entity with this ID as this transaction sees it. Raises `UnknownIdError`."""
+        row_number = _rows.number(entity, IdKind.ENTITY)
+        return await self._run(lambda conn: _rows.entity(conn, row_number))
+
+    async def get_lead(self, lead: VanteId) -> Lead:
+        """The lead with this ID as this transaction sees it. Raises `UnknownIdError`."""
+        row_number = _rows.number(lead, IdKind.LEAD)
+        return await self._run(lambda conn: _rows.lead(conn, row_number))
+
+    async def leads_with_subjects(
+        self, investigation: str, *, specialist: str, subjects: Collection[VanteId]
+    ) -> list[Lead]:
+        """The investigation's leads for `specialist` with exactly this subject set, in any
+        state, oldest first. Merged-away subjects count as the entity they were merged into."""
+        return await self._run(
+            lambda conn: _rows.leads_with_subjects(conn, investigation, specialist, subjects)
+        )
+
+    async def new_entities(self, lead: VanteId) -> list[StoredEntity]:
+        """The lead's new entities, oldest first: those whose first evidence (lowest evidence
+        ID) is a run from any attempt of the lead (ADR-0023). Merges aren't new."""
+        row_number = _rows.number(lead, IdKind.LEAD)
+        return await self._run(lambda conn: _rows.new_entities_of_lead(conn, row_number))
+
     async def _run[T](self, work: Callable[[sqlite3.Connection], T]) -> T:
         if not self._open:
             raise StoreError("the transaction has ended; start a new one with Store.write()")

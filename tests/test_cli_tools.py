@@ -364,7 +364,7 @@ def test_info_shows_an_egress_pin_and_the_layer_that_set_it(project: Path) -> No
 
 
 def test_info_inside_an_investigation_applies_its_config(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    project: Path, monkeypatch: pytest.MonkeyPatch, containers: FakeContainerCli
 ) -> None:
     assert runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"]).exit_code == 0
     config = project / "investigations" / "acme" / "vante.toml"

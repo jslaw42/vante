@@ -29,7 +29,7 @@ from pydantic_core import ErrorDetails, PydanticCustomError
 
 from vante.adapters.registry import ContainerAdapter, RegisteredAdapter, Registry
 from vante.config import ModelId, SpecialistName
-from vante.schema import EntityType
+from vante.schema import EntityType, Scope
 
 DEFAULT_MAX_STEPS = 20
 """Default step limit for a specialist run when its definition omits ``max_steps``."""
@@ -168,6 +168,13 @@ def adapter_accepts(adapter: RegisteredAdapter) -> Collection[EntityType]:
     if isinstance(adapter, ContainerAdapter):
         return adapter.manifest_file.accepts
     return adapter.manifest.accepts
+
+
+def adapter_scope(adapter: RegisteredAdapter) -> Scope:
+    """Whether `adapter` is passive or active, even when a container adapter isn't pinned yet."""
+    if isinstance(adapter, ContainerAdapter):
+        return adapter.manifest_file.scope
+    return adapter.manifest.scope
 
 
 def _split_front_matter(path: Path, text: str) -> tuple[str, str]:

@@ -15,7 +15,8 @@ from typer.testing import CliRunner
 from vante import cli
 from vante.adapters.registry import load_registry
 from vante.cli import app
-from vante.store import AdapterRun, ArtifactRef, Snapshot, Store
+from vante.schema import IdKind, VanteId
+from vante.store import Actor, AdapterRun, ArtifactRef, Lead, LeadState, Snapshot, Store
 
 runner = CliRunner()
 
@@ -29,6 +30,7 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
     monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx.MockTransport(replay_fixtures))
+    monkeypatch.setattr(cli, "container_cli", FakeContainerCli)
 
 
 @pytest.fixture
@@ -70,7 +72,55 @@ def test_dev_run_prints_the_evidence_and_the_new_entities(project: Path) -> None
         "e4  domain  mail.example.com\n"
         "e5  domain  ns1.example.com\n"
         "e6  domain  ns2.example.com\n"
+        "Proposed leads:\n"
+        "l2  infra-mapper  proposed  3 new Domains from dns run v2\n"
     )
+
+
+def leads(project: Path, investigation: str = "acme") -> list[Lead]:
+    async def read() -> list[Lead]:
+        async with await Store.open(project) as store:
+            return await store.list_leads(investigation)
+
+    return asyncio.run(read())
+
+
+def test_dev_run_proposes_one_lead_per_run_for_the_entities_it_created(project: Path) -> None:
+    new_investigation("acme", "domain:example.com")
+
+    result = runner.invoke(app, ["dev", "run", "dns", "e1"])
+
+    assert result.exit_code == 0, result.output
+    seed_lead, run_lead = leads(project)
+    assert seed_lead.subjects == (VanteId(IdKind.ENTITY, 1),)
+    assert run_lead.specialist == "infra-mapper"
+    assert run_lead.subjects == tuple(VanteId(IdKind.ENTITY, n) for n in (4, 5, 6))
+    assert run_lead.depth == 0
+    assert run_lead.proposed_by is Actor.BLACKBOARD
+    assert run_lead.rationale == "3 new Domains from dns run v2"
+
+
+def test_rerunning_the_same_output_proposes_nothing(project: Path) -> None:
+    new_investigation("acme", "domain:example.com")
+    runner.invoke(app, ["dev", "run", "dns", "e1"])
+    before = leads(project)
+
+    result = runner.invoke(app, ["dev", "run", "dns", "e1"])
+
+    assert result.exit_code == 0, result.output
+    assert "Proposed leads" not in result.output
+    assert leads(project) == before
+
+
+def test_under_passive_a_dev_runs_lead_is_auto_approved(project: Path) -> None:
+    (project / "vante.toml").write_text('auto_approve = "passive"\n')
+    new_investigation("acme", "domain:example.com")
+
+    result = runner.invoke(app, ["dev", "run", "dns", "e1"])
+
+    assert result.exit_code == 0, result.output
+    assert "l2  infra-mapper  approved  3 new Domains from dns run v2\n" in result.output
+    assert [lead.state for lead in leads(project)] == [LeadState.APPROVED] * 2
 
 
 def investigations_of_evidence(project: Path) -> list[str]:
@@ -262,6 +312,8 @@ def test_dev_run_runs_a_container_adapter_and_prints_what_it_found(
         "Ran subfinder on e1 (domain example.com) in investigation acme: evidence v2\n"
         "New entities:\n"
         "e2  domain  www.example.com\n"
+        "Proposed leads:\n"
+        "l2  infra-mapper  proposed  1 new Domain from subfinder run v2\n"
     )
     [evidence] = [e.record for e in snapshot(project).evidence if isinstance(e.record, AdapterRun)]
     assert evidence.image_digest == "sha256:" + "ab" * 32
@@ -279,8 +331,8 @@ def test_a_broken_adapter_manifest_is_an_error_naming_the_file(
     manifest = tmp_path / "adapters" / "broken" / "manifest.toml"
     manifest.parent.mkdir(parents=True)
     manifest.write_text("accepts = []\n")
-    use_registry(monkeypatch, tmp_path / "adapters")
     new_investigation("acme", "domain:example.com")
+    use_registry(monkeypatch, tmp_path / "adapters")
 
     result = runner.invoke(app, ["dev", "run", "dns", "e1"])
 

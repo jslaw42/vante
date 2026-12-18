@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from vante.config import Config, ConfigError, load_config, setting_source
+from vante.config import AutoApprovePolicy, Config, ConfigError, load_config, setting_source
 
 QUAD9 = "https://dns.quad9.net/dns-query"
 
@@ -1125,3 +1125,69 @@ def test_llm_egress_requires_socks5h_after_merging_profiles(
     with pytest.raises(ConfigError, match=r"llm\.egress.*corp.*socks5h") as error:
         load_config(env=env)
     assert "hunter2" not in str(error.value)
+
+
+def test_auto_approve_defaults_to_off_and_max_depth_to_two(env: dict[str, str]) -> None:
+    config = load_config(env=env)
+
+    assert config.auto_approve is AutoApprovePolicy.OFF
+    assert config.blackboard.max_depth == 2
+
+
+def test_the_investigation_auto_approve_policy_wins_over_the_projects(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    project = write(tmp_path / "project" / "vante.toml", 'auto_approve = "passive"\n').parent
+    assert load_config(project_dir=project, env=env).auto_approve is AutoApprovePolicy.PASSIVE
+
+    investigation = write(tmp_path / "inv" / "vante.toml", 'auto_approve = "off"\n').parent
+    config = load_config(project_dir=project, investigation_dir=investigation, env=env)
+
+    assert config.auto_approve is AutoApprovePolicy.OFF
+
+
+def test_an_unknown_auto_approve_policy_is_refused(env: dict[str, str], tmp_path: Path) -> None:
+    project_toml = write(tmp_path / "project" / "vante.toml", 'auto_approve = "everything"\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(project_dir=project_toml.parent, env=env)
+
+    assert "auto_approve" in str(excinfo.value)
+
+
+def test_auto_approve_is_refused_in_the_global_config(env: dict[str, str], tmp_path: Path) -> None:
+    config_toml = write(global_config(env), 'auto_approve = "passive"\n')
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_with(env, config_toml, "global")
+
+    assert "auto_approve" in str(excinfo.value)
+
+
+def test_the_project_config_sets_the_blackboards_depth_cap(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    project = write(tmp_path / "project" / "vante.toml", "[blackboard]\nmax_depth = 0\n").parent
+
+    assert load_config(project_dir=project, env=env).blackboard.max_depth == 0
+
+
+@pytest.mark.parametrize("layer", ["global", "investigation"])
+def test_the_blackboards_depth_cap_is_refused_outside_the_project_config(
+    env: dict[str, str], tmp_path: Path, layer: str
+) -> None:
+    config_toml = write(layer_file(env, tmp_path, layer), "[blackboard]\nmax_depth = 5\n")
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_with(env, config_toml, layer)
+
+    assert "blackboard" in str(excinfo.value)
+
+
+def test_a_negative_depth_cap_is_refused(env: dict[str, str], tmp_path: Path) -> None:
+    project_toml = write(tmp_path / "project" / "vante.toml", "[blackboard]\nmax_depth = -1\n")
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(project_dir=project_toml.parent, env=env)
+
+    assert "max_depth" in str(excinfo.value)
