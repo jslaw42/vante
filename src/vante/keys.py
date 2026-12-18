@@ -11,6 +11,7 @@ where a key comes from without loading it (ADR-0005).
 """
 
 from collections.abc import Mapping
+from enum import Enum
 
 import keyring
 import keyring.errors
@@ -24,15 +25,25 @@ KEYRING_SERVICE = "vante"
 PROVIDER_NAMES = {"anthropic": "Anthropic"}
 """Each LLM provider's name as the analyst reads it."""
 
+
+class IgnoredVariable(Enum):
+    """Why vante ignores one of a provider SDK's variables: what replaces it."""
+
+    KEY = "key"
+    """A key, a token or the URL the key goes to: vante's own key sources replace it."""
+    PROXY = "proxy"
+    """A proxy: the egress profile ``llm.egress`` names replaces it."""
+
+
 IGNORED_PROVIDER_VARIABLES = {
-    "anthropic": (
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "ANTHROPIC_BASE_URL",
-        "ANTHROPIC_PROXY",
-    ),
+    "anthropic": {
+        "ANTHROPIC_API_KEY": IgnoredVariable.KEY,
+        "ANTHROPIC_AUTH_TOKEN": IgnoredVariable.KEY,
+        "ANTHROPIC_BASE_URL": IgnoredVariable.KEY,
+        "ANTHROPIC_PROXY": IgnoredVariable.PROXY,
+    },
 }
-"""Each provider SDK's variables that vante pins away (ADR-0025); `vante setup` and
+"""Each provider SDK's variables that vante pins away (ADR-0025), and why; `vante setup` and
 `vante doctor` say so when one is set, so its being ignored isn't a surprise."""
 
 
@@ -62,14 +73,18 @@ def provider_key_variable(provider: str) -> str:
     return f"VANTE_PROVIDERS__{provider.upper()}__API_KEY"
 
 
-def ignored_variables_set(provider: str, env: Mapping[str, str]) -> list[str]:
+def ignored_variables_in(provider: str, env: Mapping[str, str]) -> dict[str, IgnoredVariable]:
     """The variables of `provider`'s SDK that are set in the environment `env`, although vante
-    ignores them."""
-    return [name for name in IGNORED_PROVIDER_VARIABLES[provider] if env.get(name, "")]
+    ignores them, each with why."""
+    return {
+        name: kind
+        for name, kind in IGNORED_PROVIDER_VARIABLES[provider].items()
+        if env.get(name, "")
+    }
 
 
 def provider_key_advice(provider: str) -> str:
-    """How the analyst gives vante `provider`'s Provider key, wherever one is missing."""
+    """How the analyst gives vante `provider`'s provider key, wherever one is missing."""
     return (
         "run `vante setup` to store one in the OS keychain, or set "
         f"{provider_key_variable(provider)}"
@@ -121,18 +136,16 @@ def keychain_usable() -> bool:
 
     Backends below priority 1 are `keyring`'s placeholders for "none" and the plaintext files
     of ``keyrings.alt``, which would write the key to disk. A chainer, which `keyring` ranks 10
-    whatever it chains, stores the key in the first backend it chains, so that one must rank 1
-    or more. A backend that raises when asked its priority, as SecretService does without
-    D-Bus, isn't usable: `keyring` itself deems such a backend not viable.
+    whatever it chains, stores the key in the first backend it chains that doesn't raise
+    `NotImplementedError`, so every one it chains must rank 1 or more; otherwise a read-only
+    keychain could pass the key on to a file. A backend that raises when asked its priority, as
+    SecretService does without D-Bus, isn't usable: `keyring` itself deems such a backend not
+    viable.
     """
     try:
         backend = keyring.get_keyring()
-        if isinstance(backend, ChainerBackend):
-            chained = backend.backends
-            if not chained:
-                return False
-            backend = chained[0]
-        return float(backend.priority) >= 1
+        chained = backend.backends if isinstance(backend, ChainerBackend) else [backend]
+        return bool(chained) and all(float(each.priority) >= 1 for each in chained)
     except Exception:  # whatever a backend raises, as `keyring`'s own `viable` does
         return False
 

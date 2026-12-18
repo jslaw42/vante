@@ -43,7 +43,8 @@ from vante.egress import (
     resolve_llm_egress,
 )
 from vante.keys import (
-    ignored_variables_set,
+    IgnoredVariable,
+    ignored_variables_in,
     provider_account,
     provider_key,
     provider_key_advice,
@@ -148,9 +149,15 @@ def check_provider_key(provider: str, key: str, config: Config) -> str | None:
         return "the provider refused the key"
     except anthropic.PermissionDeniedError:
         return f"the key may not use {config.models.for_role(role)}"
+    except anthropic.NotFoundError:
+        # Storing the key wouldn't help: every session would ask for the same model.
+        return (
+            f"the provider doesn't know the model {config.models.for_role(role)}; fix [models] "
+            "in the global config"
+        )
     except anthropic.APIStatusError as error:
-        # Any other answer, a rate limit or an unknown model included, says nothing about
-        # whether the key is good, so the analyst may want to store it anyway.
+        # A rate limit or an outage isn't the provider accepting the key, so it isn't stored
+        # (docs/design.md §2); the analyst may try again or store it unchecked.
         answer = (
             f"the provider answered with HTTP {error.status_code}: {error.message}; run "
             "`vante setup` again later, or `vante setup --no-verify` to store the key without "
@@ -190,7 +197,11 @@ def _parse_role(role: ModelRole | str) -> ModelRole:
 
 
 def _missing_key_message(provider: str) -> str:
-    ignored = ignored_variables_set(provider, os.environ)
+    ignored = [
+        name
+        for name, kind in ignored_variables_in(provider, os.environ).items()
+        if kind is IgnoredVariable.KEY
+    ]
     note = (
         f" ({' and '.join(ignored)} {'is' if len(ignored) == 1 else 'are'} set in the "
         "environment, but vante ignores it by design)"

@@ -46,9 +46,10 @@ from vante.egress import (
 from vante.keys import (
     KEYRING_SERVICE,
     PROVIDER_NAMES,
+    IgnoredVariable,
     adapter_key,
     configured_providers,
-    ignored_variables_set,
+    ignored_variables_in,
     keyring_account,
     provider_key_advice,
     provider_key_source,
@@ -557,20 +558,20 @@ async def _image_check(cli: ContainerCli, name: str, image: PinnedImage, *, need
 def ignored_variables(provider: str, env: Mapping[str, str] | None = None) -> tuple[Check, ...]:
     """A warning for each variable of `provider`'s SDK that is set, since vante ignores it."""
     name = PROVIDER_NAMES[provider]
+    replacements = {
+        IgnoredVariable.KEY: f"vante's {name} key comes only from "
+        f"{provider_key_variable(provider)}, the global config or the OS keychain",
+        IgnoredVariable.PROXY: f"vante's {name} calls go out through the egress profile "
+        "llm.egress names in the global config",
+    }
+    ignored = ignored_variables_in(provider, os.environ if env is None else env)
     return tuple(
         Check(
             name=variable,
             status=Status.WARNING,
-            detail="is set, but vante ignores it: "
-            + (
-                f"vante's {name} calls go out through the egress profile llm.egress names in "
-                "the global config"
-                if variable.endswith("_PROXY")
-                else f"vante's {name} key comes only from {provider_key_variable(provider)}, "
-                "the global config or the OS keychain"
-            ),
+            detail=f"is set, but vante ignores it: {replacements[kind]}",
         )
-        for variable in ignored_variables_set(provider, os.environ if env is None else env)
+        for variable, kind in ignored.items()
     )
 
 

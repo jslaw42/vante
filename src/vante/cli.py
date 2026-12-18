@@ -41,7 +41,7 @@ from vante.inspect import (
     render_graph,
     render_investigations,
 )
-from vante.keys import providers_without_key
+from vante.keys import PROVIDER_NAMES, provider_key_advice, providers_without_key
 from vante.project import (
     CONFIG_NAME,
     INVESTIGATIONS_DIR,
@@ -94,8 +94,13 @@ def _print_version(value: bool) -> None:
         raise typer.Exit
 
 
-def _fail(message: str) -> NoReturn:
+def _error(message: str) -> None:
+    """Print `message` as an ``error:`` line on stderr; every one goes through here."""
     typer.echo(f"error: {message}", err=True)
+
+
+def _fail(message: str) -> NoReturn:
+    _error(message)
     raise typer.Exit(1)
 
 
@@ -148,24 +153,31 @@ def _offer_setup() -> None:
         config = load_config()
     except ConfigError:
         return  # `vante setup` and `vante doctor` say what is wrong with it
-    if not providers_without_key(config):
-        return
-    if not interactive():
-        typer.echo(
-            "No LLM provider key is configured; run `vante setup` before you open a session."
-        )
-        return
     # Nothing in the offer stops `init`: it needs neither the key nor the images.
     try:
+        missing = providers_without_key(config)
+        if not missing:
+            return
+        if not interactive():
+            for provider in missing:
+                typer.echo(
+                    f"No {PROVIDER_NAMES[provider]} API key is configured, so sessions can't "
+                    f"start; {provider_key_advice(provider)}"
+                )
+            return
         if typer.confirm(
             "No LLM provider key is configured. Run `vante setup` first?", default=True
         ):
             _run_setup()
         return
     except _SETUP_ERRORS as error:
-        typer.echo(f"error: {error}", err=True)
+        _error(str(error))
     except (typer.Abort, KeyboardInterrupt):  # Ctrl-D or Ctrl-C
         typer.echo()
+    except typer.Exit:
+        raise  # a deliberate exit, not a surprise to report
+    except Exception as error:  # a keychain backend's or the provider client's own surprise
+        _error(f"{type(error).__name__}: {error}")
     typer.echo("Setup stopped; creating the project anyway. Run `vante setup` to finish it.")
 
 
