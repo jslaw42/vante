@@ -721,6 +721,7 @@ async def test_find_entities_lists_the_identifier_spelled_otherwise_first_and_on
     second = await tools.find_entities(EntityType.DOMAIN, "ACME.example", offset=2)
 
     assert [e["id"] for e in first["entities"]] == [acme, sub]
+    assert "offset=2)" in first["truncated"]
     assert [e["id"] for e in second["entities"]] == [other]
     assert "truncated" not in second
 
@@ -754,3 +755,31 @@ async def test_an_offset_past_the_end_says_so(
     result = await call(tools)
 
     assert result[note] == message
+
+
+async def test_find_entities_matches_a_soft_type_by_substring_only(
+    store: Store, tools: AgentTools
+) -> None:
+    evidence = await analyst_input(store)
+    await add_entity(store, EntityType.DOMAIN, "acme.example", evidence)
+
+    result = await tools.find_entities(EntityType.ORGANIZATION, "ACME.example.")
+
+    assert result == {"entities": []}
+
+
+async def test_lead_lists_say_when_an_offset_is_past_the_end(
+    store: Store, tools: AgentTools
+) -> None:
+    evidence = await analyst_input(store)
+    lead = await add_lead(
+        store, [await add_entity(store, EntityType.DOMAIN, "acme.example", evidence)]
+    )
+
+    leads = await tools.open_leads(offset=4)
+    subjects = await tools.get_lead(lead, subjects_offset=2)
+    runs = await tools.get_lead(lead, runs_offset=1)
+
+    assert leads["truncated"] == "Offset 4 is past the end: 1 open leads in total."
+    assert subjects["subjects_truncated"] == "Offset 2 is past the end: 1 subjects in total."
+    assert runs["runs_truncated"] == "Offset 1 is past the end: 0 runs in total."

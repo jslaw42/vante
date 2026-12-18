@@ -98,7 +98,7 @@ def langchain_tools(tools: AgentTools) -> list[BaseTool]:
     def capped(items: str) -> str:
         return (
             f"Lists at most {cap} {items}; when there are more, a `truncated` field names the "
-            "call that lists the next page."
+            "call that lists the next page, and for an offset past the end it says so."
         )
 
     async def find_entities(

@@ -130,7 +130,7 @@ class AgentTools:
         substring = await self._store.list_entities(
             entity_type=entity_type,
             query=text,
-            limit=offset + self._max_results + 1 + len(spelled),
+            limit=offset + self._max_results + 1,
         )
         seen = {entity.id for entity in spelled}
         entities = spelled + [entity for entity in substring if entity.id not in seen]
