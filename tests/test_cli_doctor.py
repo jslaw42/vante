@@ -206,6 +206,7 @@ IGNORED_KEY = (
     "vante's Anthropic key comes only from VANTE_PROVIDERS__ANTHROPIC__API_KEY, the global "
     "config or the OS keychain"
 )
+IGNORED_ENDPOINT = "vante's Anthropic calls go only to https://api.anthropic.com"
 IGNORED_PROXY = (
     "vante's Anthropic calls go out through the egress profile llm.egress names in the global "
     "config"
@@ -217,7 +218,8 @@ IGNORED_PROXY = (
     [
         ("ANTHROPIC_API_KEY", "sk-ant-someone-elses-key", IGNORED_KEY),
         ("ANTHROPIC_AUTH_TOKEN", "tok-someone-elses-token", IGNORED_KEY),
-        ("ANTHROPIC_BASE_URL", "https://llm-gateway.corp.example", IGNORED_KEY),
+        ("ANTHROPIC_BASE_URL", "https://llm-gateway.corp.example", IGNORED_ENDPOINT),
+        ("ANTHROPIC_API_URL", "https://llm-gateway.corp.example", IGNORED_ENDPOINT),
         ("ANTHROPIC_PROXY", "http://proxy.corp.example:3128", IGNORED_PROXY),
     ],
 )

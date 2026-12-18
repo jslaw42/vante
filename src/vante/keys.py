@@ -25,12 +25,17 @@ KEYRING_SERVICE = "vante"
 PROVIDER_NAMES = {"anthropic": "Anthropic"}
 """Each LLM provider's name as the analyst reads it."""
 
+PROVIDER_ENDPOINTS = {"anthropic": "https://api.anthropic.com"}
+"""Each LLM provider's own API, the only place vante sends its calls (ADR-0025)."""
+
 
 class IgnoredVariable(Enum):
     """Why vante ignores one of a provider SDK's variables: what replaces it."""
 
     KEY = "key"
-    """A key, a token or the URL the key goes to: vante's own key sources replace it."""
+    """A key or a token: vante's own key sources replace it."""
+    ENDPOINT = "endpoint"
+    """The URL calls go to: vante pins the provider's own API."""
     PROXY = "proxy"
     """A proxy: the egress profile ``llm.egress`` names replaces it."""
 
@@ -39,7 +44,8 @@ IGNORED_PROVIDER_VARIABLES = {
     "anthropic": {
         "ANTHROPIC_API_KEY": IgnoredVariable.KEY,
         "ANTHROPIC_AUTH_TOKEN": IgnoredVariable.KEY,
-        "ANTHROPIC_BASE_URL": IgnoredVariable.KEY,
+        "ANTHROPIC_BASE_URL": IgnoredVariable.ENDPOINT,
+        "ANTHROPIC_API_URL": IgnoredVariable.ENDPOINT,
         "ANTHROPIC_PROXY": IgnoredVariable.PROXY,
     },
 }
@@ -148,6 +154,19 @@ def keychain_usable() -> bool:
         return bool(chained) and all(float(each.priority) >= 1 for each in chained)
     except Exception:  # whatever a backend raises, as `keyring`'s own `viable` does
         return False
+
+
+def keychain_chains_a_file_keyring() -> bool:
+    """Whether `keyring` chains a real OS keychain with a backend below priority 1, such as a
+    ``keyrings.alt`` file, which is why `keychain_usable` refuses it."""
+    try:
+        backend = keyring.get_keyring()
+        if not isinstance(backend, ChainerBackend):
+            return False
+        priorities = [float(each.priority) for each in backend.backends]
+    except Exception:  # whatever a backend raises, as in `keychain_usable`
+        return False
+    return any(p >= 1 for p in priorities) and any(p < 1 for p in priorities)
 
 
 def store_provider_key(provider: str, key: str) -> None:

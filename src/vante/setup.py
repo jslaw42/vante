@@ -40,6 +40,7 @@ from vante.doctor import (
 from vante.keys import (
     PROVIDER_NAMES,
     configured_providers,
+    keychain_chains_a_file_keyring,
     keychain_entry,
     keychain_usable,
     provider_account,
@@ -240,6 +241,15 @@ def _provider(
 
 def _no_keychain(provider: str) -> Check:
     variable = provider_key_variable(provider)
+    if keychain_chains_a_file_keyring():
+        return Check(
+            name=provider,
+            status=Status.FAILED,
+            detail="your keyring chains a file keyring, such as one from keyrings.alt, that "
+            "could write the key to disk, so setup stored the key nowhere; set "
+            f"PYTHON_KEYRING_BACKEND to your OS keychain's backend, or set {variable} in your "
+            "environment instead",
+        )
     return Check(
         name=provider,
         status=Status.FAILED,

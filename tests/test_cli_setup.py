@@ -756,6 +756,32 @@ def test_a_keychain_that_cant_start_gives_the_variable_advice_not_a_traceback(
     assert backend.passwords == {}
 
 
+CHAINED_FILE_KEYRING = (
+    "✗ anthropic your keyring chains a file keyring, such as one from keyrings.alt, that "
+    "could write the key to disk, so setup stored the key nowhere; set "
+    "PYTHON_KEYRING_BACKEND to your OS keychain's backend, or set "
+    "VANTE_PROVIDERS__ANTHROPIC__API_KEY in your environment instead"
+)
+
+
+def test_a_keychain_chained_with_a_file_keyring_is_refused_and_says_how_to_fix_it(
+    containers: FakeContainerCli, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class OsKeychain(FileKeyring):
+        priority = 5
+
+    keychain, file = OsKeychain(), FileKeyring()
+    monkeypatch.setattr("keyring.backend.get_all_keyring", lambda: [keychain, file])
+    keyring.set_keyring(chainer.ChainerBackend())
+
+    result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
+
+    assert result.exit_code == 1, result.output
+    assert CHAINED_FILE_KEYRING in lines(result.output)
+    assert keychain.passwords == {}
+    assert file.passwords == {}
+
+
 def test_a_chain_of_real_keychains_stores_the_key_in_the_first(
     containers: FakeContainerCli, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -795,7 +821,7 @@ def test_a_chain_that_could_fall_through_to_a_file_keyring_is_not_a_usable_keych
     result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
 
     assert result.exit_code == 1, result.output
-    assert NO_KEYCHAIN in lines(result.output)
+    assert CHAINED_FILE_KEYRING in lines(result.output)
     assert file.passwords == {}
 
 
@@ -887,7 +913,7 @@ def test_a_model_the_provider_doesnt_know_points_at_the_models_in_the_global_con
     assert result.exit_code == 1, result.output
     assert (
         "✗ anthropic not stored: the provider doesn't know the model "
-        "anthropic:claude-sonnet-5-5; fix [models] in the global config"
+        "anthropic:claude-sonnet-5-5; set a model it knows in the [models] setting"
     ) in lines(result.output)
     assert "--no-verify" not in result.output
     assert keyring.get_password("vante", ACCOUNT) is None

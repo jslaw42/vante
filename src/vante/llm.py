@@ -43,6 +43,7 @@ from vante.egress import (
     resolve_llm_egress,
 )
 from vante.keys import (
+    PROVIDER_ENDPOINTS,
     IgnoredVariable,
     ignored_variables_in,
     provider_account,
@@ -51,7 +52,7 @@ from vante.keys import (
 )
 from vante.telemetry import configure_tracing
 
-ANTHROPIC_BASE_URL = "https://api.anthropic.com"
+ANTHROPIC_BASE_URL = PROVIDER_ENDPOINTS["anthropic"]
 """Pinned Anthropic API base URL; ``ANTHROPIC_BASE_URL`` and ``ANTHROPIC_API_URL`` are ignored."""
 
 _STREAM_CHUNK_TIMEOUT = 120.0
@@ -152,8 +153,8 @@ def check_provider_key(provider: str, key: str, config: Config) -> str | None:
     except anthropic.NotFoundError:
         # Storing the key wouldn't help: every session would ask for the same model.
         return (
-            f"the provider doesn't know the model {config.models.for_role(role)}; fix [models] "
-            "in the global config"
+            f"the provider doesn't know the model {config.models.for_role(role)}; set a model it "
+            "knows in the [models] setting"
         )
     except anthropic.APIStatusError as error:
         # A rate limit or an outage isn't the provider accepting the key, so it isn't stored

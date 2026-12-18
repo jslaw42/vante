@@ -45,6 +45,7 @@ from vante.egress import (
 )
 from vante.keys import (
     KEYRING_SERVICE,
+    PROVIDER_ENDPOINTS,
     PROVIDER_NAMES,
     IgnoredVariable,
     adapter_key,
@@ -561,6 +562,7 @@ def ignored_variables(provider: str, env: Mapping[str, str] | None = None) -> tu
     replacements = {
         IgnoredVariable.KEY: f"vante's {name} key comes only from "
         f"{provider_key_variable(provider)}, the global config or the OS keychain",
+        IgnoredVariable.ENDPOINT: f"vante's {name} calls go only to {PROVIDER_ENDPOINTS[provider]}",
         IgnoredVariable.PROXY: f"vante's {name} calls go out through the egress profile "
         "llm.egress names in the global config",
     }

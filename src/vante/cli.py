@@ -147,6 +147,10 @@ def interactive() -> bool:
     return bool(sys.stdin.isatty())
 
 
+_SETUP_ERRORS = (ManifestError, ImagesLockError, ConfigError, OSError)
+"""What stops `vante setup` before it finishes, other than the analyst."""
+
+
 def _offer_setup() -> None:
     """Offer to run `vante setup` when no key resolves for a configured model's provider."""
     try:
@@ -803,10 +807,6 @@ def setup(
         _fail(str(error))
     if not ready:
         raise typer.Exit(1)
-
-
-_SETUP_ERRORS = (ManifestError, ImagesLockError, ConfigError, OSError)
-"""What stops `vante setup` before it finishes, other than the analyst."""
 
 
 def _run_setup(*, minimal: bool = False, verify: bool = True, yes: bool = False) -> bool:
