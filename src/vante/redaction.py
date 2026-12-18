@@ -356,8 +356,8 @@ def install_logging_redaction() -> None:
     loggers, third-party libraries and handlers added later — are redacted before any handler
     formats them, and attaches `RedactingFilter` to root handlers for any extra attributes.
     Also wraps `warnings.formatwarning`, so a printed or logged warning is redacted too, and
-    `sys.excepthook` and `threading.excepthook`, so an error nothing catches is redacted
-    before it is shown.
+    `sys.excepthook`, `threading.excepthook` and `sys.unraisablehook`, so an error nothing
+    catches is redacted before it is shown.
     """
     global _logging_installed
     with _process_lock:
@@ -436,6 +436,39 @@ def _install_excepthooks() -> None:
 
         setattr(_redacting_thread_excepthook, _REDACTING_HOOK, True)
         threading.excepthook = _redacting_thread_excepthook
+    if not getattr(sys.unraisablehook, _REDACTING_HOOK, False):
+        previous_unraisable_hook = sys.unraisablehook
+
+        def _redacting_unraisablehook(args: Any) -> None:
+            previous_unraisable_hook(_redacted_unraisable(args))
+
+        setattr(_redacting_unraisablehook, _REDACTING_HOOK, True)
+        sys.unraisablehook = _redacting_unraisablehook
+
+
+def _redacted_unraisable(args: Any) -> Any:
+    """`sys.UnraisableHookArgs` redacted: the error, the message and the object it names.
+
+    The object can't be rewritten, so one whose repr shows a secret is named by its
+    redacted repr in the message instead.
+    """
+    redactor = _process_redactor
+    error, tb, message, culprit = args.exc_value, args.exc_traceback, args.err_msg, args.object
+    if error is not None:
+        error = _redacted_uncaught(error, tb)
+        tb = error.__traceback__
+    if culprit is not None:
+        try:
+            shown = repr(culprit)
+        except Exception:
+            shown = f"<unprintable {type(culprit).__name__} object>"
+        if redactor.redact_text(shown) != shown:
+            message = f"{message or 'Exception ignored in'}: {redactor.redact_text(shown)}"
+            culprit = None
+    if message is not None:
+        message = redactor.redact_text(message)
+    kind = args.exc_type if error is args.exc_value else type(error)
+    return type(args)((kind, error, tb, message, culprit))
 
 
 def _redacted_uncaught(error: BaseException, tb: TracebackType | None) -> BaseException:

@@ -5,7 +5,7 @@
 import logging
 import traceback
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import httpx
 import keyring
@@ -1827,3 +1827,36 @@ def test_an_error_redacted_by_replacement_names_its_type_once() -> None:
         "CalledProcessError: Command ['tool', '[REDACTED:keys.demo]'] "
         "returned non-zero exit status 3."
     )
+
+
+def test_unraisable_errors_reach_the_unraisablehook_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import gc
+    import sys
+
+    seen: list[Any] = []
+    monkeypatch.setattr(sys, "unraisablehook", seen.append)
+    secret = "fixture-unraisable-9"
+    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": secret}))
+
+    class _Named:
+        @override
+        def __repr__(self) -> str:
+            return f"<leaky {secret}>"
+
+    class _Leaky:
+        def __del__(self) -> None:
+            raise ValueError(f"boom {secret}")
+
+    _Leaky()
+    gc.collect()
+    [args] = seen
+    assert secret not in "".join(traceback.format_exception(args.exc_value))
+    assert "boom [REDACTED:keys.demo]" in str(args.exc_value)
+
+    # The object an unraisable error is reported for is named by its redacted repr.
+    sys.unraisablehook(type(args)((None, None, None, f"failed {secret}", _Named())))
+    reported = seen[-1]
+    assert reported.object is None
+    assert reported.err_msg == "failed [REDACTED:keys.demo]: <leaky [REDACTED:keys.demo]>"
