@@ -1,9 +1,11 @@
-"""A project on disk: where its config, store, artifacts and investigations live (design §3).
+"""A project on disk: config, store, checkpoints, lock, artifacts and investigations (design §3).
 
 ```
 <project>/
   vante.toml
   vante.db
+  checkpoints.db
+  .vante.lock
   artifacts/
   investigations/<name>/
     vante.toml
@@ -11,24 +13,32 @@
     notes/
 ```
 
-This module owns that layout. The store owns what is inside `vante.db` and `artifacts/`,
-and `vante.config` owns reading the `vante.toml` files.
+This module owns that layout and the exclusive lock that serializes writing commands. The store
+owns what is inside `vante.db` and `artifacts/`, `vante.agents` owns `checkpoints.db`, and
+`vante.config` owns reading the `vante.toml` files.
 """
 
+import errno
+import fcntl
+import os
 import re
 import shutil
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from vante.blackboard import Blackboard
 from vante.config import DEFAULT_MAX_DEPTH, DIRECT, QUAD9_DOH
 from vante.schema import Entity, EntityType, InvalidIdentifierError, normalized_key
-from vante.store import Actor, AnalystInput, Lead, Store, StoredEntity, StoreError
+from vante.store import Actor, AnalystInput, Lead, LeadState, Store, StoredEntity, StoreError
+from vante.store._db import checkpoint_wal
 from vante.store.artifacts import DIRECTORY_NAME as ARTIFACTS_DIR
 from vante.store.store import DATABASE_NAME
 
 CONFIG_NAME = "vante.toml"
+CHECKPOINTS_NAME = "checkpoints.db"
+LOCK_NAME = ".vante.lock"
 INVESTIGATIONS_DIR = "investigations"
 REPORTS_DIR = "reports"
 NOTES_DIR = "notes"
@@ -115,6 +125,136 @@ _INVESTIGATION_CONFIG = f"""\
 
 class ProjectError(Exception):
     """A project or investigation can't be created or found where it was asked for."""
+
+
+class ProjectLockedError(ProjectError):
+    """Another writing command holds the project's `.vante.lock` (ADR-0004)."""
+
+    def __init__(self, pid: int | None = None) -> None:
+        self.pid = pid
+        message = (
+            f"the project is open in another session (pid {pid})"
+            if pid is not None
+            else "the project is open in another session"
+        )
+        super().__init__(message)
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectLock:
+    """An exclusive lock held on a project by one writing command (ADR-0004)."""
+
+    project: Path
+    path: Path
+    pid: int
+    recovered_leads: tuple[Lead, ...] = ()
+
+
+@asynccontextmanager
+async def project_lock(project: Path) -> AsyncGenerator[ProjectLock]:
+    """Hold an exclusive non-blocking lock on `<project>/.vante.lock` (ADR-0004).
+
+    Raises `ProjectLockedError` at once if another writer holds the lock, naming its PID.
+    On acquiring the lock, any leads still in `running` state transition back to `approved`
+    with a `system` audit entry. On release, checkpoints and truncates the write-ahead logs
+    of `vante.db` and (if present) `checkpoints.db`.
+    """
+    project = project.resolve()
+    if not project.is_dir():
+        raise ProjectError(f"not a project directory: {project}")
+    lock_path = project / LOCK_NAME
+    fd = _acquire_lock_fd(lock_path)
+    try:
+        pid = os.getpid()
+        _write_pid(fd, pid)
+        recovered = await _recover_running_leads(project)
+    except BaseException:
+        _release_lock_fd(fd)
+        raise
+    try:
+        yield ProjectLock(project=project, path=lock_path, pid=pid, recovered_leads=recovered)
+    finally:
+        try:
+            _checkpoint_project_databases(project)
+        finally:
+            _release_lock_fd(fd)
+
+
+def _checkpoint_project_databases(project: Path) -> None:
+    """Truncate the WAL of `vante.db` and (if it exists) `checkpoints.db` (ADR-0004)."""
+    try:
+        checkpoint_wal(project / DATABASE_NAME)
+    finally:
+        checkpoint_wal(project / CHECKPOINTS_NAME)
+
+
+async def _recover_running_leads(project: Path) -> tuple[Lead, ...]:
+    """Reset leads left `running` by a crashed session back to `approved` (ADR-0004)."""
+    if not (project / DATABASE_NAME).is_file():
+        return ()
+    async with await Store.open(project) as store:
+        running: list[Lead] = []
+        for investigation in await store.investigations():
+            running.extend(await store.list_leads(investigation.name, state=LeadState.RUNNING))
+        if not running:
+            return ()
+        recovered: list[Lead] = []
+        async with store.write() as tx:
+            for lead in running:
+                recovered.append(
+                    await tx.transition_lead(
+                        lead.id,
+                        LeadState.APPROVED,
+                        actor=Actor.SYSTEM,
+                        details={"reason": "recovered"},
+                    )
+                )
+        return tuple(recovered)
+
+
+def _acquire_lock_fd(lock_path: Path) -> int:
+    # Open without O_TRUNC so a contending writer never wipes the holder's PID before failing.
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        if error.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
+            pid = _read_pid(fd)
+            os.close(fd)
+            raise ProjectLockedError(pid) from None
+        os.close(fd)
+        raise
+    return fd
+
+
+def _read_pid(fd: int) -> int | None:
+    try:
+        os.lseek(fd, 0, os.SEEK_SET)
+        text = os.read(fd, 64).decode("ascii", errors="ignore").strip()
+    except OSError:
+        return None
+    if text.isdigit():
+        pid = int(text)
+        return pid if pid > 0 else None
+    return None
+
+
+def _write_pid(fd: int, pid: int) -> None:
+    os.lseek(fd, 0, os.SEEK_SET)
+    os.ftruncate(fd, 0)
+    data = f"{pid}\n".encode("ascii")
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        written += os.write(fd, view[written:])
+    os.fsync(fd)
+
+
+def _release_lock_fd(fd: int) -> None:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def check_project_target(directory: Path) -> Path:

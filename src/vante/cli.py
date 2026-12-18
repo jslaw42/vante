@@ -60,6 +60,7 @@ from vante.keys import (
 from vante.project import (
     CONFIG_NAME,
     INVESTIGATIONS_DIR,
+    NewInvestigation,
     ProjectError,
     check_project_target,
     choose_investigation,
@@ -67,9 +68,10 @@ from vante.project import (
     init_project,
     investigation_containing,
     new_investigation,
+    project_lock,
 )
 from vante.redaction import process_redactor, redact_exception, redacting_errors
-from vante.runner import RunnerError, run_adapter
+from vante.runner import AdapterRunResult, RunnerError, run_adapter
 from vante.schema import EntityType, IdKind, RelationType, VanteId
 from vante.setup import run_setup
 from vante.specialists import (
@@ -275,17 +277,20 @@ def inv_new(
     try:
         project = find_project(Path.cwd())
         check_project_config(project)
-        # New seeds propose leads (ADR-0027). The new investigation's own config is all
-        # commented out, so the project's config is the one that applies.
-        created = asyncio.run(
-            new_investigation(
-                project,
-                name,
-                seeds or [],
-                purpose=purpose,
-                blackboard=lambda: _blackboard(project, None, adapter_registry()),
-            )
-        )
+
+        async def _create() -> NewInvestigation:
+            async with project_lock(project):
+                # New seeds propose leads (ADR-0027). The new investigation's own config is all
+                # commented out, so the project's config is the one that applies.
+                return await new_investigation(
+                    project,
+                    name,
+                    seeds or [],
+                    purpose=purpose,
+                    blackboard=lambda: _blackboard(project, None, adapter_registry()),
+                )
+
+        created = asyncio.run(_create())
     except (
         ProjectError,
         StoreError,
@@ -948,24 +953,28 @@ def dev_run(
     entity_id = _entity_id(entity)
     try:
         project = find_project(Path.cwd())
-        name = asyncio.run(choose_investigation(project, Path.cwd(), investigation))
-        registry = adapter_registry()
-        # A run outside any lead proposes leads for what it created (ADR-0023).
-        blackboard = asyncio.run(
-            _blackboard(project, project / INVESTIGATIONS_DIR / name, registry)
-        )
-        result = asyncio.run(
-            run_adapter(
-                project,
-                adapter,
-                entity_id,
-                name,
-                transport=dev_run_transport(),
-                registry=registry,
-                containers=container_cli(),
-                blackboard=blackboard,
-            )
-        )
+
+        async def _run() -> tuple[str, AdapterRunResult]:
+            async with project_lock(project):
+                name = await choose_investigation(project, Path.cwd(), investigation)
+                registry = adapter_registry()
+                # A run outside any lead proposes leads for what it created (ADR-0023).
+                blackboard = await _blackboard(
+                    project, project / INVESTIGATIONS_DIR / name, registry
+                )
+                result = await run_adapter(
+                    project,
+                    adapter,
+                    entity_id,
+                    name,
+                    transport=dev_run_transport(),
+                    registry=registry,
+                    containers=container_cli(),
+                    blackboard=blackboard,
+                )
+                return name, result
+
+        name, result = asyncio.run(_run())
     except (
         SpecialistError,
         UnknownSpecialistError,

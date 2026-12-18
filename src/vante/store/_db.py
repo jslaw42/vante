@@ -11,7 +11,7 @@ from pathlib import Path
 from vante.store.models import StoreError
 
 BUSY_TIMEOUT_SECONDS = 5.0
-"""How long a connection waits for another writer, such as LangGraph's checkpointer."""
+"""How long a connection waits on SQLite locks (for example while a WAL checkpoint runs)."""
 
 _MIGRATION_NAME = re.compile(r"(\d{4})_[a-z0-9_]+\.sql")
 
@@ -41,11 +41,23 @@ def connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def checkpoint_wal(path: Path) -> None:
+    """Flush and truncate `path`'s write-ahead log if the database exists (ADR-0004)."""
+    if not path.is_file():
+        return
+    conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_SECONDS, isolation_level=None)
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        conn.close()
+
+
 def migrate(conn: sqlite3.Connection) -> None:
     """Bring the database up to the newest schema, in one transaction.
 
-    WAL mode lets readers, vante's writer and LangGraph's checkpointer share the
-    file. A database whose version is newer than this code knows is refused.
+    WAL mode lets read-only commands read alongside the single writer; LangGraph
+    checkpoints live in their own `checkpoints.db` (ADR-0004, ADR-0018). A database
+    whose version is newer than this code knows is refused.
     """
     # SQLite answers with the mode it ended up in; it stays in its old mode when
     # WAL isn't possible, for example on some network filesystems.

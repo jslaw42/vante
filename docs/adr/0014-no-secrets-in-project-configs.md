@@ -8,7 +8,7 @@ The refusal doesn't rely on spotting secret-looking keys. Secret fields are type
 
 ## Amendment (2026-12-17): configured secrets are redacted before anything is stored
 
-A key can still reach the project when a tool or API echoes it back, in a URL, an error message or a log line. So every secret in the effective config, keys resolved from the keychain included, is replaced with `[REDACTED:<config key>]` before anything is stored or shown: evidence, artifacts and logs, and the error messages shown to the analyst. LangGraph checkpoints and the text handed to an agent are to be redacted the same way once the agent runtime that writes them exists. Values shorter than 8 characters aren't redacted, since replacing them would mangle ordinary text. Containers get secrets only as `-e NAME` (ADR-0020).
+A key can still reach the project when a tool or API echoes it back, in a URL, an error message or a log line. So every secret in the effective config, keys resolved from the keychain included, is replaced with `[REDACTED:<config key>]` before anything is stored or shown: evidence, artifacts and logs, and the error messages shown to the analyst. LangGraph checkpoints are redacted the same way before they reach `checkpoints.db`, and the text handed to an agent will follow once the agent runtime exists. Values shorter than 8 characters aren't redacted, since replacing them would mangle ordinary text. Containers get secrets only as `-e NAME` (ADR-0020).
 
 ## Amendment (2026-12-17): where adapter keys live
 
