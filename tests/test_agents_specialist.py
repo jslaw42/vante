@@ -765,15 +765,6 @@ async def test_invalid_tool_call_runs_nothing_and_gets_one_corrective_turn(
             ),
             id="malformed-json",
         ),
-        pytest.param(
-            ScriptedTurn(
-                tool_calls=(
-                    ScriptedCall("find_entities", {}, id="same"),
-                    ScriptedCall("find_entities", {}, id="same"),
-                )
-            ),
-            id="duplicate-id",
-        ),
     ],
 )
 async def test_second_invalid_tool_call_fails_the_lead_explicitly(
@@ -902,3 +893,33 @@ async def test_context_limit_error_fails_the_lead_with_advice(
     assert "context window" in outcome.error
     assert "larger context window" in outcome.error
     assert "[models] specialist" in outcome.error
+
+
+async def test_tool_calls_without_unique_ids_get_their_own_ids_and_run(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Some servers omit tool call IDs or repeat them; the calls themselves are fine.
+    unnamed = AIMessage(
+        content="",
+        tool_calls=[
+            {"name": "find_entities", "args": {}, "id": None, "type": "tool_call"},
+            {"name": "find_entities", "args": {"type": "domain"}, "id": "dup", "type": "tool_call"},
+            {"name": "find_entities", "args": {"type": "ip"}, "id": "dup", "type": "tool_call"},
+        ],
+        usage_metadata={"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+    )
+    fake = ScriptedChatModel(
+        script=[unnamed, ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Ok."}),))]
+    )
+
+    outcome, _lead, _containers, _usage = await _run_with(project, monkeypatch, fake)
+
+    assert outcome.report == "Ok."
+    sent = fake.calls[1].messages
+    [asked] = [m for m in sent if isinstance(m, AIMessage)]
+    ids = [call["id"] for call in asked.tool_calls]
+    replies = [m for m in sent if isinstance(m, ToolMessage)]
+    assert len(set(ids)) == 3
+    assert None not in ids
+    assert sorted(r.tool_call_id for r in replies) == sorted(i for i in ids if i is not None)
+    assert all(r.status == "success" for r in replies)

@@ -210,12 +210,12 @@ async def run_specialist(
             lead=lead.id,
         )
         steps = state.steps + 1
-        rejected = check_tool_calls(response, tools)
-        if rejected is None:
-            return {"messages": [response], "steps": steps, "corrections": 0}
-        update: dict[str, Any] = {"messages": rejected.messages, "steps": steps}
+        checked = check_tool_calls(response, tools)
+        if not checked.rejected:
+            return {"messages": checked.messages, "steps": steps, "corrections": 0}
+        update: dict[str, Any] = {"messages": checked.messages, "steps": steps}
         if state.corrections >= CORRECTIVE_TURNS:
-            update["tool_call_error"] = rejected.failure()
+            update["tool_call_error"] = checked.failure()
         elif steps >= specialist.max_steps:
             update["step_limit_exceeded"] = True
         else:

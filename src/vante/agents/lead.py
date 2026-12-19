@@ -413,12 +413,12 @@ def _compile_graph(
             message=response,
             lead=None,
         )
-        rejected = check_tool_calls(response, tools)
-        if rejected is None:
-            return {"messages": [response], "corrections": 0}
+        checked = check_tool_calls(response, tools)
+        if not checked.rejected:
+            return {"messages": checked.messages, "corrections": 0}
         if state.corrections >= CORRECTIVE_TURNS:
-            return {"messages": rejected.messages, "tool_call_error": rejected.failure()}
-        return {"messages": rejected.messages, "corrections": state.corrections + 1}
+            return {"messages": checked.messages, "tool_call_error": checked.failure()}
+        return {"messages": checked.messages, "corrections": state.corrections + 1}
 
     async def tools_node(state: _LeadState) -> dict[str, Any]:
         result = await tool_node.ainvoke({"messages": state.messages})
