@@ -64,6 +64,14 @@ def no_tracing_in_the_environment(monkeypatch: pytest.MonkeyPatch) -> Iterator[N
 
 
 @pytest.fixture(autouse=True)
+def user_state_in_tmp(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """vante's user-local state, such as provider approvals, never lands in the real home."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path_factory.mktemp("state")))
+
+
+@pytest.fixture(autouse=True)
 def fake_keyring() -> Iterator[MemoryKeyring]:
     """Swap in an empty in-memory keyring backend for every test."""
     original = keyring.get_keyring()

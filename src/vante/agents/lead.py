@@ -169,8 +169,7 @@ async def report_turn(
 
     sync_redactor(config)
     await store.get_investigation(investigation)
-    finished = await store.list_leads(investigation, state=(LeadState.DONE, LeadState.FAILED))
-    unreported = [lead for lead in finished if lead.reported_at is None]
+    unreported = await _unreported_leads(store, investigation)
     if not unreported:
         return None
 
@@ -266,6 +265,17 @@ async def report_turn(
         return result
 
     return await finish_shielded(commit_and_notify())
+
+
+async def has_pending_reports(store: Store, investigation: str) -> bool:
+    """Whether `investigation` has done or failed leads whose reports the lead agent hasn't
+    taken yet, so a report turn would call the lead model."""
+    return bool(await _unreported_leads(store, investigation))
+
+
+async def _unreported_leads(store: Store, investigation: str) -> list[Lead]:
+    finished = await store.list_leads(investigation, state=(LeadState.DONE, LeadState.FAILED))
+    return [lead for lead in finished if lead.reported_at is None]
 
 
 async def chat_turn(

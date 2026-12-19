@@ -29,8 +29,9 @@ from langgraph.errors import NodeCancelledError
 from vante.adapters.base import RunnerError
 from vante.adapters.registry import Registry, bundled_registry
 from vante.agents.specialist import SpecialistOutcome, finish_shielded, run_specialist, thread_id
+from vante.approvals import ProviderGate, provider_use
 from vante.blackboard import Blackboard, FinishedLead, finish_lead
-from vante.config import AutoApprovePolicy, Config, load_config, setting_source
+from vante.config import AutoApprovePolicy, Config, ModelRole, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli, PullError
 from vante.project import INVESTIGATIONS_DIR
 from vante.redaction import process_redactor, sync_redactor
@@ -73,6 +74,7 @@ class LeadDispatcher:
         transport: httpx.AsyncBaseTransport | None = None,
         network: httpcore.AsyncNetworkBackend | None = None,
         llm_network: httpcore2.NetworkBackend | None = None,
+        provider_gate: ProviderGate | None = None,
         on_finish: OnLeadFinished | None = None,
         on_error: OnLeadError | None = None,
     ) -> None:
@@ -92,6 +94,10 @@ class LeadDispatcher:
         self._transport = transport
         self._network = network
         self._llm_network = llm_network
+        # Without a gate that can ask, no one can approve a provider: fail closed (ADR-0028).
+        self._provider_gate = (
+            ProviderGate(self._project) if provider_gate is None else provider_gate
+        )
         self._on_finish = on_finish
         self._on_error = on_error
 
@@ -253,7 +259,9 @@ class LeadDispatcher:
                 if pull_error is not None:
                     outcome = SpecialistOutcome(error=pull_error)
                 else:
-                    outcome = await self._run_specialist(running_lead, caps, effective_config, cli)
+                    outcome = await self._run_specialist(
+                        running_lead, caps, effective_config, cli, source
+                    )
                 # Proposals use current availability, independent of the starting allowlist.
                 caps_list = await self._capabilities(effective_config, cli, source)
                 if self._on_capabilities is not None:
@@ -333,13 +341,29 @@ class LeadDispatcher:
         caps: SpecialistCapabilities | None,
         config: Config,
         cli: ContainerCli,
+        source: SettingSource,
     ) -> SpecialistOutcome:
-        """Run `lead`'s specialist, turning any failure other than cancellation into an error."""
+        """Run `lead`'s specialist, turning any failure other than cancellation into an error.
+
+        The specialist's provider is cleared first, so a provider that isn't approved fails
+        the lead before anything is sent to it, however the lead was approved.
+        """
         if caps is None:
             return SpecialistOutcome(error=f"unknown specialist {lead.specialist!r}")
         if not caps.starting_allowlist:
             return SpecialistOutcome(error=_unstartable_reason(caps))
+        specialist = caps.specialist
         try:
+            await self._provider_gate.clear(
+                provider_use(
+                    config,
+                    ModelRole.SPECIALIST,
+                    purpose=f"the {specialist.name} specialist",
+                    source=source,
+                    model=specialist.model,
+                    model_source=f"the {specialist.name} specialist definition (model)",
+                )
+            )
             return await run_specialist(
                 project=self._project,
                 store=self._store,

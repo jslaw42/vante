@@ -1,0 +1,152 @@
+"""`vante.approvals.ProviderGate`: the provider approval check the session, the lead
+dispatcher and unattended commands share (ADR-0028)."""
+
+import asyncio
+import os
+from pathlib import Path
+
+import pytest
+
+from vante.approvals import (
+    Approvals,
+    ProviderGate,
+    ProviderNotApproved,
+    ProviderUse,
+    approvals_path,
+    provider_use,
+    trusted_providers,
+)
+from vante.config import ModelRole, load_config
+
+HOME = "http://localhost:8001/v1"
+OTHER = "http://localhost:8002/v1"
+
+
+@pytest.fixture(autouse=True)
+def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in list(os.environ):
+        if name.startswith("VANTE_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("VANTE_PROVIDERS__HOME__BASE_URL", HOME)
+    monkeypatch.setenv("VANTE_PROVIDERS__HOME__AUTH", "false")
+    monkeypatch.setenv("VANTE_PROVIDERS__OTHER__BASE_URL", OTHER)
+    monkeypatch.setenv("VANTE_PROVIDERS__OTHER__AUTH", "false")
+    monkeypatch.setenv("VANTE_MODELS__LEAD", "home:small")
+
+
+def other(purpose: str = "the lead agent") -> ProviderUse:
+    return ProviderUse(
+        alias="other", endpoint=OTHER, model="other:big", purpose=purpose, source=None
+    )
+
+
+async def test_concurrent_uses_of_one_provider_ask_once(tmp_path: Path) -> None:
+    asked: list[str] = []
+    release = asyncio.Event()
+
+    async def ask(use: ProviderUse) -> bool:
+        asked.append(use.purpose)
+        await release.wait()
+        return True
+
+    gate = ProviderGate(tmp_path, ask=ask)
+    clears = [
+        asyncio.create_task(gate.clear(other(f"the specialist of lead {n}"))) for n in range(3)
+    ]
+    await asyncio.sleep(0)
+    release.set()
+    await asyncio.gather(*clears)
+
+    assert asked == ["the specialist of lead 0"]
+    assert [a.alias for a in Approvals().for_project(tmp_path)] == ["other"]
+
+
+async def test_a_declined_provider_is_not_asked_about_again_by_the_same_gate(
+    tmp_path: Path,
+) -> None:
+    asked: list[ProviderUse] = []
+
+    async def ask(use: ProviderUse) -> bool:
+        asked.append(use)
+        return False
+
+    gate = ProviderGate(tmp_path, ask=ask)
+    for _ in range(2):
+        with pytest.raises(ProviderNotApproved, match="vante providers approve other"):
+            await gate.clear(other())
+
+    assert len(asked) == 1
+    assert Approvals().for_project(tmp_path) == []
+
+
+async def test_an_approval_made_elsewhere_clears_a_declined_provider(tmp_path: Path) -> None:
+    async def ask(use: ProviderUse) -> bool:
+        return False
+
+    gate = ProviderGate(tmp_path, ask=ask)
+    with pytest.raises(ProviderNotApproved):
+        await gate.clear(other())
+    Approvals().approve(tmp_path, "other", OTHER)  # vante providers approve, in another terminal
+
+    await gate.clear(other())
+
+
+async def test_an_unattended_gate_fails_closed(tmp_path: Path) -> None:
+    with pytest.raises(ProviderNotApproved, match="no one is here to approve it"):
+        await ProviderGate(tmp_path).clear(other())
+
+
+def test_defining_a_provider_trusts_nothing_but_a_global_role_default_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert trusted_providers() == {("home", HOME)}
+
+    monkeypatch.setenv("VANTE_MODELS__REPORT", "other:big")
+
+    assert trusted_providers() == {("home", HOME), ("other", OTHER)}
+
+
+def test_a_specialist_definition_names_itself_as_the_source(tmp_path: Path) -> None:
+    config = load_config()
+
+    use = provider_use(
+        config,
+        ModelRole.SPECIALIST,
+        purpose="the web specialist",
+        source=lambda key: None,
+        model="other:tiny",
+        model_source="the web specialist definition (model)",
+    )
+
+    assert use == ProviderUse(
+        alias="other",
+        endpoint=OTHER,
+        model="other:tiny",
+        purpose="the web specialist",
+        source="the web specialist definition (model)",
+    )
+
+
+def test_a_model_naming_no_defined_provider_needs_no_approval(tmp_path: Path) -> None:
+    use = provider_use(
+        load_config(),
+        ModelRole.LEAD,
+        purpose="the lead agent",
+        source=lambda key: None,
+        model="nowhere:big",
+    )
+
+    assert use is None
+
+
+def test_approvals_live_in_user_state_outside_the_project(tmp_path: Path) -> None:
+    Approvals().approve(tmp_path / "case", "other", OTHER)
+
+    path = approvals_path()
+    assert path.is_file()
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert not path.is_relative_to(tmp_path / "case")
+    assert approvals_path({"HOME": "/home/analyst"}) == Path(
+        "/home/analyst/.local/state/vante/approvals.json"
+    )

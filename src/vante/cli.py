@@ -30,10 +30,20 @@ from vante.adapters.base import AdapterRunError
 from vante.adapters.images import ImagesLockError
 from vante.adapters.manifest import ManifestError
 from vante.adapters.registry import Registry, UnknownAdapterError, bundled_registry
+from vante.approvals import (
+    ApprovalError,
+    Approvals,
+    ProviderGate,
+    ProviderNotApproved,
+    provider_use,
+    sharing_warning,
+    trusted_providers,
+)
 from vante.blackboard import Blackboard, FinishedLead
 from vante.config import (
     Config,
     ConfigError,
+    ModelRole,
     check_project_config,
     global_config_path,
     load_config,
@@ -155,6 +165,10 @@ ls = typer.Typer(help="Inspect entities, investigations, claims and evidence.")
 app.add_typer(ls, name="ls")
 tools = typer.Typer(no_args_is_help=True, help="List adapters, pull their images, show details.")
 app.add_typer(tools, name="tools")
+providers = typer.Typer(
+    no_args_is_help=True, help="Show LLM providers and approve them for the current project."
+)
+app.add_typer(providers, name="providers")
 dev = typer.Typer(no_args_is_help=True, help="Commands for developing vante.")
 app.add_typer(dev, name="dev", hidden=True)
 
@@ -1010,6 +1024,73 @@ def _run_setup(*, minimal: bool = False, verify: bool = True, yes: bool = False)
     return ready
 
 
+@providers.command("approvals")
+def providers_approvals() -> None:
+    """List the provider approvals of the current project."""
+    try:
+        project = find_project(Path.cwd())
+        config = load_config(project_dir=project)
+        approvals = Approvals().for_project(project)
+    except (ProjectError, ConfigError, ApprovalError) as error:
+        _fail(str(error))
+    if not approvals:
+        _echo(f"No provider approvals for the project {project}.")
+        return
+    _echo(f"Provider approvals for the project {project}:")
+    for approval in approvals:
+        provider = config.providers.get(approval.alias)
+        note = ""
+        if provider is None:
+            note = " (no longer defined)"
+        elif provider.base_url != approval.endpoint:
+            note = f" (now points to {provider.base_url}, so vante asks again)"
+        _echo(f"  {approval.alias}  {approval.endpoint}  approved {approval.approved_at}{note}")
+
+
+@providers.command("approve")
+def providers_approve(
+    name: Annotated[str, typer.Argument(help="The provider alias to approve, e.g. openrouter.")],
+) -> None:
+    """Approve one provider for the current project, for example ahead of unattended work."""
+    try:
+        project = find_project(Path.cwd())
+        config = load_config(project_dir=project)
+        provider = config.providers.get(name)
+        if provider is None:
+            _fail(
+                f"no provider named {name!r} is defined; define [providers.{name}] in the "
+                f"global config or set VANTE_PROVIDERS__{name.upper()}__BASE_URL"
+            )
+        if (name, provider.base_url) in trusted_providers():
+            _echo(
+                f"{name} ({provider.base_url}) is a trusted provider: your global role "
+                "defaults select it, so it needs no approval."
+            )
+            return
+        Approvals().approve(project, name, provider.base_url)
+    except (ProjectError, ConfigError, ApprovalError) as error:
+        _fail(str(error))
+    _echo(f"Approved {name} ({provider.base_url}) for the project {project}.")
+    _echo(sharing_warning())
+    _echo(f"To withdraw it, run `vante providers revoke {name}`.")
+
+
+@providers.command("revoke")
+def providers_revoke(
+    name: Annotated[str, typer.Argument(help="The provider alias to revoke, e.g. openrouter.")],
+) -> None:
+    """Withdraw the current project's approval of one provider."""
+    try:
+        project = find_project(Path.cwd())
+        removed = Approvals().revoke(project, name)
+    except (ProjectError, ApprovalError) as error:
+        _fail(str(error))
+    if removed:
+        _echo(f"Revoked the approval of {name} for the project {project}.")
+    else:
+        _echo(f"{name} has no approval for the project {project}; nothing to revoke.")
+
+
 def dev_run_transport() -> httpx.AsyncBaseTransport | None:
     """The HTTP transport `vante dev run` gives the runner: `None`, the run's egress.
 
@@ -1264,6 +1345,17 @@ def dev_chat(
                 await store.get_investigation(investigation)
                 inv_dir = project / INVESTIGATIONS_DIR / investigation
                 config, capabilities = await _capabilities(project, inv_dir, adapter_registry())
+                # Unattended: no one can approve a provider here, so the gate fails closed.
+                await ProviderGate(project).clear(
+                    provider_use(
+                        config,
+                        ModelRole.LEAD,
+                        purpose="the lead agent",
+                        source=lambda key: setting_source(
+                            key, project_dir=project, investigation_dir=inv_dir
+                        ),
+                    )
+                )
                 return await chat_turn(
                     store=store,
                     investigation=investigation,
@@ -1279,6 +1371,8 @@ def dev_chat(
     except (
         LeadAgentError,
         LlmError,
+        ProviderNotApproved,
+        ApprovalError,
         SpecialistError,
         UnknownSpecialistError,
         ManifestError,

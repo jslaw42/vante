@@ -48,15 +48,25 @@ from rich.text import Text
 from vante.adapters.images import download_size
 from vante.adapters.registry import Registry, bundled_registry
 from vante.agents import (
+    ChatTurnResult,
     LeadDispatcher,
     ReportTurnResult,
     chat_turn,
     finish_shielded,
+    has_pending_reports,
     open_checkpointer,
     report_turn,
 )
+from vante.approvals import (
+    ApprovalError,
+    ProviderGate,
+    ProviderNotApproved,
+    ProviderUse,
+    describe_use,
+    provider_use,
+)
 from vante.blackboard import FinishedLead
-from vante.config import AutoApprovePolicy, Config, load_config, setting_source
+from vante.config import AutoApprovePolicy, Config, ModelRole, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli
 from vante.export import format_timestamp
 from vante.project import (
@@ -329,6 +339,8 @@ class Session:
         checkpointer: Any,
         llm_network: httpcore2.NetworkBackend | None = None,
         dispatcher: LeadDispatcher,
+        provider_gate: ProviderGate,
+        lead_use: ProviderUse | None,
         capabilities: tuple[SpecialistCapabilities, ...],
         console: Console,
         prompt_session: PromptSession[str],
@@ -344,6 +356,9 @@ class Session:
         self.checkpointer = checkpointer
         self._llm_network = llm_network
         self.dispatcher = dispatcher
+        self.provider_gate = provider_gate
+        self.lead_use = lead_use
+        """The lead model's provider, which chat and report turns must clear first."""
         self.capabilities = capabilities
         self.policy: AutoApprovePolicy = config.auto_approve
         self.console = console
@@ -488,6 +503,9 @@ class Session:
     async def _guard_turn(self) -> AsyncGenerator[None]:
         try:
             yield
+        except (ProviderNotApproved, ApprovalError) as error:
+            # Only this turn is blocked; the session goes on (ADR-0028).
+            self.echo(f"Lead agent: {error}", style="red")
         except Exception as error:
             detail = str(error) or type(error).__name__
             self.echo(f"Lead agent: {detail} Check your provider with `vante setup`.", style="red")
@@ -499,6 +517,10 @@ class Session:
 
     async def _deliver_reports(self) -> None:
         async with self._guard_turn():
+            if not await has_pending_reports(self.store, self.investigation):
+                return
+            # Before any history is sent; denying leaves the reports pending.
+            await self.provider_gate.clear(self.lead_use)
             report = await report_turn(
                 store=self.store,
                 investigation=self.investigation,
@@ -573,29 +595,35 @@ class Session:
                 self._notices = []
             self.console.print(Text(chunk), end="", soft_wrap=True)
 
-        # Pull confirmations share the terminal with the prompt and the streamed
-        # reply. Keep it until the final newline and any queued notices are printed.
-        async with self._terminal, self._guard_turn():
-            try:
-                result = await chat_turn(
-                    store=self.store,
-                    investigation=self.investigation,
-                    config=self.config,
-                    capabilities=self.capabilities,
-                    checkpointer=self.checkpointer,
-                    policy=lambda: self.policy,
-                    llm_network=self._llm_network,
-                    text=text,
-                    on_text=stream,
-                    on_report=self._show_report,
-                )
-            finally:
-                if self._notices is not None:
-                    notices, self._notices = self._notices, None
-                    self.console.print()
-                    for notice in notices:
-                        self.console.print(notice)
+        async with self._guard_turn():
+            # The provider question needs the terminal, so ask before taking it.
+            await self.provider_gate.clear(self.lead_use)
+            # Pull confirmations share the terminal with the prompt and the streamed
+            # reply. Keep it until the final newline and any queued notices are printed.
+            async with self._terminal:
+                result = await self._chat_turn(text, stream)
             self._show_proposals(result.proposed_leads)
+
+    async def _chat_turn(self, text: str, stream: Callable[[str], None]) -> ChatTurnResult:
+        try:
+            return await chat_turn(
+                store=self.store,
+                investigation=self.investigation,
+                config=self.config,
+                capabilities=self.capabilities,
+                checkpointer=self.checkpointer,
+                policy=lambda: self.policy,
+                llm_network=self._llm_network,
+                text=text,
+                on_text=stream,
+                on_report=self._show_report,
+            )
+        finally:
+            if self._notices is not None:
+                notices, self._notices = self._notices, None
+                self.console.print()
+                for notice in notices:
+                    self.console.print(notice)
 
     async def dispatch_command(self, line: str) -> bool:
         """Dispatch a slash command. Returns `False` when the session should exit."""
@@ -1069,10 +1097,30 @@ class Session:
 
     async def confirm_pull(self, name: str, size: int | None) -> bool:
         detail = "size unknown" if size is None else f"≈{format_size(size)}"
+        answer = await self._ask(f"{name}'s image isn't pulled ({detail}). Pull it now? [Y/n] ")
+        return answer is not None and answer.strip().lower() in ("", "y", "yes")
+
+    async def confirm_provider(self, use: ProviderUse) -> bool:
+        """Show where `use` would send data and ask for the analyst's affirmative approval."""
+
+        def explain() -> None:
+            for line in describe_use(use):
+                self.echo(line, style="yellow")
+
+        answer = await self._ask(f"Approve {use.alias} for this project? [y/N] ", before=explain)
+        return answer is not None and answer.strip().lower() in ("y", "yes")
+
+    async def _ask(self, question: str, *, before: Callable[[], None] | None = None) -> str | None:
+        """Ask `question` on the terminal, pausing the prompt; `None` on Ctrl-C or Ctrl-D.
+
+        Anything typed before the question is drawn is discarded, so typeahead can't answer.
+        """
         app = self._prompt_session.app
         if app.is_running and not app.is_done:
             app.exit(exception=_PausePrompt())
         async with self._terminal:
+            if before is not None:
+                before()
             # prompt_toolkit processes typeahead before rendering the question.
             confirmation = self._confirm_session.app
             clear_typeahead(confirmation.input)
@@ -1087,14 +1135,11 @@ class Session:
 
             confirmation.after_render += discard_pending_keys
             try:
-                answer = await self._confirm_session.prompt_async(
-                    f"{name}'s image isn't pulled ({detail}). Pull it now? [Y/n] "
-                )
+                return await self._confirm_session.prompt_async(question)
             except (KeyboardInterrupt, EOFError):
-                return False
+                return None
             finally:
                 confirmation.after_render -= discard_pending_keys
-            return answer.strip().lower() in ("", "y", "yes")
 
     async def _confirm_quit(self) -> bool:
         """Ask before cancelling running jobs on exit. Returns `True` when exit is confirmed."""
@@ -1307,6 +1352,13 @@ async def run_session(
             def update_capabilities(current: tuple[SpecialistCapabilities, ...]) -> None:
                 session_ref[0].capabilities = current
 
+            async def confirm_provider(use: ProviderUse) -> bool:
+                return await session_ref[0].confirm_provider(use)
+
+            # One gate for the session: chat, report turns and every lead's specialist.
+            gate = ProviderGate(project, ask=confirm_provider)
+            lead_use = provider_use(config, ModelRole.LEAD, purpose="the lead agent", source=source)
+
             dispatcher = LeadDispatcher(
                 on_capabilities=update_capabilities,
                 confirm_pull=confirm_pull,
@@ -1322,6 +1374,7 @@ async def run_session(
                 transport=transport,
                 network=network,
                 llm_network=llm_network,
+                provider_gate=gate,
                 on_finish=handle_finish,
                 on_error=handle_error,
             )
@@ -1335,6 +1388,8 @@ async def run_session(
                     store=store,
                     checkpointer=checkpointer,
                     dispatcher=dispatcher,
+                    provider_gate=gate,
+                    lead_use=lead_use,
                     llm_network=llm_network,
                     capabilities=caps,
                     console=out_console,
