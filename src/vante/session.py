@@ -1,9 +1,8 @@
 """The interactive investigation session: REPL shell, lead backlog and dispatcher lifecycle.
 
 `vante open <investigation>` runs `run_session`, which holds the project lock, recovers any
-interrupted leads, shows the investigation summary (purpose, brief, specialist capabilities
-and lead counts), starts the `LeadDispatcher`, and reads input in the bottom panel
-(`vante.panel`, ADR-0029) while the transcript prints above it (`patch_stdout`).
+interrupted leads, shows the investigation header, starts the `LeadDispatcher`, and reads input
+in the bottom panel (`vante.panel`, ADR-0029) while the transcript prints above it (`patch_stdout`).
 
 One worker serializes chat and report turns on the investigation thread. It drains pending
 reports before queued messages while the panel continues to accept input.
@@ -41,6 +40,7 @@ from rich.console import Console, RenderableType
 from rich.table import Table
 from rich.text import Text
 
+from vante import __version__
 from vante.adapters.images import download_size
 from vante.adapters.registry import Registry, bundled_registry
 from vante.agents import (
@@ -85,6 +85,7 @@ from vante.store import (
     UnknownIdError,
 )
 from vante.tools import format_size
+from vante.transcript import Reply, analyst_message, reply_block
 
 HISTORY_NAME = ".history"
 """Per-investigation REPL history filename under `<project>/investigations/<name>/`."""
@@ -355,7 +356,6 @@ class Session:
         self._stream_done = asyncio.Event()
         self._stream_done.set()
         self._notices: list[Text] = []
-        self._partial_line = False
         self._startup_progress: asyncio.Task[None] | None = None
         self._running = False
         self._commands: dict[str, CommandHandler] = {
@@ -382,31 +382,22 @@ class Session:
         else:
             self._notices.append(Text(_redact(text), style=style or ""))
 
-    def _end_line(self) -> None:
-        if self._partial_line:
-            self.console.print()
-            self._partial_line = False
-
     def print(self, renderable: RenderableType) -> None:
         """Keep immediate command output on its own line, even mid-stream."""
-        self._end_line()
         self.console.print(Text(_redact(renderable)) if isinstance(renderable, str) else renderable)
 
     async def show_start_summary(self, lock: ProjectLock) -> None:
-        """Show recovery notices, purpose, brief, specialists and lead counts on session start."""
-        # ADR-0022 delivers reports before accepting even the first command.
-        try:
-            await self._deliver_reports()
-        finally:
-            if self._startup_progress is not None:
-                self._startup_progress.cancel()
-                await asyncio.gather(self._startup_progress, return_exceptions=True)
-                self._startup_progress = None
+        """Open the transcript with the investigation and any recovery notices."""
         inv = await self.store.get_investigation(self.investigation)
-        seeds = await self.store.seeds(self.investigation)
-        leads = await self.store.list_leads(self.investigation)
-
-        self.echo(f"Investigation: {inv.name} (auto-approve: {self.policy.value})", style="bold")
+        self.echo(
+            f"vante {__version__} · {inv.name} · {self.config.models.lead}", style="bold cyan"
+        )
+        if inv.purpose:
+            self.echo(f"Purpose: {inv.purpose}")
+        disabled = sum(not cap.enabled for cap in self.capabilities)
+        if disabled:
+            noun = "specialist" if disabled == 1 else "specialists"
+            self.echo(f"{disabled} {noun} disabled · /status for details", style="dim")
         if lock.recovered_leads:
             inv_recovered = [
                 lead for lead in lock.recovered_leads if lead.investigation == self.investigation
@@ -419,12 +410,13 @@ class Session:
                     style="yellow",
                 )
 
-        if inv.purpose:
-            self.echo(f"Purpose: {inv.purpose}")
-
-        self._show_brief(inv, seeds)
-        self._show_specialists()
-        self._show_lead_counts(leads)
+        try:
+            await self._deliver_reports()
+        finally:
+            if self._startup_progress is not None:
+                self._startup_progress.cancel()
+                await asyncio.gather(self._startup_progress, return_exceptions=True)
+                self._startup_progress = None
 
     def _show_brief(self, inv: Investigation, seeds: list[StoredEntity]) -> None:
         if inv.brief is not None and inv.brief:
@@ -505,7 +497,7 @@ class Session:
             self._startup_progress = asyncio.create_task(self._panel.startup_status(self.status))
 
     def _show_report(self, report: ReportTurnResult) -> None:
-        self.echo(report.summary)
+        reply_block(self.console, _redact(report.summary))
         self._show_proposals(report.proposed_leads)
         self._completed()
         if self._chat is not None:
@@ -591,7 +583,7 @@ class Session:
                     self.echo(f"error: {error}", style="red")
 
     async def _run_chat(self, text: str) -> None:
-        self.echo(f"› {text}")
+        analyst_message(self.console, _redact(text))
         self._begin("Thinking")
         self._chat = asyncio.create_task(self.handle_chat(text))
         try:
@@ -629,10 +621,11 @@ class Session:
             self._completed()
             return
 
+        reply = Reply(self.console)
+
         def stream(chunk: str) -> None:
             self._stream_done.clear()
-            self._partial_line = not chunk.endswith("\n")
-            self.console.print(Text(chunk), end="", soft_wrap=True)
+            reply.feed(chunk)
 
         async with self._guard_turn():
             try:
@@ -646,12 +639,13 @@ class Session:
                     llm_network=self._llm_network,
                     text=text,
                     on_text=stream,
+                    on_response_end=reply.flush,
                     on_report=self._show_report,
                     on_reporting=self._reporting,
                 )
             finally:
                 self._stream_done.set()
-                self._end_line()
+                reply.flush()
                 for notice in self._notices:
                     self.console.print(notice)
                 self._notices.clear()
@@ -1110,6 +1104,7 @@ class Session:
         )
         self.echo(f"Auto-approve policy: {self.policy.value} ({policy_note})")
         self.echo(f"Entities: {len(entities)} ({len(seeds)} seeds)")
+        self._show_brief(inv, seeds)
         self._show_specialists()
         self._show_lead_counts(leads)
         active = self.dispatcher.active_leads()
@@ -1220,7 +1215,7 @@ class Session:
                     continue
                 if line.strip().startswith("/"):
                     # The panel erases the input, so keep the analyst's line in the transcript.
-                    self.echo(f"› {line.strip()}")
+                    analyst_message(self.console, _redact(line.strip()))
                 try:
                     should_continue = await self.handle_line(line)
                 except Exception as error:

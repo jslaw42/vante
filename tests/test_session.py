@@ -17,9 +17,10 @@ from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
+from rich.text import Text
 from test_adapters_dns import RESOLVER, replay_fixtures
 
-from vante import llm
+from vante import __version__, llm
 from vante.adapters.registry import Registry, load_registry
 from vante.blackboard import Blackboard
 from vante.config import Config, ModelRole, load_config
@@ -121,7 +122,7 @@ async def setup_project(
     return directory
 
 
-async def test_session_start_shows_purpose_brief_specialists_lead_counts_and_writes_history(
+async def test_session_opens_with_compact_header_and_keeps_detail_in_status(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -166,18 +167,24 @@ async def test_session_start_shows_purpose_brief_specialists_lead_counts_and_wri
                 while "Worked for" not in buf.getvalue():
                     await asyncio.sleep(0.01)
         finally:
-            pipe.send_text("/quit\n")
+            pipe.send_text("/status\n/quit\n")
             await asyncio.wait_for(task, 5)
 
     assert "claude-sonnet-5-5 · acme · auto: off · 0 tokens" in output.text
     assert "0 running · 0 queued · 1 proposed lead · ? for shortcuts" in output.text
     out = buf.getvalue()
-    assert "acme" in out
-    assert "Check external attack surface" in out
-    assert "Seeds: e1 (domain: example.com)" in out
-    assert "infra-mapper" in out
-    assert "1 proposed" in out
-    assert "Found one domain." in out.splitlines()
+    header, detail = out.split("› /status")
+    assert f"vante {__version__}" in header
+    assert "acme" in header
+    assert "claude-sonnet-5-5" in header
+    assert "Check external attack surface" in header
+    assert "Seeds:" not in header
+    assert "Specialists:" not in header
+    assert "Leads:" not in header
+    assert "Seeds: e1 (domain: example.com)" in detail
+    assert "infra-mapper" in detail
+    assert "1 proposed" in detail
+    assert "  Found one domain." in out.splitlines()
     assert "› Which domains are known?" in out.splitlines()
     assert model.calls[-1].messages[-1].type == "tool"
     assert "e1" in model.calls[-1].messages[-1].content
@@ -189,7 +196,7 @@ async def test_session_start_shows_purpose_brief_specialists_lead_counts_and_wri
     assert "/quit" in history_text
 
 
-async def test_session_start_shows_stored_brief_and_disabled_specialists_and_recovered_leads(
+async def test_recovery_notice_at_start_and_stored_brief_in_status(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     project = await setup_project(tmp_path, purpose="Perimeter audit")
@@ -229,11 +236,14 @@ async def test_session_start_shows_stored_brief_and_disabled_specialists_and_rec
         )
         # Recovered lead l1 was auto-dispatched and fails immediately (specialist disabled).
         await asyncio.wait_for(finished_event.wait(), timeout=5.0)
-        pipe.send_text("/quit\n")
+        pipe.send_text("/status\n/quit\n")
         await asyncio.wait_for(session_task, timeout=5.0)
 
     out = buf.getvalue()
-    assert "Stored brief: example.com is the primary domain." in out
+    header, detail = out.split("› /status")
+    assert "disabled · /status for details" in header
+    assert "Disabled specialist: infra-mapper" in detail
+    assert "Stored brief: example.com is the primary domain." in detail
     assert "Recovered" in out
     assert "l1" in out
     assert "infra-mapper" in out
@@ -1389,9 +1399,13 @@ async def test_report_uses_policy_at_proposal_time_and_updates_brief(
 
 
 async def scripted_session(
-    project: Path, lines: str, *steps: tuple[str, str], output: PanelOutput | None = None
+    project: Path,
+    lines: str,
+    *steps: tuple[str, str],
+    output: PanelOutput | None = None,
+    capture: tuple[Console, io.StringIO] | None = None,
 ) -> str:
-    console, buf = capture_console()
+    console, buf = capture or capture_console()
     with create_pipe_input() as pipe:
         task = asyncio.create_task(
             run_session(
@@ -1423,7 +1437,7 @@ async def test_reopen_delivers_pending_reports_before_commands_and_resumes_threa
 ) -> None:
     project = await setup_project(tmp_path)
     agent = ScriptedChatModel(
-        script=["First answer.", "Retry needed.", "New brief.", "Last answer."]
+        script=["First answer.", "**Retry** needed.", "New brief.", "Last answer."]
     )
     install_model(monkeypatch, lambda *_: agent)
     await scripted_session(project, "First question\n", ("Worked for", ""))
@@ -1435,8 +1449,8 @@ async def test_reopen_delivers_pending_reports_before_commands_and_resumes_threa
     output = PanelOutput()
     out = await scripted_session(project, "/jobs\nFollow up\n", ("Last answer.", ""), output=output)
     assert "Reporting on l1" in output.text
-    assert out.index("Retry needed.") < out.index("No jobs running.")
-    assert "New brief." in out
+    assert out.index("● Retry needed.") < out.index("No jobs running.")
+    assert "New brief." not in out
     assert "Last answer." in out
     assert "First answer." in [m.content for m in agent.calls[-1].messages]
 
@@ -1653,7 +1667,7 @@ async def test_quit_during_report_commit_still_shows_committed_summary(
             )
     async with await Store.open(project) as store:
         assert (await store.get_lead(VanteId.parse("l1"))).reported_at is not None
-    assert buf.getvalue().splitlines().count("Mapping complete.") == 1
+    assert buf.getvalue().splitlines().count("● Mapping complete.") == 1
 
 
 class PullAnswer(DummyOutput):
@@ -1932,7 +1946,7 @@ async def test_pull_question_waits_for_streamed_chat_to_finish(
                 on_lead_finished=done,
             )
     assert len(at_question) == 1
-    assert "First second." in at_question[0].splitlines()
+    assert "● First second." in at_question[0].splitlines()
     assert not cli.pulls
 
 
@@ -2189,3 +2203,65 @@ async def test_quit_cancels_chat_and_drops_unsent_messages(tmp_path: Path) -> No
     assert stopped.is_set()
     assert messages == ["first"]
     assert "Worked for" not in buf.getvalue()
+
+
+@pytest.mark.parametrize("no_color", ["", "1"])
+async def test_analyst_band_fills_terminal_and_redacts_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_color: str
+) -> None:
+    monkeypatch.setenv("NO_COLOR", no_color)
+    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", "sensitive-key")
+    project = await setup_project(tmp_path)
+    buf = io.StringIO()
+    console = Console(file=buf, width=64, force_terminal=True, color_system="standard")
+    install_model(monkeypatch, lambda *_: ScriptedChatModel(script=["## Findings"]))
+    await scripted_session(
+        project, "check sensitive-key\n", ("Worked for", ""), capture=(console, buf)
+    )
+    out = buf.getvalue()
+    assert "sensitive-key" not in out
+    line = next(line for line in out.splitlines() if "check " in line)
+    assert "[REDACTED:" in line
+    heading = next(line for line in out.splitlines() if "Findings" in line)
+    if no_color:
+        assert "\x1b[" not in line
+        assert "36m" not in heading
+    else:
+        assert "35m" not in heading
+        assert "36m" in heading
+        assert "\x1b[100m" in line
+        assert Text.from_ansi(line).cell_len == console.width
+
+
+async def test_reply_appends_complete_markdown_blocks_once_after_redaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", "sensitive-key")
+    project = await setup_project(tmp_path)
+    console, buf = capture_console()
+    midway: list[str] = []
+
+    class ChatModel(ScriptedChatModel):
+        @override
+        async def _astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[ChatGenerationChunk]:
+            for chunk in (
+                "**First",
+                " block**\n",
+                "\n```text\nliteral **stars**\n\nmore sensitive-",
+            ):
+                yield ChatGenerationChunk(message=AIMessageChunk(content=chunk))
+            midway.append(buf.getvalue())
+            yield ChatGenerationChunk(message=AIMessageChunk(content="key\n```\n\n**Done**"))
+
+    install_model(monkeypatch, lambda *_: ChatModel(script=[]))
+    await scripted_session(project, "Question\n", ("Worked for", ""), capture=(console, buf))
+    assert "● First block" in midway[0]
+    assert "literal" not in midway[0]
+    out = buf.getvalue()
+    assert out.startswith(midway[0])
+    assert out.count("First block") == out.count("●") == 1
+    assert "literal **stars**" in out
+    assert "sensitive-key" not in out
+    assert "[REDACTED:" in out
+    assert "Done" in out
+    assert "**Done**" not in out

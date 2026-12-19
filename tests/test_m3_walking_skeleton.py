@@ -45,7 +45,7 @@ def session(monkeypatch: pytest.MonkeyPatch, commands: str) -> str:
             @override
             def write(self, text: str, /) -> int:
                 written = super().write(text)
-                if text.strip() == SUMMARY:
+                if text.strip() == f"● {SUMMARY}":
                     pipe.send_text(f"{QUESTION}\n")
                 if text.startswith("Worked for") and any(
                     reply in self.getvalue()
@@ -162,8 +162,8 @@ def supervised_loop(
     )
     out = session(monkeypatch, "/leads\n/approve l1\n")
     assert containers.pulls == [SUBFINDER]
-    assert ANSWER in out.splitlines()
-    assert SUMMARY in out.splitlines()
+    assert f"● {ANSWER}" in out.splitlines()
+    assert f"● {SUMMARY}" in out.splitlines()
     result = agent.calls[-1].messages[-1]
     assert result.type == "tool"
     assert json.loads(result.text)["entities"][0] == {
@@ -212,7 +212,7 @@ def test_m3_walking_skeleton(
     for path in stored:
         assert KEY.encode() not in path.read_bytes(), path.name
     Path("checkpoints.db").unlink()
-    fresh = session(monkeypatch, "What is pending?\n")
+    fresh = session(monkeypatch, "/status\nWhat is pending?\n")
     assert "Starting from the brief." in fresh
     assert BRIEF in fresh
     assert BRIEF in agent.calls[-1].messages[0].text
