@@ -193,7 +193,8 @@ async def run_specialist(
             SystemMessage(content=system_prompt),
             *state.messages,
         ]
-        response = await model.ainvoke(prompt_messages)
+        with track_step("model_call"):
+            response = await model.ainvoke(prompt_messages)
         # The provider has charged for the call, so a cancellation must not lose its row.
         await record_llm_usage(
             store,

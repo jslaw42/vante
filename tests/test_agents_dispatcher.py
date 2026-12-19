@@ -216,10 +216,13 @@ async def test_dispatcher_reports_each_step_of_a_job_to_subscribers(
     assert job.specialist == "infra-mapper"
     assert job.subjects == ("example.com",)
     assert [(step.name, step.failed) for step in job.steps] == [
+        ("model_call", False),
         ("run_adapter", False),
         ("dns", False),
+        ("model_call", False),
         ("run_adapter", True),
         ("subfinder", True),
+        ("model_call", False),
         ("finish", False),
     ]
     assert all(step.finished_at is not None for step in job.steps)

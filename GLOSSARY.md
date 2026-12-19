@@ -97,11 +97,11 @@ One execution of an approved **lead** by the **lead dispatcher**. A job can incl
 _Avoid_: Task, adapter run
 
 **Progress event**:
-A notice that a tool call or **adapter run** has started or finished during a **job**.
+A notice that a model call, tool call or **adapter run** has started or finished during a **job**.
 _Avoid_: Log entry, audit entry
 
 **Job step**:
-One tool call or **adapter run** in a **job**, from the **progress event** that starts it to the one that finishes it. A specialist's step limit counts model turns, not job steps.
+One model call, tool call or **adapter run** in a **job**, from the **progress event** that starts it to the one that finishes it. A specialist's step limit counts model turns, not job steps.
 _Avoid_: Task, action
 
 **Auto-approve policy**:

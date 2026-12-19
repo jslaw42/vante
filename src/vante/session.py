@@ -353,6 +353,7 @@ class Session:
         self._chat: asyncio.Task[None] | None = None
         self._started = 0.0
         self._activity = ""
+        self._interruptible = False
         self._stream_done = asyncio.Event()
         self._stream_done.set()
         self._notices: list[Text] = []
@@ -469,6 +470,11 @@ class Session:
         else:
             detail = lead.error or "failed"
             self._notice(f"⎿ Lead {lead.id} ({lead.specialist}) failed: {detail}", style="red")
+        if lead.started_at is not None and lead.finished_at is not None:
+            elapsed = max(0, int((lead.finished_at - lead.started_at).total_seconds()))
+            self._notice(
+                f"  Worked for {elapsed}s · {lead.finished_at.astimezone():%H:%M}", style="dim"
+            )
         self._show_proposals(finished.proposals)
         if self._running:
             for proposal in finished.proposals:
@@ -501,7 +507,7 @@ class Session:
         self._show_proposals(report.proposed_leads)
         self._completed()
         if self._chat is not None:
-            self._begin("Thinking")
+            self._begin("Thinking", interruptible=True)
 
     @asynccontextmanager
     async def _guard_turn(self) -> AsyncGenerator[None]:
@@ -511,8 +517,7 @@ class Session:
             detail = str(error) or type(error).__name__
             self.echo(f"Lead agent: {detail} Check your provider with `vante setup`.", style="red")
         finally:
-            self._activity = ""
-            self._panel.redraw()
+            self._clear_activity()
             # Proposals commit independently of the turn, even on Ctrl-C or provider errors.
             # Startup dispatches after the summary, and shutdown must not start new jobs.
             if self._running:
@@ -535,7 +540,7 @@ class Session:
                 await self._refresh_panel()
 
     def interrupt(self) -> bool:
-        if self._chat is None or self._chat.done() or self._activity != "Thinking":
+        if self._chat is None or self._chat.done() or not self._interruptible:
             return False
         if not self._chat.cancelling():
             self._chat.cancel()
@@ -545,7 +550,7 @@ class Session:
         if not self._activity:
             return ""
         elapsed = int(time.monotonic() - self._started)
-        hint = " · esc to interrupt" if self._activity == "Thinking" else ""
+        hint = " · esc to interrupt" if self._interruptible else ""
         return f"✻ {self._activity}… {elapsed}s{hint}"
 
     def queued(self) -> str:
@@ -554,7 +559,8 @@ class Session:
         more = f" (+{len(self._queue) - 1} more)" if len(self._queue) > 1 else ""
         return "queued: " + _redact(self._queue[0]) + more
 
-    def _begin(self, activity: str) -> None:
+    def _begin(self, activity: str, *, interruptible: bool = False) -> None:
+        self._interruptible = interruptible
         self._activity = activity
         self._started = time.monotonic()
         self._panel.redraw()
@@ -562,6 +568,10 @@ class Session:
     def _completed(self) -> None:
         elapsed = int(time.monotonic() - self._started)
         self.echo(f"Worked for {elapsed}s · {time.strftime('%H:%M')}", style="dim")
+        self._clear_activity()
+
+    def _clear_activity(self) -> None:
+        self._interruptible = False
         self._activity = ""
         self._panel.redraw()
 
@@ -584,7 +594,7 @@ class Session:
 
     async def _run_chat(self, text: str) -> None:
         analyst_message(self.console, _redact(text))
-        self._begin("Thinking")
+        self._begin("Thinking", interruptible=True)
         self._chat = asyncio.create_task(self.handle_chat(text))
         try:
             await self._chat
@@ -595,8 +605,7 @@ class Session:
             self.echo("Chat turn discarded.", style="yellow")
         finally:
             self._chat = None
-            self._activity = ""
-            self._panel.redraw()
+            self._clear_activity()
 
     def handle_lead_error(self, lead_id: VanteId, error: BaseException) -> None:
         """Report an unexpected background task failure in the transcript, redacted."""

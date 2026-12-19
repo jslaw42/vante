@@ -27,7 +27,7 @@ _log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class JobStep:
-    """One tool call or adapter run in a job, from its start to its finish."""
+    """One model call, tool call or adapter run in a job, from its start to its finish."""
 
     name: str
     started_at: datetime
@@ -63,13 +63,17 @@ def format_job(job: Job, now: datetime) -> str:
     """The job as one line for the bottom panel, elapsed against `now`."""
     if job.started_at is None:
         return f"{job.lead_id} · queued"
-    current = next((s.name for s in reversed(job.steps) if s.finished_at is None), "running")
+    current = next((s for s in reversed(job.steps) if s.finished_at is None), None)
     parts = [f"{job.lead_id} {job.specialist}"]
     if job.subjects:
         first = _one_line(job.subjects[0])
         more = len(job.subjects) - 1
         parts.append(f"{first} +{more}" if more else first)
-    parts += [_elapsed(job.started_at, now), current.replace("_", " ")]
+    if current is not None and current.name == "model_call":
+        parts.append(f"✻ Thinking… {_elapsed(current.started_at, now)}")
+    else:
+        action = current.name.replace("_", " ") if current is not None else "running"
+        parts += [_elapsed(job.started_at, now), action]
     return " · ".join(parts)
 
 

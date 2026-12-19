@@ -1487,7 +1487,7 @@ async def test_reports_wait_for_foreground_chat_and_print_once(
         @override
         async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
             await streaming.wait()
-            await output.showing("1 running")
+            await output.showing("example.com · ✻ Thinking…")
             return await super()._agenerate(*args, **kwargs)
 
     class ChatModel(ScriptedChatModel):
@@ -1529,7 +1529,7 @@ async def test_reports_wait_for_foreground_chat_and_print_once(
                 assert "⎿ l1" not in output.screen()
                 assert "Lead l1" not in buf.getvalue()
                 release.set()
-                while buf.getvalue().count("Worked for") < 3:
+                while buf.getvalue().count("Worked for") < 4:
                     await asyncio.sleep(0.01)
         finally:
             pipe.send_text("/quit\n")
