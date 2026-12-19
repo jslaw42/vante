@@ -1,0 +1,290 @@
+"""The lead dispatcher: deterministic asyncio runner for approved leads (ADR-0022).
+
+The dispatcher contains no LLM and is the one component that runs leads. It picks up approved
+leads up to `concurrency.specialists` (default 3), recomputes specialist capabilities before
+starting each lead (ADR-0020), manages checkpoint threads (`lead-l<n>`), and finishes each
+lead atomically via `finish_lead` (state transition, report or error, blackboard proposals,
+auto-approvals and every audit entry in one transaction).
+
+- An interrupted lead (`running` back to `approved`) resumes `lead-l<n>` from its newest
+  checkpoint with no dangling tool calls.
+- A retried failed lead (`failed` back to `approved`) deletes its `lead-l<n>` thread and
+  starts fresh.
+- Cancelling a running lead task kills any running containers (handled by `container_runner`)
+  and resets the lead back to `approved` with a `system` audit entry.
+"""
+
+import asyncio
+import inspect
+from collections.abc import Awaitable, Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+import httpcore
+import httpcore2
+import httpx
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.errors import NodeCancelledError
+
+from vante.adapters.registry import Registry, bundled_registry
+from vante.agents.specialist import SpecialistOutcome, run_specialist, thread_id
+from vante.blackboard import Blackboard, FinishedLead, finish_lead
+from vante.config import Config, load_config, setting_source
+from vante.container_runner import ContainerCli, DockerCli
+from vante.project import INVESTIGATIONS_DIR
+from vante.redaction import process_redactor, sync_redactor
+from vante.schema import VanteId
+from vante.specialists import (
+    SessionPulls,
+    Specialist,
+    SpecialistCapabilities,
+    specialist_capabilities,
+)
+from vante.store import Actor, Lead, LeadState, Store, UnknownIdError
+from vante.tools import SettingSource
+
+type OnLeadFinished = Callable[[FinishedLead], Awaitable[None] | None]
+
+
+class LeadDispatchError(Exception):
+    """A lead cannot be dispatched (unknown lead ID or not in `approved` state)."""
+
+
+class LeadDispatcher:
+    """Runs approved leads concurrently up to `concurrency.specialists` (ADR-0022)."""
+
+    def __init__(
+        self,
+        *,
+        project: Path,
+        store: Store,
+        checkpointer: BaseCheckpointSaver[Any],
+        config: Config | None = None,
+        registry: Registry | None = None,
+        containers: ContainerCli | None = None,
+        specialists: Mapping[str, Specialist] | None = None,
+        session_pulls: SessionPulls | None = None,
+        setting_source: SettingSource | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+        network: httpcore.AsyncNetworkBackend | None = None,
+        llm_network: httpcore2.NetworkBackend | None = None,
+        on_finish: OnLeadFinished | None = None,
+    ) -> None:
+        self._project = project.resolve()
+        self._store = store
+        self._checkpointer = checkpointer
+        self._config = config
+        self._registry = bundled_registry() if registry is None else registry
+        self._containers = containers
+        self._specialists = specialists
+        self._session_pulls = session_pulls
+        self._setting_source = setting_source
+        self._transport = transport
+        self._network = network
+        self._llm_network = llm_network
+        self._on_finish = on_finish
+
+        project_config = config if config is not None else load_config(project_dir=self._project)
+        self._specialist_semaphore = asyncio.Semaphore(project_config.concurrency.specialists)
+        self._tasks: dict[VanteId, asyncio.Task[FinishedLead]] = {}
+
+    def active_leads(self) -> tuple[VanteId, ...]:
+        """IDs of leads currently tracked by this dispatcher (queued or running)."""
+        return tuple(self._tasks)
+
+    def start(self, lead_id: VanteId) -> asyncio.Task[FinishedLead]:
+        """Start running `lead_id` in the background, or return its existing active task."""
+        existing = self._tasks.get(lead_id)
+        if existing is not None and not existing.done():
+            return existing
+        task: asyncio.Task[FinishedLead] = asyncio.create_task(
+            self._run_one(lead_id),
+            name=f"vante-{thread_id(lead_id)}",
+        )
+        self._tasks[lead_id] = task
+        task.add_done_callback(lambda _t, lid=lead_id: self._tasks.pop(lid, None))
+        return task
+
+    async def run_lead(self, lead_id: VanteId) -> FinishedLead:
+        """Run one approved lead to completion and return its `FinishedLead`."""
+        task = self.start(lead_id)
+        try:
+            return await task
+        except asyncio.CancelledError:
+            await self.cancel(lead_id)
+            raise
+
+    async def dispatch_approved(self, investigation: str) -> list[asyncio.Task[FinishedLead]]:
+        """Start tasks for every currently approved lead in `investigation` not already active."""
+        approved = await self._store.list_leads(investigation, state=LeadState.APPROVED)
+        started: list[asyncio.Task[FinishedLead]] = []
+        for lead in approved:
+            if lead.id not in self._tasks or self._tasks[lead.id].done():
+                started.append(self.start(lead.id))
+        return started
+
+    async def cancel(self, lead_id: VanteId) -> bool:
+        """Cancel a running or queued lead task and wait for its clean rollback to `approved`.
+
+        Returns `True` if a live task was cancelled, `False` if `lead_id` was not active.
+        """
+        task = self._tasks.get(lead_id)
+        if task is None or task.done():
+            return False
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            return True
+        return False
+
+    async def cancel_all(self) -> None:
+        """Cancel every active lead task and wait for all containers and state rollbacks."""
+        tasks = [task for task in self._tasks.values() if not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def drain(self) -> list[FinishedLead]:
+        """Wait for all currently active lead tasks to finish and return their results."""
+        tasks = list(self._tasks.values())
+        if not tasks:
+            return []
+        return list(await asyncio.gather(*tasks))
+
+    async def _run_one(self, lead_id: VanteId) -> FinishedLead:
+        async with self._specialist_semaphore:
+            try:
+                lead = await self._store.get_lead(lead_id)
+            except UnknownIdError as error:
+                raise LeadDispatchError(str(error)) from None
+            if lead.state is not LeadState.APPROVED:
+                raise LeadDispatchError(f"lead {lead.id} is {lead.state.value}, not approved")
+
+            inv_dir = self._project / INVESTIGATIONS_DIR / lead.investigation
+            effective_config = (
+                self._config
+                if self._config is not None
+                else load_config(project_dir=self._project, investigation_dir=inv_dir)
+            )
+            sync_redactor(effective_config)
+            cli = (
+                self._containers
+                if self._containers is not None
+                else DockerCli(effective_config.container.cli)
+            )
+            source = self._setting_source
+            if source is None:
+
+                def source(key: str) -> str | None:
+                    return setting_source(key, project_dir=self._project, investigation_dir=inv_dir)
+
+            caps_list = await specialist_capabilities(
+                effective_config,
+                self._registry,
+                cli,
+                specialists=self._specialists,
+                source=source,
+                session=self._session_pulls,
+            )
+            caps_by_name = {c.specialist.name: c for c in caps_list}
+            caps = caps_by_name.get(lead.specialist)
+            blackboard = Blackboard.from_config(effective_config, caps_list)
+
+            if await _is_retried_failed_lead(self._store, lead):
+                await self._checkpointer.adelete_thread(thread_id(lead.id))
+
+            async with self._store.write() as tx:
+                running_lead = await tx.transition_lead(
+                    lead.id, LeadState.RUNNING, actor=Actor.SYSTEM
+                )
+
+            outcome: SpecialistOutcome
+            try:
+                if caps is None:
+                    outcome = SpecialistOutcome(error=f"unknown specialist {lead.specialist!r}")
+                elif not caps.starting_allowlist:
+                    outcome = SpecialistOutcome(error=_unstartable_reason(caps))
+                else:
+                    outcome = await run_specialist(
+                        project=self._project,
+                        store=self._store,
+                        lead=running_lead,
+                        capabilities=caps,
+                        config=effective_config,
+                        checkpointer=self._checkpointer,
+                        registry=self._registry,
+                        containers=cli,
+                        transport=self._transport,
+                        network=self._network,
+                        llm_network=self._llm_network,
+                    )
+            except (asyncio.CancelledError, NodeCancelledError):
+                await self._rollback_cancelled(lead.id)
+                raise asyncio.CancelledError from None
+            except Exception as error:
+                message = str(error) or type(error).__name__
+                outcome = SpecialistOutcome(error=process_redactor().redact_text(message))
+
+            finished = await finish_lead(
+                self._store,
+                lead.id,
+                blackboard,
+                report=outcome.report,
+                error=outcome.error,
+            )
+            if self._on_finish is not None:
+                callback_result = self._on_finish(finished)
+                if inspect.isawaitable(callback_result):
+                    await callback_result
+            return finished
+
+    async def _rollback_cancelled(self, lead_id: VanteId) -> None:
+        """Reset a cancelled running lead back to `approved` with a `system` audit entry."""
+
+        async def _write_reset() -> None:
+            current = await self._store.get_lead(lead_id)
+            if current.state is not LeadState.RUNNING:
+                return
+            async with self._store.write() as tx:
+                await tx.transition_lead(
+                    lead_id,
+                    LeadState.APPROVED,
+                    actor=Actor.SYSTEM,
+                    details={"reason": "cancelled"},
+                )
+
+        reset_task = asyncio.ensure_future(_write_reset())
+        try:
+            await asyncio.shield(reset_task)
+        except asyncio.CancelledError:
+            await reset_task
+
+
+async def _is_retried_failed_lead(store: Store, lead: Lead) -> bool:
+    """Whether `lead` reached its current `approved` state from `failed`."""
+    entries = await store.audit_log(lead.investigation)
+    for entry in reversed(entries):
+        if entry.subject == lead.id and entry.action == "lead_approved":
+            return entry.details.get("from") == LeadState.FAILED.value
+    return False
+
+
+def _unstartable_reason(capabilities: SpecialistCapabilities) -> str:
+    """Explain why a specialist has no adapters on its effective allowlist for starting."""
+    if capabilities.deselected_by is not None:
+        return (
+            f"specialist {capabilities.specialist.name!r} is disabled by "
+            f"{capabilities.deselected_by}"
+        )
+    parts: list[str] = []
+    for adapter in capabilities.adapters:
+        if adapter.pullable:
+            parts.append(
+                f"{adapter.name}: image not pulled yet (run `vante tools pull {adapter.name}`)"
+            )
+        else:
+            parts.append(f"{adapter.name}: {adapter.reason or 'unavailable'}")
+    detail = "; ".join(parts)
+    return f"specialist {capabilities.specialist.name!r} has no startable adapters ({detail})"

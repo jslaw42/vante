@@ -457,3 +457,114 @@ async def test_a_replacement_transport_is_refused_under_a_proxy_profile(
         await run_adapter(
             project, "dns", E1, "acme", transport=replay(), network=FakeProxy(replay_fixtures)
         )
+
+
+async def test_run_adapter_accepts_a_batch_of_entities_and_deduplicates(project: Path) -> None:
+    from vante.schema import Entity
+    from vante.store import AnalystInput
+
+    async with await Store.open(project) as store, store.write() as tx:
+        ev = await tx.record_evidence(AnalystInput(investigation="acme", description="extra"))
+        e2 = await tx.upsert_entity(
+            Entity(type=EntityType.DOMAIN, value="www.example.com"), evidence=ev
+        )
+
+    result = await run_adapter(project, "dns", [E1, e2.id, E1], "acme", transport=replay())
+
+    assert [e.id for e in result.inputs] == [E1, e2.id]
+    assert result.input.id == E1
+    async with await Store.open(project) as store:
+        evidence = await store.get_evidence(result.summary.evidence)
+    assert isinstance(evidence.record, AdapterRun)
+    assert str(E1) in evidence.record.command
+    assert str(e2.id) in evidence.record.command
+
+
+async def test_run_adapter_refuses_an_empty_entity_batch(project: Path) -> None:
+    with pytest.raises(RunnerError, match="at least one"):
+        await run_adapter(project, "dns", [], "acme", transport=replay())
+
+
+async def test_run_adapter_refuses_batch_for_a_non_batch_adapter(project: Path) -> None:
+    from vante.adapters.registry import Registry
+    from vante.schema import Entity
+    from vante.store import AnalystInput
+
+    class SingleOnly:
+        manifest = AdapterManifest(
+            name="single",
+            version="0.1",
+            scope=Scope.PASSIVE,
+            accepts=frozenset({EntityType.DOMAIN}),
+            produces=frozenset({EntityType.DOMAIN}),
+            batch=False,
+            proxy=True,
+            required_keys=frozenset(),
+            timeout=timedelta(seconds=5),
+        )
+
+        async def run(self, context: RunContext[None]) -> AsyncIterator[ContractRecord]:
+            if False:
+                yield  # pragma: no cover
+
+    async with await Store.open(project) as store, store.write() as tx:
+        ev = await tx.record_evidence(AnalystInput(investigation="acme", description="extra"))
+        e2 = await tx.upsert_entity(
+            Entity(type=EntityType.DOMAIN, value="www.example.com"), evidence=ev
+        )
+
+    custom_registry = Registry(
+        adapters={
+            **NATIVE_ADAPTERS,
+            "single": NativeAdapter(
+                adapter=SingleOnly(), settings=lambda _c: None, endpoint=lambda _s: None
+            ),
+        }
+    )
+    with pytest.raises(RunnerError, match="batch"):
+        await run_adapter(
+            project,
+            "single",
+            [E1, e2.id],
+            "acme",
+            transport=replay(),
+            registry=custom_registry,
+        )
+
+
+async def test_run_adapter_links_evidence_to_lead_and_refuses_lead_with_blackboard(
+    project: Path,
+) -> None:
+    from vante.blackboard import Blackboard
+    from vante.config import AutoApprovePolicy
+    from vante.store import Actor
+
+    async with await Store.open(project) as store:
+        async with store.write() as tx:
+            lead = await tx.create_lead(
+                "acme",
+                specialist="infra-mapper",
+                subjects=[E1],
+                rationale="seed",
+                proposed_by=Actor.ANALYST,
+            )
+
+        result = await run_adapter(
+            project, "dns", E1, "acme", transport=replay(), lead=lead.id, store=store
+        )
+
+        updated = await store.get_lead(lead.id)
+        assert result.summary.evidence in updated.runs
+
+        bb = Blackboard(specialists=(), policy=AutoApprovePolicy.OFF, max_depth=2)
+        with pytest.raises(RunnerError, match="blackboard"):
+            await run_adapter(
+                project,
+                "dns",
+                E1,
+                "acme",
+                transport=replay(),
+                lead=lead.id,
+                blackboard=bb,
+                store=store,
+            )

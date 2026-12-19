@@ -1,0 +1,591 @@
+"""The lead dispatcher (`vante.agents.dispatcher`): lifecycle, concurrency, cancellation, resume."""
+
+import asyncio
+import os
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, override
+
+import httpx
+import pytest
+from fake_containers import FakeContainerCli, jsonl
+from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from test_adapters_dns import RESOLVER, replay_fixtures
+
+from vante import llm
+from vante.adapters.registry import Registry, load_registry
+from vante.agents.checkpoints import open_checkpointer
+from vante.agents.dispatcher import LeadDispatcher, LeadDispatchError
+from vante.agents.specialist import STEP_LIMIT_ERROR, thread_id
+from vante.config import Config, ModelRole
+from vante.project import init_project, new_investigation
+from vante.schema import (
+    AdapterInfo,
+    Entity,
+    EntityRecord,
+    EntityType,
+    HeaderRecord,
+    IdEndpoint,
+    RefEndpoint,
+    RelationRecord,
+    RelationType,
+    VanteId,
+)
+from vante.specialists import Specialist
+from vante.store import Actor, AnalystInput, Lead, LeadState, Store
+
+E1 = VanteId.parse("e1")
+REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
+DIGEST = "sha256:" + "ab" * 32
+SUBFINDER_IMAGE = f"ghcr.io/jslaw42/vante-adapter-subfinder@{DIGEST}"
+
+HEADER = HeaderRecord(
+    contract_version="1.1", adapter=AdapterInfo(name="subfinder", version="2.6.7")
+)
+WWW = EntityRecord(ref="www", type=EntityType.DOMAIN, value="www.example.com")
+WWW_UNDER_E1 = RelationRecord(
+    type=RelationType.SUBDOMAIN_OF, source=RefEndpoint(ref="www"), target=IdEndpoint(id=E1)
+)
+FOUND_WWW = jsonl(HEADER, WWW, WWW_UNDER_E1)
+
+
+@pytest.fixture(autouse=True)
+def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in list(os.environ):
+        if name.startswith("VANTE_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
+
+
+@pytest.fixture
+async def project(tmp_path: Path) -> Path:
+    directory = await init_project(tmp_path / "case")
+    await new_investigation(directory, "acme", ["domain:example.com"])
+    return directory
+
+
+def fixture_registry() -> Registry:
+    return load_registry(
+        adapters_dir=REGISTRY_FIXTURES / "adapters",
+        lock=REGISTRY_FIXTURES / "images.lock",
+    )
+
+
+def dns_transport() -> httpx.MockTransport:
+    return httpx.MockTransport(replay_fixtures)
+
+
+def install_model(
+    monkeypatch: pytest.MonkeyPatch,
+    factory: Callable[[ModelRole, Config, str], Any],
+) -> None:
+    monkeypatch.setattr(llm, "test_chat_model", factory)
+
+
+async def create_approved_lead(
+    store: Store,
+    *,
+    specialist: str = "infra-mapper",
+    subjects: list[VanteId] | None = None,
+    rationale: str = "map seed",
+) -> Lead:
+    async with store.write() as tx:
+        lead = await tx.create_lead(
+            "acme",
+            specialist=specialist,
+            subjects=subjects if subjects is not None else [E1],
+            rationale=rationale,
+            proposed_by=Actor.ANALYST,
+        )
+        return await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
+
+
+async def test_dispatcher_runs_approved_lead_finishes_atomically_and_proposes_followup(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (project / "vante.toml").write_text('auto_approve = "passive"\n', encoding="utf-8")
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(ScriptedCall("run_adapter", {"name": "dns", "entity_ids": ["e1"]}),)
+            ),
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall("run_adapter", {"name": "subfinder", "entity_ids": ["e1"]}),
+                )
+            ),
+            ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Mapped example.com."}),)),
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    reg = fixture_registry()
+    containers = FakeContainerCli(stdout=FOUND_WWW)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=reg,
+            containers=containers,
+            transport=dns_transport(),
+        )
+        finished = await dispatcher.run_lead(lead.id)
+
+        assert finished.lead.state is LeadState.DONE
+        assert finished.lead.result_summary == "Mapped example.com."
+        assert len(finished.lead.runs) == 2
+
+        # Blackboard proposed one follow-up lead for the newly discovered domains, auto-approved.
+        assert len(finished.proposals) == 1
+        followup = finished.proposals[0]
+        assert followup.specialist == "infra-mapper"
+        assert followup.depth == 1
+        assert followup.state is LeadState.APPROVED
+        followup_values = sorted([(await store.get_entity(eid)).value for eid in followup.subjects])
+        assert followup_values == [
+            "mail.example.com",
+            "ns1.example.com",
+            "ns2.example.com",
+            "www.example.com",
+        ]
+
+        # Audit log has start, done, proposal and auto-approval entries.
+        audit = await store.audit_log("acme")
+        lead_actions = [(e.action, e.actor) for e in audit if e.subject == lead.id]
+        assert ("lead_running", Actor.SYSTEM) in lead_actions
+        assert ("lead_done", Actor.SYSTEM) in lead_actions
+        followup_actions = [(e.action, e.actor) for e in audit if e.subject == followup.id]
+        assert followup_actions == [
+            ("lead_proposed", Actor.BLACKBOARD),
+            ("lead_approved", Actor.AUTO_APPROVE),
+        ]
+
+
+async def test_dispatcher_refuses_non_approved_lead(project: Path) -> None:
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        async with store.write() as tx:
+            proposed = await tx.create_lead(
+                "acme",
+                specialist="infra-mapper",
+                subjects=[E1],
+                rationale="not approved",
+                proposed_by=Actor.ANALYST,
+            )
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=FakeContainerCli(stdout=FOUND_WWW),
+            transport=dns_transport(),
+        )
+        with pytest.raises(LeadDispatchError, match="proposed"):
+            await dispatcher.run_lead(proposed.id)
+
+
+async def test_dispatcher_fails_lead_on_step_limit_and_still_proposes_discovered_entities(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall("run_adapter", {"name": "subfinder", "entity_ids": ["e1"]}),
+                )
+            ),
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    reg = fixture_registry()
+    containers = FakeContainerCli(stdout=FOUND_WWW)
+    capped = Specialist(
+        name="infra-mapper",
+        description="Capped",
+        accepts=frozenset({EntityType.DOMAIN}),
+        adapters=("dns", "subfinder"),
+        max_steps=1,
+        prompt="One step only.",
+    )
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=reg,
+            containers=containers,
+            transport=dns_transport(),
+            specialists={"infra-mapper": capped},
+        )
+        finished = await dispatcher.run_lead(lead.id)
+
+        assert finished.lead.state is LeadState.FAILED
+        assert finished.lead.error == STEP_LIMIT_ERROR
+        assert len(finished.proposals) == 1
+        assert [(await store.get_entity(e)).value for e in finished.proposals[0].subjects] == [
+            "www.example.com"
+        ]
+        audit = await store.audit_log("acme")
+        assert any(
+            e.subject == lead.id and e.action == "lead_failed" and e.actor is Actor.SYSTEM
+            for e in audit
+        )
+
+
+async def test_dispatcher_fails_lead_when_model_gives_up_on_adapter_failure(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall("run_adapter", {"name": "subfinder", "entity_ids": ["e1"]}),
+                )
+            ),
+            ScriptedTurn(content="subfinder crashed; giving up"),
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    containers = FakeContainerCli(stderr=b"boom\n", exit_status=2)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=containers,
+            transport=dns_transport(),
+        )
+        finished = await dispatcher.run_lead(lead.id)
+
+        assert finished.lead.state is LeadState.FAILED
+        assert finished.lead.error == "subfinder crashed; giving up"
+        audit = await store.audit_log("acme")
+        assert any(e.subject == lead.id and e.action == "lead_failed" for e in audit)
+
+
+async def test_dispatcher_fails_lead_with_pull_hint_when_no_adapters_are_startable(
+    project: Path,
+) -> None:
+    reg = fixture_registry()
+    containers = FakeContainerCli(stdout=FOUND_WWW, missing_images={SUBFINDER_IMAGE})
+    subfinder_only = Specialist(
+        name="subfinder-only",
+        description="Only subfinder",
+        accepts=frozenset({EntityType.DOMAIN}),
+        adapters=("subfinder",),
+        prompt="Run subfinder.",
+    )
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_approved_lead(store, specialist="subfinder-only")
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=reg,
+            containers=containers,
+            transport=dns_transport(),
+            specialists={"subfinder-only": subfinder_only},
+        )
+        finished = await dispatcher.run_lead(lead.id)
+
+        assert finished.lead.state is LeadState.FAILED
+        assert finished.lead.error is not None
+        assert "vante tools pull subfinder" in finished.lead.error
+
+
+async def test_dispatcher_cancellation_kills_container_and_returns_lead_to_approved_with_audit(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall("run_adapter", {"name": "subfinder", "entity_ids": ["e1"]}),
+                )
+            ),
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    containers = FakeContainerCli(stdout=FOUND_WWW, hangs=True)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=containers,
+            transport=dns_transport(),
+        )
+        task = dispatcher.start(lead.id)
+        while not containers.runs and not task.done():
+            await asyncio.sleep(0.01)
+        assert not task.done()
+        assert (await store.get_lead(lead.id)).state is LeadState.RUNNING
+
+        cancelled = await dispatcher.cancel(lead.id)
+
+        assert cancelled is True
+        assert len(containers.kills) == 1
+        updated = await store.get_lead(lead.id)
+        assert updated.state is LeadState.APPROVED
+        assert updated.started_at is None
+
+        audit = await store.audit_log("acme")
+        cancel_entries = [
+            e
+            for e in audit
+            if e.subject == lead.id
+            and e.action == "lead_approved"
+            and e.details.get("from") == "running"
+        ]
+        assert len(cancel_entries) == 1
+        assert cancel_entries[0].actor is Actor.SYSTEM
+        assert cancel_entries[0].details.get("reason") == "cancelled"
+
+
+async def test_interrupted_lead_resumes_thread_while_retried_failed_lead_starts_fresh(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reg = fixture_registry()
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        # --- Part A: Interrupted lead resumes its thread with no dangling tool calls ---
+        lead_a = await create_approved_lead(store, rationale="interrupt me")
+        model_a1 = ScriptedChatModel(
+            script=[
+                ScriptedTurn(tool_calls=(ScriptedCall("find_entities", {}),)),
+                ScriptedTurn(
+                    tool_calls=(
+                        ScriptedCall("run_adapter", {"name": "subfinder", "entity_ids": ["e1"]}),
+                    )
+                ),
+            ]
+        )
+        install_model(monkeypatch, lambda *_: model_a1)
+        hanging = FakeContainerCli(stdout=FOUND_WWW, hangs=True)
+        dispatcher_a1 = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=reg,
+            containers=hanging,
+            transport=dns_transport(),
+        )
+        task = dispatcher_a1.start(lead_a.id)
+        while not hanging.runs and not task.done():
+            await asyncio.sleep(0.01)
+        await dispatcher_a1.cancel(lead_a.id)
+        assert (await store.get_lead(lead_a.id)).state is LeadState.APPROVED
+
+        model_a2 = ScriptedChatModel(
+            script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Resumed OK."}),))]
+        )
+        install_model(monkeypatch, lambda *_: model_a2)
+        dispatcher_a2 = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=reg,
+            containers=FakeContainerCli(stdout=FOUND_WWW),
+            transport=dns_transport(),
+        )
+        finished_a = await dispatcher_a2.run_lead(lead_a.id)
+        assert finished_a.lead.state is LeadState.DONE
+        resumed_msgs = model_a2.calls[0].messages
+        assert any(isinstance(m, ToolMessage) and m.name == "find_entities" for m in resumed_msgs)
+        answered = {m.tool_call_id for m in resumed_msgs if isinstance(m, ToolMessage)}
+        for msg in resumed_msgs:
+            if isinstance(msg, AIMessage):
+                for tc in msg.tool_calls:
+                    assert tc["id"] in answered
+
+        # --- Part B: Retried failed lead deletes its thread and starts fresh ---
+        lead_b = await create_approved_lead(store, rationale="fail then retry")
+        model_b1 = ScriptedChatModel(
+            script=[
+                ScriptedTurn(tool_calls=(ScriptedCall("find_entities", {}),)),
+                ScriptedTurn(content="failed on attempt 1"),
+            ]
+        )
+        install_model(monkeypatch, lambda *_: model_b1)
+        dispatcher_b = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=reg,
+            containers=FakeContainerCli(stdout=FOUND_WWW),
+            transport=dns_transport(),
+        )
+        failed_b = await dispatcher_b.run_lead(lead_b.id)
+        assert failed_b.lead.state is LeadState.FAILED
+        assert (
+            await checkpointer.aget_tuple({"configurable": {"thread_id": thread_id(lead_b.id)}})
+            is not None
+        )
+
+        # Re-approve failed lead -> must delete old thread and start fresh!
+        async with store.write() as tx:
+            await tx.transition_lead(lead_b.id, LeadState.APPROVED, actor=Actor.ANALYST)
+
+        model_b2 = ScriptedChatModel(
+            script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Fresh retry."}),))]
+        )
+        install_model(monkeypatch, lambda *_: model_b2)
+        retried_b = await dispatcher_b.run_lead(lead_b.id)
+
+        assert retried_b.lead.state is LeadState.DONE
+        assert retried_b.lead.result_summary == "Fresh retry."
+        # No messages from attempt 1 (no find_entities ToolMessage, no attempt 1 AIMessage)!
+        retry_msgs = model_b2.calls[0].messages
+        assert not any(isinstance(m, (AIMessage, ToolMessage)) for m in retry_msgs)
+
+
+async def test_dispatcher_caps_concurrent_specialists_at_concurrency_specialists(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (project / "vante.toml").write_text("[concurrency]\nspecialists = 2\n", encoding="utf-8")
+
+    active = 0
+    peak = 0
+    two_active = asyncio.Event()
+    release = asyncio.Event()
+
+    class BlockingScriptedModel(ScriptedChatModel):
+        @override
+        async def _agenerate(
+            self,
+            messages: list[BaseMessage],
+            stop: list[str] | None = None,
+            run_manager: Any = None,
+            **kwargs: Any,
+        ) -> Any:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            if active == 2:
+                two_active.set()
+            try:
+                await release.wait()
+                return self._next_result(messages, kwargs)
+            finally:
+                active -= 1
+
+    install_model(
+        monkeypatch,
+        lambda *_: BlockingScriptedModel(
+            script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
+        ),
+    )
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        leads = [await create_approved_lead(store, rationale=f"lead {i}") for i in range(5)]
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=FakeContainerCli(stdout=FOUND_WWW),
+            transport=dns_transport(),
+        )
+        tasks = await dispatcher.dispatch_approved("acme")
+        assert len(tasks) == 5
+
+        await asyncio.wait_for(two_active.wait(), timeout=2.0)
+        await asyncio.sleep(0.03)
+        assert active == 2
+        assert peak == 2
+        running_in_store = await store.list_leads("acme", state=LeadState.RUNNING)
+        assert len(running_in_store) == 2
+
+        release.set()
+        results = await dispatcher.drain()
+
+        assert len(results) == 5
+        assert all(r.lead.state is LeadState.DONE for r in results)
+        assert peak == 2
+        assert {r.lead.id for r in results} == {lead.id for lead in leads}
+
+
+async def test_dispatcher_caps_concurrent_containers_across_concurrent_specialists(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (project / "vante.toml").write_text(
+        "[concurrency]\nspecialists = 4\ncontainers = 2\n", encoding="utf-8"
+    )
+
+    active_containers = 0
+    peak_containers = 0
+    two_containers = asyncio.Event()
+    release_containers = asyncio.Event()
+
+    class TrackingCli(FakeContainerCli):
+        @override
+        async def run(self, args: Any, *, stdin: bytes, env: Any = None) -> Any:
+            nonlocal active_containers, peak_containers
+            active_containers += 1
+            peak_containers = max(peak_containers, active_containers)
+            if active_containers == 2:
+                two_containers.set()
+            try:
+                await release_containers.wait()
+                return await super().run(args, stdin=stdin, env=env)
+            finally:
+                active_containers -= 1
+
+    install_model(
+        monkeypatch,
+        lambda *_: ScriptedChatModel(
+            script=[
+                ScriptedTurn(
+                    tool_calls=(
+                        ScriptedCall("run_adapter", {"name": "subfinder", "entity_ids": ["e1"]}),
+                    )
+                ),
+                ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),)),
+            ]
+        ),
+    )
+    containers = TrackingCli(stdout=FOUND_WWW)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        async with store.write() as tx:
+            ev = await tx.record_evidence(AnalystInput(investigation="acme", description="extra"))
+            await tx.upsert_entity(Entity(type=EntityType.DOMAIN, value="a.test"), evidence=ev)
+        for i in range(4):
+            await create_approved_lead(store, rationale=f"container lead {i}")
+
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=containers,
+            transport=dns_transport(),
+        )
+        await dispatcher.dispatch_approved("acme")
+
+        await asyncio.wait_for(two_containers.wait(), timeout=2.0)
+        await asyncio.sleep(0.03)
+        # All 4 specialists are running, while at most 2 containers are active!
+        assert len(await store.list_leads("acme", state=LeadState.RUNNING)) == 4
+        assert active_containers == 2
+        assert peak_containers == 2
+
+        release_containers.set()
+        results = await dispatcher.drain()
+
+        assert len(results) == 4
+        assert all(r.lead.state is LeadState.DONE for r in results)
+        assert peak_containers == 2
+        assert len(containers.runs) == 4

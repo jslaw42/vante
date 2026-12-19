@@ -415,6 +415,26 @@ class BlackboardSettings(_Section):
     """The deepest lead the blackboard proposes; seeds are depth 0."""
 
 
+DEFAULT_CONCURRENCY_SPECIALISTS = 3
+"""How many specialists the lead dispatcher runs at once by default (ADR-0022)."""
+
+DEFAULT_CONCURRENCY_CONTAINERS = 4
+"""How many adapter containers run at once across the process by default (ADR-0022)."""
+
+
+class ConcurrencySettings(_Section):
+    """Concurrency caps for the lead dispatcher and container adapters (ADR-0022).
+
+    Set in the project config or by ``VANTE_*`` variables only, never in the global or an
+    investigation's config.
+    """
+
+    specialists: PositiveInt = DEFAULT_CONCURRENCY_SPECIALISTS
+    """Maximum leads running at once."""
+    containers: PositiveInt = DEFAULT_CONCURRENCY_CONTAINERS
+    """Maximum adapter containers running at once across the process."""
+
+
 class LlmSettings(_Section):
     """How vante reaches LLM providers: its own global-only egress profile (ADR-0025)."""
 
@@ -435,6 +455,7 @@ class _EnvironmentLayer(_Section):
     specialists: SpecialistList | None = None
     auto_approve: AutoApprovePolicy = AutoApprovePolicy.OFF
     blackboard: BlackboardSettings = BlackboardSettings()
+    concurrency: ConcurrencySettings = ConcurrencySettings()
 
 
 class Config(_EnvironmentLayer):
@@ -481,6 +502,7 @@ class _ProjectLayer(_Section):
     specialists: SpecialistList | None = None
     auto_approve: AutoApprovePolicy = AutoApprovePolicy.OFF
     blackboard: BlackboardSettings = BlackboardSettings()
+    concurrency: ConcurrencySettings = ConcurrencySettings()
 
 
 class _InvestigationLayer(_Section):

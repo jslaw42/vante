@@ -1199,6 +1199,70 @@ async def test_a_proxied_run_that_times_out_is_killed_then_its_forwarder_and_net
     ]
 
 
+async def test_container_runs_are_capped_by_concurrency_containers_without_blocking_native(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from test_adapters_dns import RESOLVER, replay_fixtures
+
+    monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
+    (project / "vante.toml").write_text("[concurrency]\ncontainers = 2\n", encoding="utf-8")
+
+    active = 0
+    peak = 0
+    two_running = asyncio.Event()
+    release = asyncio.Event()
+
+    class TrackingCli(FakeContainerCli):
+        @override
+        async def run(self, args, *, stdin: bytes, env=None):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            if active == 2:
+                two_running.set()
+            try:
+                await release.wait()
+                return await super().run(args, stdin=stdin, env=env)
+            finally:
+                active -= 1
+
+    containers = TrackingCli(stdout=FOUND_WWW)
+    reg = registry()
+
+    tasks = [
+        asyncio.create_task(
+            run_adapter(project, "subfinder", E1, "acme", registry=reg, containers=containers)
+        )
+        for _ in range(5)
+    ]
+    await asyncio.wait_for(two_running.wait(), timeout=2.0)
+    # Give other tasks a chance to slip past if there were no cap.
+    await asyncio.sleep(0.02)
+    assert active == 2
+    assert peak == 2
+
+    # Native runs do not consume container slots even while the container cap is saturated.
+    dns_result = await asyncio.wait_for(
+        run_adapter(
+            project,
+            "dns",
+            E1,
+            "acme",
+            transport=httpx.MockTransport(replay_fixtures),
+            registry=reg,
+        ),
+        timeout=2.0,
+    )
+    assert dns_result.summary.new_entities
+
+    release.set()
+    results = await asyncio.gather(*tasks)
+    assert len(results) == 5
+    assert peak == 2
+    assert len(containers.runs) == 5
+
+
 async def test_a_cancelled_proxied_run_kills_its_container_and_removes_forwarder_and_network(
     project: Path, tmp_path: Path, host: Callable[[str], None]
 ) -> None:

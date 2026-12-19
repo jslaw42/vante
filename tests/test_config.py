@@ -1191,3 +1191,69 @@ def test_a_negative_depth_cap_is_refused(env: dict[str, str], tmp_path: Path) ->
         load_config(project_dir=project_toml.parent, env=env)
 
     assert "max_depth" in str(excinfo.value)
+
+
+def test_concurrency_defaults_to_three_specialists_and_four_containers(
+    env: dict[str, str],
+) -> None:
+    config = load_config(env=env)
+
+    assert config.concurrency.specialists == 3
+    assert config.concurrency.containers == 4
+
+
+def test_project_config_and_env_set_concurrency_caps(env: dict[str, str], tmp_path: Path) -> None:
+    project = write(
+        tmp_path / "project" / "vante.toml",
+        "[concurrency]\nspecialists = 2\ncontainers = 6\n",
+    ).parent
+
+    from_project = load_config(project_dir=project, env=env)
+    assert from_project.concurrency.specialists == 2
+    assert from_project.concurrency.containers == 6
+
+    env["VANTE_CONCURRENCY__SPECIALISTS"] = "5"
+    env["VANTE_CONCURRENCY__CONTAINERS"] = "2"
+    from_env = load_config(project_dir=project, env=env)
+    assert from_env.concurrency.specialists == 5
+    assert from_env.concurrency.containers == 2
+
+
+@pytest.mark.parametrize("layer", ["global", "investigation"])
+def test_concurrency_is_refused_outside_the_project_config(
+    env: dict[str, str], tmp_path: Path, layer: str
+) -> None:
+    config_toml = write(layer_file(env, tmp_path, layer), "[concurrency]\nspecialists = 2\n")
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_with(env, config_toml, layer)
+
+    message = str(excinfo.value)
+    assert str(config_toml) in message
+    assert "concurrency.specialists" in message
+    assert "set it in the project config" in message
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("specialists", "0"),
+        ("specialists", "-1"),
+        ("specialists", "1.5"),
+        ("containers", "0"),
+        ("containers", "-2"),
+        ("containers", '"many"'),
+    ],
+)
+def test_invalid_concurrency_cap_is_refused_naming_the_key(
+    env: dict[str, str], tmp_path: Path, key: str, value: str
+) -> None:
+    project_toml = write(
+        tmp_path / "project" / "vante.toml",
+        f"[concurrency]\n{key} = {value}\n",
+    )
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(project_dir=project_toml.parent, env=env)
+
+    assert f"concurrency.{key}" in str(excinfo.value)

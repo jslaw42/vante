@@ -30,7 +30,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from vante.blackboard import Blackboard
-from vante.config import DEFAULT_MAX_DEPTH, DIRECT, QUAD9_DOH
+from vante.config import (
+    DEFAULT_CONCURRENCY_CONTAINERS,
+    DEFAULT_CONCURRENCY_SPECIALISTS,
+    DEFAULT_MAX_DEPTH,
+    DIRECT,
+    QUAD9_DOH,
+)
 from vante.container_runner import remove_leftover_run_directories
 from vante.schema import Entity, EntityType, InvalidIdentifierError, normalized_key
 from vante.store import Actor, AnalystInput, Lead, LeadState, Store, StoredEntity, StoreError
@@ -70,6 +76,11 @@ _PROJECT_CONFIG = f"""\
 # are depth 0; the lead agent and you can still propose deeper leads.
 # [blackboard]
 # max_depth = {DEFAULT_MAX_DEPTH}
+
+# Concurrency caps for the lead dispatcher and container adapter runs.
+# [concurrency]
+# specialists = {DEFAULT_CONCURRENCY_SPECIALISTS}
+# containers = {DEFAULT_CONCURRENCY_CONTAINERS}
 
 # The DNS-over-HTTPS resolver used for lookups.
 # [dns]

@@ -29,7 +29,7 @@ from vante.adapters.base import AdapterRunError
 from vante.adapters.images import ImagesLockError
 from vante.adapters.manifest import ManifestError
 from vante.adapters.registry import Registry, UnknownAdapterError, bundled_registry
-from vante.blackboard import Blackboard
+from vante.blackboard import Blackboard, FinishedLead
 from vante.config import (
     Config,
     ConfigError,
@@ -83,7 +83,16 @@ from vante.specialists import (
     load_specialists,
     specialist_capabilities,
 )
-from vante.store import ClaimStatus, Direction, EvidenceKind, Lead, StoredEntity, StoreError
+from vante.store import (
+    ClaimStatus,
+    Direction,
+    EvidenceKind,
+    Lead,
+    LeadState,
+    Store,
+    StoredEntity,
+    StoreError,
+)
 from vante.telemetry import apply_process_tracing
 from vante.tools import (
     Pulled,
@@ -1080,6 +1089,67 @@ def dev_specialists() -> None:
     Console().print(table)
 
 
+@dev.command("lead")
+def dev_lead(
+    lead: Annotated[
+        str,
+        typer.Argument(help="The vante ID of an approved lead to run, e.g. l1."),
+    ],
+) -> None:
+    """Run one approved lead to completion and print its specialist report."""
+    # Lazy import keeps non-agent CLI commands free of LangChain and LangGraph (ADR-0005).
+    from vante.agents import LeadDispatcher, LeadDispatchError, open_checkpointer
+
+    lead_id = _lead_id(lead)
+    try:
+        project = find_project(Path.cwd())
+
+        async def _run() -> FinishedLead:
+            async with (
+                project_lock(project),
+                await Store.open(project) as store,
+                open_checkpointer(project) as checkpointer,
+            ):
+                registry = adapter_registry()
+                specialists = load_specialists(specialists_dir(), registry)
+                dispatcher = LeadDispatcher(
+                    project=project,
+                    store=store,
+                    checkpointer=checkpointer,
+                    registry=registry,
+                    containers=container_cli(),
+                    specialists=specialists,
+                    session_pulls=None,
+                    transport=dev_run_transport(),
+                    network=egress_network(),
+                )
+                return await dispatcher.run_lead(lead_id)
+
+        finished = asyncio.run(_run())
+    except (
+        LeadDispatchError,
+        SpecialistError,
+        UnknownSpecialistError,
+        ManifestError,
+        ImagesLockError,
+        ProjectError,
+        RunnerError,
+        AdapterRunError,
+        IngestError,
+        ConfigError,
+        StoreError,
+        OSError,
+    ) as error:
+        _fail(str(error))
+
+    if finished.lead.state is LeadState.FAILED:
+        _echo_proposals(finished.proposals)
+        _fail(finished.lead.error or f"lead {lead_id} failed")
+    if finished.lead.result_summary is not None and finished.lead.result_summary:
+        _echo(finished.lead.result_summary)
+    _echo_proposals(finished.proposals)
+
+
 def _entity_id(text: str) -> VanteId:
     try:
         entity_id = VanteId.parse(text)
@@ -1088,6 +1158,16 @@ def _entity_id(text: str) -> VanteId:
     if entity_id is None or entity_id.kind is not IdKind.ENTITY:
         _fail(f"{text!r} is not an entity ID; entity IDs look like e42")
     return entity_id
+
+
+def _lead_id(text: str) -> VanteId:
+    try:
+        lead_id = VanteId.parse(text)
+    except ValueError:
+        lead_id = None
+    if lead_id is None or lead_id.kind is not IdKind.LEAD:
+        _fail(f"{text!r} is not a lead ID; lead IDs look like l1")
+    return lead_id
 
 
 async def _capabilities(

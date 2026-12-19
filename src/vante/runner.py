@@ -23,10 +23,12 @@ default resolver, answers HTTP/1.1 requests with 505.
 import asyncio
 import tempfile
 from collections.abc import Sequence
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import httpcore
 import httpx
@@ -74,13 +76,28 @@ from vante.store import Lead, Store, StoredEntity, Transaction, UnknownIdError
 
 USER_AGENT = f"vante/{__version__}"
 
+_CONTAINER_SEMAPHORES: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, tuple[int, asyncio.Semaphore]
+] = WeakKeyDictionary()
+
+
+def _container_semaphore(limit: int) -> asyncio.Semaphore:
+    """Process-wide semaphore capping concurrent container runs on the active event loop."""
+    loop = asyncio.get_running_loop()
+    entry = _CONTAINER_SEMAPHORES.get(loop)
+    if entry is None or entry[0] != limit:
+        semaphore = asyncio.Semaphore(limit)
+        _CONTAINER_SEMAPHORES[loop] = (limit, semaphore)
+        return semaphore
+    return entry[1]
+
 
 @dataclass(frozen=True, kw_only=True)
 class AdapterRunResult:
-    """What one adapter run did: the entity it ran against and what it stored."""
+    """What one adapter run did: the entities it ran against and what it stored."""
 
-    input: StoredEntity
-    """The entity the run was about, after following any redirect."""
+    inputs: tuple[StoredEntity, ...]
+    """The entities the run was about, after following any redirects, deduplicated."""
     summary: AdapterRunSummary
     new_entities: tuple[StoredEntity, ...]
     """The entities the run created, as stored, in `summary.new_entities` order."""
@@ -89,11 +106,16 @@ class AdapterRunResult:
     proposals: tuple[Lead, ...] = ()
     """The leads the blackboard proposed for the run's new entities, in its transaction."""
 
+    @property
+    def input(self) -> StoredEntity:
+        """The first input entity; convenience for single-entity runs."""
+        return self.inputs[0]
+
 
 async def run_adapter(
     project: Path,
     adapter: str,
-    entity: VanteId,
+    entity: VanteId | Sequence[VanteId],
     investigation: str,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
@@ -101,9 +123,13 @@ async def run_adapter(
     registry: Registry | None = None,
     containers: ContainerCli | None = None,
     blackboard: Blackboard | None = None,
+    lead: VanteId | None = None,
+    store: Store | None = None,
+    config: Config | None = None,
 ) -> AdapterRunResult:
     """Run the adapter named `adapter`, native or container, against `entity` in `investigation`.
 
+    `entity` may be one `VanteId` or a non-empty sequence of them (for batch adapters).
     `network` is where a native adapter's TCP connections go: to the proxy under a proxy
     profile, both the reachability check and the run's own; `None` is the real network.
     `transport` replaces a native adapter's HTTP transport, egress and all, so it is for
@@ -115,6 +141,9 @@ async def run_adapter(
     `blackboard` proposes leads for the run's new entities, in the run's transaction, for a
     run outside any lead such as ``vante dev run``; `None` proposes nothing, as for a run
     inside a lead, whose proposals come when the lead finishes (ADR-0023).
+    `lead` links the run's evidence record to that lead inside the ingest transaction, and
+    cannot be combined with `blackboard`.
+    `store` and `config` reuse an already-open store or loaded effective config when given.
     """
     # Its errors reach the analyst and agents: none may show a secret (ADR-0014).
     with redacting_errors():
@@ -128,13 +157,16 @@ async def run_adapter(
             registry=registry,
             containers=containers,
             blackboard=blackboard,
+            lead=lead,
+            store=store,
+            config=config,
         )
 
 
 async def _run_adapter(
     project: Path,
     adapter: str,
-    entity: VanteId,
+    entity: VanteId | Sequence[VanteId],
     investigation: str,
     *,
     transport: httpx.AsyncBaseTransport | None,
@@ -142,35 +174,62 @@ async def _run_adapter(
     registry: Registry | None,
     containers: ContainerCli | None,
     blackboard: Blackboard | None,
+    lead: VanteId | None,
+    store: Store | None,
+    config: Config | None,
 ) -> AdapterRunResult:
+    if lead is not None and blackboard is not None:
+        raise RunnerError(
+            "a run linked to a lead cannot also pass a blackboard; "
+            "proposals happen when the lead finishes"
+        )
+    entity_ids = (entity,) if isinstance(entity, VanteId) else tuple(entity)
+    if not entity_ids:
+        raise RunnerError("at least one input entity is required")
+
     install_log_scrubbing()
     registry = bundled_registry() if registry is None else registry
     manifest, native = _runnable_adapter(registry, adapter)
-    async with await Store.open(project) as store:
-        # Checked first: the name becomes a path when the investigation's config is read.
-        if investigation not in {i.name for i in await store.investigations()}:
-            raise RunnerError(f"no investigation named {investigation!r}")
-        try:
-            target = await store.get_entity(entity)
-        except UnknownIdError as error:
-            raise RunnerError(str(error)) from None
-        if target.type not in manifest.accepts:
-            accepts = ", ".join(sorted(manifest.accepts))
-            raise RunnerError(
-                f"the {manifest.name} adapter accepts {accepts} entities, not {target.type} "
-                f"({target.id})"
-            )
-        config = load_config(
-            project_dir=project, investigation_dir=project / INVESTIGATIONS_DIR / investigation
+
+    async with AsyncExitStack() as stack:
+        active_store = (
+            store
+            if store is not None
+            else await stack.enter_async_context(await Store.open(project))
         )
-        sync_redactor(config)
+        # Checked first: the name becomes a path when the investigation's config is read.
+        if investigation not in {i.name for i in await active_store.investigations()}:
+            raise RunnerError(f"no investigation named {investigation!r}")
+        if lead is not None:
+            try:
+                lead_record = await active_store.get_lead(lead)
+            except UnknownIdError as error:
+                raise RunnerError(str(error)) from None
+            if lead_record.investigation != investigation:
+                raise RunnerError(
+                    f"lead {lead} belongs to investigation {lead_record.investigation!r}, "
+                    f"not {investigation!r}"
+                )
+        targets = await _resolve_targets(active_store, manifest, entity_ids)
+        effective_config = (
+            config
+            if config is not None
+            else load_config(
+                project_dir=project,
+                investigation_dir=project / INVESTIGATIONS_DIR / investigation,
+            )
+        )
+        sync_redactor(effective_config)
         for name in manifest.required_keys:
-            adapter_key(name, config)  # registers a keychain-only key before the run can echo it
-        egress = resolve_egress(config, manifest.name)
-        inputs = (InputEntity(id=target.id, type=target.type, value=target.value),)
+            # Registers a keychain-only key before the run can echo it.
+            adapter_key(name, effective_config)
+        egress = resolve_egress(effective_config, manifest.name)
+        inputs = tuple(InputEntity(id=t.id, type=t.type, value=t.value) for t in targets)
         proposals: list[Lead] = []
 
-        async def propose(tx: Transaction, summary: AdapterRunSummary) -> None:
+        async def after_ingest(tx: Transaction, summary: AdapterRunSummary) -> None:
+            if lead is not None:
+                await tx.add_lead_run(lead, summary.evidence)
             if blackboard is not None:
                 proposals.extend(
                     await blackboard.propose_for_run(
@@ -200,29 +259,67 @@ async def _run_adapter(
             if transport is None:
                 transport = egress_transport(egress, network)
             summary = await _run(
-                native, config, store, inputs, investigation, egress, transport, propose
-            )
-        else:
-            cli = DockerCli(config.container.cli) if containers is None else containers
-            summary = await _run_container(
-                cli,
-                config,
-                manifest,
-                store,
+                native,
+                effective_config,
+                active_store,
                 inputs,
                 investigation,
-                project,
                 egress,
-                registry,
-                propose,
+                transport,
+                after_ingest,
             )
+        else:
+            cli = DockerCli(effective_config.container.cli) if containers is None else containers
+            async with _container_semaphore(effective_config.concurrency.containers):
+                summary = await _run_container(
+                    cli,
+                    effective_config,
+                    manifest,
+                    active_store,
+                    inputs,
+                    investigation,
+                    project,
+                    egress,
+                    registry,
+                    after_ingest,
+                )
         return AdapterRunResult(
-            input=target,
+            inputs=targets,
             summary=summary,
-            new_entities=tuple([await store.get_entity(e) for e in summary.new_entities]),
-            merged_entities=tuple([await store.get_entity(e) for e in summary.merged_entities]),
+            new_entities=tuple([await active_store.get_entity(e) for e in summary.new_entities]),
+            merged_entities=tuple(
+                [await active_store.get_entity(e) for e in summary.merged_entities]
+            ),
             proposals=tuple(proposals),
         )
+
+
+async def _resolve_targets(
+    store: Store, manifest: AdapterManifest, entity_ids: Sequence[VanteId]
+) -> tuple[StoredEntity, ...]:
+    """Resolve and deduplicate input entities, checking accepted types and batch support."""
+    targets: list[StoredEntity] = []
+    seen: set[VanteId] = set()
+    for entity_id in entity_ids:
+        try:
+            target = await store.get_entity(entity_id)
+        except UnknownIdError as error:
+            raise RunnerError(str(error)) from None
+        if target.id in seen:
+            continue
+        if target.type not in manifest.accepts:
+            accepts = ", ".join(sorted(manifest.accepts))
+            raise RunnerError(
+                f"the {manifest.name} adapter accepts {accepts} entities, not {target.type} "
+                f"({target.id})"
+            )
+        seen.add(target.id)
+        targets.append(target)
+    if len(targets) > 1 and not manifest.batch:
+        raise RunnerError(
+            f"the {manifest.name} adapter does not support batch input ({len(targets)} entities)"
+        )
+    return tuple(targets)
 
 
 def _runnable_adapter(
