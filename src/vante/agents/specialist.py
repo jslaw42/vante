@@ -17,7 +17,7 @@ checkpoint in which every tool call has its result (no dangling tool calls).
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -25,14 +25,15 @@ from typing import Annotated, Any, cast
 import httpcore
 import httpcore2
 import httpx
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
-from langgraph.types import StateSnapshot
+from langgraph.prebuilt.tool_node import ToolCallRequest
+from langgraph.types import Command, StateSnapshot
 from pydantic import BaseModel, ConfigDict, Field
 
 from vante.adapters.base import AdapterRunError, RunnerError
@@ -50,6 +51,7 @@ from vante.config import Config, ModelRole
 from vante.container_runner import ContainerCli
 from vante.ingest import IngestError
 from vante.llm import chat_model
+from vante.progress import track_step, track_subjects
 from vante.redaction import process_redactor, redacting_errors, sync_redactor
 from vante.runner import AdapterRunResult
 from vante.runner import run_adapter as runner_run_adapter
@@ -152,6 +154,7 @@ async def run_specialist(
     )
 
     subjects = await _resolve_lead_subjects(store, lead)
+    track_subjects(subjects)
     finished_reports: list[str] = []
 
     run_adapter_tool = _build_run_adapter_tool(
@@ -175,7 +178,16 @@ async def run_specialist(
         ModelRole.SPECIALIST, config, model=specialist.model, network=llm_network
     ).bind_tools(tools)
 
-    tool_node = ToolNode(tools, handle_tool_errors=False)
+    async def observe_call(
+        request: ToolCallRequest,
+        execute: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
+    ) -> ToolMessage | Command[Any]:
+        with track_step(request.tool_call["name"]) as outcome:
+            result = await execute(request)
+            outcome.failed = isinstance(result, ToolMessage) and result.status == "error"
+            return result
+
+    tool_node = ToolNode(tools, handle_tool_errors=False, awrap_tool_call=observe_call)
 
     async def model_node(state: _SpecialistState) -> dict[str, Any]:
         prompt_messages: list[BaseMessage] = [

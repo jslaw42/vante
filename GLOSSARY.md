@@ -100,6 +100,10 @@ _Avoid_: Task, adapter run
 A notice that a tool call or **adapter run** has started or finished during a **job**.
 _Avoid_: Log entry, audit entry
 
+**Step**:
+One tool call or **adapter run** in a **job**, from the **progress event** that starts it to the one that finishes it.
+_Avoid_: Task, action
+
 **Auto-approve policy**:
 A rule that approves leads matching certain conditions (for example passive and below a cost threshold) without asking the analyst.
 _Avoid_: Autopilot, auto mode
