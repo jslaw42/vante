@@ -201,8 +201,11 @@ def test_m3_walking_skeleton(
     supervised_loop: dict[str, Any], agent: ScriptedChatModel, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     document = supervised_loop
-    for db in ("vante.db", "checkpoints.db"):
-        assert KEY.encode() not in Path(db).read_bytes()
+    # Include any SQLite WAL or journal left beside the databases.
+    stored = sorted(Path.cwd().glob("*.db*"))
+    assert {"vante.db", "checkpoints.db"} <= {path.name for path in stored}
+    for path in stored:
+        assert KEY.encode() not in path.read_bytes(), path.name
     Path("checkpoints.db").unlink()
     fresh = session(monkeypatch, "What is pending?\n/quit\n")
     assert "Starting from the brief." in fresh
@@ -217,7 +220,9 @@ def test_m3_walking_skeleton(
         assert set(fact["evidence"]) <= evidence
 
 
-@pytest.mark.skip(reason="JSON export v1 omits the lead associated with each adapter run (#56)")
+@pytest.mark.xfail(
+    strict=True, reason="JSON export v1 omits the lead associated with each adapter run"
+)
 def test_export_links_adapter_runs_to_l1(supervised_loop: dict[str, Any]) -> None:
     document = supervised_loop
     runs = [ev for ev in document["evidence"] if ev["kind"] == "adapter_run"]
