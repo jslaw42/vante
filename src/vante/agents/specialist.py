@@ -11,10 +11,10 @@ entity outside the lead's subjects, or an adapter failure) are returned to the m
 messages rather than raised, with secrets redacted (ADR-0014). Subjects whose type an adapter
 doesn't accept are skipped and named with the reason in the run summary.
 
-A reply with an invalid tool call (an unknown tool, malformed or schema-violating arguments, a
-missing or repeated call ID) runs none of its calls; the model gets the errors and one
-corrective turn, which counts toward ``max_steps``. A second invalid reply in a row ends the run
-with an ``"invalid tool call ..."`` error.
+A reply with an invalid tool call (an unknown tool, or malformed or schema-violating
+arguments) runs none of its calls; the model gets the errors and one corrective turn, which
+counts toward ``max_steps``. A second invalid reply in a row ends the run with an
+``"invalid tool call ..."`` error. A context-limit error ends it with advice on what to change.
 
 Every LLM call records token usage against the lead in the store. Hitting ``max_steps`` ends
 the run with the error ``"step limit"``. An interrupted thread resumes from the newest
