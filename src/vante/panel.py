@@ -20,7 +20,7 @@ from prompt_toolkit.input import Input
 from prompt_toolkit.input.typeahead import clear_typeahead
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 from prompt_toolkit.key_binding.key_processor import KeyProcessor
-from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, Window
+from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, VerticalAlign, Window
 from prompt_toolkit.layout.containers import Container
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.menus import CompletionsMenu
@@ -108,9 +108,18 @@ class BottomPanel:
                 ConditionalContainer(self._editor.window, ~asking),
                 ConditionalContainer(self._answer.window, asking),
                 CompletionsMenu(max_height=8, scroll_offset=1),
-                _footer(_SHORTCUTS, showing_shortcuts & ~has_completions),
+                ConditionalContainer(
+                    Window(
+                        FormattedTextControl(_SHORTCUTS),
+                        wrap_lines=True,
+                        dont_extend_height=True,
+                        style="dim",
+                    ),
+                    showing_shortcuts & ~has_completions,
+                ),
                 _footer(footer, ~showing_shortcuts & ~has_completions),
-            ]
+            ],
+            align=VerticalAlign.BOTTOM,
         )
         self._app = Application[str](
             layout=Layout(layout, focused_element=self._editor.window),

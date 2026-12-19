@@ -105,3 +105,6 @@ class PanelOutput(DummyOutput):
         """Wait until the terminal shows `text`."""
         while text not in self.screen():
             await asyncio.sleep(0.01)
+
+    def last_content_row(self) -> int:
+        return max(row for row, cells in self._cells.items() if "".join(cells.values()).strip())

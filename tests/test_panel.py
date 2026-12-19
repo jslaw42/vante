@@ -170,3 +170,32 @@ async def test_accent_colour_respects_no_color(
         pipe.send_text("\n")
         await reading
     assert ("ansicyan" in output.colours) is coloured
+
+
+async def test_footer_stays_at_bottom_after_completions_close(pipe: PipeInput) -> None:
+    output = PanelOutput()
+    panel = bottom_panel(pipe, output)
+    panel.open()
+    async with asyncio.timeout(4):
+        reading = asyncio.create_task(panel.read())
+        await output.showing("? for shortcuts")
+        pipe.send_text("/")
+        await output.showing("/approve")
+        bottom = output.last_content_row()
+        pipe.send_text("\x15")
+        await output.showing("? for shortcuts")
+        row = output.last_content_row()
+        pipe.send_text("\n")
+        await reading
+    assert row == bottom
+
+
+async def test_shortcuts_wrap_on_narrow_terminals(pipe: PipeInput) -> None:
+    output = PanelOutput(columns=32)
+    panel = bottom_panel(pipe, output)
+    async with asyncio.timeout(4):
+        reading = asyncio.create_task(panel.read())
+        pipe.send_text("?")
+        await output.showing("ctrl+d")
+        pipe.send_text("\n")
+        await reading
