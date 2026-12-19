@@ -52,6 +52,9 @@ class Reply:
         default_factory=lambda: {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
     )
     """The token usage the endpoint reports, or `None` for an endpoint that reports none."""
+    finish_reason: str | None = None
+    """Why the answer ends, ``length`` for a model that hit its output limit; ``tool_calls``
+    or ``stop`` when `None`."""
     drop_after: int | None = None
     """Close the connection after this many server-sent events of a streamed answer (half
     the body of a complete one), before the answer is complete; `None` sends it all."""
@@ -187,6 +190,12 @@ def _error(status: int, *, retry_after: str | None = None) -> httpx.Response:
     )
 
 
+def _finish_reason(reply: Reply) -> str:
+    if reply.finish_reason is not None:
+        return reply.finish_reason
+    return "tool_calls" if reply.tool_calls else "stop"
+
+
 def _completion(model: str, reply: Reply) -> dict[str, Any]:
     message: dict[str, Any] = {"role": "assistant", "content": reply.text or None}
     if reply.tool_calls:
@@ -207,7 +216,7 @@ def _completion(model: str, reply: Reply) -> dict[str, Any]:
             {
                 "index": 0,
                 "message": message,
-                "finish_reason": "tool_calls" if reply.tool_calls else "stop",
+                "finish_reason": _finish_reason(reply),
             }
         ],
     }
@@ -251,7 +260,7 @@ def _sse(model: str, reply: Reply, *, include_usage: bool) -> Iterator[str]:
         yield chunk(
             {"tool_calls": [{"index": index, "function": {"arguments": call.arguments[half:]}}]}
         )
-    yield chunk({}, "tool_calls" if reply.tool_calls else "stop")
+    yield chunk({}, _finish_reason(reply))
     if include_usage and reply.usage is not None:
         usage = {
             "id": "chatcmpl-fake",

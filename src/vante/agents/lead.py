@@ -25,7 +25,6 @@ from typing import Annotated, Any, cast
 import httpcore2
 from langchain_core.messages import (
     AIMessage,
-    AIMessageChunk,
     BaseMessage,
     HumanMessage,
     SystemMessage,
@@ -43,7 +42,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from vante.agent_tools import OPEN_LEAD_STATES, AgentTools
 from vante.agents._runtime import (
-    chunk_text,
+    OnText,
+    ask_model,
     context_limit_advice,
     finish_shielded,
     has_dangling_tool_calls,
@@ -82,7 +82,6 @@ _BRIEF_ENTITY_LIMIT = 50
 _BRIEF_OPEN_LEAD_LIMIT = 50
 
 type Policy = AutoApprovePolicy | Callable[[], AutoApprovePolicy]
-type OnText = Callable[[str], Awaitable[None] | None]
 type OnReport = Callable[[ReportTurnResult], Awaitable[None] | None]
 
 
@@ -392,18 +391,17 @@ def _compile_graph(
         recent = _trim_messages(state.messages, max_messages)
         prompt_messages: list[BaseMessage] = [SystemMessage(content=system_prompt), *recent]
 
+        shown: _ShownText | None = None
         if on_text is not None and state.mode == "chat":
-            response, did_stream, ended_nl = await _invoke_streaming(
-                bound_model,
-                prompt_messages,
-                on_text,
-                needs_separator=streamed_before and not ended_with_newline,
-            )
-            if did_stream:
-                streamed_before = True
-                ended_with_newline = ended_nl
-        else:
-            response = cast(AIMessage, await bound_model.ainvoke(prompt_messages))
+            shown = _ShownText(on_text, separate=streamed_before and not ended_with_newline)
+        response = await ask_model(
+            bound_model, prompt_messages, on_text=shown.show if shown is not None else None
+        )
+        if response is None:
+            raise LeadAgentError("lead model returned no response")
+        if shown is not None and shown.shown_any:
+            streamed_before = True
+            ended_with_newline = shown.ended_with_newline
 
         await record_llm_usage(
             store,
@@ -429,7 +427,9 @@ def _compile_graph(
         prompt_messages = await _build_brief_messages(
             store, investigation, delivered_leads, summary
         )
-        response = cast(AIMessage, await base_model.ainvoke(prompt_messages))
+        response = await ask_model(base_model, prompt_messages)
+        if response is None:
+            raise LeadAgentError("lead model returned no response")
         await record_llm_usage(
             store,
             investigation,
@@ -468,58 +468,29 @@ def _compile_graph(
     return builder.compile(checkpointer=checkpointer)
 
 
-async def _invoke_streaming(
-    model: Any,
-    prompt_messages: Sequence[BaseMessage],
-    on_text: OnText,
-    *,
-    needs_separator: bool = False,
-) -> tuple[AIMessage, bool, bool]:
-    stream_redactor = process_redactor().text_stream()
-    full: AIMessageChunk | AIMessage | None = None
-    emitted_any = False
-    ended_with_newline = False
-    pending_separator = needs_separator
+class _ShownText:
+    """Passes a reply's text on to `on_text`, after a newline when the previous reply's
+    shown text didn't end with one."""
 
-    async def emit(text: str) -> None:
-        nonlocal emitted_any, ended_with_newline, pending_separator
-        if not text:
-            return
-        if pending_separator:
-            pending_separator = False
-            sep_out = on_text("\n")
-            if inspect.isawaitable(sep_out):
-                await sep_out
-        out = on_text(text)
-        if inspect.isawaitable(out):
-            await out
-        emitted_any = True
-        ended_with_newline = text.endswith("\n")
+    def __init__(self, on_text: OnText, *, separate: bool) -> None:
+        self._on_text = on_text
+        self._separate = separate
+        self.shown_any = False
+        self.ended_with_newline = False
 
-    async for chunk in model.astream(prompt_messages):
-        if isinstance(chunk, (AIMessageChunk, AIMessage)):
-            delta = chunk_text(chunk)
-            if delta:
-                await emit(stream_redactor.feed(delta))
-            full = chunk if full is None else cast(AIMessageChunk, full + chunk)
+    async def show(self, text: str) -> None:
+        if self._separate:
+            self._separate = False
+            await _deliver(self._on_text, "\n")
+        await _deliver(self._on_text, text)
+        self.shown_any = True
+        self.ended_with_newline = text.endswith("\n")
 
-    await emit(stream_redactor.flush())
 
-    if full is None:
-        raise LeadAgentError("lead model returned no response")
-    if isinstance(full, AIMessageChunk):
-        message = AIMessage(
-            content=full.content,
-            tool_calls=full.tool_calls,
-            invalid_tool_calls=full.invalid_tool_calls,
-            usage_metadata=full.usage_metadata,
-            response_metadata=full.response_metadata,
-            additional_kwargs=full.additional_kwargs,
-            id=full.id,
-        )
-    else:
-        message = full
-    return message, emitted_any, ended_with_newline
+async def _deliver(on_text: OnText, text: str) -> None:
+    out = on_text(text)
+    if inspect.isawaitable(out):
+        await out
 
 
 async def _prepare_thread_config(
