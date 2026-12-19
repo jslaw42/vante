@@ -12,6 +12,7 @@ import pytest
 from fake_containers import FakeContainerCli
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
+from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
@@ -1768,3 +1769,68 @@ async def test_report_turn_with_a_failed_correction_writes_no_brief_and_leaves_r
     assert len(fake.calls) == 2  # no brief call
     assert inv.brief is None
     assert lead.reported_at is None
+
+
+class _ProviderError(Exception):
+    """A provider SDK error as servers without a dedicated context-overflow type raise it."""
+
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(ContextOverflowError("prompt is too long: 210000 tokens"), id="typed"),
+        pytest.param(
+            _ProviderError(
+                "Error code: 400 - This model's maximum context length is 32768 tokens", 400
+            ),
+            id="local-server-wording",
+        ),
+    ],
+)
+async def test_chat_turn_turns_a_context_limit_error_into_advice(
+    project: Path, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    fake = ScriptedChatModel(script=[error])
+    install_model(monkeypatch, lambda *_: fake)
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, fixture_registry(), FakeContainerCli())
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        with pytest.raises(LeadAgentError) as raised:
+            await chat_turn(
+                store=store,
+                investigation="acme",
+                text="Summarize everything.",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+            )
+
+    message = str(raised.value)
+    assert config.models.lead in message
+    assert "context window" in message
+    assert "[models] lead" in message
+
+
+async def test_chat_turn_leaves_other_provider_errors_alone(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = ScriptedChatModel(script=[_ProviderError("Error code: 400 - bad tool schema", 400)])
+    install_model(monkeypatch, lambda *_: fake)
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, fixture_registry(), FakeContainerCli())
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        with pytest.raises(_ProviderError):
+            await chat_turn(
+                store=store,
+                investigation="acme",
+                text="Hi",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+            )

@@ -50,8 +50,10 @@ from vante.adapters.base import AdapterRunError, RunnerError
 from vante.adapters.registry import Registry, bundled_registry
 from vante.agent_tools import MAX_CITED_IDS, AgentTools
 from vante.agents._runtime import (
+    context_limit_advice,
     finish_shielded,
     has_dangling_tool_calls,
+    is_context_limit_error,
     message_text,
     record_llm_usage,
     state_messages,
@@ -261,6 +263,24 @@ async def run_specialist(
     base_config: RunnableConfig = {"configurable": {"thread_id": tid}}
     recursion_limit = max(25, specialist.max_steps * 2 + 10)
 
+    try:
+        final_state = await _run_graph(graph, base_config, tid, recursion_limit, lead, subjects)
+    except Exception as error:
+        if not is_context_limit_error(error):
+            raise
+        return SpecialistOutcome(error=context_limit_advice(ModelRole.SPECIALIST, model_spec))
+    return _outcome_from_state(final_state)
+
+
+async def _run_graph(
+    graph: Any,
+    base_config: RunnableConfig,
+    tid: str,
+    recursion_limit: int,
+    lead: Lead,
+    subjects: Sequence[StoredEntity],
+) -> dict[str, Any]:
+    """Run or resume the specialist graph to its end and return the final state."""
     clean_snapshot = await _newest_clean_checkpoint(graph, base_config)
     if clean_snapshot is None:
         initial_state = _SpecialistState(
@@ -279,8 +299,7 @@ async def run_specialist(
             "recursion_limit": recursion_limit,
         }
         final_state = cast(dict[str, Any], await graph.ainvoke(None, config=resume_config))
-
-    return _outcome_from_state(final_state)
+    return final_state
 
 
 async def _newest_clean_checkpoint(graph: Any, base_config: RunnableConfig) -> StateSnapshot | None:

@@ -44,8 +44,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from vante.agent_tools import OPEN_LEAD_STATES, AgentTools
 from vante.agents._runtime import (
     chunk_text,
+    context_limit_advice,
     finish_shielded,
     has_dangling_tool_calls,
+    is_context_limit_error,
     message_text,
     record_llm_usage,
     state_messages,
@@ -225,6 +227,10 @@ async def report_turn(
         raise LeadAgentError(
             f"lead agent exceeded the {_DEFAULT_RECURSION_LIMIT}-step recursion limit"
         ) from error
+    except Exception as error:
+        if is_context_limit_error(error):
+            raise LeadAgentError(context_limit_advice(ModelRole.LEAD, model_spec)) from error
+        raise
     _raise_on_tool_call_error(final_state)
     summary = _final_reply_text(final_state)
     generated = final_state.get("generated_brief")
@@ -349,6 +355,10 @@ async def chat_turn(
         raise LeadAgentError(
             f"lead agent exceeded the {_DEFAULT_RECURSION_LIMIT}-step recursion limit"
         ) from error
+    except Exception as error:
+        if is_context_limit_error(error):
+            raise LeadAgentError(context_limit_advice(ModelRole.LEAD, model_spec)) from error
+        raise
     _raise_on_tool_call_error(final_state)
     reply = _final_reply_text(final_state)
     return ChatTurnResult(

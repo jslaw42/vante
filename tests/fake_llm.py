@@ -24,7 +24,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
-from pydantic import PrivateAttr, field_validator
+from pydantic import PrivateAttr, SkipValidation, field_validator
 
 
 @dataclass(frozen=True)
@@ -62,7 +62,8 @@ class RecordedCall:
 class ScriptedChatModel(BaseChatModel):
     """A `BaseChatModel` that replays scripted turns and records every invocation."""
 
-    script: Sequence[ScriptedTurn | AIMessage | str]
+    script: SkipValidation[Sequence[ScriptedTurn | AIMessage | str | Exception]]
+    """Replies in order; an `Exception` is raised from that call, like a provider error."""
     model_name: str | None = "fake-chat-model"
     """The model ID the fake provider reports on each reply; `None` for a provider that omits it."""
 
@@ -146,6 +147,8 @@ class ScriptedChatModel(BaseChatModel):
             )
         raw = self.script[self._cursor]
         self._cursor += 1
+        if isinstance(raw, Exception):
+            raise raw
         message = self._to_ai_message(raw)
         llm_output: dict[str, Any] = {}
         if self.model_name is not None:

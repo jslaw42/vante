@@ -12,6 +12,7 @@ import pytest
 from fake_containers import FakeContainerCli, jsonl
 from fake_llm import RecordedCall, ScriptedCall, ScriptedChatModel, ScriptedTurn
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
+from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import AIMessage, BaseMessage, InvalidToolCall, ToolMessage
 from langchain_core.outputs import ChatResult
 from test_adapters_dns import RESOLVER, replay_fixtures
@@ -886,3 +887,18 @@ async def test_interrupted_corrective_turn_resumes_with_the_rejected_reply_answe
     assert reply.status == "error"
     assert outcome.error is not None
     assert outcome.error.startswith("invalid tool call")
+
+
+async def test_context_limit_error_fails_the_lead_with_advice(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = ScriptedChatModel(
+        script=[ContextOverflowError("This model's maximum context length is 8192 tokens.")]
+    )
+
+    outcome, _lead, _containers, _usage = await _run_with(project, monkeypatch, fake)
+
+    assert outcome.error is not None
+    assert "context window" in outcome.error
+    assert "larger context window" in outcome.error
+    assert "[models] specialist" in outcome.error

@@ -1,9 +1,11 @@
 """Shared LangGraph runtime helpers for specialists and the lead agent (ADR-0005, ADR-0022)."""
 
 import asyncio
+import re
 from collections.abc import Coroutine, Sequence
 from typing import Any
 
+from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolMessage
 
 from vante.config import ModelRole
@@ -133,3 +135,40 @@ async def record_llm_usage(
             )
 
     await finish_shielded(_write())
+
+
+# Wording servers use when a request exceeds the context window, for errors that don't come
+# as LangChain's `ContextOverflowError` (local servers, gateways, older integrations).
+_CONTEXT_LIMIT_WORDING = re.compile(
+    r"context[ _](length|window)|maximum context|prompt is too long|too many tokens"
+    r"|input tokens exceed",
+    re.IGNORECASE,
+)
+_BAD_REQUEST_STATUSES = frozenset({400, 413})
+
+
+def is_context_limit_error(error: BaseException) -> bool:
+    """Whether `error` says the request was larger than the model's context window."""
+    if isinstance(error, ContextOverflowError):
+        return True
+    status = getattr(error, "status_code", None)
+    return status in _BAD_REQUEST_STATUSES and bool(_CONTEXT_LIMIT_WORDING.search(str(error)))
+
+
+_CONTEXT_LIMIT_ADVICE = {
+    ModelRole.LEAD: (
+        "Choose a lead model with a larger context window ([models] lead), or send a shorter "
+        "message. The brief and the knowledge base are unchanged."
+    ),
+    ModelRole.SPECIALIST: (
+        "Give the specialist a model with a larger context window (its `model` front matter "
+        "or [models] specialist), or propose the lead again with fewer subjects or a lower "
+        "step limit."
+    ),
+}
+
+
+def context_limit_advice(role: ModelRole, model: str) -> str:
+    """What to tell the analyst when `model` rejected a request as too large for its context."""
+    advice = _CONTEXT_LIMIT_ADVICE.get(role, "Choose a model with a larger context window.")
+    return f"the request no longer fits in the context window of {model}. {advice}"
