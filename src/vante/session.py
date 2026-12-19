@@ -59,6 +59,7 @@ from vante.config import AutoApprovePolicy, Config, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli
 from vante.export import format_timestamp
 from vante.panel import BottomPanel
+from vante.progress import job_detail
 from vante.project import (
     INVESTIGATIONS_DIR,
     ProjectLock,
@@ -122,7 +123,7 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
         "Show or change the auto-approve policy for this session only",
     ),
     ("/run", "/run <specialist> <entity…>", "Create and approve a lead manually as analyst"),
-    ("/jobs", "/jobs", "Show running and queued specialist jobs"),
+    ("/jobs", "/jobs [<lead-id>]", "List jobs or show progress and evidence for one lead"),
     ("/cancel", "/cancel <l-id>", "Cancel a running job and return its lead to approved"),
     ("/entity", "/entity <e-id>", "Show an entity's details, relations and evidence"),
     ("/status", "/status", "Show investigation status, specialists and lead counts"),
@@ -212,7 +213,7 @@ class VanteCompleter(Completer):
                     yield Completion(policy.value, start_position=-len(word))
             return
 
-        if command in ("/approve", "/dismiss"):
+        if command in ("/approve", "/dismiss") or (command == "/jobs" and arg_index == 0):
             yield from self._complete_ids(word, include_entities=False, include_leads=True)
             return
 
@@ -862,9 +863,31 @@ class Session:
         )
         return True
 
+    async def _lead_in_investigation(self, text: str) -> Lead | None:
+        """The lead `text` names in this investigation, or `None` after echoing why not."""
+        try:
+            lead_id = _parse_single_lead_id(text)
+        except ValueError as error:
+            self.echo(str(error), style="red")
+            return None
+        try:
+            lead = await self.store.get_lead(lead_id)
+        except (UnknownIdError, OverflowError):
+            self.echo(f"No lead {lead_id}.", style="red")
+            return None
+        if lead.investigation != self.investigation:
+            self.echo(f"{lead_id} belongs to investigation {lead.investigation!r}.", style="red")
+            return None
+        return lead
+
     async def _cmd_jobs(self, args: list[str]) -> bool:
+        if len(args) > 1:
+            self.echo("Usage: /jobs [<lead-id>]", style="red")
+            return True
         if args:
-            self.echo("Usage: /jobs", style="red")
+            lead = await self._lead_in_investigation(args[0])
+            if lead is not None:
+                self.echo(await job_detail(self.store, lead, self.dispatcher.progress))
             return True
         active_ids = self.dispatcher.active_leads()
         if not active_ids:
@@ -910,22 +933,10 @@ class Session:
         if len(args) != 1:
             self.echo("Usage: /cancel <lead-id>", style="red")
             return True
-        try:
-            lead_id = _parse_single_lead_id(args[0])
-        except ValueError as error:
-            self.echo(str(error), style="red")
+        lead = await self._lead_in_investigation(args[0])
+        if lead is None:
             return True
-        try:
-            lead = await self.store.get_lead(lead_id)
-        except UnknownIdError:
-            self.echo(f"No lead {lead_id}.", style="red")
-            return True
-        if lead.investigation != self.investigation:
-            self.echo(
-                f"{lead_id} belongs to investigation {lead.investigation!r}.",
-                style="red",
-            )
-            return True
+        lead_id = lead.id
         if lead_id not in self.dispatcher.active_leads():
             self.echo(f"Lead {lead_id} is not running (currently {lead.state.value}).")
             return True

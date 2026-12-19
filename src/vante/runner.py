@@ -69,6 +69,7 @@ from vante.ingest import (
     ingest,
 )
 from vante.keys import adapter_key
+from vante.progress import track_step
 from vante.project import INVESTIGATIONS_DIR
 from vante.redaction import redacting_errors, sync_redactor
 from vante.schema import ContractRecord, VanteId
@@ -410,7 +411,9 @@ async def _run[S](
                 inputs=inputs, artifact_dir=artifact_dir, http=http, settings=settings
             )
             started_at = datetime.now(UTC)
-            records = await _collect(native.adapter, context, manifest, egress)
+            with track_step(manifest.name, inputs, egress.label) as outcome:
+                records = await _collect(native.adapter, context, manifest, egress)
+                outcome.exit_status = 0
             ended_at = datetime.now(UTC)
         run = AdapterRunMetadata(
             manifest=manifest,
