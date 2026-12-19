@@ -92,6 +92,14 @@ _Avoid_: Pending lead, active lead, queue
 The part of vante that runs approved leads, and the only thing that does: it starts each lead's specialist and marks the lead done or failed. It involves no LLM.
 _Avoid_: Scheduler, executor, job queue
 
+**Job**:
+One execution of an approved **lead** by the **lead dispatcher**. A job can include several **adapter runs**.
+_Avoid_: Task, adapter run
+
+**Progress event**:
+A notice that a tool call or **adapter run** has started or finished during a **job**.
+_Avoid_: Log entry, audit entry
+
 **Auto-approve policy**:
 A rule that approves leads matching certain conditions (for example passive and below a cost threshold) without asking the analyst.
 _Avoid_: Autopilot, auto mode
@@ -115,6 +123,16 @@ _Avoid_: Balance, unspent amount
 **Scope**:
 Whether a lead is passive (only queries third-party sources) or active (touches systems the subject owns). Active scope must be enabled explicitly.
 _Avoid_: Mode, aggressiveness
+
+## Session
+
+**Transcript**:
+The running record of the analyst's messages, replies from the **lead agent**, command output and notices in a session.
+_Avoid_: Prompt history, thread
+
+**Bottom panel**:
+The area below the **transcript** where the analyst types, answers questions and follows **jobs** and the current turn.
+_Avoid_: Status bar, dashboard
 
 ## Agents
 
