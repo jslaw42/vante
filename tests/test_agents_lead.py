@@ -135,7 +135,7 @@ async def test_chat_turn_calls_graph_tool_streams_reply_records_usage_and_builds
         seeds = await store.seeds("acme")
         expected_brief = initial_brief(inv, seeds)
         assert "Map Acme's external perimeter" in expected_brief
-        assert "example.com" in expected_brief
+        assert "- e1 (domain: example.com)" in expected_brief
 
         result = await chat_turn(
             store=store,
@@ -498,7 +498,10 @@ async def test_report_turn_delivers_finished_leads_once_updates_brief_and_audits
     assert first.summary == "l1 found mail.example.com (e2); l2 failed on timeout. Proposed retry."
     assert first.delivered_leads == (l1.id, l2.id)
     assert len(first.proposed_leads) == 1
-    assert "mail.example.com" in first.brief
+    assert first.brief == (
+        "Acme perimeter brief: e1 (example.com) has subdomain e2 "
+        "(mail.example.com). Retry proposed for e2 after l2 timeout."
+    )
     assert inv_after.brief == first.brief
     assert inv_after.brief_updated_at is not None
     assert l1_after.reported_at is not None
@@ -525,7 +528,6 @@ async def test_report_turn_delivers_finished_leads_once_updates_brief_and_audits
     assert "Map Acme's external perimeter" in brief_prompt
     assert "Found mail.example.com (e2) via DNS." in brief_prompt
     assert "subfinder timed out" in brief_prompt
-    assert "mail.example.com" in brief_prompt
 
 
 async def test_chat_turn_delivers_pending_reports_before_answering(
