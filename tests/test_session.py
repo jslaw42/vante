@@ -12,10 +12,9 @@ import httpx
 import pytest
 from fake_containers import DAEMON_DOWN, FakeContainerCli, jsonl
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
-from fake_terminal import PanelOutput
+from fake_terminal import PanelOutput, create_pipe_input
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
-from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 from test_adapters_dns import RESOLVER, replay_fixtures
@@ -306,7 +305,7 @@ async def test_scripted_session_leads_approve_runs_in_background_and_proposes_fo
     assert "passive" in out
     assert "blackboard" in out
     assert "from new seeds" in out
-    assert "Lead l1 (infra-mapper) done." in out
+    assert "⎿ Lead l1 (infra-mapper) done · 1 proposal" in out
     assert "l2" in out
 
     assert "l1 · done · infra-mapper" in out
@@ -583,6 +582,7 @@ async def test_jobs_and_cancel_kill_container_return_lead_to_approved_and_audit(
     )
     install_model(monkeypatch, lambda *_: fake)
     console, buf = capture_console()
+    output = PanelOutput()
 
     with create_pipe_input() as pipe:
         session_task = asyncio.create_task(
@@ -593,12 +593,13 @@ async def test_jobs_and_cancel_kill_container_return_lead_to_approved_and_audit(
                 containers=containers,
                 transport=dns_transport(),
                 prompt_input=pipe,
-                prompt_output=DummyOutput(),
+                prompt_output=output,
                 console=console,
             )
         )
         pipe.send_text("/approve l1\n")
         await asyncio.wait_for(container_started.wait(), timeout=5.0)
+        await asyncio.wait_for(output.showing("s · subfinder"), timeout=5.0)
         pipe.send_text("/jobs\n/jobs l1\n/cancel l1\n/jobs\n/quit\n")
         await asyncio.wait_for(session_task, timeout=5.0)
 
@@ -1151,7 +1152,7 @@ async def test_failed_background_task_is_reported_redacted_in_session(
         await asyncio.wait_for(session_task, timeout=5.0)
 
     out = buf.getvalue()
-    assert "Lead l1 failed to finish: report hook failed with [REDACTED:" in out
+    assert "⎿ Lead l1 failed to finish: report hook failed with [REDACTED:" in out
     assert api_key not in out
 
 
@@ -1483,7 +1484,7 @@ async def test_reports_wait_for_foreground_chat_and_print_once(
             pipe.send_text("/quit\n")
             await asyncio.wait_for(task, 5)
     out = buf.getvalue()
-    assert "Chat complete.\nLead l1 (infra-mapper) done.\n" in out
+    assert "Chat complete.\n⎿ Lead l1 (infra-mapper) done.\n" in out
     assert out.index("Chat complete.") < out.index("Report delivered.")
     assert out.count("Report delivered.") == 1
 
@@ -1714,7 +1715,7 @@ async def test_auto_approved_lead_asks_before_pulling_and_runs_without_recording
         assert len(cli.runs) == 1
         args = cli.runs[0].args
         assert args[args.index("--pull") + 1] == "never"
-    assert "Lead l1 (infra-mapper) done." in buf.getvalue()
+    assert "⎿ Lead l1 (infra-mapper) done" in buf.getvalue()
     assert (
         f"+{answer}"
         not in (project / INVESTIGATIONS_DIR / "acme" / ".history").read_text().splitlines()
@@ -1817,7 +1818,7 @@ async def test_run_rechecks_a_declined_specialists_only_image_after_external_pul
         )
 
     assert "vante tools pull subfinder" in buf.getvalue()
-    assert "Lead l2 (infra-mapper) done." in buf.getvalue()
+    assert "⎿ Lead l2 (infra-mapper) done · 1 proposal" in buf.getvalue()
     assert len(cli.runs) == 1
     assert not cli.pulls
 
@@ -1961,14 +1962,15 @@ async def test_footer_counts_a_finished_job_as_neither_running_nor_queued(
         )
         pipe.send_text("/approve l1\n")
         await asyncio.wait_for(output.showing("1 running · 0 queued"), timeout=5.0)
+        assert "⎿ l1 infra-mapper · example.com" in output.screen()
         gate.set()
         await asyncio.wait_for(finished.wait(), timeout=5.0)
-        await asyncio.sleep(1.0)  # Two job-watcher ticks.
+        await asyncio.wait_for(output.showing("0 running · 0 queued · 0 proposed leads"), 5)
         screen = output.screen()
         pipe.send_text("/quit\n")
         await asyncio.wait_for(session_task, timeout=5.0)
 
-    assert "0 running · 0 queued · 0 proposed leads" in screen
+    assert "⎿ l1" not in screen
 
 
 async def test_jobs_detail_of_an_undispatched_lead_help_and_invalid_ids(tmp_path: Path) -> None:
