@@ -259,3 +259,50 @@ async def test_migrating_a_v3_database_preserves_audit_log_and_allows_project_le
             conn.execute("DELETE FROM audit_log WHERE id = ?", (existing.id,))
     finally:
         conn.close()
+
+
+def _build_v4_database(project_dir: Path) -> None:
+    """Create a vante.db at schema version 4 with one usage row."""
+    _build_v3_database(project_dir)
+    sql = (
+        resources.files("vante.store.migrations")
+        .joinpath("0004_project_audit_entries.sql")
+        .read_text(encoding="utf-8")
+    )
+    conn = sqlite3.connect(project_dir / "vante.db", isolation_level=None)
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("BEGIN IMMEDIATE")
+        for statement in _statements(sql):
+            conn.execute(statement)
+        conn.execute("PRAGMA user_version = 4")
+        conn.execute(
+            """
+            INSERT INTO usage (
+                recorded_at, investigation_id, lead_id, role, model, input_tokens, output_tokens
+            )
+            VALUES ('2026-01-01T00:04:00+00:00', 1, NULL, 'lead', 'anthropic:claude-x', 120, 0)
+            """
+        )
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+
+
+async def test_migrating_a_v4_database_keeps_usage_rows_and_allows_unknown_counts(
+    tmp_path: Path,
+) -> None:
+    _build_v4_database(tmp_path)
+
+    async with await Store.open(tmp_path) as store:
+        [existing] = await store.list_usage("acme")
+        assert existing.model == "anthropic:claude-x"
+        assert existing.returned_model is None
+        assert (existing.input_tokens, existing.output_tokens) == (120, 0)
+
+        async with store.write() as tx:
+            unknown = await tx.record_usage(
+                "acme", role="lead", model="local:m", input_tokens=None, output_tokens=None
+            )
+
+        assert await store.list_usage("acme") == [existing, unknown]

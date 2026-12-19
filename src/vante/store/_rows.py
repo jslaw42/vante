@@ -712,6 +712,7 @@ def _usage_record_from_row(row: sqlite3.Row) -> UsageRecord:
         lead=None if lead_num is None else VanteId(IdKind.LEAD, lead_num),
         role=row["role"],
         model=row["model"],
+        returned_model=row["returned_model"],
         input_tokens=row["input_tokens"],
         output_tokens=row["output_tokens"],
     )

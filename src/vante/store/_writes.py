@@ -843,19 +843,28 @@ def record_usage(
     *,
     role: str,
     model: str,
-    input_tokens: int,
-    output_tokens: int,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    returned_model: str | None = None,
     lead: VanteId | None = None,
 ) -> UsageRecord:
-    """Record one LLM call's token counts against an investigation and optional lead."""
+    """Record one LLM call's token counts against an investigation and optional lead.
+
+    `model` is the configured model; `returned_model` is the one the provider reported, if
+    any. A count of `None` means the provider didn't report it (unknown, not zero).
+    """
     inv_id = _rows.investigation_number(conn, investigation)
     if not role.strip():
         raise ValueError("a usage record's role must not be blank")
     if not model.strip():
         raise ValueError("a usage record's model must not be blank")
+    if returned_model is not None and not returned_model.strip():
+        returned_model = None
     for name, count in (("input_tokens", input_tokens), ("output_tokens", output_tokens)):
+        if count is None:
+            continue
         if isinstance(count, bool) or not isinstance(count, int) or count < 0:
-            raise ValueError(f"{name} must be a non-negative integer, got {count!r}")
+            raise ValueError(f"{name} must be a non-negative integer or None, got {count!r}")
     lead_number: int | None = None
     if lead is not None:
         lead_number = _rows.number(lead, IdKind.LEAD)
@@ -871,9 +880,10 @@ def record_usage(
     cursor = conn.execute(
         """
         INSERT INTO usage (
-            recorded_at, investigation_id, lead_id, role, model, input_tokens, output_tokens
+            recorded_at, investigation_id, lead_id, role, model, returned_model,
+            input_tokens, output_tokens
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             _rows.to_text(_rows.now()),
@@ -881,6 +891,7 @@ def record_usage(
             lead_number,
             role,
             model,
+            returned_model,
             input_tokens,
             output_tokens,
         ),
