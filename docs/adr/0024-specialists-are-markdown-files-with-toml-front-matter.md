@@ -8,7 +8,7 @@ name = "infra-mapper"
 description = "Maps a domain's or IP's infrastructure"
 accepts = ["domain", "ip"]
 adapters = ["dns", "subfinder"]
-# model = "anthropic:…"   optional, overrides the specialist role's model
+# model = "openrouter:…"  optional, overrides the specialist role's model
 # max_steps = 20          optional, the agent's step limit
 +++
 You map infrastructure. …

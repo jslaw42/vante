@@ -17,3 +17,7 @@
 ## Amendment (2026-12-17): what the roles are for
 
 `lead` is the lead agent's model, for chat turns, report turns and regenerating the brief alike, so one conversation runs on one model. `specialist` is the specialists' default. `report` belongs to the report agent that writes Markdown reports from the store (`/report`, M5); nothing uses it before then, so M3 records usage for `lead` and `specialist` only.
+
+## Superseded in part (2026-12-19)
+
+ADR-0028 replaces Anthropic with any OpenAI Chat Completions endpoint configured as a named provider, binds keychain keys to the provider's alias and endpoint, adds approval for providers that only an override selects, and lets loopback endpoints bypass `llm.egress`. The secret sources, the pinned client, the separate egress for remote endpoints, usage recording and the roles above still hold.

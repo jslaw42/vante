@@ -10,7 +10,7 @@ vante (from *advantage*) is an open-source agent harness for OSINT work. An anal
 uv tool install vante
 ```
 
-Requires Python 3.12+ on macOS or Linux (Windows via WSL2), plus a container runtime (Docker Desktop, OrbStack, Colima or Podman) for the external tools.
+Requires Python 3.12+ on macOS or Linux (Windows via WSL2), plus a container runtime (Docker Desktop, OrbStack, Colima or Podman) for the external tools, and an OpenAI-compatible LLM endpoint for the agents: a gateway such as OpenRouter, OpenAI, or a local server such as Ollama. `vante setup` configures one; see the [provider guide](docs/providers.md).
 
 ## Try it
 
@@ -26,6 +26,7 @@ The export lists every entity and relation with the evidence it rests on. `vante
 ## Documentation
 
 - [Design](docs/design.md): what vante is and how it works
+- [Connecting an LLM provider](docs/providers.md): OpenRouter, Vercel AI Gateway, OpenAI, Ollama, LM Studio and self-hosted endpoints
 - [Architecture decisions](docs/adr/)
 - [Glossary](GLOSSARY.md)
 
