@@ -1960,3 +1960,39 @@ def test_an_invalid_global_config_withholds_a_key_written_as_a_number(
     assert result.exit_code == 1
     assert "12345678901" not in result.output
     assert "[REDACTED:keys.hibp]" in result.output
+
+
+def test_redact_text_chunks_and_text_stream_catch_secrets_split_across_chunks() -> None:
+    key_val = "sk-ant-split-secret-12345"
+    redactor = Redactor(
+        {
+            "providers.anthropic.api_key": key_val,
+            "keys.a": "ABCDEFGH",
+            "keys.b": "EFGHIJKL",
+        }
+    )
+    text = f"prefix {key_val} middle ABCDEFGHIJKL suffix"
+    pieces = [text[i : i + 4] for i in range(0, len(text), 4)]
+
+    out_chunks = list(redactor.redact_text_chunks(pieces))
+    assert all(key_val not in chunk for chunk in out_chunks)
+    assert "".join(out_chunks) == (
+        "prefix [REDACTED:providers.anthropic.api_key] middle [REDACTED:keys.a] suffix"
+    )
+
+    # Verify incremental feed/flush holds back ambiguous tail and flushes cleanly at end.
+    stream = redactor.text_stream()
+    emitted: list[str] = []
+    for piece in pieces:
+        safe = stream.feed(piece)
+        if safe:
+            emitted.append(safe)
+    tail = stream.flush()
+    if tail:
+        emitted.append(tail)
+    assert all(key_val not in chunk for chunk in emitted)
+    assert "".join(emitted) == "".join(out_chunks)
+
+    # Empty redactor passes chunks straight through.
+    empty = Redactor()
+    assert list(empty.redact_text_chunks(["ab", "cd"])) == ["ab", "cd"]

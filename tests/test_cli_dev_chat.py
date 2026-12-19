@@ -1,17 +1,20 @@
 """The hidden `vante dev chat <investigation> "<text>"` CLI command: one lead-agent chat turn."""
 
 import asyncio
+import json
 import os
 from pathlib import Path
 
 import pytest
 from fake_containers import FakeContainerCli
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
+from langchain_core.messages import ToolMessage
 from test_container_runner import REGISTRY_FIXTURES
 from typer.testing import CliRunner
 
 from vante import cli, llm
 from vante.adapters.registry import load_registry
+from vante.agents import lead as lead_module
 from vante.cli import app
 from vante.schema import VanteId
 from vante.store import Actor, LeadState, Store
@@ -61,7 +64,7 @@ def test_dev_chat_runs_one_turn_with_tools_proposes_lead_and_records_usage(
     fake = ScriptedChatModel(
         script=[
             ScriptedTurn(
-                tool_calls=(ScriptedCall("find_entities", {"query": "example.com"}),),
+                tool_calls=(ScriptedCall("find_entities", {"text": "example.com"}),),
                 input_tokens=100,
                 output_tokens=15,
             ),
@@ -95,6 +98,13 @@ def test_dev_chat_runs_one_turn_with_tools_proposes_lead_and_records_usage(
     assert "We have e1 (example.com) and I proposed an infra-mapper lead." in result.output
     assert "Proposed leads:" in result.output
     assert "l2" in result.output
+
+    # Verify find_entities actually succeeded and returned e1 in the ToolMessage.
+    tool_msgs = [m for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
+    assert len(tool_msgs) == 1
+    payload = json.loads(str(tool_msgs[0].content))
+    assert payload["entities"][0]["id"] == "e1"
+    assert payload["entities"][0]["value"] == "example.com"
 
     async def inspect() -> None:
         async with await Store.open(project) as store:
@@ -165,6 +175,34 @@ def test_dev_chat_refuses_unknown_investigation_and_blank_text(
     blank = runner.invoke(app, ["dev", "chat", "acme", "   "])
     assert blank.exit_code == 1
     assert "blank" in blank.output.lower()
+
+
+def test_dev_chat_exits_cleanly_on_recursion_limit_after_streamed_text(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lead_module, "_DEFAULT_RECURSION_LIMIT", 4)
+    new_investigation("acme", "domain:example.com")
+
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                content="Working on it...",
+                tool_calls=(ScriptedCall("find_entities", {"type": "domain"}),),
+            ),
+            *[
+                ScriptedTurn(tool_calls=(ScriptedCall("find_entities", {"type": "domain"}),))
+                for _ in range(5)
+            ],
+        ]
+    )
+    monkeypatch.setattr(llm, "test_chat_model", lambda *_: fake)
+
+    result = runner.invoke(app, ["dev", "chat", "acme", "Loop"])
+
+    assert result.exit_code == 1
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "Working on it...\nerror:" in result.output
+    assert "recursion limit" in result.output
 
 
 def test_dev_chat_is_hidden_from_top_level_help() -> None:

@@ -1,6 +1,7 @@
 """Lead agent (`vante.agents.lead`): chat turns, report turns, the brief and incomplete turns."""
 
 import asyncio
+import json
 import os
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
@@ -34,6 +35,7 @@ from vante.agents import (
     open_checkpointer,
     report_turn,
 )
+from vante.agents import lead as lead_module
 from vante.config import AutoApprovePolicy, Config, ModelRole, load_config
 from vante.project import CHECKPOINTS_NAME, init_project, new_investigation
 from vante.schema import Entity, EntityType, Scope, VanteId
@@ -179,6 +181,14 @@ async def test_chat_turn_calls_graph_tool_streams_reply_records_usage_and_builds
     assert "not pulled" in system.lower()
     assert "disabled-recon" not in system
     assert "proposed" in system.lower()
+
+    # The graph tool call succeeded and returned the entity record in a ToolMessage.
+    tool_msgs = [m for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
+    assert len(tool_msgs) == 1
+    tool_payload = json.loads(str(tool_msgs[0].content))
+    assert tool_payload["entities"][0]["id"] == "e1"
+    assert tool_payload["entities"][0]["type"] == "domain"
+    assert tool_payload["entities"][0]["value"] == "example.com"
 
 
 async def test_propose_lead_creates_audited_lead_under_off_and_passive_policy_and_limits_tools(
@@ -1007,6 +1017,7 @@ class _StreamingFakeModel(ScriptedChatModel):
             yield ChatGenerationChunk(
                 message=AIMessageChunk(
                     content=piece,
+                    tool_calls=msg.tool_calls if is_last else [],
                     usage_metadata=msg.usage_metadata if is_last else None,
                 )
             )
@@ -1214,3 +1225,369 @@ async def test_lead_agent_redacts_secrets_in_chat_and_brief(
     assert api_key not in result.delivered_report.brief
     assert inv.brief is not None
     assert api_key not in inv.brief
+
+
+async def test_streaming_redacts_secret_split_across_four_char_chunks(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api_key = "sk-ant-split-secret-9876543210"
+    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", api_key)
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, reg, containers)
+
+    fake = _StreamingFakeModel(
+        script=[ScriptedTurn(content=f"Found key {api_key} in output.")],
+        chunk_size=4,
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    emitted: list[str] = []
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        result = await chat_turn(
+            store=store,
+            investigation="acme",
+            text="Check status",
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+            on_text=emitted.append,
+        )
+
+    assert all(api_key not in chunk for chunk in emitted)
+    joined = "".join(emitted)
+    assert api_key not in joined
+    assert joined == "Found key [REDACTED:providers.anthropic.api_key] in output."
+    assert result.reply == joined
+
+
+async def test_trim_messages_keeps_current_turn_from_human_when_tool_heavy_turn_exceeds_limit(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = ScriptedChatModel(
+        script=[
+            # Turn 1 completes cleanly (2 messages).
+            "Turn 1 answer.",
+            # Turn 2 does 3 sequential tool calls (1 Human + 3*(AI+Tool) = 7 > max_messages=4).
+            ScriptedTurn(tool_calls=(ScriptedCall("find_entities", {"type": "domain"}, id="c1"),)),
+            ScriptedTurn(tool_calls=(ScriptedCall("find_entities", {"type": "domain"}, id="c2"),)),
+            ScriptedTurn(tool_calls=(ScriptedCall("find_entities", {"type": "domain"}, id="c3"),)),
+            "Turn 2 final answer.",
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, reg, containers)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        await chat_turn(
+            store=store,
+            investigation="acme",
+            text="Turn 1",
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+            max_messages=4,
+        )
+        result = await chat_turn(
+            store=store,
+            investigation="acme",
+            text="Turn 2 heavy",
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+            max_messages=4,
+        )
+
+    assert result.reply == "Turn 2 final answer."
+    # Every model call in Turn 2 (calls 1..4) must start with SystemMessage then HumanMessage
+    # and keep every AIMessage tool call paired with its ToolMessage.
+    for call in fake.calls[1:]:
+        non_system = call.messages[1:]
+        assert non_system
+        assert isinstance(non_system[0], HumanMessage)
+        call_ids = {
+            c["id"]
+            for m in non_system
+            if isinstance(m, AIMessage)
+            for c in m.tool_calls
+            if c.get("id") is not None
+        }
+        tool_ids = {m.tool_call_id for m in non_system if isinstance(m, ToolMessage)}
+        assert call_ids == tool_ids
+
+    # Once history exceeds max_messages=4 (calls 2..4), Turn 1 is dropped and Turn 2's
+    # HumanMessage is kept all the way to the end, even past max_messages=4 (7 messages).
+    for call in fake.calls[2:]:
+        assert call.messages[1].content == "Turn 2 heavy"
+    assert len(fake.calls[4].messages[1:]) == 7
+
+
+async def test_trim_messages_with_small_limit_and_parallel_tool_calls_never_splits_tool_results(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = ScriptedChatModel(
+        script=[
+            "Earlier answer.",
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall("find_entities", {"type": "domain"}, id="p1"),
+                    ScriptedCall("list_open_leads", {}, id="p2"),
+                    ScriptedCall("find_entities", {"type": "ip"}, id="p3"),
+                )
+            ),
+            "All three parallel calls answered.",
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, reg, containers)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        await chat_turn(
+            store=store,
+            investigation="acme",
+            text="Earlier question",
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+            max_messages=2,
+        )
+        result = await chat_turn(
+            store=store,
+            investigation="acme",
+            text="Run parallel checks",
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+            max_messages=2,
+        )
+
+    assert result.reply == "All three parallel calls answered."
+    # Final call received [Human("Run parallel checks"), AI(p1,p2,p3), Tool(p1), Tool(p2), Tool(p3)]
+    final_non_system = fake.calls[2].messages[1:]
+    assert isinstance(final_non_system[0], HumanMessage)
+    assert final_non_system[0].content == "Run parallel checks"
+    assert isinstance(final_non_system[1], AIMessage)
+    assert [c["id"] for c in final_non_system[1].tool_calls] == ["p1", "p2", "p3"]
+    assert [m.tool_call_id for m in final_non_system[2:] if isinstance(m, ToolMessage)] == [
+        "p1",
+        "p2",
+        "p3",
+    ]
+
+
+async def test_chat_turn_redacts_analyst_input_and_propose_lead_tool_errors_before_llm(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api_key = "sk-ant-prompt-secret-9876543210"
+    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", api_key)
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, reg, containers)
+
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall(
+                        "propose_lead",
+                        {
+                            "specialist": f"bad-{api_key}",
+                            "subjects": ["e1"],
+                            "rationale": "try bad specialist",
+                        },
+                        id="bad_spec",
+                    ),
+                    ScriptedCall(
+                        "propose_lead",
+                        {
+                            "specialist": "infra-mapper",
+                            "subjects": [f"e-{api_key}"],
+                            "rationale": "try bad entity",
+                        },
+                        id="bad_entity",
+                    ),
+                )
+            ),
+            "Handled errors cleanly.",
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        result = await chat_turn(
+            store=store,
+            investigation="acme",
+            text=f"Please do not send {api_key} to the model.",
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+        )
+
+    assert result.reply == "Handled errors cleanly."
+    # HumanMessage sent to the LLM must already be redacted.
+    first_human = fake.calls[0].messages[1]
+    assert isinstance(first_human, HumanMessage)
+    assert api_key not in str(first_human.content)
+    assert "[REDACTED:providers.anthropic.api_key]" in str(first_human.content)
+
+    # ToolException messages echoed back from propose_lead must also be redacted.
+    tool_msgs = [m for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
+    assert len(tool_msgs) == 2
+    for msg in tool_msgs:
+        content = str(msg.content)
+        assert api_key not in content
+        assert "[REDACTED:providers.anthropic.api_key]" in content
+
+
+async def test_graph_recursion_error_is_wrapped_in_lead_agent_error(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lead_module, "_DEFAULT_RECURSION_LIMIT", 4)
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, reg, containers)
+
+    looping_calls = [
+        ScriptedTurn(tool_calls=(ScriptedCall("find_entities", {"type": "domain"}),))
+        for _ in range(10)
+    ]
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        # 1) chat_turn wraps GraphRecursionError in LeadAgentError.
+        install_model(monkeypatch, lambda *_: ScriptedChatModel(script=list(looping_calls)))
+        with pytest.raises(LeadAgentError, match="recursion limit"):
+            await chat_turn(
+                store=store,
+                investigation="acme",
+                text="Loop forever",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+            )
+
+        # 2) report_turn wraps GraphRecursionError in LeadAgentError and leaves vante.db untouched.
+        async with store.write() as tx:
+            await tx.set_brief("acme", "Brief before looping report turn.")
+            l1 = await tx.create_lead(
+                "acme",
+                specialist="infra-mapper",
+                subjects=[VanteId.parse("e1")],
+                rationale="map seed",
+                proposed_by=Actor.BLACKBOARD,
+            )
+            await tx.transition_lead(l1.id, LeadState.APPROVED, actor=Actor.ANALYST)
+            await tx.transition_lead(l1.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+            await tx.transition_lead(
+                l1.id, LeadState.DONE, actor=Actor.SYSTEM, result_summary="Done."
+            )
+
+        install_model(monkeypatch, lambda *_: ScriptedChatModel(script=list(looping_calls)))
+        with pytest.raises(LeadAgentError, match="recursion limit"):
+            await report_turn(
+                store=store,
+                investigation="acme",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+            )
+
+        inv = await store.get_investigation("acme")
+        l1_after = await store.get_lead(l1.id)
+        audits = [e for e in await store.audit_log("acme") if e.action == "brief_updated"]
+
+    assert inv.brief == "Brief before looping report turn."
+    assert l1_after.reported_at is None
+    assert audits == []
+
+
+async def test_streaming_inserts_newline_between_model_calls_in_one_turn(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _StreamingFakeModel(
+        script=[
+            ScriptedTurn(
+                content="Checking entities...",
+                tool_calls=(ScriptedCall("find_entities", {"type": "domain"}),),
+            ),
+            ScriptedTurn(content="Found e1."),
+        ],
+        chunk_size=6,
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, reg, containers)
+    streamed: list[str] = []
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        result = await chat_turn(
+            store=store,
+            investigation="acme",
+            text="Check domains",
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+            on_text=streamed.append,
+        )
+
+    assert "".join(streamed) == "Checking entities...\nFound e1."
+    assert result.reply == "Found e1."
+
+
+async def test_brief_prompt_notes_entity_cutoff_when_exceeding_limit(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lead_module, "_BRIEF_ENTITY_LIMIT", 2)
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, reg, containers)
+
+    async with await Store.open(project) as store:
+        async with store.write() as tx:
+            ev = await tx.record_evidence(
+                AnalystInput(investigation="acme", description="extra entities")
+            )
+            for idx in range(4):
+                await tx.upsert_entity(
+                    Entity(type=EntityType.IP, value=f"192.0.2.{idx + 1}"),
+                    evidence=ev,
+                )
+            l1 = await tx.create_lead(
+                "acme",
+                specialist="infra-mapper",
+                subjects=[VanteId.parse("e1")],
+                rationale="map seed",
+                proposed_by=Actor.BLACKBOARD,
+            )
+            await tx.transition_lead(l1.id, LeadState.APPROVED, actor=Actor.ANALYST)
+            await tx.transition_lead(l1.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+            await tx.transition_lead(
+                l1.id, LeadState.DONE, actor=Actor.SYSTEM, result_summary="Done."
+            )
+
+        fake = ScriptedChatModel(script=["Delivered l1.", "Updated brief."])
+        install_model(monkeypatch, lambda *_: fake)
+
+        async with open_checkpointer(project) as checkpointer:
+            await report_turn(
+                store=store,
+                investigation="acme",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+            )
+
+    # 1 seed entity + 4 extra IP entities = 5 total; limit=2 leaves 3 omitted.
+    brief_prompt = str(fake.calls[1].messages[1].content)
+    assert "- ... (3 more entities)" in brief_prompt

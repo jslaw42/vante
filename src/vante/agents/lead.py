@@ -31,6 +31,7 @@ from langchain_core.messages import (
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
@@ -50,7 +51,7 @@ from vante.blackboard import propose_lead as blackboard_propose_lead
 from vante.config import AutoApprovePolicy, Config, ModelRole
 from vante.llm import chat_model
 from vante.redaction import process_redactor, sync_redactor
-from vante.schema import IdKind, InvalidIdentifierError, VanteId
+from vante.schema import IdKind, VanteId
 from vante.specialists import SpecialistCapabilities
 from vante.store import (
     Actor,
@@ -176,7 +177,7 @@ async def report_turn(
     model_spec = config.models.for_role(ModelRole.LEAD)
     base_model = chat_model(ModelRole.LEAD, config, network=llm_network)
     bound_model = base_model.bind_tools(tools)
-    delivery_prompt = _format_report_delivery(unreported)
+    delivery_prompt = process_redactor().redact_text(_format_report_delivery(unreported))
 
     graph = _compile_graph(
         store=store,
@@ -196,17 +197,22 @@ async def report_turn(
     run_config = await _prepare_thread_config(graph, checkpointer, tid)
     run_config["recursion_limit"] = _DEFAULT_RECURSION_LIMIT
 
-    final_state = cast(
-        dict[str, Any],
-        await graph.ainvoke(
-            {
-                "messages": [HumanMessage(content=delivery_prompt)],
-                "mode": "report",
-                "generated_brief": None,
-            },
-            config=run_config,
-        ),
-    )
+    try:
+        final_state = cast(
+            dict[str, Any],
+            await graph.ainvoke(
+                {
+                    "messages": [HumanMessage(content=delivery_prompt)],
+                    "mode": "report",
+                    "generated_brief": None,
+                },
+                config=run_config,
+            ),
+        )
+    except GraphRecursionError as error:
+        raise LeadAgentError(
+            f"lead agent exceeded the {_DEFAULT_RECURSION_LIMIT}-step recursion limit"
+        ) from error
     summary = _final_reply_text(final_state)
     generated = final_state.get("generated_brief")
     if not isinstance(generated, str) or not generated.strip():
@@ -304,14 +310,24 @@ async def chat_turn(
     tid = investigation_thread_id(investigation)
     run_config = await _prepare_thread_config(graph, checkpointer, tid)
     run_config["recursion_limit"] = _DEFAULT_RECURSION_LIMIT
+    safe_text = process_redactor().redact_text(text)
 
-    final_state = cast(
-        dict[str, Any],
-        await graph.ainvoke(
-            {"messages": [HumanMessage(content=text)], "mode": "chat", "generated_brief": None},
-            config=run_config,
-        ),
-    )
+    try:
+        final_state = cast(
+            dict[str, Any],
+            await graph.ainvoke(
+                {
+                    "messages": [HumanMessage(content=safe_text)],
+                    "mode": "chat",
+                    "generated_brief": None,
+                },
+                config=run_config,
+            ),
+        )
+    except GraphRecursionError as error:
+        raise LeadAgentError(
+            f"lead agent exceeded the {_DEFAULT_RECURSION_LIMIT}-step recursion limit"
+        ) from error
     reply = _final_reply_text(final_state)
     return ChatTurnResult(
         reply=reply,
@@ -335,14 +351,25 @@ def _compile_graph(
     delivered_leads: Sequence[Lead],
 ) -> Any:
     tool_node = ToolNode(list(tools), handle_tool_errors=False)
+    streamed_before = False
+    ended_with_newline = False
 
     async def model_node(state: _LeadState) -> dict[str, Any]:
+        nonlocal streamed_before, ended_with_newline
         system_prompt = await _build_system_prompt(store, investigation, capabilities)
         recent = _trim_messages(state.messages, max_messages)
         prompt_messages: list[BaseMessage] = [SystemMessage(content=system_prompt), *recent]
 
         if on_text is not None and state.mode == "chat":
-            response = await _invoke_streaming(bound_model, prompt_messages, on_text)
+            response, did_stream, ended_nl = await _invoke_streaming(
+                bound_model,
+                prompt_messages,
+                on_text,
+                needs_separator=streamed_before and not ended_with_newline,
+            )
+            if did_stream:
+                streamed_before = True
+                ended_with_newline = ended_nl
         else:
             response = cast(AIMessage, await bound_model.ainvoke(prompt_messages))
 
@@ -404,21 +431,43 @@ async def _invoke_streaming(
     model: Any,
     prompt_messages: Sequence[BaseMessage],
     on_text: OnText,
-) -> AIMessage:
-    redactor = process_redactor()
+    *,
+    needs_separator: bool = False,
+) -> tuple[AIMessage, bool, bool]:
+    stream_redactor = process_redactor().text_stream()
     full: AIMessageChunk | AIMessage | None = None
+    emitted_any = False
+    ended_with_newline = False
+    pending_separator = needs_separator
+
+    async def emit(text: str) -> None:
+        nonlocal emitted_any, ended_with_newline, pending_separator
+        if not text:
+            return
+        if pending_separator:
+            pending_separator = False
+            sep_out = on_text("\n")
+            if inspect.isawaitable(sep_out):
+                await sep_out
+        out = on_text(text)
+        if inspect.isawaitable(out):
+            await out
+        emitted_any = True
+        ended_with_newline = text.endswith("\n")
+
     async for chunk in model.astream(prompt_messages):
         if isinstance(chunk, (AIMessageChunk, AIMessage)):
             delta = chunk_text(chunk)
             if delta:
-                out = on_text(redactor.redact_text(delta))
-                if inspect.isawaitable(out):
-                    await out
+                await emit(stream_redactor.feed(delta))
             full = chunk if full is None else cast(AIMessageChunk, full + chunk)
+
+    await emit(stream_redactor.flush())
+
     if full is None:
         raise LeadAgentError("lead model returned no response")
     if isinstance(full, AIMessageChunk):
-        return AIMessage(
+        message = AIMessage(
             content=full.content,
             tool_calls=full.tool_calls,
             invalid_tool_calls=full.invalid_tool_calls,
@@ -427,7 +476,9 @@ async def _invoke_streaming(
             additional_kwargs=full.additional_kwargs,
             id=full.id,
         )
-    return full
+    else:
+        message = full
+    return message, emitted_any, ended_with_newline
 
 
 async def _prepare_thread_config(
@@ -474,6 +525,14 @@ def _trim_messages(messages: Sequence[BaseMessage], max_messages: int) -> list[B
     first_human = next((i for i, m in enumerate(window) if isinstance(m, HumanMessage)), None)
     if first_human is not None:
         return window[first_human:]
+    # Current turn itself exceeds `max_messages`: keep everything from its HumanMessage onward
+    # so requests always start with a HumanMessage and never split tool calls from ToolMessages.
+    last_human = next(
+        (i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], HumanMessage)),
+        None,
+    )
+    if last_human is not None:
+        return list(messages[last_human:])
     while window and isinstance(window[0], ToolMessage):
         window.pop(0)
     return window
@@ -556,6 +615,10 @@ class _ProposeLeadArgs(BaseModel):
     )
 
 
+def _tool_error(message: str) -> ToolException:
+    return ToolException(process_redactor().redact_text(message))
+
+
 def _build_propose_lead_tool(
     *,
     store: Store,
@@ -572,15 +635,15 @@ def _build_propose_lead_tool(
         cap = by_name.get(specialist)
         if cap is None:
             known = ", ".join(enabled_names) if enabled_names else "none"
-            raise ToolException(f"unknown specialist {specialist!r}; enabled specialists: {known}")
+            raise _tool_error(f"unknown specialist {specialist!r}; enabled specialists: {known}")
         if not cap.enabled:
             reason = cap.disabled_reason or "unavailable"
-            raise ToolException(f"specialist {specialist!r} is disabled: {reason}")
+            raise _tool_error(f"specialist {specialist!r} is disabled: {reason}")
         cleaned_rationale = rationale.strip()
         if not cleaned_rationale:
-            raise ToolException("rationale must not be blank")
+            raise _tool_error("rationale must not be blank")
         if not subjects:
-            raise ToolException("subjects must contain at least one entity ID")
+            raise _tool_error("subjects must contain at least one entity ID")
 
         resolved = await _resolve_propose_subjects(store, subjects, cap)
         depth = await _proposal_depth(store, investigation, resolved)
@@ -598,7 +661,7 @@ def _build_propose_lead_tool(
                     policy=policy,
                 )
         except (StoreError, ValueError) as error:
-            raise ToolException(redactor.redact_text(str(error))) from None
+            raise _tool_error(str(error)) from None
 
         recorded.append(lead)
         payload = {
@@ -639,18 +702,18 @@ async def _resolve_propose_subjects(
     for raw in raw_ids:
         try:
             parsed = VanteId.parse(raw)
-        except InvalidIdentifierError:
-            raise ToolException(
+        except ValueError:
+            raise _tool_error(
                 f"{raw!r} is not a valid entity ID; entity IDs look like e42"
             ) from None
         if parsed.kind is not IdKind.ENTITY:
-            raise ToolException(f"{raw!r} is not an entity ID; entity IDs look like e42")
+            raise _tool_error(f"{raw!r} is not an entity ID; entity IDs look like e42")
         try:
             entity = await store.get_entity(parsed)
         except UnknownIdError:
-            raise ToolException(f"unknown entity {raw!r}") from None
+            raise _tool_error(f"unknown entity {raw!r}") from None
         if entity.type not in accepts:
-            raise ToolException(
+            raise _tool_error(
                 f"specialist {cap.specialist.name!r} accepts {accepts_label}, "
                 f"not {entity.type.value} ({entity.id})"
             )
@@ -722,9 +785,7 @@ async def _build_brief_messages(
     inv = await store.get_investigation(investigation_name)
     seeds = await store.seeds(investigation_name)
     old_brief = inv.brief if inv.brief is not None else initial_brief(inv, seeds)
-    entities = await store.list_entities(
-        investigation=investigation_name, limit=_BRIEF_ENTITY_LIMIT
-    )
+    entities = await store.list_entities(investigation=investigation_name)
     open_leads = await store.list_leads(investigation_name, state=OPEN_LEAD_STATES)
 
     system = (
@@ -755,8 +816,10 @@ async def _build_brief_messages(
 
     lines.extend(["", "## Entities in store (investigation)"])
     if entities:
-        for entity in entities:
+        for entity in entities[:_BRIEF_ENTITY_LIMIT]:
             lines.append(f"- {entity.id} ({entity.type.value}: {entity.value})")
+        if len(entities) > _BRIEF_ENTITY_LIMIT:
+            lines.append(f"- ... ({len(entities) - _BRIEF_ENTITY_LIMIT} more entities)")
     else:
         lines.append("- (none)")
 

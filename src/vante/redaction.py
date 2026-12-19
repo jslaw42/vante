@@ -88,6 +88,51 @@ def _substituted[T: (str, bytes)](
     yield data[pos:]
 
 
+class TextStreamRedactor:
+    """Incrementally redact streamed text chunks, holding back enough characters to cover
+    the longest secret that could span a chunk boundary."""
+
+    def __init__(self, compiled: _Compiled) -> None:
+        self._compiled = compiled
+        self._pending = ""
+
+    def feed(self, chunk: str) -> str:
+        """Accept the next text `chunk` and return the prefix that is safe to emit now."""
+        pattern = self._compiled.pattern
+        if pattern is None:
+            return chunk
+        if not chunk:
+            return ""
+        data = self._pending + chunk
+        # A match starting before the cutoff is wholly in `data`; one after may not be yet.
+        cutoff = max(0, len(data) - self._compiled.overlap)
+        start = 0
+        undecided = cutoff
+        parts: list[str] = []
+        for span_start, span_end, match in _spans(pattern, data):
+            if span_end > cutoff:
+                # Another match starting past the cutoff could still extend this span.
+                undecided = min(span_start, cutoff)
+                break
+            parts.append(data[start:span_start])
+            parts.append(self._compiled.text_placeholder(match))
+            start = span_end
+        parts.append(data[start:undecided])
+        self._pending = data[max(start, undecided) :]
+        return "".join(parts)
+
+    def flush(self) -> str:
+        """Redact and return any buffered text remaining at the end of the stream."""
+        if not self._pending:
+            return ""
+        pending = self._pending
+        self._pending = ""
+        pattern = self._compiled.pattern
+        if pattern is None:
+            return pending
+        return "".join(_substituted(pattern, pending, self._compiled.text_placeholder))
+
+
 class Redactor:
     """Replaces configured secret values with ``[REDACTED:<config key>]``."""
 
@@ -175,6 +220,21 @@ class Redactor:
                 yield bytes(out)
         if pending:
             yield b"".join(_substituted(pattern, pending, compiled.byte_placeholder))
+
+    def text_stream(self) -> "TextStreamRedactor":
+        """Create an incremental text redactor for streaming text chunks."""
+        return TextStreamRedactor(self._compiled)
+
+    def redact_text_chunks(self, chunks: Iterable[str]) -> Iterator[str]:
+        """Keep enough undecided characters for the longest secret spanning a chunk boundary."""
+        stream = self.text_stream()
+        for chunk in chunks:
+            safe = stream.feed(chunk)
+            if safe:
+                yield safe
+        tail = stream.flush()
+        if tail:
+            yield tail
 
     def redact_json(self, value: JsonValue) -> JsonValue:
         """Recursively redact every string (keys and values) in a JSON value."""
