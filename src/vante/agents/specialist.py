@@ -11,6 +11,11 @@ entity outside the lead's subjects, or an adapter failure) are returned to the m
 messages rather than raised, with secrets redacted (ADR-0014). Subjects whose type an adapter
 doesn't accept are skipped and named with the reason in the run summary.
 
+A reply with an invalid tool call (an unknown tool, malformed or schema-violating arguments, a
+missing or repeated call ID) runs none of its calls; the model gets the errors and one
+corrective turn, which counts toward ``max_steps``. A second invalid reply in a row ends the run
+with an ``"invalid tool call ..."`` error.
+
 Every LLM call records token usage against the lead in the store. Hitting ``max_steps`` ends
 the run with the error ``"step limit"``. An interrupted thread resumes from the newest
 checkpoint in which every tool call has its result (no dangling tool calls).
@@ -25,7 +30,13 @@ from typing import Annotated, Any, cast
 import httpcore
 import httpcore2
 import httpx
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -45,6 +56,7 @@ from vante.agents._runtime import (
     record_llm_usage,
     state_messages,
 )
+from vante.agents._tool_calls import CORRECTIVE_TURNS, check_tool_calls
 from vante.agents.langchain_tools import langchain_tools
 from vante.config import Config, ModelRole
 from vante.container_runner import ContainerCli
@@ -98,6 +110,9 @@ class _SpecialistState:
     steps: int = 0
     report: str | None = None
     step_limit_exceeded: bool = False
+    corrections: int = 0
+    """Invalid replies in a row so far; one corrective turn is allowed."""
+    tool_call_error: str | None = None
 
 
 class _ToolArgs(BaseModel):
@@ -192,7 +207,18 @@ async def run_specialist(
             message=response,
             lead=lead.id,
         )
-        return {"messages": [response], "steps": state.steps + 1}
+        steps = state.steps + 1
+        rejected = check_tool_calls(response, tools)
+        if rejected is None:
+            return {"messages": [response], "steps": steps, "corrections": 0}
+        update: dict[str, Any] = {"messages": rejected.messages, "steps": steps}
+        if state.corrections >= CORRECTIVE_TURNS:
+            update["tool_call_error"] = rejected.failure()
+        elif steps >= specialist.max_steps:
+            update["step_limit_exceeded"] = True
+        else:
+            update["corrections"] = state.corrections + 1
+        return update
 
     async def tools_node(state: _SpecialistState) -> dict[str, Any]:
         finished_reports.clear()
@@ -207,7 +233,11 @@ async def run_specialist(
         }
 
     def after_model(state: _SpecialistState) -> str:
+        if state.tool_call_error is not None or state.step_limit_exceeded:
+            return END
         last = state.messages[-1]
+        if isinstance(last, ToolMessage):
+            return "model"  # the corrective turn after a rejected reply
         if isinstance(last, AIMessage) and last.tool_calls:
             return "tools"
         return END
@@ -221,7 +251,9 @@ async def run_specialist(
     builder.add_node("model", model_node)
     builder.add_node("tools", tools_node)
     builder.add_edge(START, "model")
-    builder.add_conditional_edges("model", after_model, {"tools": "tools", END: END})
+    builder.add_conditional_edges(
+        "model", after_model, {"model": "model", "tools": "tools", END: END}
+    )
     builder.add_conditional_edges("tools", after_tools, {"model": "model", END: END})
     graph = builder.compile(checkpointer=checkpointer)
 
@@ -270,6 +302,9 @@ def _outcome_from_state(state: dict[str, Any]) -> SpecialistOutcome:
         return SpecialistOutcome(report=redactor.redact_text(report.strip()))
     if state.get("step_limit_exceeded"):
         return SpecialistOutcome(error=STEP_LIMIT_ERROR)
+    tool_call_error = state.get("tool_call_error")
+    if isinstance(tool_call_error, str):
+        return SpecialistOutcome(error=tool_call_error)
     messages = state_messages(state)
     for message in reversed(messages):
         if isinstance(message, AIMessage):
