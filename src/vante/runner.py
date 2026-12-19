@@ -82,13 +82,16 @@ _CONTAINER_SEMAPHORES: WeakKeyDictionary[
 
 
 def _container_semaphore(limit: int) -> asyncio.Semaphore:
-    """Process-wide semaphore capping concurrent container runs on the active event loop."""
+    """Process-wide semaphore capping concurrent container runs on the active event loop.
+
+    The first run on a loop fixes the cap for that loop's lifetime: swapping in a new
+    semaphore while runs still hold slots on the old one would let old + new run at once.
+    """
     loop = asyncio.get_running_loop()
     entry = _CONTAINER_SEMAPHORES.get(loop)
-    if entry is None or entry[0] != limit:
-        semaphore = asyncio.Semaphore(limit)
-        _CONTAINER_SEMAPHORES[loop] = (limit, semaphore)
-        return semaphore
+    if entry is None:
+        entry = (limit, asyncio.Semaphore(limit))
+        _CONTAINER_SEMAPHORES[loop] = entry
     return entry[1]
 
 

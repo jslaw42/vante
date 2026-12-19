@@ -27,7 +27,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.errors import NodeCancelledError
 
 from vante.adapters.registry import Registry, bundled_registry
-from vante.agents.specialist import SpecialistOutcome, run_specialist, thread_id
+from vante.agents.specialist import SpecialistOutcome, finish_shielded, run_specialist, thread_id
 from vante.blackboard import Blackboard, FinishedLead, finish_lead
 from vante.config import Config, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli
@@ -102,8 +102,13 @@ class LeadDispatcher:
             name=f"vante-{thread_id(lead_id)}",
         )
         self._tasks[lead_id] = task
-        task.add_done_callback(lambda _t, lid=lead_id: self._tasks.pop(lid, None))
+        task.add_done_callback(lambda done, lid=lead_id: self._forget(lid, done))
         return task
+
+    def _forget(self, lead_id: VanteId, task: asyncio.Task[FinishedLead]) -> None:
+        """Stop tracking `task`, unless `lead_id` has already been restarted as a newer task."""
+        if self._tasks.get(lead_id) is task:
+            del self._tasks[lead_id]
 
     async def run_lead(self, lead_id: VanteId) -> FinishedLead:
         """Run one approved lead to completion and return its `FinishedLead`."""
@@ -195,53 +200,70 @@ class LeadDispatcher:
             if await _is_retried_failed_lead(self._store, lead):
                 await self._checkpointer.adelete_thread(thread_id(lead.id))
 
-            async with self._store.write() as tx:
-                running_lead = await tx.transition_lead(
-                    lead.id, LeadState.RUNNING, actor=Actor.SYSTEM
-                )
-
-            outcome: SpecialistOutcome
+            # From the move to `running` until `finish_lead` commits, the lead is only `running`
+            # while this task owns it: anything that ends the task early (a cancellation, even
+            # one arriving while a shielded commit lands, or a failing finish) resets it to
+            # `approved`. The reset is a no-op if the lead never reached `running` or already
+            # finished.
             try:
-                if caps is None:
-                    outcome = SpecialistOutcome(error=f"unknown specialist {lead.specialist!r}")
-                elif not caps.starting_allowlist:
-                    outcome = SpecialistOutcome(error=_unstartable_reason(caps))
-                else:
-                    outcome = await run_specialist(
-                        project=self._project,
-                        store=self._store,
-                        lead=running_lead,
-                        capabilities=caps,
-                        config=effective_config,
-                        checkpointer=self._checkpointer,
-                        registry=self._registry,
-                        containers=cli,
-                        transport=self._transport,
-                        network=self._network,
-                        llm_network=self._llm_network,
+                async with self._store.write() as tx:
+                    running_lead = await tx.transition_lead(
+                        lead.id, LeadState.RUNNING, actor=Actor.SYSTEM
                     )
+                outcome = await self._run_specialist(running_lead, caps, effective_config, cli)
+                finished = await finish_lead(
+                    self._store,
+                    lead.id,
+                    blackboard,
+                    report=outcome.report,
+                    error=outcome.error,
+                )
             except (asyncio.CancelledError, NodeCancelledError):
-                await self._rollback_cancelled(lead.id)
+                await self._reset_to_approved(lead.id, reason="cancelled")
                 raise asyncio.CancelledError from None
-            except Exception as error:
-                message = str(error) or type(error).__name__
-                outcome = SpecialistOutcome(error=process_redactor().redact_text(message))
-
-            finished = await finish_lead(
-                self._store,
-                lead.id,
-                blackboard,
-                report=outcome.report,
-                error=outcome.error,
-            )
+            except BaseException:
+                await self._reset_to_approved(lead.id, reason="dispatcher error")
+                raise
             if self._on_finish is not None:
                 callback_result = self._on_finish(finished)
                 if inspect.isawaitable(callback_result):
                     await callback_result
             return finished
 
-    async def _rollback_cancelled(self, lead_id: VanteId) -> None:
-        """Reset a cancelled running lead back to `approved` with a `system` audit entry."""
+    async def _run_specialist(
+        self,
+        lead: Lead,
+        caps: SpecialistCapabilities | None,
+        config: Config,
+        cli: ContainerCli,
+    ) -> SpecialistOutcome:
+        """Run `lead`'s specialist, turning any failure other than cancellation into an error."""
+        if caps is None:
+            return SpecialistOutcome(error=f"unknown specialist {lead.specialist!r}")
+        if not caps.starting_allowlist:
+            return SpecialistOutcome(error=_unstartable_reason(caps))
+        try:
+            return await run_specialist(
+                project=self._project,
+                store=self._store,
+                lead=lead,
+                capabilities=caps,
+                config=config,
+                checkpointer=self._checkpointer,
+                registry=self._registry,
+                containers=cli,
+                transport=self._transport,
+                network=self._network,
+                llm_network=self._llm_network,
+            )
+        except NodeCancelledError:
+            raise
+        except Exception as error:
+            message = str(error) or type(error).__name__
+            return SpecialistOutcome(error=process_redactor().redact_text(message))
+
+    async def _reset_to_approved(self, lead_id: VanteId, *, reason: str) -> None:
+        """Reset a lead this task left `running` to `approved` with a `system` audit entry."""
 
         async def _write_reset() -> None:
             current = await self._store.get_lead(lead_id)
@@ -252,14 +274,10 @@ class LeadDispatcher:
                     lead_id,
                     LeadState.APPROVED,
                     actor=Actor.SYSTEM,
-                    details={"reason": "cancelled"},
+                    details={"reason": reason},
                 )
 
-        reset_task = asyncio.ensure_future(_write_reset())
-        try:
-            await asyncio.shield(reset_task)
-        except asyncio.CancelledError:
-            await reset_task
+        await finish_shielded(_write_reset())
 
 
 async def _is_retried_failed_lead(store: Store, lead: Lead) -> bool:

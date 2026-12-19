@@ -16,8 +16,9 @@ the run with the error ``"step limit"``. An interrupted thread resumes from the 
 checkpoint in which every tool call has its result (no dangling tool calls).
 """
 
+import asyncio
 import json
-from collections.abc import Sequence
+from collections.abc import Coroutine, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -59,6 +60,27 @@ _STOPPED_WITHOUT_FINISH = "specialist stopped without calling finish"
 def thread_id(lead_id: VanteId) -> str:
     """The LangGraph checkpoint thread ID for `lead_id`, e.g. ``lead-l1``."""
     return f"lead-{lead_id}"
+
+
+async def finish_shielded(write: Coroutine[Any, Any, None]) -> None:
+    """Run `write` to completion even if the caller is cancelled, then re-raise the cancellation.
+
+    For store writes that must land once started: a usage row for a call the provider has
+    already charged for, or a lead's reset to `approved`.
+    """
+    task = asyncio.ensure_future(write)
+    cancelled = False
+    while True:
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if task.cancelled() or task.done():
+                raise
+            cancelled = True
+            continue
+        break
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -168,15 +190,20 @@ async def run_specialist(
         ]
         response = await model.ainvoke(prompt_messages)
         input_tokens, output_tokens = _token_counts(response)
-        async with store.write() as tx:
-            await tx.record_usage(
-                lead.investigation,
-                role=ModelRole.SPECIALIST.value,
-                model=model_spec,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                lead=lead.id,
-            )
+
+        async def record_usage() -> None:
+            async with store.write() as tx:
+                await tx.record_usage(
+                    lead.investigation,
+                    role=ModelRole.SPECIALIST.value,
+                    model=model_spec,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    lead=lead.id,
+                )
+
+        # The provider has charged for the call, so a cancellation must not lose its row.
+        await finish_shielded(record_usage())
         return {"messages": [response], "steps": state.steps + 1}
 
     async def tools_node(state: _SpecialistState) -> dict[str, Any]:

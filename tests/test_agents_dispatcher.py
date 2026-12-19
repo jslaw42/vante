@@ -15,6 +15,7 @@ from test_adapters_dns import RESOLVER, replay_fixtures
 
 from vante import llm
 from vante.adapters.registry import Registry, load_registry
+from vante.agents import dispatcher as dispatcher_module
 from vante.agents.checkpoints import open_checkpointer
 from vante.agents.dispatcher import LeadDispatcher, LeadDispatchError
 from vante.agents.specialist import STEP_LIMIT_ERROR, thread_id
@@ -589,3 +590,180 @@ async def test_dispatcher_caps_concurrent_containers_across_concurrent_specialis
         assert all(r.lead.state is LeadState.DONE for r in results)
         assert peak_containers == 2
         assert len(containers.runs) == 4
+
+
+async def test_cancelling_a_lead_while_it_finishes_returns_it_to_approved(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_model(
+        monkeypatch,
+        lambda *_: ScriptedChatModel(
+            script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
+        ),
+    )
+    finishing = asyncio.Event()
+
+    async def finish_lead_waiting_for_the_write_lock(*_args: Any, **_kwargs: Any) -> Any:
+        finishing.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(dispatcher_module, "finish_lead", finish_lead_waiting_for_the_write_lock)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=FakeContainerCli(stdout=FOUND_WWW),
+            transport=dns_transport(),
+        )
+        dispatcher.start(lead.id)
+        await asyncio.wait_for(finishing.wait(), timeout=2.0)
+
+        assert await dispatcher.cancel(lead.id) is True
+
+        assert (await store.get_lead(lead.id)).state is LeadState.APPROVED
+
+
+async def test_a_failing_finish_returns_the_lead_to_approved_and_propagates(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_model(
+        monkeypatch,
+        lambda *_: ScriptedChatModel(
+            script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
+        ),
+    )
+
+    async def failing_finish_lead(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(dispatcher_module, "finish_lead", failing_finish_lead)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=FakeContainerCli(stdout=FOUND_WWW),
+            transport=dns_transport(),
+        )
+
+        with pytest.raises(RuntimeError, match="disk full"):
+            await dispatcher.run_lead(lead.id)
+
+        assert (await store.get_lead(lead.id)).state is LeadState.APPROVED
+
+
+async def test_cancelling_while_the_usage_row_waits_for_the_write_lock_still_records_it(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model_answered = asyncio.Event()
+    lock_held = asyncio.Event()
+    release_lock = asyncio.Event()
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+
+        async def hold_write_lock() -> None:
+            async with store.write():
+                lock_held.set()
+                await release_lock.wait()
+
+        class LockHoldingModel(ScriptedChatModel):
+            @override
+            async def _agenerate(
+                self,
+                messages: list[BaseMessage],
+                stop: list[str] | None = None,
+                run_manager: Any = None,
+                **kwargs: Any,
+            ) -> Any:
+                holder = asyncio.get_running_loop().create_task(hold_write_lock())
+                holders.append(holder)
+                await lock_held.wait()
+                model_answered.set()
+                return self._next_result(messages, kwargs)
+
+        holders: list[asyncio.Task[None]] = []
+        install_model(
+            monkeypatch,
+            lambda *_: LockHoldingModel(
+                script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
+            ),
+        )
+        lead = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=FakeContainerCli(stdout=FOUND_WWW),
+            transport=dns_transport(),
+        )
+        task = dispatcher.start(lead.id)
+        await asyncio.wait_for(model_answered.wait(), timeout=2.0)
+        await asyncio.sleep(0.03)
+
+        task.cancel()
+        await asyncio.sleep(0.01)
+        release_lock.set()
+        await asyncio.gather(*holders)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        usage = await store.list_usage("acme")
+        assert [row.lead for row in usage] == [lead.id]
+        assert (await store.get_lead(lead.id)).state is LeadState.APPROVED
+
+
+async def test_a_lead_restarted_before_the_old_task_is_reaped_stays_tracked(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release = asyncio.Event()
+
+    class BlockingScriptedModel(ScriptedChatModel):
+        @override
+        async def _agenerate(
+            self,
+            messages: list[BaseMessage],
+            stop: list[str] | None = None,
+            run_manager: Any = None,
+            **kwargs: Any,
+        ) -> Any:
+            await release.wait()
+            return self._next_result(messages, kwargs)
+
+    install_model(
+        monkeypatch,
+        lambda *_: BlockingScriptedModel(
+            script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
+        ),
+    )
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=FakeContainerCli(stdout=FOUND_WWW),
+            transport=dns_transport(),
+        )
+        old = dispatcher.start(lead.id)
+        await asyncio.sleep(0.03)
+        old.cancel()
+        while not old.done():
+            await asyncio.sleep(0)
+        # The old task is done, but its done-callback hasn't run yet.
+        new = dispatcher.start(lead.id)
+        assert new is not old
+        await asyncio.sleep(0)
+
+        assert dispatcher.active_leads() == (lead.id,)
+        release.set()
+        await new
