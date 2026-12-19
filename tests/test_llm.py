@@ -12,7 +12,7 @@ import httpx2
 import openai
 import pytest
 from conftest import MemoryKeyring
-from fake_provider import FakeEndpoint, Reply, ToolCall
+from fake_provider import FakeEndpoint, Hang, Reply, Status, ToolCall
 from fake_proxy import FakeProxy, Tunnel
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
@@ -193,6 +193,129 @@ async def test_redirects_are_never_followed(tmp_path: Path) -> None:
 
     assert {r.url.host for r in endpoint.requests} == {"gateway.example"}
     assert len(endpoint.requests) == 2
+
+
+# Retries: at most two, only for clearly transient failures, never after a response began
+
+STREAMING = pytest.mark.parametrize("streaming", [True, False], ids=["streamed", "complete"])
+
+
+def _streaming(tmp_path: Path, streaming: bool) -> Config:
+    return _config(tmp_path, GATEWAY + f"streaming = {str(streaming).lower()}\n" + LEAD)
+
+
+@STREAMING
+async def test_a_rate_limited_request_is_retried_at_most_twice(
+    tmp_path: Path, streaming: bool
+) -> None:
+    recovers = FakeEndpoint(replies=[Status(429), Status(429), Reply(text="pong")])
+    gives_up = FakeEndpoint(replies=[Status(429)])
+    config = _streaming(tmp_path, streaming)
+
+    reply = await chat_model("lead", config, network=recovers.network).ainvoke("ping")
+    with pytest.raises(openai.RateLimitError):
+        await chat_model("lead", config, network=gives_up.network).ainvoke("ping")
+
+    assert reply.content == "pong"
+    assert len(recovers.chat_requests()) == 3
+    assert len(gives_up.chat_requests()) == 3
+
+
+@STREAMING
+async def test_a_connection_that_cannot_be_established_is_retried(
+    tmp_path: Path, streaming: bool
+) -> None:
+    endpoint = FakeEndpoint(replies=[Reply(text="pong")])
+    endpoint.proxy.refusals = 2
+
+    reply = await chat_model(
+        "lead", _streaming(tmp_path, streaming), network=endpoint.network
+    ).ainvoke("ping")
+
+    assert reply.content == "pong"
+    assert endpoint.connects == [("gateway.example", 443)] * 3
+    assert len(endpoint.chat_requests()) == 1
+
+
+async def test_a_provider_that_stays_unreachable_fails_after_two_retries(tmp_path: Path) -> None:
+    endpoint = FakeEndpoint()
+    endpoint.proxy.refusals = 3
+
+    with pytest.raises(openai.APIConnectionError):
+        await chat_model("lead", _config(tmp_path), network=endpoint.network).ainvoke("ping")
+
+    assert endpoint.connects == [("gateway.example", 443)] * 3
+    assert endpoint.chat_requests() == []
+
+
+@STREAMING
+async def test_a_request_without_an_answer_is_never_sent_again(
+    tmp_path: Path, streaming: bool
+) -> None:
+    endpoint = FakeEndpoint(replies=[Hang(), Reply(text="pong")])
+
+    with pytest.raises(openai.APITimeoutError):
+        await chat_model("lead", _streaming(tmp_path, streaming), network=endpoint.network).ainvoke(
+            "ping"
+        )
+
+    assert len(endpoint.chat_requests()) == 1
+
+
+@STREAMING
+async def test_a_response_that_breaks_off_is_never_sent_again(
+    tmp_path: Path, streaming: bool
+) -> None:
+    # Three events of a streamed answer: the role, then "p" and "o" of "pong".
+    endpoint = FakeEndpoint(replies=[Reply(text="pong", drop_after=3)])
+    model = chat_model("lead", _streaming(tmp_path, streaming), network=endpoint.network)
+
+    received: list[str] = []
+
+    async def read_stream() -> None:
+        async for chunk in model.astream("ping"):
+            received.append(str(chunk.content))
+
+    with pytest.raises(openai.APIConnectionError):
+        await model.ainvoke("ping")
+    with pytest.raises(openai.APIConnectionError):
+        await read_stream()
+
+    assert len(endpoint.chat_requests()) == 2
+    assert [body.get("stream", False) for body in endpoint.bodies()] == [streaming] * 2
+    assert "".join(received) == ("po" if streaming else "")
+
+
+@pytest.mark.parametrize("status", [400, 401, 500])
+async def test_other_errors_are_never_retried(tmp_path: Path, status: int) -> None:
+    endpoint = FakeEndpoint(replies=[Status(status), Reply(text="pong")])
+
+    with pytest.raises(openai.APIStatusError):
+        await chat_model("lead", _config(tmp_path), network=endpoint.network).ainvoke("ping")
+
+    assert len(endpoint.chat_requests()) == 1
+
+
+async def test_a_rate_limit_asking_for_a_long_wait_fails_at_once(tmp_path: Path) -> None:
+    patient = FakeEndpoint(replies=[Status(429, retry_after="0"), Reply(text="pong")])
+    impatient = FakeEndpoint(replies=[Status(429, retry_after="3600"), Reply(text="pong")])
+
+    reply = await chat_model("lead", _config(tmp_path), network=patient.network).ainvoke("ping")
+    with pytest.raises(openai.RateLimitError):
+        await chat_model("lead", _config(tmp_path), network=impatient.network).ainvoke("ping")
+
+    assert reply.content == "pong"
+    assert len(patient.chat_requests()) == 2
+    assert len(impatient.chat_requests()) == 1
+
+
+def test_synchronous_requests_follow_the_same_retry_policy(tmp_path: Path) -> None:
+    endpoint = FakeEndpoint(replies=[Status(429), Status(503), Status(429), Reply(text="pong")])
+
+    with pytest.raises(openai.RateLimitError):
+        chat_model("lead", _config(tmp_path), network=endpoint.network).invoke("ping")
+
+    assert len(endpoint.chat_requests()) == 3
 
 
 # Keys

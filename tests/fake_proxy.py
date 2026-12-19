@@ -17,6 +17,11 @@ import httpcore
 import httpcore2
 import httpx
 
+FAILURE = "fake_failure"
+"""The response extension a handler sets to fail the exchange: ``hang`` never answers (the
+client's read times out), ``drop`` sends the response's content and then closes the connection
+before the body is complete."""
+
 
 @dataclass(frozen=True)
 class Tunnel:
@@ -38,6 +43,8 @@ class FakeProxy(httpcore.AsyncNetworkBackend):
     reachable: bool = True
     refusal: str = "[Errno 61] Connection refused"
     """The error a connection to an unreachable proxy fails with."""
+    refusals: int = 0
+    """How many of the next connections are refused, as if the proxy were unreachable."""
     tcp_connects: list[tuple[str, int]] = field(default_factory=list)
     """Every TCP connection opened through this network: (host, port)."""
     credentials: list[tuple[str, str]] = field(default_factory=list)
@@ -62,13 +69,22 @@ class FakeProxy(httpcore.AsyncNetworkBackend):
         socket_options: Any = None,
     ) -> httpcore.AsyncNetworkStream:
         self.tcp_connects.append((host, port))
-        if not self.reachable:
+        if self.refuses():
             raise httpcore.ConnectError(self.refusal)
         return _ProxyStream(_ProxySession(self, host, port))
 
     @override
     async def sleep(self, seconds: float) -> None:
         pass
+
+    def refuses(self) -> bool:
+        """Whether the connection being opened is refused."""
+        if not self.reachable:
+            return True
+        if self.refusals > 0:
+            self.refusals -= 1
+            return True
+        return False
 
 
 class _SyncFakeProxy(httpcore2.NetworkBackend):
@@ -85,7 +101,7 @@ class _SyncFakeProxy(httpcore2.NetworkBackend):
         socket_options: Any = None,
     ) -> httpcore2.NetworkStream:
         self._proxy.tcp_connects.append((host, port))
-        if not self._proxy.reachable:
+        if self._proxy.refuses():
             raise httpcore2.ConnectError(self._proxy.refusal)
         return _SyncProxyStream(_ProxySession(self._proxy, host, port))
 
@@ -104,6 +120,8 @@ class _SyncProxyStream(httpcore2.NetworkStream):
 
     @override
     def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        if self._session.hangs():
+            raise httpcore2.ReadTimeout("timed out")
         return self._session.read(max_bytes)
 
     @override
@@ -135,6 +153,8 @@ class _ProxyStream(httpcore.AsyncNetworkStream):
 
     @override
     async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        if self._session.hangs():
+            raise httpcore.ReadTimeout("timed out")
         return self._session.read(max_bytes)
 
     @override
@@ -163,6 +183,8 @@ class _ProxySession:
         self._outgoing = b""
         self.tls = False
         """Whether the client started TLS: the request's URL is then https, else http."""
+        self.failure: str | None = None
+        """How the handler's last response fails: ``hang`` or ``drop`` (see `FAILURE`)."""
         if proxy.protocol == "direct":
             self._state = "http"
             self._target: Tunnel | None = Tunnel(
@@ -175,6 +197,10 @@ class _ProxySession:
     def write(self, buffer: bytes) -> None:
         self._incoming += buffer
         self._outgoing += self._answer()
+
+    def hangs(self) -> bool:
+        """Whether a read would wait forever: everything sent, and the answer never comes."""
+        return self.failure == "hang" and not self._outgoing
 
     def read(self, max_bytes: int) -> bytes:
         data, self._outgoing = self._outgoing[:max_bytes], self._outgoing[max_bytes:]
@@ -259,10 +285,15 @@ class _ProxySession:
         )
         self._proxy.requests.append(request)
         response = self._proxy.handler(request)
+        self.failure = response.extensions.get(FAILURE)
+        if self.failure == "hang":
+            return b""
         content = response.read()
+        # A dropped connection promises one byte more than it sends before it closes.
+        length = len(content) + (1 if self.failure == "drop" else 0)
         lines = [f"HTTP/1.1 {response.status_code} {response.reason_phrase}"]
         lines += [f"{k}: {v}" for k, v in response.headers.items() if k != "content-length"]
-        lines.append(f"content-length: {len(content)}")
+        lines.append(f"content-length: {length}")
         return ("\r\n".join(lines) + "\r\n\r\n").encode() + content
 
 

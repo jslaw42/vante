@@ -11,13 +11,24 @@ SDK clients on them and pins every setting the SDK or LangChain would otherwise 
 environment, so foreign credentials, base URLs, organizations, projects, headers, proxies and
 gateways have no effect. The Responses API is never selected, and the SDK never retries on its
 own.
+
+vante retries instead (`RETRY_WAIT`): at most twice per request, and only for failures that
+clearly happened before the provider began a response, such as a rate limit or a connection
+that could not be established. A response that broke off is never replayed, streamed or not.
 """
 
+import asyncio
+import time
+from collections.abc import AsyncIterator, Iterator
 from typing import Any, override
 
 import httpcore2
+import httpx2
 import openai
+from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import BaseMessage
+from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
@@ -43,6 +54,15 @@ __all__ = [
 
 STREAM_CHUNK_TIMEOUT = 120.0
 """Pinned stream chunk timeout; ``LANGCHAIN_OPENAI_STREAM_CHUNK_TIMEOUT_S`` is ignored."""
+
+RETRY_WAIT: tuple[float, ...] = (1.0, 4.0)
+"""Seconds to wait before each retry of a request; one entry per retry, so at most two."""
+
+MAX_RETRY_WAIT = 30.0
+"""The longest a provider's Retry-After may ask vante to wait; a longer one fails at once."""
+
+_RETRIED_STATUSES = frozenset({429, 503})
+"""Rate limited or overloaded: the provider refused the request without working on it."""
 
 
 class LlmError(Exception):
@@ -132,7 +152,7 @@ def _build(model_name: str, path: Route) -> ChatOpenAI:
         _pin(client, path)
     # With its clients given, ChatOpenAI builds none, so OPENAI_API_BASE, OPENAI_PROXY, the
     # LangSmith gateway variables and the TCP keepalive variables never reach a request.
-    return ChatOpenAI(
+    return _ProviderChatModel(
         model=model_name,
         api_key=SecretStr(path.key or "unused"),
         base_url=path.base_url,
@@ -183,3 +203,138 @@ class _KeylessAsyncOpenAI(openai.AsyncOpenAI):
     @override
     def _validate_headers(self, headers: Any, custom_headers: Any) -> None:
         return None
+
+
+class _ProviderChatModel(ChatOpenAI):
+    """`ChatOpenAI` with vante's retry policy: a failed request is sent again only while
+    `_retry_wait` allows it, and a response that has begun is never sent again."""
+
+    @override
+    def _generate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        retries = 0
+        while True:
+            try:
+                return super()._generate(messages, stop, run_manager, **kwargs)
+            except Exception as error:
+                wait = _retry_wait(error, retries)
+                if wait is None:
+                    raise
+            retries += 1
+            time.sleep(wait)
+
+    @override
+    async def _agenerate(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        retries = 0
+        while True:
+            try:
+                return await super()._agenerate(messages, stop, run_manager, **kwargs)
+            except Exception as error:
+                wait = _retry_wait(error, retries)
+                if wait is None:
+                    raise
+            retries += 1
+            await asyncio.sleep(wait)
+
+    @override
+    def _stream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: CallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> Iterator[ChatGenerationChunk]:
+        retries = 0
+        while True:
+            began = False
+            try:
+                for chunk in super()._stream(messages, stop, run_manager, **kwargs):
+                    began = True
+                    yield chunk
+                return
+            except Exception as error:
+                wait = None if began else _retry_wait(error, retries)
+                if wait is None:
+                    raise
+            retries += 1
+            time.sleep(wait)
+
+    @override
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        retries = 0
+        while True:
+            began = False
+            try:
+                async for chunk in super()._astream(messages, stop, run_manager, **kwargs):
+                    began = True
+                    yield chunk
+                return
+            except Exception as error:
+                wait = None if began else _retry_wait(error, retries)
+                if wait is None:
+                    raise
+            retries += 1
+            await asyncio.sleep(wait)
+
+
+def _retry_wait(error: BaseException, retries: int) -> float | None:
+    """How long to wait before sending a request again after `error`, or `None` not to.
+
+    `retries` is how many times the request was already sent again. Only a refusal the
+    provider gave before working on the request (`_RETRIED_STATUSES`) or a connection that
+    was never established is retried; a timeout or a dropped connection may have reached the
+    provider, so it isn't.
+    """
+    if retries >= len(RETRY_WAIT):
+        return None
+    wait = RETRY_WAIT[retries]
+    for cause in _causes(error):
+        if isinstance(cause, openai.APIStatusError):
+            if cause.status_code not in _RETRIED_STATUSES:
+                return None
+            asked = _retry_after(cause.response)
+            if asked is None:
+                return wait
+            return asked if asked <= MAX_RETRY_WAIT else None
+        if isinstance(cause, (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.ProxyError)):
+            return wait
+    return None
+
+
+def _causes(error: BaseException) -> Iterator[BaseException]:
+    """`error` and the exceptions it was raised from, outermost first."""
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__ or current.__context__
+
+
+def _retry_after(response: httpx2.Response) -> float | None:
+    """The seconds a Retry-After header asks for; `None` without one or for an HTTP date."""
+    value = response.headers.get("retry-after")
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        return None
+    return max(seconds, 0.0)
