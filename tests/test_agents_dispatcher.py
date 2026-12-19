@@ -938,3 +938,66 @@ async def test_failed_pull_finishes_lead_with_retry_hint(project: Path) -> None:
         assert result.lead.state is LeadState.FAILED
         assert "registry offline" in (result.lead.error or "")
         assert "vante tools pull subfinder" in (result.lead.error or "")
+
+
+async def test_finishing_lead_cannot_propose_a_specialist_declined_while_it_ran(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dns_started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def delayed_dns(request: httpx.Request) -> httpx.Response:
+        dns_started.set()
+        await release.wait()
+        return replay_fixtures(request)
+
+    async def decline(name: str) -> bool:
+        assert name == "subfinder"
+        return False
+
+    specialists = {
+        name: Specialist(
+            name=name,
+            description=name,
+            accepts=frozenset({EntityType.DOMAIN}),
+            adapters=(adapter,),
+            prompt="Map domains.",
+        )
+        for name, adapter in (("dns-only", "dns"), ("subfinder-only", "subfinder"))
+    }
+    model = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(ScriptedCall("run_adapter", {"name": "dns", "entity_ids": ["e1"]}),)
+            ),
+            ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Mapped."}),)),
+        ]
+    )
+    install_model(monkeypatch, lambda *_: model)
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        first = await create_approved_lead(store, specialist="dns-only")
+        second = await create_approved_lead(store, specialist="subfinder-only")
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=FakeContainerCli(missing_images={SUBFINDER_IMAGE}),
+            specialists=specialists,
+            confirm_pull=decline,
+            transport=httpx.MockTransport(delayed_dns),
+            auto_approve=lambda: AutoApprovePolicy.PASSIVE,
+        )
+        running = dispatcher.start(first.id)
+        try:
+            await asyncio.wait_for(dns_started.wait(), timeout=3)
+            declined = await dispatcher.run_lead(second.id)
+            assert declined.lead.state is LeadState.FAILED
+        finally:
+            release.set()
+        finished = await running
+        assert finished.lead.state is LeadState.DONE
+        assert [(p.specialist, p.state) for p in finished.proposals] == [
+            ("dns-only", LeadState.APPROVED)
+        ]

@@ -177,6 +177,48 @@ class LeadDispatcher:
             return []
         return list(await asyncio.gather(*tasks))
 
+    def _context(self, investigation: str) -> tuple[Config, ContainerCli, SettingSource]:
+        inv_dir = self._project / INVESTIGATIONS_DIR / investigation
+        effective_config = (
+            self._config
+            if self._config is not None
+            else load_config(project_dir=self._project, investigation_dir=inv_dir)
+        )
+        cli = (
+            self._containers
+            if self._containers is not None
+            else DockerCli(effective_config.container.cli)
+        )
+        source = self._setting_source
+        if source is None:
+
+            def source(key: str) -> str | None:
+                return setting_source(key, project_dir=self._project, investigation_dir=inv_dir)
+
+        return effective_config, cli, source
+
+    async def current_capabilities(self, investigation: str) -> tuple[SpecialistCapabilities, ...]:
+        """Check local availability with session declines, without prompting or pulling."""
+        config, cli, source = self._context(investigation)
+        return await self._capabilities(config, cli, source)
+
+    async def _capabilities(
+        self, config: Config, cli: ContainerCli, source: SettingSource
+    ) -> tuple[SpecialistCapabilities, ...]:
+        # A concurrent lead can decline an image while the runtime checks are in flight.
+        while True:
+            pulls = self._session_pulls
+            current = await specialist_capabilities(
+                config,
+                self._registry,
+                cli,
+                specialists=self._specialists,
+                source=source,
+                session=pulls,
+            )
+            if pulls is self._session_pulls:
+                return current
+
     async def _run_one(self, lead_id: VanteId) -> FinishedLead:
         async with self._specialist_semaphore:
             try:
@@ -186,24 +228,8 @@ class LeadDispatcher:
             if lead.state is not LeadState.APPROVED:
                 raise LeadDispatchError(f"lead {lead.id} is {lead.state.value}, not approved")
 
-            inv_dir = self._project / INVESTIGATIONS_DIR / lead.investigation
-            effective_config = (
-                self._config
-                if self._config is not None
-                else load_config(project_dir=self._project, investigation_dir=inv_dir)
-            )
+            effective_config, cli, source = self._context(lead.investigation)
             sync_redactor(effective_config)
-            cli = (
-                self._containers
-                if self._containers is not None
-                else DockerCli(effective_config.container.cli)
-            )
-            source = self._setting_source
-            if source is None:
-
-                def source(key: str) -> str | None:
-                    return setting_source(key, project_dir=self._project, investigation_dir=inv_dir)
-
             caps_list, pull_error = await self._prepare_capabilities(
                 lead, effective_config, cli, source
             )
@@ -228,6 +254,10 @@ class LeadDispatcher:
                     outcome = SpecialistOutcome(error=pull_error)
                 else:
                     outcome = await self._run_specialist(running_lead, caps, effective_config, cli)
+                # Proposals use current availability, independent of the starting allowlist.
+                caps_list = await self._capabilities(effective_config, cli, source)
+                if self._on_capabilities is not None:
+                    self._on_capabilities(caps_list)
                 policy = (
                     self._auto_approve()
                     if self._auto_approve is not None
@@ -263,14 +293,7 @@ class LeadDispatcher:
         """Resolve missing images before starting the lead, returning any pull failure."""
 
         async def refresh() -> tuple[SpecialistCapabilities, ...]:
-            return await specialist_capabilities(
-                config,
-                self._registry,
-                cli,
-                specialists=self._specialists,
-                source=source,
-                session=self._session_pulls,
-            )
+            return await self._capabilities(config, cli, source)
 
         if self._confirm_pull is None:
             return await refresh(), None

@@ -12,6 +12,7 @@ the session loop.
 
 import asyncio
 import difflib
+import select
 import shlex
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
@@ -23,11 +24,12 @@ from typing import override
 import httpcore
 import httpcore2
 import httpx
-from prompt_toolkit import PromptSession
+from prompt_toolkit import Application, PromptSession
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.document import Document
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.input import Input
+from prompt_toolkit.input.typeahead import clear_typeahead
 from prompt_toolkit.output import Output
 from prompt_toolkit.patch_stdout import patch_stdout
 from rich.console import Console, RenderableType
@@ -672,6 +674,7 @@ class Session:
             self.echo("Usage: /run <specialist> <entity-id…>", style="red")
             return True
         specialist_name = args[0]
+        self.capabilities = await self.dispatcher.current_capabilities(self.investigation)
         caps_by_name = {c.specialist.name: c for c in self.capabilities}
         caps = caps_by_name.get(specialist_name)
         if caps is None:
@@ -946,12 +949,27 @@ class Session:
         if app.is_running and not app.is_done:
             app.exit(exception=_PausePrompt())
         async with self._terminal:
+            # prompt_toolkit processes typeahead before rendering the question.
+            confirmation = self._confirm_session.app
+            clear_typeahead(confirmation.input)
+
+            def discard_pending_keys(rendered: Application[str]) -> None:
+                # Also discard input that arrived while the question was being drawn.
+                rendered.after_render -= discard_pending_keys
+                terminal = rendered.input
+                while not terminal.closed and select.select([terminal], [], [], 0)[0]:
+                    terminal.read_keys()
+                terminal.flush_keys()
+
+            confirmation.after_render += discard_pending_keys
             try:
                 answer = await self._confirm_session.prompt_async(
                     f"{name}'s image isn't pulled ({detail}). Pull it now? [Y/n] "
                 )
             except (KeyboardInterrupt, EOFError):
                 return False
+            finally:
+                confirmation.after_render -= discard_pending_keys
             return answer.strip().lower() in ("", "y", "yes")
 
     async def _confirm_quit(self) -> bool:
