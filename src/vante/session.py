@@ -1,9 +1,8 @@
 """The interactive investigation session: REPL shell, lead backlog and dispatcher lifecycle.
 
 `vante open <investigation>` runs `run_session`, which holds the project lock, recovers any
-interrupted leads, shows the investigation summary (purpose, brief, specialist capabilities
-and lead counts), starts the `LeadDispatcher`, and reads input in the bottom panel
-(`vante.panel`, ADR-0029) while the transcript prints above it (`patch_stdout`).
+interrupted leads, shows the investigation header, starts the `LeadDispatcher`, and reads input
+in the bottom panel (`vante.panel`, ADR-0029) while the transcript prints above it (`patch_stdout`).
 
 Chat and report turns share one investigation thread. A lead finishing wakes the report
 loop, which drains pending reports from the store once the foreground turn releases it.
@@ -43,6 +42,7 @@ from rich.console import Console, RenderableType
 from rich.table import Table
 from rich.text import Text
 
+from vante import __version__
 from vante.adapters.images import download_size
 from vante.adapters.registry import Registry, bundled_registry
 from vante.agents import (
@@ -87,6 +87,7 @@ from vante.store import (
     UnknownIdError,
 )
 from vante.tools import format_size
+from vante.transcript import Reply, analyst_message, reply_block
 
 HISTORY_NAME = ".history"
 """Per-investigation REPL history filename under `<project>/investigations/<name>/`."""
@@ -382,13 +383,13 @@ class Session:
             self.console.print(renderable)
 
     async def show_start_summary(self, lock: ProjectLock) -> None:
-        """Show recovery notices, purpose, brief, specialists and lead counts on session start."""
-        await self._deliver_reports()
+        """Open the transcript with the investigation and any recovery notices."""
         inv = await self.store.get_investigation(self.investigation)
-        seeds = await self.store.seeds(self.investigation)
-        leads = await self.store.list_leads(self.investigation)
-
-        self.echo(f"Investigation: {inv.name} (auto-approve: {self.policy.value})", style="bold")
+        self.echo(
+            f"vante {__version__} · {inv.name} · {self.config.models.lead}", style="bold cyan"
+        )
+        if inv.purpose:
+            self.echo(f"Purpose: {inv.purpose}")
         if lock.recovered_leads:
             inv_recovered = [
                 lead for lead in lock.recovered_leads if lead.investigation == self.investigation
@@ -401,12 +402,7 @@ class Session:
                     style="yellow",
                 )
 
-        if inv.purpose:
-            self.echo(f"Purpose: {inv.purpose}")
-
-        self._show_brief(inv, seeds)
-        self._show_specialists()
-        self._show_lead_counts(leads)
+        await self._deliver_reports()
 
     def _show_brief(self, inv: Investigation, seeds: list[StoredEntity]) -> None:
         if inv.brief is not None and inv.brief:
@@ -476,7 +472,7 @@ class Session:
                 self.echo(f"  Proposed {proposal.id} ({proposal.specialist}): {proposal.rationale}")
 
     def _show_report(self, report: ReportTurnResult) -> None:
-        self.echo(report.summary)
+        reply_block(self.console, _redact(report.summary))
         self._show_proposals(report.proposed_leads)
 
     @asynccontextmanager
@@ -563,10 +559,12 @@ class Session:
             await self._on_chat(self, text)
             return
 
+        reply = Reply(self.console)
+
         def stream(chunk: str) -> None:
             if self._notices is None:
                 self._notices = []
-            self.console.print(Text(chunk), end="", soft_wrap=True)
+            reply.feed(chunk)
 
         # Pull confirmations share the terminal with the panel and the streamed
         # reply. Keep it until the final newline and any queued notices are printed.
@@ -582,12 +580,13 @@ class Session:
                     llm_network=self._llm_network,
                     text=text,
                     on_text=stream,
+                    on_response_end=reply.flush,
                     on_report=self._show_report,
                 )
             finally:
                 if self._notices is not None:
                     notices, self._notices = self._notices, None
-                    self.console.print()
+                    reply.flush()
                     for notice in notices:
                         self.console.print(notice)
             self._show_proposals(result.proposed_leads)
@@ -1044,6 +1043,7 @@ class Session:
         )
         self.echo(f"Auto-approve policy: {self.policy.value} ({policy_note})")
         self.echo(f"Entities: {len(entities)} ({len(seeds)} seeds)")
+        self._show_brief(inv, seeds)
         self._show_specialists()
         self._show_lead_counts(leads)
         active = self.dispatcher.active_leads()
@@ -1180,7 +1180,7 @@ class Session:
                     continue
                 if line.strip():
                     # The panel erases the input, so keep the analyst's line in the transcript.
-                    self.echo(f"› {line.strip()}")
+                    analyst_message(self.console, _redact(line.strip()))
                 try:
                     should_continue = await self.handle_line(line)
                 except Exception as error:

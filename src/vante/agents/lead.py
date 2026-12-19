@@ -263,6 +263,7 @@ async def chat_turn(
     policy: Policy | None = None,
     max_messages: int = DEFAULT_MAX_MESSAGES,
     on_text: OnText | None = None,
+    on_response_end: Callable[[], None] | None = None,
     on_report: OnReport | None = None,
     llm_network: httpcore2.NetworkBackend | None = None,
 ) -> ChatTurnResult:
@@ -313,6 +314,7 @@ async def chat_turn(
         checkpointer=checkpointer,
         max_messages=max_messages,
         on_text=on_text,
+        on_response_end=on_response_end,
         delivered_leads=(),
     )
 
@@ -358,6 +360,7 @@ def _compile_graph(
     max_messages: int,
     on_text: OnText | None,
     delivered_leads: Sequence[Lead],
+    on_response_end: Callable[[], None] | None = None,
 ) -> Any:
     tool_node = ToolNode(list(tools), handle_tool_errors=False)
     streamed_before = False
@@ -377,6 +380,8 @@ def _compile_graph(
                 needs_separator=streamed_before and not ended_with_newline,
             )
             if did_stream:
+                if on_response_end is not None:
+                    on_response_end()
                 streamed_before = True
                 ended_with_newline = ended_nl
         else:
