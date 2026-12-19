@@ -7,16 +7,14 @@ and the LLM provider is the real client over a fake transport.
 import logging
 import os
 import re
-import tomllib
 from pathlib import Path
 from typing import Any, override
 
-import httpx
 import keyring
 import pytest
 import typer
 from fake_containers import FakeContainerCli
-from fake_provider import FakeProvider
+from fake_provider import FakeEndpoint
 from fake_proxy import FakeProxy, Tunnel
 from keyring.backend import KeyringBackend
 from keyring.backends import chainer, fail
@@ -24,29 +22,38 @@ from keyring.compat import properties
 from keyring.errors import PasswordSetError
 from typer.testing import CliRunner
 
-from vante import cli, llm
+from vante import cli, llm_transport
 from vante.adapters.images import ImagesLockError
 from vante.adapters.manifest import ManifestError
 from vante.adapters.registry import Registry, load_registry
 from vante.cli import app
-from vante.config import Config, ConfigError, ModelRole
+from vante.config import ConfigError
 
 runner = CliRunner()
 
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 FORWARDER = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "1" * 64
 SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
-KEY = "sk-ant-api03-fake-key-for-tests-0123456789"
-ACCOUNT = "providers.anthropic.api_key"
+KEY = "sk-gw-fake-key-for-tests-0123456789"
+LABEL = "providers.gateway.api_key"
+ACCOUNT = f"{LABEL}@https://gateway.example/v1"
+GLOBAL = (
+    '[providers.gateway]\nbase_url = "https://gateway.example/v1"\n'
+    '[models]\nlead = "gateway:big-model"\n'
+)
+MODELS = "✓ models lead gateway:big-model, specialist gateway:big-model, report gateway:big-model"
 
 
 @pytest.fixture(autouse=True)
 def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """No real global config or `VANTE_*` variables, a registry with sizes, a wide table."""
     for name in list(os.environ):
-        if name.startswith(("VANTE_", "ANTHROPIC_")):
+        if name.startswith(("VANTE_", "OPENAI_", "AZURE_OPENAI_")):
             monkeypatch.delenv(name)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    config_toml = tmp_path / "xdg" / "vante" / "config.toml"
+    config_toml.parent.mkdir(parents=True)
+    config_toml.write_text(GLOBAL)
     monkeypatch.setenv("COLUMNS", "400")
     monkeypatch.chdir(tmp_path)
     lock = tmp_path / "images.lock"
@@ -70,8 +77,8 @@ def containers(monkeypatch: pytest.MonkeyPatch) -> FakeContainerCli:
 
 
 @pytest.fixture
-def provider(monkeypatch: pytest.MonkeyPatch) -> FakeProvider:
-    fake = FakeProvider()
+def provider(monkeypatch: pytest.MonkeyPatch) -> FakeEndpoint:
+    fake = FakeEndpoint()
     fake.install(monkeypatch)
     return fake
 
@@ -85,9 +92,9 @@ def lines(output: str) -> list[str]:
     return [" ".join(line.split()) for line in output.splitlines()]
 
 
-def test_setup_checks_the_runtime_pulls_images_stores_a_verified_key_and_writes_models(
+def test_setup_checks_the_runtime_pulls_images_and_stores_a_verified_key(
     containers: FakeContainerCli,
-    provider: FakeProvider,
+    provider: FakeEndpoint,
     global_config: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -105,30 +112,26 @@ def test_setup_checks_the_runtime_pulls_images_stores_a_verified_key_and_writes_
         "subfinder 45.6 MB",
         "2 images to pull, 57.9 MB to download",
         "✓ images pulled 2 images",
+        "Models",
+        MODELS,
         "LLM provider",
-        f"✓ anthropic the key works; stored in the OS keychain (service vante, account {ACCOUNT})",
-        "Global config",
-        f"✓ models wrote the defaults for lead, specialist and report to {global_config}",
+        f"✓ gateway the key works; stored in the OS keychain (service vante, account {ACCOUNT})",
         "vante is ready.",
     ):
         assert line in shown, line
     assert containers.pulls == [FORWARDER, SUBFINDER]
     assert keyring.get_password("vante", ACCOUNT) == KEY
-    assert provider.api_keys() == [KEY]
-    assert provider.requests[0].url.path == "/v1/messages/count_tokens"
-    assert tomllib.loads(global_config.read_text())["models"] == {
-        "lead": "anthropic:claude-sonnet-5-5",
-        "specialist": "anthropic:claude-haiku-5-5",
-        "report": "anthropic:claude-sonnet-5-5",
-    }
+    assert provider.authorizations() == [f"Bearer {KEY}"]
+    assert [(r.method, str(r.url)) for r in provider.requests] == [
+        ("GET", "https://gateway.example/v1/models")
+    ]
+    assert global_config.read_text() == GLOBAL
     assert KEY not in result.output
-    assert KEY not in global_config.read_text()
-    assert global_config.stat().st_mode & 0o777 == 0o600
     assert KEY not in caplog.text
 
 
 def test_a_second_run_shows_what_is_done_and_asks_nothing(
-    containers: FakeContainerCli, provider: FakeProvider, global_config: Path
+    containers: FakeContainerCli, provider: FakeEndpoint, global_config: Path
 ) -> None:
     assert runner.invoke(app, ["setup"], input=f"y\n{KEY}\n").exit_code == 0
     written = global_config.read_text()
@@ -141,8 +144,9 @@ def test_a_second_run_shows_what_is_done_and_asks_nothing(
     shown = lines(result.output)
     for line in (
         "✓ images all 2 pinned images are pulled",
-        f"✓ anthropic a key is configured, from the OS keychain (service vante, account {ACCOUNT})",
-        f"✓ models {global_config} names a model for every role",
+        "✓ gateway https://gateway.example/v1, a key is configured, from the OS keychain "
+        f"(service vante, account {ACCOUNT})",
+        MODELS,
         "vante is ready.",
     ):
         assert line in shown, line
@@ -153,7 +157,7 @@ def test_a_second_run_shows_what_is_done_and_asks_nothing(
 
 
 def test_minimal_skips_the_images_but_still_checks_the_runtime_and_stores_the_key(
-    containers: FakeContainerCli, provider: FakeProvider
+    containers: FakeContainerCli, provider: FakeEndpoint
 ) -> None:
     result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
 
@@ -167,7 +171,7 @@ def test_minimal_skips_the_images_but_still_checks_the_runtime_and_stores_the_ke
 
 
 def test_yes_pulls_without_asking_but_still_asks_for_the_key(
-    containers: FakeContainerCli, provider: FakeProvider
+    containers: FakeContainerCli, provider: FakeEndpoint
 ) -> None:
     result = runner.invoke(app, ["setup", "--yes"], input=f"{KEY}\n")
 
@@ -178,7 +182,7 @@ def test_yes_pulls_without_asking_but_still_asks_for_the_key(
 
 
 def test_declining_the_pull_leaves_the_images_for_later(
-    containers: FakeContainerCli, provider: FakeProvider
+    containers: FakeContainerCli, provider: FakeEndpoint
 ) -> None:
     result = runner.invoke(app, ["setup"], input=f"n\n{KEY}\n")
 
@@ -190,7 +194,7 @@ def test_declining_the_pull_leaves_the_images_for_later(
 
 
 def test_an_image_without_a_recorded_size_is_shown_as_size_unknown(
-    containers: FakeContainerCli, provider: FakeProvider, tmp_path: Path
+    containers: FakeContainerCli, provider: FakeEndpoint, tmp_path: Path
 ) -> None:
     lock = tmp_path / "images.lock"
     lock.write_text(lock.read_text().split("\n[sizes.subfinder]")[0])
@@ -204,7 +208,7 @@ def test_an_image_without_a_recorded_size_is_shown_as_size_unknown(
 
 
 def test_a_failed_pull_says_so_and_exits_1(
-    containers: FakeContainerCli, provider: FakeProvider
+    containers: FakeContainerCli, provider: FakeEndpoint
 ) -> None:
     containers.pull_errors = {SUBFINDER: "manifest unknown"}
 
@@ -220,7 +224,7 @@ def test_a_failed_pull_says_so_and_exits_1(
 
 
 def test_pull_progress_and_errors_are_shown_redacted(
-    containers: FakeContainerCli, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+    containers: FakeContainerCli, provider: FakeEndpoint, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     secret = "fixture-pull-secret-11"  # noqa: S105 -- a fake key
     monkeypatch.setenv("VANTE_KEYS__DEMO", secret)
@@ -239,7 +243,7 @@ def test_pull_progress_and_errors_are_shown_redacted(
 
 
 def test_without_a_usable_runtime_setup_gives_doctors_advice_and_exits_1(
-    containers: FakeContainerCli, provider: FakeProvider
+    containers: FakeContainerCli, provider: FakeEndpoint
 ) -> None:
     containers.not_installed = True
 
@@ -256,15 +260,15 @@ def test_without_a_usable_runtime_setup_gives_doctors_advice_and_exits_1(
 
 
 def test_a_key_the_provider_refuses_is_not_stored(
-    containers: FakeContainerCli, provider: FakeProvider, caplog: pytest.LogCaptureFixture
+    containers: FakeContainerCli, provider: FakeEndpoint, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    provider.status = 401
+    provider.models_status = 401
 
     result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
 
     assert result.exit_code == 1, result.output
-    assert "✗ anthropic not stored: the provider refused the key" in lines(result.output)
+    assert "✗ gateway not stored: the provider refused the key" in lines(result.output)
     assert keyring.get_password("vante", ACCOUNT) is None
     assert KEY not in result.output
     assert KEY not in caplog.text
@@ -272,25 +276,17 @@ def test_a_key_the_provider_refuses_is_not_stored(
 
 @pytest.fixture
 def llm_proxy(monkeypatch: pytest.MonkeyPatch, global_config: Path) -> FakeProxy:
-    """A SOCKS proxy `llm.egress` names, which every chat model `vante.llm` builds connects to.
+    """A SOCKS proxy `llm.egress` names, which every LLM client vante builds connects to.
 
-    `chat_model` stays real: key resolution, the reachability check and the proxied transport
-    all run, only the network under them is this fake.
+    The probe stays real: key resolution, the reachability check and the proxied transport all
+    run, only the network under them is this fake.
     """
-    global_config.parent.mkdir(parents=True)
     global_config.write_text(
-        '[llm]\negress = "tor"\n'
+        GLOBAL + '[llm]\negress = "tor"\n'
         '[egress.profiles.tor]\nurl = "socks5h://analyst:pr0xy-pa55@127.0.0.1:9050"\n'
     )
-    proxy = FakeProxy(
-        lambda request: httpx.Response(200, json={"input_tokens": 9}), protocol="socks5"
-    )
-    real = llm.chat_model
-
-    def over_the_fake_network(role: ModelRole | str, config: Config, **kwargs: Any) -> Any:
-        return real(role, config, network=proxy.sync_backend(), **kwargs)
-
-    monkeypatch.setattr(llm, "chat_model", over_the_fake_network)
+    proxy = FakeProxy(FakeEndpoint().handle, protocol="socks5")
+    monkeypatch.setattr(llm_transport, "test_network", proxy.sync_backend)
     return proxy
 
 
@@ -301,13 +297,13 @@ def test_verification_goes_through_the_llm_egress_proxy(
 
     assert result.exit_code == 0, result.output
     assert (
-        f"✓ anthropic the key works; stored in the OS keychain (service vante, account {ACCOUNT})"
+        f"✓ gateway the key works; stored in the OS keychain (service vante, account {ACCOUNT})"
     ) in lines(result.output)
     assert set(llm_proxy.tcp_connects) == {("127.0.0.1", 9050)}
-    assert llm_proxy.tunnels == [Tunnel(host="api.anthropic.com", port=443, by_name=True)]
+    assert llm_proxy.tunnels == [Tunnel(host="gateway.example", port=443, by_name=True)]
     assert llm_proxy.credentials == [("analyst", "pr0xy-pa55")]
     assert [(r.url.host, r.url.path) for r in llm_proxy.requests] == [
-        ("api.anthropic.com", "/v1/messages/count_tokens")
+        ("gateway.example", "/v1/models")
     ]
     assert llm_proxy.requests[0].headers["authorization"] == f"Bearer {KEY}"
     assert keyring.get_password("vante", ACCOUNT) == KEY
@@ -323,7 +319,7 @@ def test_verification_fails_closed_when_the_llm_egress_proxy_is_down(
     assert result.exit_code == 1, result.output
     shown = lines(result.output)
     assert any(
-        line.startswith("✗ anthropic not stored: the egress profile tor can't reach its proxy")
+        line.startswith("✗ gateway not stored: the egress profile tor can't reach its proxy")
         and "refused rather than sent direct" in line
         for line in shown
     ), shown
@@ -337,36 +333,42 @@ def test_verification_fails_closed_when_the_llm_egress_proxy_is_down(
 def test_verification_names_the_llm_egress_when_the_proxy_drops_after_the_check(
     containers: FakeContainerCli, llm_proxy: FakeProxy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    over_the_proxy = llm.chat_model
+    network = llm_proxy.sync_backend()
+    real_connect = network.connect_tcp
 
-    def then_the_proxy_drops(role: ModelRole | str, config: Config, **kwargs: Any) -> Any:
-        model = over_the_proxy(role, config, **kwargs)
-        llm_proxy.reachable = False
-        return model
+    def then_the_proxy_drops(*args: Any, **kwargs: Any) -> Any:
+        stream = real_connect(*args, **kwargs)
+        llm_proxy.reachable = False  # after the reachability check
+        return stream
 
-    monkeypatch.setattr(llm, "chat_model", then_the_proxy_drops)
+    monkeypatch.setattr(network, "connect_tcp", then_the_proxy_drops)
+    monkeypatch.setattr(llm_transport, "test_network", lambda: network)
 
     result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
 
     assert result.exit_code == 1, result.output
-    assert (
-        "✗ anthropic not stored: couldn't reach https://api.anthropic.com through the egress "
-        "profile tor; check your connection, or run `vante setup --no-verify` to store the key "
-        "without checking it"
-    ) in lines(result.output)
+    [shown] = [line for line in lines(result.output) if line.startswith("✗ gateway")]
+    assert shown.startswith(
+        "✗ gateway not stored: couldn't reach https://gateway.example/v1/models through the "
+        "egress profile tor: "
+    ), shown
+    assert shown.endswith(
+        "; run `vante setup` again later, or `vante setup --no-verify` to store the key without "
+        "checking it"
+    ), shown
     assert set(llm_proxy.tcp_connects) == {("127.0.0.1", 9050)}
     assert llm_proxy.requests == []
     assert keyring.get_password("vante", ACCOUNT) is None
 
 
 def test_no_verify_stores_the_key_without_asking_the_provider(
-    containers: FakeContainerCli, provider: FakeProvider
+    containers: FakeContainerCli, provider: FakeEndpoint
 ) -> None:
     result = runner.invoke(app, ["setup", "--minimal", "--no-verify"], input=f"{KEY}\n")
 
     assert result.exit_code == 0, result.output
     assert (
-        "✓ anthropic stored without checking it (--no-verify) in the OS keychain "
+        "✓ gateway stored without checking it (--no-verify) in the OS keychain "
         f"(service vante, account {ACCOUNT})"
     ) in lines(result.output)
     assert provider.requests == []
@@ -374,18 +376,18 @@ def test_no_verify_stores_the_key_without_asking_the_provider(
 
 
 def test_the_entered_key_is_redacted_from_the_rest_of_the_run(
-    containers: FakeContainerCli, provider: FakeProvider
+    containers: FakeContainerCli, provider: FakeEndpoint
 ) -> None:
     from vante.redaction import process_redactor
 
     result = runner.invoke(app, ["setup", "--minimal", "--no-verify"], input=f"{KEY}\n")
 
     assert result.exit_code == 0, result.output
-    assert process_redactor().redact_text(f"echo {KEY}") == f"echo [REDACTED:{ACCOUNT}]"
+    assert process_redactor().redact_text(f"echo {KEY}") == f"echo [REDACTED:{LABEL}]"
 
 
 def test_without_a_keychain_setup_explains_the_variable_and_writes_the_key_nowhere(
-    containers: FakeContainerCli, provider: FakeProvider, global_config: Path, tmp_path: Path
+    containers: FakeContainerCli, provider: FakeEndpoint, global_config: Path, tmp_path: Path
 ) -> None:
     keyring.set_keyring(fail.Keyring())
 
@@ -393,8 +395,8 @@ def test_without_a_keychain_setup_explains_the_variable_and_writes_the_key_nowhe
 
     assert result.exit_code == 1, result.output
     assert (
-        "✗ anthropic no usable OS keychain here, so setup stored the key nowhere; set "
-        "VANTE_PROVIDERS__ANTHROPIC__API_KEY in your environment instead, for example in your "
+        "✗ gateway no usable OS keychain here, so setup stored the key nowhere; set "
+        "VANTE_PROVIDERS__GATEWAY__API_KEY in your environment instead, for example in your "
         "shell profile"
     ) in lines(result.output)
     assert "API key" not in result.output
@@ -403,69 +405,51 @@ def test_without_a_keychain_setup_explains_the_variable_and_writes_the_key_nowhe
 
 
 def test_a_key_in_the_vante_variable_counts_as_configured(
-    containers: FakeContainerCli, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+    containers: FakeContainerCli, provider: FakeEndpoint, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", KEY)
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", KEY)
 
     result = runner.invoke(app, ["setup", "--minimal"], input="")
 
     assert result.exit_code == 0, result.output
-    assert "✓ anthropic a key is configured, from VANTE_PROVIDERS__ANTHROPIC__API_KEY" in lines(
-        result.output
-    )
+    assert (
+        "✓ gateway https://gateway.example/v1, a key is configured, from "
+        "VANTE_PROVIDERS__GATEWAY__API_KEY"
+    ) in lines(result.output)
     assert KEY not in result.output
     assert keyring.get_password("vante", ACCOUNT) is None
 
 
-def test_setup_warns_that_anthropic_api_key_is_ignored(
-    containers: FakeContainerCli, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+def test_setup_warns_that_openai_api_key_is_ignored(
+    containers: FakeContainerCli, provider: FakeEndpoint, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-someone-elses-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-someone-elses-key")
 
     result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
 
     assert result.exit_code == 0, result.output
     assert (
-        "! ANTHROPIC_API_KEY is set, but vante ignores it: vante's Anthropic key comes only from "
-        "VANTE_PROVIDERS__ANTHROPIC__API_KEY, the global config or the OS keychain"
+        "! OPENAI_API_KEY is set, but vante ignores it: a provider's key comes only from "
+        "VANTE_PROVIDERS__<NAME>__API_KEY, the global config or the OS keychain"
     ) in lines(result.output)
-    assert provider.api_keys() == [KEY]
-    assert "sk-ant-someone-elses-key" not in result.output
+    assert provider.authorizations() == [f"Bearer {KEY}"]
+    assert "sk-someone-elses-key" not in result.output
 
 
-def test_setup_adds_only_the_missing_models_and_keeps_the_rest_of_the_global_config(
-    containers: FakeContainerCli, provider: FakeProvider, global_config: Path
+def test_setup_without_a_lead_model_says_how_to_configure_one(
+    containers: FakeContainerCli, provider: FakeEndpoint, global_config: Path
 ) -> None:
-    global_config.parent.mkdir(parents=True)
-    original = (
-        "# my settings\n"
-        "[models]\n"
-        'lead = "anthropic:claude-opus-5-5"  # the big one\n'
-        "\n"
-        "[dns]\n"
-        'resolver = "https://dns.example/dns-query"\n'
-    )
-    global_config.write_text(original)
+    global_config.write_text('[dns]\nresolver = "https://dns.example/dns-query"\n')
 
-    result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
+    result = runner.invoke(app, ["setup", "--minimal"], input="")
 
-    assert result.exit_code == 0, result.output
-    assert f"✓ models wrote the defaults for specialist and report to {global_config}" in lines(
-        result.output
-    )
-    text = global_config.read_text()
-    assert text.startswith(
-        '# my settings\n[models]\nlead = "anthropic:claude-opus-5-5"  # the big one\n'
-    )
-    assert tomllib.loads(text) == {
-        "models": {
-            "lead": "anthropic:claude-opus-5-5",
-            "specialist": "anthropic:claude-haiku-5-5",
-            "report": "anthropic:claude-sonnet-5-5",
-        },
-        "dns": {"resolver": "https://dns.example/dns-query"},
-    }
-    assert b"claude-opus-5-5" in provider.requests[0].read()
+    assert result.exit_code == 1, result.output
+    assert (
+        "✗ models no lead model is configured; define a provider under [providers.<name>] with "
+        f'its base_url and set [models] lead = "<name>:<model>" in {global_config}'
+    ) in lines(result.output)
+    assert global_config.read_text() == '[dns]\nresolver = "https://dns.example/dns-query"\n'
+    assert provider.requests == []
 
 
 @pytest.fixture
@@ -475,7 +459,7 @@ def interactive(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.usefixtures("interactive")
 def test_init_offers_setup_when_no_key_resolves_and_then_creates_the_project(
-    containers: FakeContainerCli, provider: FakeProvider, tmp_path: Path
+    containers: FakeContainerCli, provider: FakeEndpoint, tmp_path: Path
 ) -> None:
     result = runner.invoke(app, ["init", "case"], input=f"y\ny\n{KEY}\n")
 
@@ -488,7 +472,7 @@ def test_init_offers_setup_when_no_key_resolves_and_then_creates_the_project(
 
 @pytest.mark.usefixtures("interactive")
 def test_init_creates_the_project_when_setup_is_declined(
-    containers: FakeContainerCli, provider: FakeProvider, tmp_path: Path
+    containers: FakeContainerCli, provider: FakeEndpoint, tmp_path: Path
 ) -> None:
     result = runner.invoke(app, ["init", "case"], input="n\n")
 
@@ -500,7 +484,7 @@ def test_init_creates_the_project_when_setup_is_declined(
 
 @pytest.mark.usefixtures("interactive")
 def test_init_doesnt_offer_setup_when_a_key_resolves(
-    containers: FakeContainerCli, provider: FakeProvider, tmp_path: Path
+    containers: FakeContainerCli, provider: FakeEndpoint, tmp_path: Path
 ) -> None:
     keyring.set_password("vante", ACCOUNT, KEY)
 
@@ -512,14 +496,14 @@ def test_init_doesnt_offer_setup_when_a_key_resolves(
 
 
 def test_init_without_a_terminal_only_hints_at_setup(
-    containers: FakeContainerCli, provider: FakeProvider, tmp_path: Path
+    containers: FakeContainerCli, provider: FakeEndpoint, tmp_path: Path
 ) -> None:
     result = runner.invoke(app, ["init", "case"], input="")
 
     assert result.exit_code == 0, result.output
     assert (
-        "No Anthropic API key is configured, so sessions can't start; run `vante setup` to store "
-        "one in the OS keychain, or set VANTE_PROVIDERS__ANTHROPIC__API_KEY"
+        "No API key is configured for the provider gateway, so sessions can't start; run "
+        "`vante setup` to store one in the OS keychain, or set VANTE_PROVIDERS__GATEWAY__API_KEY"
     ) in lines(result.output)
     assert containers.log == []
     assert (tmp_path / "case" / "vante.db").is_file()
@@ -527,7 +511,7 @@ def test_init_without_a_terminal_only_hints_at_setup(
 
 def test_the_size_shown_is_for_the_platform_extra_args_pulls_for(
     containers: FakeContainerCli,
-    provider: FakeProvider,
+    provider: FakeEndpoint,
     tmp_path: Path,
     global_config: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -535,8 +519,7 @@ def test_the_size_shown_is_for_the_platform_extra_args_pulls_for(
     monkeypatch.setattr("vante.adapters.images.platform.machine", lambda: "x86_64")
     lock = tmp_path / "images.lock"
     lock.write_text(lock.read_text().replace("arm64 = 45_600_000", "arm64 = 40_100_000"))
-    global_config.parent.mkdir(parents=True)
-    global_config.write_text('[container]\nextra_args = ["--platform", "linux/arm64"]\n')
+    global_config.write_text(GLOBAL + '[container]\nextra_args = ["--platform", "linux/arm64"]\n')
 
     result = runner.invoke(app, ["setup"], input=f"y\n{KEY}\n")
 
@@ -561,7 +544,7 @@ def test_the_yes_help_says_the_key_prompt_reads_the_terminal_and_how_to_script_t
 
 @pytest.mark.usefixtures("interactive")
 def test_init_in_an_existing_project_fails_before_offering_setup(
-    containers: FakeContainerCli, provider: FakeProvider, tmp_path: Path
+    containers: FakeContainerCli, provider: FakeEndpoint, tmp_path: Path
 ) -> None:
     keyring.set_password("vante", ACCOUNT, KEY)
     assert runner.invoke(app, ["init", "case"]).exit_code == 0
@@ -604,7 +587,7 @@ def test_init_in_an_existing_project_fails_before_offering_setup(
 )
 def test_init_creates_the_project_when_setup_fails_with_an_error(
     containers: FakeContainerCli,
-    provider: FakeProvider,
+    provider: FakeEndpoint,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     error: Exception,
@@ -626,7 +609,7 @@ def test_init_creates_the_project_when_setup_fails_with_an_error(
 
 @pytest.mark.usefixtures("interactive")
 def test_init_creates_the_project_when_the_keychain_fails_while_looking_for_a_key(
-    containers: FakeContainerCli, provider: FakeProvider, tmp_path: Path
+    containers: FakeContainerCli, provider: FakeEndpoint, tmp_path: Path
 ) -> None:
     class CrashingKeychain(FileKeyring):
         priority = 5
@@ -648,7 +631,7 @@ def test_init_creates_the_project_when_the_keychain_fails_while_looking_for_a_ke
 
 @pytest.mark.usefixtures("interactive")
 def test_init_creates_the_project_when_input_ends_at_the_setup_question(
-    containers: FakeContainerCli, provider: FakeProvider, tmp_path: Path
+    containers: FakeContainerCli, provider: FakeEndpoint, tmp_path: Path
 ) -> None:
     result = runner.invoke(app, ["init", "case"], input="")  # Ctrl-D
 
@@ -663,7 +646,7 @@ def test_init_creates_the_project_when_input_ends_at_the_setup_question(
 @pytest.mark.usefixtures("interactive")
 def test_init_creates_the_project_when_the_setup_question_is_interrupted_with_ctrl_c(
     containers: FakeContainerCli,
-    provider: FakeProvider,
+    provider: FakeEndpoint,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -684,7 +667,7 @@ def test_init_creates_the_project_when_the_setup_question_is_interrupted_with_ct
 
 @pytest.mark.usefixtures("interactive")
 def test_init_creates_the_project_when_the_key_prompt_is_ended_with_ctrl_d(
-    containers: FakeContainerCli, provider: FakeProvider, tmp_path: Path
+    containers: FakeContainerCli, provider: FakeEndpoint, tmp_path: Path
 ) -> None:
     result = runner.invoke(app, ["init", "case"], input="y\ny\n")  # then end of input
 
@@ -699,7 +682,7 @@ def test_init_creates_the_project_when_the_key_prompt_is_ended_with_ctrl_d(
 @pytest.mark.usefixtures("interactive")
 def test_init_creates_the_project_when_setup_is_interrupted_with_ctrl_c(
     containers: FakeContainerCli,
-    provider: FakeProvider,
+    provider: FakeEndpoint,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -739,14 +722,14 @@ class FileKeyring(KeyringBackend):
 
 
 NO_KEYCHAIN = (
-    "✗ anthropic no usable OS keychain here, so setup stored the key nowhere; set "
-    "VANTE_PROVIDERS__ANTHROPIC__API_KEY in your environment instead, for example in your "
+    "✗ gateway no usable OS keychain here, so setup stored the key nowhere; set "
+    "VANTE_PROVIDERS__GATEWAY__API_KEY in your environment instead, for example in your "
     "shell profile"
 )
 
 
 def test_a_chain_of_file_keyrings_is_not_a_usable_keychain(
-    containers: FakeContainerCli, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+    containers: FakeContainerCli, provider: FakeEndpoint, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     files = [FileKeyring(), FileKeyring()]
     monkeypatch.setattr("keyring.backend.get_all_keyring", lambda: files)
@@ -773,7 +756,7 @@ class SecretServiceWithoutDBus(FileKeyring):
 
 
 def test_a_keychain_that_cant_start_gives_the_variable_advice_not_a_traceback(
-    containers: FakeContainerCli, provider: FakeProvider
+    containers: FakeContainerCli, provider: FakeEndpoint
 ) -> None:
     backend = SecretServiceWithoutDBus()
     keyring.set_keyring(backend)
@@ -787,15 +770,15 @@ def test_a_keychain_that_cant_start_gives_the_variable_advice_not_a_traceback(
 
 
 CHAINED_FILE_KEYRING = (
-    "✗ anthropic your keyring chains a file keyring, such as one from keyrings.alt, that "
+    "✗ gateway your keyring chains a file keyring, such as one from keyrings.alt, that "
     "could write the key to disk, so setup stored the key nowhere; set "
     "PYTHON_KEYRING_BACKEND to your OS keychain's backend, or set "
-    "VANTE_PROVIDERS__ANTHROPIC__API_KEY in your environment instead"
+    "VANTE_PROVIDERS__GATEWAY__API_KEY in your environment instead"
 )
 
 
 def test_a_keychain_chained_with_a_file_keyring_is_refused_and_says_how_to_fix_it(
-    containers: FakeContainerCli, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+    containers: FakeContainerCli, provider: FakeEndpoint, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class OsKeychain(FileKeyring):
         priority = 5
@@ -813,7 +796,7 @@ def test_a_keychain_chained_with_a_file_keyring_is_refused_and_says_how_to_fix_i
 
 
 def test_a_chain_of_real_keychains_stores_the_key_in_the_first(
-    containers: FakeContainerCli, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+    containers: FakeContainerCli, provider: FakeEndpoint, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class OsKeychain(FileKeyring):
         priority = 5
@@ -833,7 +816,7 @@ def test_a_chain_of_real_keychains_stores_the_key_in_the_first(
 
 
 def test_a_chain_that_could_fall_through_to_a_file_keyring_is_not_a_usable_keychain(
-    containers: FakeContainerCli, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+    containers: FakeContainerCli, provider: FakeEndpoint, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class ReadOnlyKeychain(FileKeyring):
         """A keychain that only reads, so the chainer moves on to the next backend."""
@@ -856,7 +839,7 @@ def test_a_chain_that_could_fall_through_to_a_file_keyring_is_not_a_usable_keych
 
 
 def test_a_keychain_that_refuses_to_store_the_key_gives_the_variable_advice(
-    containers: FakeContainerCli, provider: FakeProvider, tmp_path: Path
+    containers: FakeContainerCli, provider: FakeEndpoint, tmp_path: Path
 ) -> None:
     class LockedKeychain(FileKeyring):
         priority = 5
@@ -871,13 +854,13 @@ def test_a_keychain_that_refuses_to_store_the_key_gives_the_variable_advice(
 
     assert result.exit_code == 1, result.output
     assert NO_KEYCHAIN in lines(result.output)
-    assert provider.api_keys() == [KEY]
+    assert provider.authorizations() == [f"Bearer {KEY}"]
     assert KEY not in result.output
     assert not any(KEY in path.read_text() for path in tmp_path.rglob("*") if path.is_file())
 
 
 def test_a_proxy_variable_under_direct_llm_egress_stops_the_key_being_stored(
-    containers: FakeContainerCli, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+    containers: FakeContainerCli, provider: FakeEndpoint, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.corp.example:3128")
 
@@ -885,7 +868,7 @@ def test_a_proxy_variable_under_direct_llm_egress_stops_the_key_being_stored(
 
     assert result.exit_code == 1, result.output
     assert (
-        "✗ anthropic not stored: HTTPS_PROXY is set, but the egress is direct: the run would "
+        "✗ gateway not stored: HTTPS_PROXY is set, but the egress is direct: the run would "
         "bypass that proxy and expose your address. Unset it, or define an egress profile for "
         "the proxy and select it."
     ) in lines(result.output)
@@ -893,57 +876,37 @@ def test_a_proxy_variable_under_direct_llm_egress_stops_the_key_being_stored(
     assert keyring.get_password("vante", ACCOUNT) is None
 
 
-def test_setup_warns_that_anthropic_proxy_is_ignored(
-    containers: FakeContainerCli, provider: FakeProvider, monkeypatch: pytest.MonkeyPatch
+def test_setup_warns_that_openai_proxy_is_ignored(
+    containers: FakeContainerCli, provider: FakeEndpoint, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("ANTHROPIC_PROXY", "http://proxy.corp.example:3128")
+    monkeypatch.setenv("OPENAI_PROXY", "http://proxy.corp.example:3128")
 
     result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
 
     assert result.exit_code == 0, result.output
     assert (
-        "! ANTHROPIC_PROXY is set, but vante ignores it: vante's Anthropic calls go out through "
-        "the egress profile llm.egress names in the global config"
+        "! OPENAI_PROXY is set, but vante ignores it: LLM calls to a remote provider go out "
+        "through the egress profile llm.egress names in the global config"
     ) in lines(result.output)
     assert keyring.get_password("vante", ACCOUNT) == KEY
 
 
-@pytest.mark.parametrize(
-    ("status", "answer"),
-    [
-        (429, "Number of request tokens has exceeded your per-minute rate limit"),
-        (529, "Overloaded"),
-    ],
-)
+@pytest.mark.parametrize("status", [404, 429, 500])
 def test_a_provider_answer_that_doesnt_judge_the_key_points_at_no_verify(
-    containers: FakeContainerCli, provider: FakeProvider, status: int, answer: str
+    containers: FakeContainerCli, provider: FakeEndpoint, status: int
 ) -> None:
-    provider.status = status
+    provider.models_status = status
 
     result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
 
     assert result.exit_code == 1, result.output
-    [shown] = [line for line in lines(result.output) if line.startswith("✗ anthropic")]
-    assert shown.startswith(f"✗ anthropic not stored: the provider answered with HTTP {status}: ")
-    assert answer in shown
+    [shown] = [line for line in lines(result.output) if line.startswith("✗ gateway")]
+    assert shown.startswith(
+        f"✗ gateway not stored: https://gateway.example/v1/models answered HTTP {status}"
+    ), shown
     assert shown.endswith(
         "; run `vante setup` again later, or `vante setup --no-verify` to store the key without "
         "checking it"
     ), shown
     assert keyring.get_password("vante", ACCOUNT) is None
-
-
-def test_a_model_the_provider_doesnt_know_points_at_the_models_in_the_global_config(
-    containers: FakeContainerCli, provider: FakeProvider
-) -> None:
-    provider.status = 404
-
-    result = runner.invoke(app, ["setup", "--minimal"], input=f"{KEY}\n")
-
-    assert result.exit_code == 1, result.output
-    assert (
-        "✗ anthropic not stored: the provider doesn't know the model "
-        "anthropic:claude-sonnet-5-5; set a model it knows in the [models] setting"
-    ) in lines(result.output)
-    assert "--no-verify" not in result.output
-    assert keyring.get_password("vante", ACCOUNT) is None
+    assert provider.chat_requests() == []

@@ -117,6 +117,7 @@ class _SyncProxyStream(httpcore2.NetworkStream):
         server_hostname: str | None = None,
         timeout: float | None = None,
     ) -> httpcore2.NetworkStream:
+        self._session.tls = True
         return self  # The fake has no TLS; without an ssl_object the client speaks HTTP/1.1.
 
     @override
@@ -147,6 +148,7 @@ class _ProxyStream(httpcore.AsyncNetworkStream):
         server_hostname: str | None = None,
         timeout: float | None = None,
     ) -> httpcore.AsyncNetworkStream:
+        self._session.tls = True
         return self  # The fake has no TLS; without an ssl_object the client speaks HTTP/1.1.
 
     @override
@@ -159,6 +161,8 @@ class _ProxySession:
         self._proxy = proxy
         self._incoming = b""
         self._outgoing = b""
+        self.tls = False
+        """Whether the client started TLS: the request's URL is then https, else http."""
         if proxy.protocol == "direct":
             self._state = "http"
             self._target: Tunnel | None = Tunnel(
@@ -248,7 +252,8 @@ class _ProxySession:
         assert self._target is not None
         request = httpx.Request(
             method,
-            f"https://{_url_host(self._target.host)}:{self._target.port}{target}",
+            f"{'https' if self.tls else 'http'}://{_url_host(self._target.host)}"
+            f":{self._target.port}{target}",
             headers=headers,
             content=body[:length],
         )

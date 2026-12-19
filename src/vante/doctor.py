@@ -49,8 +49,6 @@ from vante.egress import (
 )
 from vante.keys import (
     KEYRING_SERVICE,
-    PROVIDER_ENDPOINTS,
-    PROVIDER_NAMES,
     IgnoredVariable,
     adapter_key,
     configured_providers,
@@ -58,7 +56,6 @@ from vante.keys import (
     keyring_account,
     provider_key_advice,
     provider_key_source,
-    provider_key_variable,
 )
 from vante.specialists import (
     AdapterState,
@@ -215,14 +212,8 @@ async def diagnose(
         leftovers=leftovers,
         llm=(
             _llm_egress(found),
-            *(
-                check
-                for provider in configured_providers(config)
-                for check in (
-                    *ignored_variables(provider, env),
-                    provider_key_check(provider, config, env),
-                )
-            ),
+            *ignored_variables(env),
+            *(provider_key_check(alias, config, env) for alias in configured_providers(config)),
         ),
         adapters=adapters,
         specialists=tuple(_specialist_check(cap) for cap in capabilities),
@@ -708,17 +699,17 @@ async def _image_check(cli: ContainerCli, name: str, image: PinnedImage, *, need
     )
 
 
-def ignored_variables(provider: str, env: Mapping[str, str] | None = None) -> tuple[Check, ...]:
-    """A warning for each variable of `provider`'s SDK that is set, since vante ignores it."""
-    name = PROVIDER_NAMES[provider]
+def ignored_variables(env: Mapping[str, str] | None = None) -> tuple[Check, ...]:
+    """A warning for each OpenAI SDK or LangChain variable that is set, since vante ignores it."""
     replacements = {
-        IgnoredVariable.KEY: f"vante's {name} key comes only from "
-        f"{provider_key_variable(provider)}, the global config or the OS keychain",
-        IgnoredVariable.ENDPOINT: f"vante's {name} calls go only to {PROVIDER_ENDPOINTS[provider]}",
-        IgnoredVariable.PROXY: f"vante's {name} calls go out through the egress profile "
-        "llm.egress names in the global config",
+        IgnoredVariable.KEY: "a provider's key comes only from VANTE_PROVIDERS__<NAME>__API_KEY, "
+        "the global config or the OS keychain",
+        IgnoredVariable.ENDPOINT: "LLM calls go only to each provider's base_url",
+        IgnoredVariable.PROXY: "LLM calls to a remote provider go out through the egress "
+        "profile llm.egress names in the global config",
+        IgnoredVariable.ROUTING: "vante sends no organization, project or extra headers",
     }
-    ignored = ignored_variables_in(provider, os.environ if env is None else env)
+    ignored = ignored_variables_in(os.environ if env is None else env)
     return tuple(
         Check(
             name=variable,
@@ -729,23 +720,37 @@ def ignored_variables(provider: str, env: Mapping[str, str] | None = None) -> tu
     )
 
 
-def provider_key_check(
-    provider: str, config: Config, env: Mapping[str, str] | None = None
-) -> Check:
-    """Whether `provider`'s API key resolves under `config`, and from where; never the key.
+def provider_key_check(alias: str, config: Config, env: Mapping[str, str] | None = None) -> Check:
+    """Whether provider `alias` is defined and its API key resolves under `config`, and from
+    where; never the key.
 
     A missing key is a warning, not a failure: adapters and the ``dev`` commands run without
     one, and only sessions need it.
     """
-    source = provider_key_source(provider, config, env=env)
+    provider = config.providers.get(alias)
+    if provider is None:
+        return Check(
+            name=alias,
+            status=Status.WARNING,
+            detail=f"no provider is named {alias}, so sessions can't start; define "
+            f"[providers.{alias}] in the global config",
+        )
+    if not provider.auth:
+        return Check(
+            name=alias, status=Status.OK, detail=f"{provider.base_url}, without authentication"
+        )
+    source = provider_key_source(alias, config, env=env)
     if source is None:
         return Check(
-            name=provider,
+            name=alias,
             status=Status.WARNING,
-            detail="no key is configured, so sessions can't start; "
-            + provider_key_advice(provider),
+            detail="no key is configured, so sessions can't start; " + provider_key_advice(alias),
         )
-    return Check(name=provider, status=Status.OK, detail=f"a key is configured, from {source}")
+    return Check(
+        name=alias,
+        status=Status.OK,
+        detail=f"{provider.base_url}, a key is configured, from {source}",
+    )
 
 
 def _missing_key(name: str) -> str:

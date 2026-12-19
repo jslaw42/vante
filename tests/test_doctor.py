@@ -19,7 +19,7 @@ from keyring.backend import KeyringBackend
 
 from vante import container_runner
 from vante.adapters.registry import Registry, load_registry
-from vante.config import Config
+from vante.config import Config, load_config
 from vante.container_runner import Completed
 from vante.doctor import Check, Report, Status, diagnose
 from vante.schema import EntityType
@@ -28,12 +28,13 @@ from vante.specialists import Specialist, bundled_specialists
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
 FORWARDER = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "1" * 64
+ACCOUNT = "providers.gateway.api_key@https://gateway.example/v1"
 
 
 @pytest.fixture(autouse=True)
 def provider_key(fake_keyring: MemoryKeyring) -> None:
     """A key in the keychain, so only the tests about the LLM provider find none."""
-    fake_keyring.set_password("vante", "providers.anthropic.api_key", "sk-ant-doctor-test-key")
+    fake_keyring.set_password("vante", ACCOUNT, "sk-gw-doctor-test-key")
 
 
 @pytest.fixture
@@ -1049,13 +1050,20 @@ async def test_doctor_rejects_reachable_non_socks_llm_proxy(
 async def test_a_missing_provider_key_is_a_warning_that_points_at_setup(
     pinned: Registry, project: Path, fake_keyring: MemoryKeyring
 ) -> None:
-    fake_keyring.delete_password("vante", "providers.anthropic.api_key")
-
-    report = await diagnose(
-        pinned, FakeContainerCli(), Config(), project=project, network=proxy(), env={}
+    fake_keyring.delete_password("vante", ACCOUNT)
+    config = load_config(
+        env={
+            "XDG_CONFIG_HOME": str(project / "xdg"),
+            "VANTE_PROVIDERS__GATEWAY__BASE_URL": "https://gateway.example/v1",
+            "VANTE_MODELS__LEAD": "gateway:big-model",
+        }
     )
 
-    missing = check(report.llm, "anthropic")
+    report = await diagnose(
+        pinned, FakeContainerCli(), config, project=project, network=proxy(), env={}
+    )
+
+    missing = check(report.llm, "gateway")
     assert missing.status is Status.WARNING
     assert "run `vante setup`" in missing.detail
     assert report.ok

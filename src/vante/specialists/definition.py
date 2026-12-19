@@ -8,7 +8,7 @@ A specialist definition is one file, ``specialists/<name>.md``: TOML front matte
     description = "Maps a domain's DNS records and subdomains"
     accepts = ["domain"]
     adapters = ["dns", "subfinder"]
-    # model = "anthropic:…"   optional, overrides the specialist role's model
+    # model = "provider:…"    optional, overrides the specialist role's model
     # max_steps = 20          optional, the agent's step limit (default 20)
     +++
     You map infrastructure…

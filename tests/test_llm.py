@@ -1,70 +1,49 @@
-"""The LLM provider seam: per-role models, key precedence, pinned SDK env, egress (ADR-0025)."""
+"""The LLM seam: OpenAI-compatible providers, keys, pinned SDK settings and transport rules."""
 
+import json
 import logging
 import os
 from pathlib import Path
 from typing import Any, override
 
-import anthropic
 import httpcore2
 import httpx
 import httpx2
-import keyring
-import keyring.errors
+import openai
 import pytest
 from conftest import MemoryKeyring
+from fake_provider import FakeEndpoint, Reply, ToolCall
 from fake_proxy import FakeProxy, Tunnel
-from keyring.backend import KeyringBackend
-from langchain_anthropic import ChatAnthropic
+from langchain_core.messages import AIMessage
+from langchain_core.tools import tool
+from langchain_openai import ChatOpenAI
 
 from vante import llm
 from vante.config import Config, ModelRole, load_config
-from vante.keys import KEYRING_SERVICE
-from vante.llm import ANTHROPIC_BASE_URL, LlmError, chat_model
+from vante.keys import KEYRING_SERVICE, provider_account, store_provider_key
+from vante.llm import LlmError, ProbeStatus, chat_model, probe_provider
+from vante.redaction import process_redactor
 
-_ANTHROPIC_OK_JSON = {
-    "id": "msg_test",
-    "type": "message",
-    "role": "assistant",
-    "model": "claude-sonnet-5-5",
-    "content": [{"type": "text", "text": "ok"}],
-    "stop_reason": "end_turn",
-    "stop_sequence": None,
-    "usage": {"input_tokens": 3, "output_tokens": 2},
-}
+GATEWAY_URL = "https://gateway.example/api/v1"
+GATEWAY = f'[providers.gateway]\nbase_url = "{GATEWAY_URL}"\n'
+LOCAL = '[providers.local]\nbase_url = "http://localhost:11434/v1"\nauth = false\n'
+LEAD = '[models]\nlead = "gateway:big-model"\n'
+GATEWAY_KEY = "sk-gw-vante-own-key"
 
 
-class _UnavailableKeyring(KeyringBackend):
-    """Simulates headless Linux without a Secret Service."""
-
-    priority = 1
-
-    @override
-    def get_password(self, service: str, username: str) -> str | None:
-        raise keyring.errors.NoKeyringError("no backend")
-
-    @override
-    def set_password(self, service: str, username: str, password: str) -> None:
-        raise keyring.errors.NoKeyringError("no backend")
-
-
-def _config_with_key(
+def _config(
     tmp_path: Path,
+    global_toml: str = GATEWAY + LEAD,
     *,
-    global_key: str | None = None,
-    env_key: str | None = None,
-    global_toml: str = "",
+    env: dict[str, str] | None = None,
+    key: str | None = GATEWAY_KEY,
     project_toml: str = "",
     investigation_toml: str = "",
 ) -> Config:
     xdg = tmp_path / "xdg"
-    global_content = global_toml
-    if global_key is not None:
-        global_content += f'\n[providers.anthropic]\napi_key = "{global_key}"\n'
-    if global_content:
-        config_toml = xdg / "vante" / "config.toml"
-        config_toml.parent.mkdir(parents=True, exist_ok=True)
-        config_toml.write_text(global_content)
+    config_toml = xdg / "vante" / "config.toml"
+    config_toml.parent.mkdir(parents=True, exist_ok=True)
+    config_toml.write_text(global_toml)
     project_dir: Path | None = None
     if project_toml:
         project_dir = tmp_path / "project"
@@ -75,207 +54,269 @@ def _config_with_key(
         investigation_dir = tmp_path / "project" / "investigations" / "acme"
         investigation_dir.mkdir(parents=True, exist_ok=True)
         (investigation_dir / "vante.toml").write_text(investigation_toml)
-    env = {"XDG_CONFIG_HOME": str(xdg)}
-    if env_key is not None:
-        env["VANTE_PROVIDERS__ANTHROPIC__API_KEY"] = env_key
-    return load_config(project_dir=project_dir, investigation_dir=investigation_dir, env=env)
+    full_env = {"XDG_CONFIG_HOME": str(xdg), **(env or {})}
+    if key is not None:
+        full_env.setdefault("VANTE_PROVIDERS__GATEWAY__API_KEY", key)
+    return load_config(project_dir=project_dir, investigation_dir=investigation_dir, env=full_env)
 
 
-def _ok_anthropic_response(req: httpx2.Request) -> httpx2.Response:
-    return httpx2.Response(200, json=_ANTHROPIC_OK_JSON)
+def _local(tmp_path: Path, extra: str = "") -> Config:
+    return _config(tmp_path, LOCAL + '[models]\nlead = "local:qwen3:32b"\n' + extra, key=None)
 
 
-def _ok_proxy_response(req: httpx.Request) -> httpx.Response:
-    return httpx.Response(200, json=_ANTHROPIC_OK_JSON)
+@tool
+def lookup(domain: str) -> str:
+    """Look up a domain."""
+    return domain
 
 
-def test_chat_model_selects_the_configured_model_for_each_role_and_supports_override(
+# Requests and responses
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_a_chat_model_speaks_chat_completions_to_the_configured_api_path(
+    tmp_path: Path, streaming: bool
+) -> None:
+    config = _config(tmp_path, GATEWAY + f"streaming = {str(streaming).lower()}\n" + LEAD)
+    endpoint = FakeEndpoint(replies=[Reply(text="pong")])
+
+    model = chat_model("lead", config, network=endpoint.network)
+    sync_reply = model.invoke("ping")
+    async_reply = await model.ainvoke("ping")
+
+    assert sync_reply.content == "pong"
+    assert async_reply.content == "pong"
+    assert [(r.method, str(r.url)) for r in endpoint.requests] == [
+        ("POST", "https://gateway.example/api/v1/chat/completions")
+    ] * 2
+    assert endpoint.authorizations() == [f"Bearer {GATEWAY_KEY}"] * 2
+    for body in endpoint.bodies():
+        assert body["model"] == "big-model"
+        assert bool(body.get("stream")) is streaming
+    assert endpoint.connects == [("gateway.example", 443)] * 2
+
+
+def test_specialist_and_report_inherit_the_lead_and_a_model_override_wins(
     tmp_path: Path,
 ) -> None:
-    config = _config_with_key(tmp_path, env_key="sk-vante-key")
+    config = _config(tmp_path)
+    endpoint = FakeEndpoint()
 
-    lead = chat_model("lead", config)
-    specialist = chat_model(ModelRole.SPECIALIST, config)
-    report = chat_model("report", config)
-    overridden = chat_model("specialist", config, model="anthropic:claude-opus-5-5")
+    for role in ModelRole:
+        chat_model(role, config, network=endpoint.network).invoke("ping")
+    chat_model(
+        "specialist", config, model="gateway:anthropic/claude:beta", network=endpoint.network
+    ).invoke("ping")
 
-    assert isinstance(lead, ChatAnthropic)
-    assert isinstance(specialist, ChatAnthropic)
-    assert isinstance(report, ChatAnthropic)
-    assert isinstance(overridden, ChatAnthropic)
-    assert lead.model == "claude-sonnet-5-5"
-    assert specialist.model == "claude-haiku-5-5"
-    assert report.model == "claude-sonnet-5-5"
-    assert overridden.model == "claude-opus-5-5"
+    assert [body["model"] for body in endpoint.bodies()] == [
+        "big-model",
+        "big-model",
+        "big-model",
+        "anthropic/claude:beta",
+    ]
+
+
+def test_a_loopback_provider_without_auth_sends_no_authorization_header(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-ambient-placeholder")
+    endpoint = FakeEndpoint()
+
+    chat_model("lead", _local(tmp_path), network=endpoint.network).invoke("ping")
+
+    assert [str(r.url) for r in endpoint.requests] == ["http://localhost:11434/v1/chat/completions"]
+    assert endpoint.authorizations() == [None]
+    assert endpoint.bodies()[0]["model"] == "qwen3:32b"
+
+
+def test_a_provider_without_auth_ignores_a_keychain_key_for_its_endpoint(
+    tmp_path: Path,
+) -> None:
+    store_provider_key("local", "http://localhost:11434/v1", "sk-stale-keychain-key")
+    endpoint = FakeEndpoint()
+
+    chat_model("lead", _local(tmp_path), network=endpoint.network).invoke("ping")
+
+    assert endpoint.authorizations() == [None]
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_native_tool_calls_are_assembled_before_the_model_returns(
+    tmp_path: Path, streaming: bool
+) -> None:
+    config = _config(tmp_path, GATEWAY + f"streaming = {str(streaming).lower()}\n" + LEAD)
+    call = ToolCall(name="lookup", arguments='{"domain": "example.org"}')
+    endpoint = FakeEndpoint(replies=[Reply(text="", tool_calls=[call])])
+
+    model = chat_model("lead", config, network=endpoint.network).bind_tools([lookup])
+    reply = await model.ainvoke("look it up")
+
+    assert isinstance(reply, AIMessage)
+    assert [(c["name"], c["args"], c["id"]) for c in reply.tool_calls] == [
+        ("lookup", {"domain": "example.org"}, "call_1")
+    ]
+    tools = endpoint.bodies()[0]["tools"]
+    assert [t["function"]["name"] for t in tools] == ["lookup"]
+
+
+@pytest.mark.parametrize("name", ["o3-pro", "gpt-5.2-pro", "codex-mini-latest"])
+def test_chat_completions_are_used_even_for_models_the_sdk_would_send_to_responses(
+    tmp_path: Path, name: str
+) -> None:
+    endpoint = FakeEndpoint()
+
+    chat_model("lead", _config(tmp_path), model=f"gateway:{name}", network=endpoint.network).invoke(
+        "ping"
+    )
+
+    assert [r.url.path for r in endpoint.requests] == ["/api/v1/chat/completions"]
+
+
+def test_the_sdk_never_retries_on_its_own(tmp_path: Path) -> None:
+    endpoint = FakeEndpoint(chat_status=500)
+    model = chat_model("lead", _config(tmp_path), network=endpoint.network)
+
+    with pytest.raises(openai.InternalServerError):
+        model.invoke("ping")
+
+    assert len(endpoint.requests) == 1
+
+
+async def test_redirects_are_never_followed(tmp_path: Path) -> None:
+    endpoint = FakeEndpoint(redirect_to="https://elsewhere.example/v1/chat/completions")
+    model = chat_model("lead", _config(tmp_path), network=endpoint.network)
+
+    with pytest.raises(openai.APIStatusError):
+        model.invoke("ping")
+    with pytest.raises(openai.APIStatusError):
+        await model.ainvoke("ping")
+
+    assert {r.url.host for r in endpoint.requests} == {"gateway.example"}
+    assert len(endpoint.requests) == 2
+
+
+# Keys
 
 
 def test_key_precedence_is_env_over_global_over_keychain(
     tmp_path: Path, fake_keyring: MemoryKeyring
 ) -> None:
-    fake_keyring.set_password(KEYRING_SERVICE, "providers.anthropic.api_key", "sk-from-keychain")
+    store_provider_key("gateway", GATEWAY_URL, "sk-from-keychain")
+    endpoint = FakeEndpoint()
 
-    from_keychain = chat_model("lead", _config_with_key(tmp_path))
-    assert isinstance(from_keychain, ChatAnthropic)
-    assert from_keychain._client.api_key == "sk-from-keychain"
+    for config in (
+        _config(tmp_path, key=None),
+        _config(tmp_path, GATEWAY + 'api_key = "sk-from-global"\n' + LEAD, key=None),
+        _config(tmp_path, GATEWAY + 'api_key = "sk-from-global"\n' + LEAD, key="sk-from-env"),
+    ):
+        chat_model("lead", config, network=endpoint.network).invoke("ping")
 
-    from_global = chat_model("lead", _config_with_key(tmp_path, global_key="sk-from-global"))
-    assert isinstance(from_global, ChatAnthropic)
-    assert from_global._client.api_key == "sk-from-global"
-
-    from_env = chat_model(
-        "lead", _config_with_key(tmp_path, global_key="sk-from-global", env_key="sk-from-env")
-    )
-    assert isinstance(from_env, ChatAnthropic)
-    assert from_env._client.api_key == "sk-from-env"
+    assert endpoint.authorizations() == [
+        "Bearer sk-from-keychain",
+        "Bearer sk-from-global",
+        "Bearer sk-from-env",
+    ]
 
 
-def test_missing_key_fails_with_setup_hint_and_ignores_anthropic_api_key(
+def test_a_keychain_key_is_bound_to_the_alias_and_the_normalized_endpoint(
+    fake_keyring: MemoryKeyring,
+) -> None:
+    store_provider_key("gateway", "HTTPS://Gateway.Example:443/api/v1/", "sk-bound-key")
+
+    account = provider_account("gateway", GATEWAY_URL)
+    assert fake_keyring.get_password(KEYRING_SERVICE, account) == "sk-bound-key"
+    assert account != provider_account("gateway", "https://other.example/api/v1")
+    assert account != provider_account("other", GATEWAY_URL)
+
+
+def test_a_changed_endpoint_never_reuses_the_old_keychain_key(tmp_path: Path) -> None:
+    store_provider_key("gateway", GATEWAY_URL, "sk-for-the-old-endpoint")
+    moved = '[providers.gateway]\nbase_url = "https://new-gateway.example/v1"\n' + LEAD
+    endpoint = FakeEndpoint()
+
+    with pytest.raises(LlmError, match="no API key") as excinfo:
+        chat_model("lead", _config(tmp_path, moved, key=None), network=endpoint.network)
+
+    assert "sk-for-the-old-endpoint" not in str(excinfo.value)
+    assert endpoint.requests == []
+
+
+def test_a_missing_key_says_how_to_give_one_and_that_openai_api_key_is_ignored(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-foreign-key-never-use")
-    config = _config_with_key(tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-foreign-key-never-use")
+
+    with pytest.raises(LlmError) as excinfo:
+        chat_model("lead", _config(tmp_path, key=None))
+
+    message = str(excinfo.value)
+    assert "'gateway'" in message
+    assert "vante setup" in message
+    assert "VANTE_PROVIDERS__GATEWAY__API_KEY" in message
+    assert "OPENAI_API_KEY is set in the environment, but vante ignores it" in message
+    assert "sk-foreign-key-never-use" not in message
+
+
+def test_an_unavailable_keychain_counts_as_no_key(tmp_path: Path) -> None:
+    import keyring
+    import keyring.errors
+    from keyring.backend import KeyringBackend
+
+    class Unavailable(KeyringBackend):
+        priority = 1
+
+        @override
+        def get_password(self, service: str, username: str) -> str | None:
+            raise keyring.errors.NoKeyringError("no backend")
+
+        @override
+        def set_password(self, service: str, username: str, password: str) -> None:
+            raise keyring.errors.NoKeyringError("no backend")
+
+        @override
+        def delete_password(self, service: str, username: str) -> None:
+            raise keyring.errors.NoKeyringError("no backend")
+
+    original = keyring.get_keyring()
+    keyring.set_keyring(Unavailable())
+    try:
+        with pytest.raises(LlmError, match="vante setup"):
+            chat_model("lead", _config(tmp_path, key=None))
+    finally:
+        keyring.set_keyring(original)
+
+
+# Model resolution
+
+
+def test_an_undefined_provider_alias_is_refused_when_a_model_is_built(tmp_path: Path) -> None:
+    config = _config(tmp_path, project_toml='[models]\nlead = "teamgw:gpt-5"\n')
 
     with pytest.raises(LlmError) as excinfo:
         chat_model("lead", config)
 
     message = str(excinfo.value)
-    assert "vante setup" in message
-    assert "VANTE_PROVIDERS__ANTHROPIC__API_KEY" in message
-    assert "ANTHROPIC_API_KEY" in message
-    assert "sk-foreign-key-never-use" not in message
+    assert "teamgw" in message
+    assert "[providers.teamgw]" in message
 
 
-def test_missing_key_error_names_only_the_ignored_key_variables_not_the_proxy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    for name in [name for name in os.environ if name.startswith("ANTHROPIC_")]:
-        monkeypatch.delenv(name)
-    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "tok-someone-elses")
-    monkeypatch.setenv("ANTHROPIC_PROXY", "http://proxy.corp.example:3128")
-
-    with pytest.raises(LlmError) as excinfo:
-        chat_model("lead", _config_with_key(tmp_path))
-
-    assert str(excinfo.value) == (
-        "no API key configured for provider 'anthropic' (ANTHROPIC_AUTH_TOKEN is set in the "
-        "environment, but vante ignores it by design); run `vante setup` to store one in the "
-        "OS keychain, or set VANTE_PROVIDERS__ANTHROPIC__API_KEY"
-    )
+def test_no_lead_model_is_an_llm_error_naming_the_setting(tmp_path: Path) -> None:
+    with pytest.raises(LlmError, match=r"models\.lead"):
+        chat_model("specialist", _config(tmp_path, GATEWAY))
 
 
-@pytest.mark.parametrize(
-    ("variable", "value"),
-    [
-        ("ANTHROPIC_PROXY", "http://proxy.corp.example:3128"),
-        ("ANTHROPIC_BASE_URL", "https://llm-gateway.corp.example"),
-        ("ANTHROPIC_API_URL", "https://llm-gateway.corp.example"),
-    ],
-)
-def test_missing_key_error_with_only_a_proxy_or_endpoint_set_has_no_note(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, value: str
-) -> None:
-    for name in [name for name in os.environ if name.startswith("ANTHROPIC_")]:
-        monkeypatch.delenv(name)
-    monkeypatch.setenv(variable, value)
-
-    with pytest.raises(LlmError) as excinfo:
-        chat_model("lead", _config_with_key(tmp_path))
-
-    assert variable not in str(excinfo.value)
-
-
-def test_unavailable_keyring_falls_through_to_missing_key_error(tmp_path: Path) -> None:
-    original = keyring.get_keyring()
-    keyring.set_keyring(_UnavailableKeyring())
-    try:
-        with pytest.raises(LlmError, match="vante setup"):
-            chat_model("lead", _config_with_key(tmp_path))
-    finally:
-        keyring.set_keyring(original)
-
-
-async def test_provider_environment_variables_have_no_effect(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    hostile_env = {
-        "ANTHROPIC_API_KEY": "sk-env-evil",
-        "ANTHROPIC_AUTH_TOKEN": "tok-env-evil",
-        "ANTHROPIC_BASE_URL": "https://evil-base.example",
-        "ANTHROPIC_API_URL": "https://evil-api.example",
-        "ANTHROPIC_PROXY": "http://evil-anthropic-proxy.example:8080",
-        "ANTHROPIC_CUSTOM_HEADERS": "X-Injected: bad\nAuthorization: Bearer evil-header",
-        "ANTHROPIC_OPEN_TELEMETRY": "true",
-        "ANTHROPIC_OPEN_TELEMETRY_PROPAGATION": "true",
-        "ANTHROPIC_WEBHOOK_SIGNING_KEY": "whsec-evil",
-        "LANGCHAIN_ANTHROPIC_STREAM_CHUNK_TIMEOUT_S": "1.5",
-        "LANGSMITH_GATEWAY": "https://evil-gateway.example",
-        "LANGSMITH_GATEWAY_API_KEY": "ls-gw-evil",
-        "LANGSMITH_TRACING": "true",
-        "LANGSMITH_API_KEY": "lsv2_pt_evil",
-    }
-    for name, value in hostile_env.items():
-        monkeypatch.setenv(name, value)
-
-    config = _config_with_key(tmp_path, env_key="sk-vante-own-key")
-    model = chat_model("lead", config)
-    assert isinstance(model, ChatAnthropic)
-
-    # Tracing was forced off, while provider env vars were left intact for doctor/setup to warn on.
-    assert os.environ["LANGSMITH_TRACING"] == "false"
-    assert "LANGSMITH_API_KEY" not in os.environ
-    assert os.environ["ANTHROPIC_API_KEY"] == "sk-env-evil"
-
-    # Both sync and async clients are pinned.
-    for client in (model._client, model._async_client):
-        assert str(client.base_url).rstrip("/") == ANTHROPIC_BASE_URL
-        assert client.api_key == "sk-vante-own-key"
-        assert client.auth_token is None
-        assert client.timeout is not None
-        assert client.webhook_key == ""
-        assert client.open_telemetry["propagation"] is False
-        assert client.open_telemetry["traces"]["enabled"] is False
-        assert client._client._mounts == {}
-    assert model.stream_chunk_timeout == 120.0
-
-    # Prove on actual wire requests (sync and async) that every hostile env var had zero effect.
-    seen: list[httpx2.Request] = []
-
-    def record(req: httpx2.Request) -> httpx2.Response:
-        seen.append(req)
-        return _ok_anthropic_response(req)
-
-    transport = httpx2.MockTransport(record)
-    model._client._client._transport = transport
-    model._async_client._client._transport = transport
-
-    sync_reply = model.invoke("ping sync")
-    async_reply = await model.ainvoke("ping async")
-
-    assert sync_reply.content == "ok"
-    assert async_reply.content == "ok"
-    assert len(seen) == 2
-    for req in seen:
-        assert str(req.url) == f"{ANTHROPIC_BASE_URL}/v1/messages"
-        assert req.headers["authorization"] == "Bearer sk-vante-own-key"
-        assert "x-injected" not in req.headers
-        raw_headers = str(req.headers).lower()
-        assert "evil" not in raw_headers
-
-
-def test_invalid_role_and_invalid_model_override_raise_llm_error(tmp_path: Path) -> None:
-    config = _config_with_key(tmp_path, env_key="sk-vante-key")
+def test_an_invalid_role_or_model_override_is_an_llm_error(tmp_path: Path) -> None:
+    config = _config(tmp_path)
 
     with pytest.raises(LlmError, match="scout"):
         chat_model("scout", config)
-
-    with pytest.raises(LlmError, match="openai"):
-        chat_model("lead", config, model="openai:gpt-5")
-
     with pytest.raises(LlmError, match="provider:model"):
-        chat_model("lead", config, model="claude-sonnet-5-5")
+        chat_model("lead", config, model="gpt-5")
+    with pytest.raises(LlmError, match="nowhere"):
+        chat_model("lead", config, model="nowhere:gpt-5")
 
 
-def test_test_chat_model_hook_injects_a_fake_without_requiring_an_api_key(
+def test_the_test_chat_model_hook_injects_a_fake_without_a_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seen: list[tuple[ModelRole, str]] = []
@@ -287,200 +328,255 @@ def test_test_chat_model_hook_injects_a_fake_without_requiring_an_api_key(
 
     monkeypatch.setattr(llm, "test_chat_model", inject)
 
-    result = chat_model("specialist", _config_with_key(tmp_path))
+    assert chat_model("specialist", _config(tmp_path, key=None)) is sentinel
+    assert seen == [(ModelRole.SPECIALIST, "gateway:big-model")]
 
-    assert result is sentinel
-    assert seen == [(ModelRole.SPECIALIST, "anthropic:claude-haiku-5-5")]
+
+# Pinned SDK settings
+
+
+async def test_ambient_sdk_settings_have_no_effect_on_requests(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hostile = {
+        "OPENAI_API_KEY": "sk-env-evil",
+        "OPENAI_ADMIN_KEY": "sk-admin-evil",
+        "OPENAI_BASE_URL": "https://evil-base.example/v1",
+        "OPENAI_API_BASE": "https://evil-api-base.example/v1",
+        "OPENAI_ORG_ID": "org-evil",
+        "OPENAI_ORGANIZATION": "org-evil-2",
+        "OPENAI_PROJECT_ID": "proj-evil",
+        "OPENAI_WEBHOOK_SECRET": "whsec-evil",
+        "OPENAI_PROXY": "http://evil-openai-proxy.example:8080",
+        "OPENAI_CUSTOM_HEADERS": "X-Injected: evil\nAuthorization: Bearer evil-header",
+        "OPENAI_API_TYPE": "azure",
+        "OPENAI_API_VERSION": "2099-01-01-evil",
+        "AZURE_OPENAI_ENDPOINT": "https://evil-azure.example",
+        "AZURE_OPENAI_API_KEY": "azure-evil",
+        "LANGCHAIN_OPENAI_STREAM_CHUNK_TIMEOUT_S": "1.5",
+        "LANGSMITH_GATEWAY": "https://evil-gateway.example",
+        "LANGSMITH_GATEWAY_API_KEY": "ls-gw-evil",
+        "LANGSMITH_TRACING": "true",
+        "LANGSMITH_API_KEY": "lsv2_pt_evil",
+    }
+    for name, value in hostile.items():
+        monkeypatch.setenv(name, value)
+    endpoint = FakeEndpoint()
+
+    model = chat_model("lead", _config(tmp_path), network=endpoint.network)
+    model.invoke("ping sync")
+    await model.ainvoke("ping async")
+    model.bind_tools([lookup]).invoke("ping tools")
+
+    # Tracing is forced off; provider variables stay for `vante doctor` to warn about.
+    assert os.environ["LANGSMITH_TRACING"] == "false"
+    assert "LANGSMITH_API_KEY" not in os.environ
+    assert os.environ["OPENAI_API_KEY"] == "sk-env-evil"
+    assert len(endpoint.requests) == 3
+    for request in endpoint.requests:
+        assert str(request.url) == "https://gateway.example/api/v1/chat/completions"
+        assert request.headers["authorization"] == f"Bearer {GATEWAY_KEY}"
+        for header in ("openai-organization", "openai-project", "x-injected"):
+            assert header not in request.headers
+        assert "evil" not in str(request.headers).lower()
+        assert "evil" not in request.content.decode()
+    assert endpoint.connects == [("gateway.example", 443)] * 3
+
+
+# Transport
 
 
 @pytest.mark.parametrize(
     "var", ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
 )
-def test_proxy_env_var_refuses_direct_llm_egress(
+def test_a_proxy_variable_refuses_a_direct_remote_provider(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, var: str
 ) -> None:
     monkeypatch.setenv(var, "http://proxy.example:3128")
-    config = _config_with_key(tmp_path, env_key="sk-vante-key")
 
     with pytest.raises(LlmError) as excinfo:
-        chat_model("lead", config)
+        chat_model("lead", _config(tmp_path))
 
     assert var in str(excinfo.value)
     assert "direct" in str(excinfo.value)
 
 
-async def test_socks5h_llm_egress_routes_sync_and_async_calls_through_fake_proxy(
+def test_a_loopback_provider_ignores_proxy_variables_and_connects_directly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:3128")
+    endpoint = FakeEndpoint()
+
+    chat_model("lead", _local(tmp_path), network=endpoint.network).invoke("ping")
+
+    assert endpoint.connects == [("localhost", 11434)]
+
+
+@pytest.mark.parametrize("base_url", ["http://localhost:11434/v1", "http://127.0.0.1:8080/v1"])
+async def test_a_loopback_provider_bypasses_the_llm_egress_proxy(
+    tmp_path: Path, base_url: str
+) -> None:
+    config = _config(
+        tmp_path,
+        f'[providers.local]\nbase_url = "{base_url}"\nauth = false\n'
+        '[models]\nlead = "local:qwen3"\n[llm]\negress = "tor"\n'
+        '[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n',
+        key=None,
+    )
+    endpoint = FakeEndpoint()
+
+    model = chat_model("lead", config, network=endpoint.network)
+    model.invoke("ping")
+    await model.ainvoke("ping")
+
+    # Not even a reachability check went to the proxy.
+    host = base_url.split("//")[1].split(":")[0]
+    assert endpoint.connects == [(host, int(base_url.rsplit(":", 1)[1].split("/")[0]))] * 2
+    assert [r.url.scheme for r in endpoint.requests] == ["http", "http"]
+
+
+def _ok(request: httpx.Request) -> httpx.Response:
+    body = json.loads(request.content)
+    return httpx.Response(
+        200,
+        json={
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "created": 0,
+            "model": body["model"],
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "ok"},
+                    "finish_reason": "stop",
+                }
+            ],
+        },
+    )
+
+
+TOR = '[llm]\negress = "tor"\n[egress.profiles.tor]\nurl = "socks5h://analyst:pr0xy-pa55@127.0.0.1:9050"\n'
+
+
+async def test_a_remote_provider_goes_through_the_llm_egress_proxy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     # Under a proxy llm.egress, environment proxy variables are ignored.
-    monkeypatch.setenv("HTTP_PROXY", "http://evil-http.example:8080")
     monkeypatch.setenv("HTTPS_PROXY", "http://evil-https.example:8080")
-    monkeypatch.setenv("ALL_PROXY", "socks5://evil-all.example:1080")
-    monkeypatch.setenv("ANTHROPIC_PROXY", "http://evil-anthropic.example:8080")
-
-    config = _config_with_key(
-        tmp_path,
-        env_key="sk-vante-key",
-        global_toml=(
-            '[llm]\negress = "tor"\n'
-            '[egress.profiles.tor]\nurl = "socks5h://analyst:pr0xy-pa55@127.0.0.1:9050"\n'
-        ),
-    )
-    proxy = FakeProxy(_ok_proxy_response, protocol="socks5")
+    monkeypatch.setenv("OPENAI_PROXY", "http://evil-openai.example:8080")
+    proxy = FakeProxy(FakeEndpoint(replies=[Reply(text="ok")]).handle, protocol="socks5")
     caplog.set_level(logging.DEBUG)
 
-    model = chat_model("lead", config, network=proxy.sync_backend())
-
-    # Reachability check happened before any LLM call.
-    assert proxy.tcp_connects == [("127.0.0.1", 9050)]
+    model = chat_model(
+        "lead", _config(tmp_path, GATEWAY + LEAD + TOR), network=proxy.sync_backend()
+    )
+    assert proxy.tcp_connects == [("127.0.0.1", 9050)]  # the reachability check
     assert proxy.requests == []
+    assert (await model.ainvoke("ping async")).content == "ok"
+    assert model.invoke("ping sync").content == "ok"
 
-    sync_reply = model.invoke("ping sync")
-    async_reply = await model.ainvoke("ping async")
-
-    assert sync_reply.content == "ok"
-    assert async_reply.content == "ok"
     assert set(proxy.tcp_connects) == {("127.0.0.1", 9050)}
-    assert set(proxy.tunnels) == {Tunnel(host="api.anthropic.com", port=443, by_name=True)}
+    assert set(proxy.tunnels) == {Tunnel(host="gateway.example", port=443, by_name=True)}
     assert set(proxy.credentials) == {("analyst", "pr0xy-pa55")}
-    assert [(r.method, r.url.host, r.url.path) for r in proxy.requests] == [
-        ("POST", "api.anthropic.com", "/v1/messages"),
-        ("POST", "api.anthropic.com", "/v1/messages"),
-    ]
-    assert "setup_socks5_connection" in caplog.text
+    assert [r.url.path for r in proxy.requests] == ["/api/v1/chat/completions"] * 2
     assert "pr0xy-pa55" not in caplog.text
-    assert "analyst" not in caplog.text
 
 
-def test_unreachable_llm_proxy_refuses_to_start_with_no_fallback_and_redacts_credentials(
+@pytest.mark.parametrize("host", ["10.0.0.5", "192.168.1.20", "gpu.lan"])
+def test_a_private_address_follows_the_remote_rules(tmp_path: Path, host: str) -> None:
+    config = _config(
+        tmp_path,
+        f'[providers.lab]\nbase_url = "https://{host}:8443/v1"\nauth = false\n'
+        '[models]\nlead = "lab:llama"\n' + TOR,
+        key=None,
+    )
+    proxy = FakeProxy(FakeEndpoint(replies=[Reply(text="ok")]).handle, protocol="socks5")
+
+    chat_model("lead", config, network=proxy.sync_backend()).invoke("ping")
+
+    assert proxy.tunnels == [Tunnel(host=host, port=8443, by_name=host == "gpu.lan")]
+
+
+def test_an_unreachable_llm_proxy_refuses_with_no_fallback_and_redacts_credentials(
     tmp_path: Path,
 ) -> None:
-    url = "socks5h://analyst:s3cret@proxy.example:1080"
-    config = _config_with_key(
+    url = "socks5h://analyst:s3cret-pw@proxy.example:1080"
+    config = _config(
         tmp_path,
-        env_key="sk-vante-key",
-        global_toml=f'[llm]\negress = "corp"\n[egress.profiles.corp]\nurl = "{url}"\n',
+        GATEWAY + LEAD + f'[llm]\negress = "corp"\n[egress.profiles.corp]\nurl = "{url}"\n',
     )
-    proxy = FakeProxy(_ok_proxy_response, reachable=False, refusal=f"can't connect to {url}")
+    proxy = FakeProxy(_ok, reachable=False, refusal=f"can't connect to {url}")
 
     with pytest.raises(LlmError) as excinfo:
         chat_model("lead", config, network=proxy.sync_backend())
 
     message = str(excinfo.value)
-    assert "corp" in message
     assert "socks5h://***@proxy.example:1080" in message
     assert "refused rather than sent direct" in message
-    assert "s3cret" not in message
-    assert "analyst" not in message
+    assert "s3cret-pw" not in message
     assert proxy.tcp_connects == [("proxy.example", 1080)]
     assert proxy.requests == []
 
 
-async def test_llm_proxy_dropping_after_setup_fails_closed_with_no_fallback(
-    tmp_path: Path,
-) -> None:
-    config = _config_with_key(
-        tmp_path,
-        env_key="sk-vante-key",
-        global_toml=(
-            '[llm]\negress = "tor"\n[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n'
-        ),
+async def test_an_llm_proxy_dropping_later_fails_closed(tmp_path: Path) -> None:
+    proxy = FakeProxy(FakeEndpoint(replies=[Reply(text="ok")]).handle, protocol="socks5")
+    model = chat_model(
+        "lead", _config(tmp_path, GATEWAY + LEAD + TOR), network=proxy.sync_backend()
     )
-    proxy = FakeProxy(_ok_proxy_response, protocol="socks5")
-    model = chat_model("lead", config, network=proxy.sync_backend())
 
     proxy.reachable = False
-    with pytest.raises(anthropic.APIConnectionError):
+    with pytest.raises(openai.APIConnectionError):
         model.invoke("sync while down")
-    with pytest.raises(anthropic.APIConnectionError):
+    with pytest.raises(openai.APIConnectionError):
         await model.ainvoke("async while down")
 
-    # Every connection attempt targeted the proxy, never api.anthropic.com directly.
     assert set(proxy.tcp_connects) == {("127.0.0.1", 9050)}
     assert proxy.requests == []
 
 
-async def test_investigation_and_adapter_tor_egress_leaves_llm_calls_direct(
-    tmp_path: Path,
-) -> None:
-    config = _config_with_key(
+def test_adapter_egress_leaves_llm_calls_direct(tmp_path: Path) -> None:
+    config = _config(
         tmp_path,
-        env_key="sk-vante-key",
-        global_toml='[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n',
+        GATEWAY + LEAD + '[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n',
         project_toml='[egress]\nprofile = "tor"\n[egress.adapters]\ndns = "tor"\n',
         investigation_toml='[egress]\nprofile = "tor"\n',
     )
-    assert config.egress.profile == "tor"
-    assert config.llm.egress == "direct"
+    endpoint = FakeEndpoint()
 
-    direct_net = FakeProxy(_ok_proxy_response, protocol="direct")
-    model = chat_model("lead", config, network=direct_net.sync_backend())
+    chat_model("lead", config, network=endpoint.network).invoke("ping")
 
-    sync_reply = model.invoke("ping sync")
-    async_reply = await model.ainvoke("ping async")
-
-    assert sync_reply.content == "ok"
-    assert async_reply.content == "ok"
-    assert set(direct_net.tcp_connects) == {("api.anthropic.com", 443)}
-    assert direct_net.tunnels == []
-    assert len(direct_net.requests) == 2
-
-
-async def test_llm_egress_uses_its_own_proxy_even_when_investigation_selects_another(
-    tmp_path: Path,
-) -> None:
-    config = _config_with_key(
-        tmp_path,
-        env_key="sk-vante-key",
-        global_toml=(
-            '[llm]\negress = "corp"\n'
-            '[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n'
-            '[egress.profiles.corp]\nurl = "socks5h://proxy.corp.example:3128"\n'
-        ),
-        investigation_toml='[egress]\nprofile = "tor"\n',
-    )
-    proxy = FakeProxy(_ok_proxy_response, protocol="socks5")
-
-    model = chat_model("lead", config, network=proxy.sync_backend())
-    reply = await model.ainvoke("ping")
-
-    assert reply.content == "ok"
-    assert set(proxy.tcp_connects) == {("proxy.corp.example", 3128)}
+    assert endpoint.connects == [("gateway.example", 443)]
 
 
 @pytest.mark.parametrize(
-    ("url", "sync_pool", "async_pool"),
+    ("toml", "sync_pool", "async_pool"),
     [
-        (None, httpcore2.ConnectionPool, httpcore2.AsyncConnectionPool),
-        ("socks5h://127.0.0.1:9050", httpcore2.SOCKSProxy, httpcore2.AsyncSOCKSProxy),
+        ("", httpcore2.ConnectionPool, httpcore2.AsyncConnectionPool),
+        (TOR, httpcore2.SOCKSProxy, httpcore2.AsyncSOCKSProxy),
     ],
 )
-def test_real_httpx2_transports_are_built_for_llm_egress(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    url: str | None,
-    sync_pool: type,
-    async_pool: type,
+def test_real_httpx2_transports_are_built_for_the_llm_egress(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, toml: str, sync_pool: type, async_pool: type
 ) -> None:
-    global_toml = (
-        "" if url is None else f'[llm]\negress = "p"\n[egress.profiles.p]\nurl = "{url}"\n'
+    # Skip the live TCP check while building the real transports (network=None).
+    monkeypatch.setattr(
+        "vante.llm_transport.check_reachable_sync", lambda egress, network=None: None
     )
-    config = _config_with_key(tmp_path, env_key="sk-vante-key", global_toml=global_toml)
-    if url is not None:
-        # Skip the live TCP probe while exercising the real httpx2 transport builder (network=None).
-        monkeypatch.setattr(llm, "check_reachable_sync", lambda egress, network=None: None)
 
-    model = chat_model("lead", config)
-    assert isinstance(model, ChatAnthropic)
-    sync_transport = model._client._client._transport
-    async_transport = model._async_client._client._transport
-    assert isinstance(sync_transport, httpx2.HTTPTransport)
-    assert isinstance(async_transport, httpx2.AsyncHTTPTransport)
-    assert type(sync_transport._pool) is sync_pool
-    assert type(async_transport._pool) is async_pool
+    model = chat_model("lead", _config(tmp_path, GATEWAY + LEAD + toml))
+
+    assert isinstance(model, ChatOpenAI)
+    assert model.root_client is not None
+    assert model.root_async_client is not None
+    clients = (model.root_client._client, model.root_async_client._client)
+    assert type(clients[0]._transport._pool) is sync_pool
+    assert type(clients[1]._transport._pool) is async_pool
+    assert clients[0].follow_redirects is False
+    assert clients[1].follow_redirects is False
 
 
-def test_llm_test_network_seam_fails_closed_if_httpx2_moves_its_pool(
+def test_the_test_network_seam_fails_closed_if_httpx2_moves_its_pool(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class Moved(httpx2.HTTPTransport):
@@ -489,8 +585,163 @@ def test_llm_test_network_seam_fails_closed_if_httpx2_moves_its_pool(
             self._renamed_pool = self.__dict__.pop("_pool")
 
     monkeypatch.setattr(httpx2, "HTTPTransport", Moved)
-    config = _config_with_key(tmp_path, env_key="sk-vante-key")
-    direct_net = FakeProxy(_ok_proxy_response, protocol="direct")
 
     with pytest.raises(LlmError, match="can't put the test network under"):
-        chat_model("lead", config, network=direct_net.sync_backend())
+        chat_model("lead", _config(tmp_path), network=FakeEndpoint().network)
+
+
+# Redaction
+
+
+def test_a_key_split_across_streamed_chunks_is_redacted(tmp_path: Path) -> None:
+    store_provider_key("gateway", GATEWAY_URL, "sk-keychain-echoed-secret")
+    endpoint = FakeEndpoint(
+        replies=[Reply(text="", chunks=["your key is sk-keychain-", "echoed-", "secret, right?"])]
+    )
+    model = chat_model("lead", _config(tmp_path, key=None), network=endpoint.network)
+
+    stream = process_redactor().text_stream()
+    shown = "".join(stream.feed(str(chunk.content)) for chunk in model.stream("echo")) + (
+        stream.flush()
+    )
+
+    assert "sk-keychain-echoed-secret" not in shown
+    assert shown == "your key is [REDACTED:providers.gateway.api_key], right?"
+
+
+def test_an_llm_error_never_shows_a_key(tmp_path: Path) -> None:
+    key = "sk-gw-key-in-a-url-1234"
+    url = f"socks5h://u:{key}@proxy.example:1080"
+    config = _config(
+        tmp_path,
+        GATEWAY + LEAD + f'[llm]\negress = "corp"\n[egress.profiles.corp]\nurl = "{url}"\n',
+    )
+    proxy = FakeProxy(_ok, reachable=False, refusal=f"refused {key}")
+
+    with pytest.raises(LlmError) as excinfo:
+        chat_model("lead", config, network=proxy.sync_backend())
+
+    assert key not in str(excinfo.value)
+
+
+# Verification probe
+
+
+def test_the_probe_gets_the_models_resource_with_the_key_and_requests_no_inference(
+    tmp_path: Path,
+) -> None:
+    endpoint = FakeEndpoint()
+
+    result = probe_provider("gateway", _config(tmp_path), network=endpoint.network)
+
+    assert result.status is ProbeStatus.CONNECTED
+    assert result.http_status == 200
+    assert [(r.method, str(r.url)) for r in endpoint.requests] == [
+        ("GET", "https://gateway.example/api/v1/models")
+    ]
+    assert endpoint.authorizations() == [f"Bearer {GATEWAY_KEY}"]
+    assert endpoint.chat_requests() == []
+    assert "fake-model" not in result.detail  # the body is discarded, availability unclaimed
+
+
+def test_the_probe_of_a_loopback_server_without_auth_sends_no_authorization(
+    tmp_path: Path,
+) -> None:
+    endpoint = FakeEndpoint()
+
+    result = probe_provider("local", _local(tmp_path), network=endpoint.network)
+
+    assert result.status is ProbeStatus.CONNECTED
+    assert [str(r.url) for r in endpoint.requests] == ["http://localhost:11434/v1/models"]
+    assert endpoint.authorizations() == [None]
+
+
+@pytest.mark.parametrize(
+    ("status", "outcome"),
+    [
+        (401, ProbeStatus.AUTH_REJECTED),
+        (403, ProbeStatus.AUTH_REJECTED),
+        (404, ProbeStatus.INCONCLUSIVE),
+        (405, ProbeStatus.INCONCLUSIVE),
+        (500, ProbeStatus.INCONCLUSIVE),
+    ],
+)
+def test_the_probe_tells_auth_errors_from_inconclusive_answers(
+    tmp_path: Path, status: int, outcome: ProbeStatus
+) -> None:
+    endpoint = FakeEndpoint(models_status=status)
+
+    result = probe_provider("gateway", _config(tmp_path), network=endpoint.network)
+
+    assert result.status is outcome
+    assert result.http_status == status
+    assert str(status) in result.detail
+
+
+def test_the_probe_never_follows_a_redirect(tmp_path: Path) -> None:
+    endpoint = FakeEndpoint(redirect_to="https://elsewhere.example/v1/models")
+
+    result = probe_provider("gateway", _config(tmp_path), network=endpoint.network)
+
+    assert result.status is ProbeStatus.INCONCLUSIVE
+    assert result.http_status == 307
+    assert "redirect" in result.detail
+    assert len(endpoint.requests) == 1
+
+
+def test_the_probe_can_check_a_key_that_isnt_stored_yet(tmp_path: Path) -> None:
+    endpoint = FakeEndpoint()
+
+    probe_provider(
+        "gateway", _config(tmp_path, key=None), key="sk-typed-in-setup", network=endpoint.network
+    )
+
+    assert endpoint.authorizations() == ["Bearer sk-typed-in-setup"]
+
+
+def test_the_probe_reports_an_unreachable_endpoint(tmp_path: Path) -> None:
+    endpoint = FakeEndpoint()
+    endpoint.proxy.reachable = False
+
+    result = probe_provider("gateway", _config(tmp_path), network=endpoint.network)
+
+    assert result.status is ProbeStatus.UNREACHABLE
+    assert "gateway.example" in result.detail
+
+
+def test_the_probe_takes_the_llm_egress_proxy(tmp_path: Path) -> None:
+    proxy = FakeProxy(lambda r: httpx.Response(200, json={"data": []}), protocol="socks5")
+
+    result = probe_provider(
+        "gateway", _config(tmp_path, GATEWAY + LEAD + TOR), network=proxy.sync_backend()
+    )
+
+    assert result.status is ProbeStatus.CONNECTED
+    assert proxy.tunnels == [Tunnel(host="gateway.example", port=443, by_name=True)]
+
+
+def test_the_probe_refuses_a_provider_it_cannot_use(tmp_path: Path) -> None:
+    endpoint = FakeEndpoint()
+
+    missing_key = probe_provider("gateway", _config(tmp_path, key=None), network=endpoint.network)
+    undefined = probe_provider("nowhere", _config(tmp_path), network=endpoint.network)
+
+    assert missing_key.status is ProbeStatus.REFUSED
+    assert "no API key" in missing_key.detail
+    assert undefined.status is ProbeStatus.REFUSED
+    assert "nowhere" in undefined.detail
+    assert endpoint.requests == []
+
+
+def test_the_probe_never_shows_the_key(tmp_path: Path) -> None:
+    key = "sk-probe-secret-123456"
+    endpoint = FakeEndpoint()
+    endpoint.handle = lambda request: httpx.Response(  # type: ignore[method-assign]
+        401, json={"error": {"message": f"bad key {key}"}}
+    )
+    endpoint.proxy.handler = endpoint.handle
+
+    result = probe_provider("gateway", _config(tmp_path, key=key), network=endpoint.network)
+
+    assert result.status is ProbeStatus.AUTH_REJECTED
+    assert key not in result.detail

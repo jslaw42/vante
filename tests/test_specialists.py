@@ -188,7 +188,7 @@ def test_missing_required_key_is_refused_naming_the_file_and_key(
         ),
         ('accepts = ["domain"]', "accepts = []", "accepts"),
         ('adapters = ["dns", "subfinder"]', "adapters = []", "adapters"),
-        ('adapters = ["dns", "subfinder"]', 'adapters = ["dns"]\nmodel = "openai:gpt-5"', "model"),
+        ('adapters = ["dns", "subfinder"]', 'adapters = ["dns"]\nmodel = "gpt-5"', "model"),
         ('adapters = ["dns", "subfinder"]', 'adapters = ["dns"]\nmax_steps = 0', "max_steps"),
         ('adapters = ["dns", "subfinder"]', 'adapters = ["dns"]\nmax_steps = true', "max_steps"),
         ('adapters = ["dns", "subfinder"]', 'adapters = ["dns"]\nmax_steps = "20"', "max_steps"),

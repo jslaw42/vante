@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 from fake_containers import FakeContainerCli
-from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
 from langchain_core.messages import ToolMessage
 from test_adapters_dns import RESOLVER, replay_fixtures
 from test_container_runner import DIGEST, FOUND_WWW, REGISTRY_FIXTURES
@@ -30,6 +30,7 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(name)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
     monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx.MockTransport(replay_fixtures))
     monkeypatch.setattr(
         cli,
@@ -100,6 +101,7 @@ def test_dev_lead_runs_dns_and_subfinder_prints_report_links_evidence_and_propos
         ]
     )
     monkeypatch.setattr(llm, "test_chat_model", lambda *_: fake)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
 
     new_investigation("acme", "domain:example.com")
     approve_lead(project, "l1")
@@ -171,6 +173,7 @@ def test_dev_lead_treats_pullable_adapters_as_unavailable_with_pull_hint(
         ]
     )
     monkeypatch.setattr(llm, "test_chat_model", lambda *_: fake)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
 
     new_investigation("acme", "domain:example.com")
     approve_lead(project, "l1")
@@ -201,6 +204,7 @@ def test_dev_lead_exits_nonzero_when_lead_fails(
         ]
     )
     monkeypatch.setattr(llm, "test_chat_model", lambda *_: fake)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
 
     new_investigation("acme", "domain:example.com")
     approve_lead(project, "l1")

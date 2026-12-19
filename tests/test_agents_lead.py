@@ -10,7 +10,7 @@ from typing import Any, override
 
 import pytest
 from fake_containers import FakeContainerCli
-from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
 from langchain_core.messages import (
     AIMessage,
@@ -53,6 +53,7 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         if name.startswith("VANTE_"):
             monkeypatch.delenv(name)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
 
 
 @pytest.fixture
@@ -79,6 +80,7 @@ def install_model(
     factory: Callable[[ModelRole, Config, str], ScriptedChatModel],
 ) -> None:
     monkeypatch.setattr(llm, "test_chat_model", factory)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
 
 
 async def test_chat_turn_calls_graph_tool_streams_reply_records_usage_and_builds_system_prompt(
@@ -1174,7 +1176,8 @@ async def test_lead_agent_redacts_secrets_in_chat_and_brief(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     api_key = "sk-ant-fixture-value-9876543210"
-    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", api_key)
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", api_key)
     reg = fixture_registry()
     containers = FakeContainerCli()
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
@@ -1231,7 +1234,8 @@ async def test_streaming_redacts_secret_split_across_four_char_chunks(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     api_key = "sk-ant-split-secret-9876543210"
-    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", api_key)
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", api_key)
     reg = fixture_registry()
     containers = FakeContainerCli()
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
@@ -1258,7 +1262,7 @@ async def test_streaming_redacts_secret_split_across_four_char_chunks(
     assert all(api_key not in chunk for chunk in emitted)
     joined = "".join(emitted)
     assert api_key not in joined
-    assert joined == "Found key [REDACTED:providers.anthropic.api_key] in output."
+    assert joined == "Found key [REDACTED:providers.gateway.api_key] in output."
     assert result.reply == joined
 
 
@@ -1386,7 +1390,8 @@ async def test_chat_turn_redacts_analyst_input_and_propose_lead_tool_errors_befo
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     api_key = "sk-ant-prompt-secret-9876543210"
-    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", api_key)
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", api_key)
     reg = fixture_registry()
     containers = FakeContainerCli()
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
@@ -1436,7 +1441,7 @@ async def test_chat_turn_redacts_analyst_input_and_propose_lead_tool_errors_befo
     first_human = fake.calls[0].messages[1]
     assert isinstance(first_human, HumanMessage)
     assert api_key not in str(first_human.content)
-    assert "[REDACTED:providers.anthropic.api_key]" in str(first_human.content)
+    assert "[REDACTED:providers.gateway.api_key]" in str(first_human.content)
 
     # ToolException messages echoed back from propose_lead must also be redacted.
     tool_msgs = [m for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
@@ -1444,7 +1449,7 @@ async def test_chat_turn_redacts_analyst_input_and_propose_lead_tool_errors_befo
     for msg in tool_msgs:
         content = str(msg.content)
         assert api_key not in content
-        assert "[REDACTED:providers.anthropic.api_key]" in content
+        assert "[REDACTED:providers.gateway.api_key]" in content
 
 
 async def test_graph_recursion_error_is_wrapped_in_lead_agent_error(

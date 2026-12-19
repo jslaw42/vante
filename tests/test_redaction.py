@@ -156,8 +156,11 @@ def test_process_secrets_cover_config_fields_url_passwords_and_keychain_keys(
         '[keys]\nshodan = "shodan-from-toml-123"\nshort = "tiny123"\n',
         encoding="utf-8",
     )
+    config_file.write_text(
+        config_file.read_text() + '[providers.gateway]\nbase_url = "https://gw.example/v1"\n'
+    )
     fake_keyring.set_password(
-        KEYRING_SERVICE, "providers.anthropic.api_key", "sk-ant-keychain-8888"
+        KEYRING_SERVICE, "providers.gateway.api_key@https://gw.example/v1", "sk-gw-keychain-8888"
     )
     fake_keyring.set_password(KEYRING_SERVICE, "keys.hibp", "hibp-keychain-7777")
     env = {"XDG_CONFIG_HOME": str(xdg)}
@@ -166,10 +169,10 @@ def test_process_secrets_cover_config_fields_url_passwords_and_keychain_keys(
     adapter_key("hibp", load_config(env=env))
 
     assert process_redactor().redact_text(
-        "llm=sk-ant-keychain-8888 shodan=shodan-from-toml-123 hibp=hibp-keychain-7777 "
+        "llm=sk-gw-keychain-8888 shodan=shodan-from-toml-123 hibp=hibp-keychain-7777 "
         "dns=dns-pass-9999 proxy=p@ssword123 enc=p%40ssword123 short=tiny123 sp=s@cret se=s%40cret"
     ) == (
-        "llm=[REDACTED:providers.anthropic.api_key] "
+        "llm=[REDACTED:providers.gateway.api_key] "
         "shodan=[REDACTED:keys.shodan] "
         "hibp=[REDACTED:keys.hibp] "
         "dns=[REDACTED:dns.resolver] "
@@ -203,22 +206,29 @@ def test_process_secrets_ignore_an_unavailable_keychain(tmp_path: Path) -> None:
     assert process_redactor().redact_text("shodan-env-secret-1") == "[REDACTED:keys.shodan]"
 
 
-def test_process_secrets_read_each_providers_keychain_key_by_its_own_config(
-    tmp_path: Path, fake_keyring: MemoryKeyring, monkeypatch: pytest.MonkeyPatch
+def test_process_secrets_read_each_providers_key_by_its_own_config_and_endpoint(
+    tmp_path: Path, fake_keyring: MemoryKeyring
 ) -> None:
-    from vante import keys
-
-    monkeypatch.setattr(keys, "KNOWN_PROVIDERS", ("anthropic", "second"))
-    fake_keyring.set_password(KEYRING_SERVICE, "providers.second.api_key", "second-keychain-42")
+    fake_keyring.set_password(
+        KEYRING_SERVICE, "providers.second.api_key@https://second.example/v1", "second-keychain-42"
+    )
+    fake_keyring.set_password(
+        KEYRING_SERVICE, "providers.second.api_key@https://old.example/v1", "old-endpoint-key-43"
+    )
     env = {
         "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
-        "VANTE_PROVIDERS__ANTHROPIC__API_KEY": "sk-ant-env-key-41",
+        "VANTE_PROVIDERS__FIRST__BASE_URL": "https://first.example/v1",
+        "VANTE_PROVIDERS__FIRST__API_KEY": "first-env-key-41",
+        "VANTE_PROVIDERS__SECOND__BASE_URL": "https://second.example/v1",
     }
 
     register_process_secrets(env)
 
-    assert process_redactor().redact_text("a=sk-ant-env-key-41 b=second-keychain-42") == (
-        "a=[REDACTED:providers.anthropic.api_key] b=[REDACTED:providers.second.api_key]"
+    assert process_redactor().redact_text(
+        "a=first-env-key-41 b=second-keychain-42 c=old-endpoint-key-43"
+    ) == (
+        "a=[REDACTED:providers.first.api_key] b=[REDACTED:providers.second.api_key] "
+        "c=old-endpoint-key-43"
     )
 
 
@@ -299,18 +309,23 @@ def test_process_secrets_cover_the_bundled_adapters_by_default(
 def test_keychain_keys_resolved_later_are_registered_on_process_redactor(
     tmp_path: Path, fake_keyring: MemoryKeyring
 ) -> None:
-    config = load_config(env={"XDG_CONFIG_HOME": str(tmp_path / "xdg")})
+    config = load_config(
+        env={
+            "XDG_CONFIG_HOME": str(tmp_path / "xdg"),
+            "VANTE_PROVIDERS__GATEWAY__BASE_URL": "https://gw.example/v1",
+        }
+    )
     configure_redactor(config)
     fake_keyring.set_password(KEYRING_SERVICE, "keys.shodan", "shodan-late-keychain")
     fake_keyring.set_password(
-        KEYRING_SERVICE, "providers.anthropic.api_key", "sk-ant-late-keychain"
+        KEYRING_SERVICE, "providers.gateway.api_key@https://gw.example/v1", "sk-gw-late-keychain"
     )
 
     assert adapter_key("shodan", config) == "shodan-late-keychain"
-    assert provider_key("anthropic", config) == "sk-ant-late-keychain"
+    assert provider_key("gateway", config) == "sk-gw-late-keychain"
 
-    assert process_redactor().redact_text("shodan-late-keychain sk-ant-late-keychain") == (
-        "[REDACTED:keys.shodan] [REDACTED:providers.anthropic.api_key]"
+    assert process_redactor().redact_text("shodan-late-keychain sk-gw-late-keychain") == (
+        "[REDACTED:keys.shodan] [REDACTED:providers.gateway.api_key]"
     )
     reset_redactor()
     assert process_redactor().is_empty
@@ -1898,10 +1913,17 @@ def test_an_invalid_global_config_still_redacts_its_and_the_keychains_secrets(
     runner = CliRunner()
     assert runner.invoke(app, ["init"]).exit_code == 0
     in_file, in_env = "fixture-file-secret-12", "fixture-env-secret-13"
-    in_keychain = "sk-ant-keychain-secret-14"
-    _global_config(tmp_path, monkeypatch, f'[keys]\nhibp = "{in_file}"\n[container]\ncli = 42\n')
+    in_keychain = "sk-gw-keychain-secret-14"
+    _global_config(
+        tmp_path,
+        monkeypatch,
+        f'[keys]\nhibp = "{in_file}"\n[container]\ncli = 42\n'
+        '[providers.gateway]\nbase_url = "https://gw.example/v1/"\n',
+    )
     monkeypatch.setenv("VANTE_KEYS__SHODAN", in_env)
-    fake_keyring.set_password(KEYRING_SERVICE, "providers.anthropic.api_key", in_keychain)
+    fake_keyring.set_password(
+        KEYRING_SERVICE, "providers.gateway.api_key@https://gw.example/v1", in_keychain
+    )
     purpose = f"quotes {in_file}, {in_env} and {in_keychain}"
 
     result = runner.invoke(app, ["inv", "new", "case", "--purpose", purpose])

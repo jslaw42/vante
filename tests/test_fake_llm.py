@@ -91,7 +91,9 @@ async def test_scripted_fake_works_async_and_injects_through_llm_hook(
         ]
     )
     monkeypatch.setattr(llm, "test_chat_model", lambda role, cfg, model: fake)
-    config = load_config(env={"XDG_CONFIG_HOME": str(tmp_path / "xdg")})
+    config = load_config(
+        env={"XDG_CONFIG_HOME": str(tmp_path / "xdg"), "VANTE_MODELS__LEAD": "fake:model"}
+    )
 
     model = llm.chat_model("specialist", config)
     bound = model.bind_tools([lookup_dns])

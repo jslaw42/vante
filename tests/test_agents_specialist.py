@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 import pytest
 from fake_containers import FakeContainerCli, jsonl
-from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
 from langchain_core.messages import AIMessage, ToolMessage
 from test_adapters_dns import RESOLVER, replay_fixtures
 
@@ -58,6 +58,7 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(name)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
 
 
 @pytest.fixture
@@ -83,6 +84,7 @@ def install_model(
     factory: Callable[[ModelRole, Config, str], ScriptedChatModel],
 ) -> None:
     monkeypatch.setattr(llm, "test_chat_model", factory)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
 
 
 async def create_running_lead(
@@ -164,7 +166,7 @@ async def test_specialist_runs_dns_and_subfinder_queries_graph_and_finishes_with
         assert outcome.report == "Mapped example.com via dns and subfinder."
         assert outcome.error is None
         assert fake.exhausted
-        assert seen_models == [(ModelRole.SPECIALIST, config.models.specialist)]
+        assert seen_models == [(ModelRole.SPECIALIST, FAKE_LEAD)]
 
         # Specialists have graph tools, run_adapter and finish, and NO propose_lead.
         bound = set(fake.calls[0].tool_names)
@@ -191,7 +193,7 @@ async def test_specialist_runs_dns_and_subfinder_queries_graph_and_finishes_with
         assert len(usage) == 4
         assert all(row.lead == lead.id for row in usage)
         assert all(row.role == "specialist" for row in usage)
-        assert all(row.model == config.models.specialist for row in usage)
+        assert all(row.model == FAKE_LEAD for row in usage)
         assert [(row.input_tokens, row.output_tokens) for row in usage] == [
             (100, 20),
             (150, 25),

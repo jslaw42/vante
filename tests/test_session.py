@@ -11,7 +11,7 @@ from typing import Any, override
 import httpx
 import pytest
 from fake_containers import DAEMON_DOWN, FakeContainerCli, jsonl
-from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 from prompt_toolkit.input import create_pipe_input
@@ -68,6 +68,7 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(name)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
 
 
 def fixture_registry() -> Registry:
@@ -86,6 +87,7 @@ def install_model(
     factory: Callable[[ModelRole, Config, str], Any],
 ) -> None:
     monkeypatch.setattr(llm, "test_chat_model", factory)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
 
 
 def capture_console() -> tuple[Console, io.StringIO]:
@@ -845,7 +847,8 @@ async def test_history_redacts_configured_secrets(
 ) -> None:
     install_model(monkeypatch, lambda *_: ScriptedChatModel(script=["Noted."]))
     api_key = "sk-ant-top-secret-history-token-987654"
-    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", api_key)
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", api_key)
     project = await setup_project(tmp_path)
     console, _ = capture_console()
 
@@ -871,7 +874,8 @@ async def test_failing_command_prints_redacted_error_and_keeps_session_alive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     api_key = "sk-ant-command-failure-key-55555"
-    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", api_key)
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", api_key)
     project = await setup_project(tmp_path)
     console, buf = capture_console()
 
@@ -1024,7 +1028,8 @@ async def test_completions_refresh_after_background_lead_and_redact_metadata(
             Entity(type=EntityType.PERSON, value=f"Jane {api_key}"),
             evidence=ev,
         )
-    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", api_key)
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", api_key)
 
     fake = ScriptedChatModel(
         script=[
@@ -1084,7 +1089,8 @@ async def test_failed_background_task_is_reported_redacted_in_session(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     api_key = "sk-ant-bg-failure-key-77777"
-    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", api_key)
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", api_key)
     project = await setup_project(tmp_path)
     fake = ScriptedChatModel(
         script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
@@ -1384,7 +1390,8 @@ async def test_provider_error_is_redacted_and_commands_still_work(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", "sensitive-key")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", "sensitive-key")
     project = await setup_project(tmp_path)
 
     def fail(*_: Any) -> None:

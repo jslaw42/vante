@@ -2,32 +2,28 @@
 
 `run_setup` checks the container runtime with `vante doctor`'s checks, shows how much the
 pinned images that aren't pulled yet download and pulls them through `vante tools pull`'s
-code, stores the LLM provider's API key in the OS keychain once one cheap authenticated
-request has accepted it, and writes default models to the global config where it names none
-(ADR-0020, ADR-0025). Each step shows what is done already and asks only about the rest.
+code, and stores the API key of each provider the configured models use in the OS keychain
+once the provider's models resource has accepted it (ADR-0020, ADR-0025). Each step shows
+what is done already and asks only about the rest.
 
 The key goes only into the OS keychain: never into the global config, a log or the output.
 Without a usable keychain, setup explains how to set the ``VANTE_*`` variable instead and
 writes the key nowhere. Besides the image pulls, the key check is the only thing that reaches
-the network, and it goes through `vante.llm.chat_model`, so it takes the LLM's egress.
+the network, and it is `vante.llm_transport.probe_provider`, so it takes the LLM's route and
+never requests inference.
 """
 
 import asyncio
-import os
-import tempfile
-import tomllib
-from collections.abc import Mapping, MutableMapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
 
 import keyring.errors
-import tomlkit
-import tomlkit.exceptions
 
 from vante.adapters.base import RunnerError
 from vante.adapters.images import PinnedImage, download_size
 from vante.adapters.registry import Registry
-from vante.config import Config, ModelRole, ModelsSettings
+from vante.config import Config, ConfigError, ModelRole
 from vante.container_runner import ContainerCli, PullError
 from vante.doctor import (
     Check,
@@ -38,13 +34,13 @@ from vante.doctor import (
     provider_key_check,
 )
 from vante.keys import (
-    PROVIDER_NAMES,
     configured_providers,
     keychain_chains_a_file_keyring,
     keychain_entry,
     keychain_usable,
     provider_account,
     provider_key_variable,
+    provider_label,
     store_provider_key,
 )
 from vante.redaction import register_secret
@@ -72,10 +68,6 @@ class Prompter(Protocol):
         ...
 
 
-class SetupError(Exception):
-    """Setup can't do a step without risking what the analyst already has."""
-
-
 def run_setup(
     prompter: Prompter,
     *,
@@ -96,12 +88,13 @@ def run_setup(
     runtime = asyncio.run(check_runtime(containers, Path(config.container.cli).name))
     prompter.report("Container runtime", runtime.checks)
     images = _images(prompter, registry, containers, config, runtime, minimal=minimal)
+    models = _models(prompter, config, global_config)
+    prompter.report("LLM provider", ignored_variables(env))
     providers = [
-        _provider(prompter, provider, config, env, verify=verify)
-        for provider in configured_providers(config)
+        _provider(prompter, alias, config, env, verify=verify)
+        for alias in configured_providers(config)
     ]
-    models = _models(prompter, global_config)
-    return runtime.usable and images and all(providers) and models
+    return runtime.usable and images and models and all(providers)
 
 
 def _images(
@@ -200,45 +193,54 @@ def _count(number: int, noun: str) -> str:
 
 def _provider(
     prompter: Prompter,
-    provider: str,
+    alias: str,
     config: Config,
     env: Mapping[str, str] | None,
     *,
     verify: bool,
 ) -> bool:
-    """Make sure `provider`'s key resolves, asking for one and storing it if it doesn't."""
-    ignored = ignored_variables(provider, env)
-    configured = provider_key_check(provider, config, env)
-    if configured.status is Status.OK:
-        prompter.report("LLM provider", [*ignored, configured])
-        return True
-    prompter.report("LLM provider", ignored)
+    """Make sure `alias`'s key resolves, asking for one and storing it if it doesn't."""
+    configured = provider_key_check(alias, config, env)
+    provider = config.providers.get(alias)
+    if configured.status is Status.OK or provider is None:
+        prompter.report(None, [configured])
+        return configured.status is Status.OK
     if not keychain_usable():
-        prompter.report(None, [_no_keychain(provider)])
+        prompter.report(None, [_no_keychain(alias)])
         return False
-    key = prompter.secret(f"{PROVIDER_NAMES[provider]} API key (input is hidden)").strip()
+    question = f"API key for provider {alias} ({provider.base_url}) (input is hidden)"
+    key = prompter.secret(question).strip()
     if key:
-        register_secret(provider_account(provider), key)  # verifying it may echo it (ADR-0014)
+        register_secret(provider_label(alias), key)  # verifying it may echo it (ADR-0014)
     if not key:
         detail = "no key entered; run `vante setup` again to enter one"
-        prompter.report(None, [Check(name=provider, status=Status.FAILED, detail=detail)])
+        prompter.report(None, [Check(name=alias, status=Status.FAILED, detail=detail)])
         return False
     if verify:
-        from vante import llm  # loads LangChain, which only this step needs
+        from vante.llm_transport import ProbeStatus, probe_provider
 
-        problem = llm.check_provider_key(provider, key, config)
-        if problem is not None:
+        result = probe_provider(alias, config, key=key)
+        if result.status is not ProbeStatus.CONNECTED:
+            if result.status is ProbeStatus.AUTH_REJECTED:
+                problem = "the provider refused the key"
+            elif result.status is ProbeStatus.REFUSED:
+                problem = result.detail
+            else:
+                problem = (
+                    f"{result.detail}; run `vante setup` again later, or `vante setup "
+                    "--no-verify` to store the key without checking it"
+                )
             detail = f"not stored: {problem}"
-            prompter.report(None, [Check(name=provider, status=Status.FAILED, detail=detail)])
+            prompter.report(None, [Check(name=alias, status=Status.FAILED, detail=detail)])
             return False
     try:
-        store_provider_key(provider, key)
+        store_provider_key(alias, provider.base_url, key)
     except keyring.errors.KeyringError:
-        prompter.report(None, [_no_keychain(provider)])
+        prompter.report(None, [_no_keychain(alias)])
         return False
     checked = "the key works; stored" if verify else "stored without checking it (--no-verify)"
-    detail = f"{checked} in {keychain_entry(provider_account(provider))}"
-    prompter.report(None, [Check(name=provider, status=Status.OK, detail=detail)])
+    detail = f"{checked} in {keychain_entry(provider_account(alias, provider.base_url))}"
+    prompter.report(None, [Check(name=alias, status=Status.OK, detail=detail)])
     return True
 
 
@@ -261,79 +263,17 @@ def _no_keychain(provider: str) -> Check:
     )
 
 
-def _models(prompter: Prompter, path: Path) -> bool:
-    title = "Global config"
+def _models(prompter: Prompter, config: Config, path: Path) -> bool:
+    """Whether a lead model is configured; vante ships none to default to."""
+    title = "Models"
     try:
-        written = write_default_models(path)
-    except (SetupError, OSError) as error:
-        prompter.report(title, [Check(name="models", status=Status.FAILED, detail=str(error))])
-        return False
-    if not written:
-        detail = f"{path} names a model for every role"
-    else:
-        detail = f"wrote the defaults for {_join(written)} to {path}"
-    prompter.report(title, [Check(name="models", status=Status.OK, detail=detail)])
-    return True
-
-
-def write_default_models(path: Path) -> tuple[str, ...]:
-    """Add the default model of every role `path`'s ``[models]`` doesn't name, and return
-    those roles. Leaves everything already in the file as it is, comments included.
-
-    Raises `SetupError` when the file can't take them without changing what it says.
-    """
-    path = path.resolve()
-    text = path.read_text(encoding="utf-8") if path.exists() else ""
-    try:
-        before = tomllib.loads(text)
-        document = tomlkit.parse(text)
-    except (tomllib.TOMLDecodeError, tomlkit.exceptions.ParseError) as error:
-        raise SetupError(f"{path} isn't valid TOML: {error}") from None
-    models = document.get("models")
-    if models is None:
-        models = tomlkit.table()
-        document["models"] = models
-    if not isinstance(models, MutableMapping):
-        raise SetupError(f"{path}: models isn't a table")
-    defaults = ModelsSettings()
-    missing = tuple(role.value for role in ModelRole if role.value not in models)
-    if not missing:
-        return ()
-    for role in missing:
-        models[role] = defaults.for_role(ModelRole(role))
-    updated = tomlkit.dumps(document)
-    expected = {
-        **before,
-        "models": {
-            **before.get("models", {}),
-            **{r: defaults.for_role(ModelRole(r)) for r in missing},
-        },
-    }
-    if tomllib.loads(updated) != expected:
-        raise SetupError(
-            f"vante can't add the default models to {path} without changing what else it says; "
-            f"add {_join(missing)} under [models] yourself"
+        roles = ", ".join(f"{role} {config.models.for_role(role)}" for role in ModelRole)
+    except ConfigError:
+        detail = (
+            f"no lead model is configured; define a provider under [providers.<name>] with its "
+            f'base_url and set [models] lead = "<name>:<model>" in {path}'
         )
-    _replace(path, updated)
-    return missing
-
-
-def _replace(path: Path, text: str) -> None:
-    """Write `path` all at once, keeping its permissions; a new file is readable only by you."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    mode = path.stat().st_mode & 0o777 if path.exists() else 0o600
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            file.write(text)
-        Path(temporary).chmod(mode)
-        Path(temporary).replace(path)
-    except BaseException:
-        Path(temporary).unlink(missing_ok=True)
-        raise
-
-
-def _join(items: Sequence[str]) -> str:
-    if len(items) == 1:
-        return items[0]
-    return f"{', '.join(items[:-1])} and {items[-1]}"
+        prompter.report(title, [Check(name="models", status=Status.FAILED, detail=detail)])
+        return False
+    prompter.report(title, [Check(name="models", status=Status.OK, detail=roles)])
+    return True

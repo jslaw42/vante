@@ -1,10 +1,11 @@
 """API keys: the LLM providers' and the adapters' (ADR-0014, ADR-0025).
 
 A key comes only from vante's secret sources: a ``VANTE_*`` variable or the global config
-(both already merged into `Config`), then the OS keychain under service ``vante``, with the
-key's config path as the account: ``providers.<provider>.api_key`` for a provider's key and
-``keys.<name>`` for an adapter key, one an adapter's manifest lists in `required_keys`.
-Project and investigation configs can't hold one.
+(both already merged into `Config`), then the OS keychain under service ``vante``. An adapter
+key's keychain account is its config path, ``keys.<name>``. A provider's is its config path
+bound to its normalized endpoint, ``providers.<alias>.api_key@<base_url>``, so a provider
+whose base URL changes never sends the old endpoint's key to the new one. A provider with
+``auth = false`` has no key at all. Project and investigation configs can't hold a key.
 
 Every key resolved here is registered with the process redactor, so it is never stored or
 logged unredacted (ADR-0014). Nothing here imports LangChain, so `vante doctor`, `vante setup`
@@ -23,45 +24,51 @@ from vante.adapters import registry as adapter_registry
 from vante.adapters.registry import ContainerAdapter, Registry
 from vante.config import (
     KEYRING_SERVICE,
-    KNOWN_PROVIDERS,
     Config,
     ConfigError,
     ModelRole,
     load_config,
+    normalize_base_url,
     parse_model_id,
     setting_source,
+    unvalidated_provider_endpoints,
     unvalidated_secrets,
 )
 from vante.redaction import configure_redactor, register_secret
 
-PROVIDER_NAMES = {"anthropic": "Anthropic"}
-"""Each LLM provider's name as the analyst reads it."""
-
-PROVIDER_ENDPOINTS = {"anthropic": "https://api.anthropic.com"}
-"""Each LLM provider's own API, the only place vante sends its calls (ADR-0025)."""
-
 
 class IgnoredVariable(Enum):
-    """Why vante ignores one of a provider SDK's variables: what replaces it."""
+    """Why vante ignores one of the OpenAI SDK's or LangChain's variables: what replaces it."""
 
     KEY = "key"
     """A key or a token: vante's own key sources replace it."""
     ENDPOINT = "endpoint"
-    """The URL calls go to: vante pins the provider's own API."""
+    """Where calls go: each provider's own ``base_url`` replaces it."""
     PROXY = "proxy"
     """A proxy: the egress profile ``llm.egress`` names replaces it."""
+    ROUTING = "routing"
+    """An organization, a project, headers or an API flavour: vante sends none of them."""
 
 
-IGNORED_PROVIDER_VARIABLES = {
-    "anthropic": {
-        "ANTHROPIC_API_KEY": IgnoredVariable.KEY,
-        "ANTHROPIC_AUTH_TOKEN": IgnoredVariable.KEY,
-        "ANTHROPIC_BASE_URL": IgnoredVariable.ENDPOINT,
-        "ANTHROPIC_API_URL": IgnoredVariable.ENDPOINT,
-        "ANTHROPIC_PROXY": IgnoredVariable.PROXY,
-    },
+IGNORED_LLM_VARIABLES = {
+    "OPENAI_API_KEY": IgnoredVariable.KEY,
+    "OPENAI_ADMIN_KEY": IgnoredVariable.KEY,
+    "AZURE_OPENAI_API_KEY": IgnoredVariable.KEY,
+    "AZURE_OPENAI_AD_TOKEN": IgnoredVariable.KEY,
+    "LANGSMITH_GATEWAY_API_KEY": IgnoredVariable.KEY,
+    "OPENAI_BASE_URL": IgnoredVariable.ENDPOINT,
+    "OPENAI_API_BASE": IgnoredVariable.ENDPOINT,
+    "AZURE_OPENAI_ENDPOINT": IgnoredVariable.ENDPOINT,
+    "LANGSMITH_GATEWAY": IgnoredVariable.ENDPOINT,
+    "OPENAI_PROXY": IgnoredVariable.PROXY,
+    "OPENAI_ORG_ID": IgnoredVariable.ROUTING,
+    "OPENAI_ORGANIZATION": IgnoredVariable.ROUTING,
+    "OPENAI_PROJECT_ID": IgnoredVariable.ROUTING,
+    "OPENAI_CUSTOM_HEADERS": IgnoredVariable.ROUTING,
+    "OPENAI_API_TYPE": IgnoredVariable.ROUTING,
+    "OPENAI_API_VERSION": IgnoredVariable.ROUTING,
 }
-"""Each provider SDK's variables that vante pins away (ADR-0025), and why; `vante setup` and
+"""The OpenAI SDK's and LangChain's variables that vante pins away, and why; `vante setup` and
 `vante doctor` say so when one is set, so its being ignored isn't a surprise."""
 
 
@@ -81,70 +88,99 @@ def adapter_key(name: str, config: Config) -> str | None:
     return _registered(keyring_account(name), value)
 
 
-def provider_account(provider: str) -> str:
-    """The keychain account `provider`'s API key is stored under: its config key path."""
-    return f"providers.{provider}.api_key"
+def provider_label(alias: str) -> str:
+    """The config path of `alias`'s key, which the redactor names it by."""
+    return f"providers.{alias}.api_key"
 
 
-def provider_key_variable(provider: str) -> str:
-    """The ``VANTE_*`` variable that holds `provider`'s API key."""
-    return f"VANTE_PROVIDERS__{provider.upper()}__API_KEY"
+def provider_account(alias: str, base_url: str) -> str:
+    """The keychain account `alias`'s key is stored under: its config path bound to the
+    normalized `base_url`, so a changed endpoint never finds the old endpoint's key."""
+    return f"{provider_label(alias)}@{normalize_base_url(base_url)}"
 
 
-def ignored_variables_in(provider: str, env: Mapping[str, str]) -> dict[str, IgnoredVariable]:
-    """The variables of `provider`'s SDK that are set in the environment `env`, although vante
-    ignores them, each with why."""
-    return {
-        name: kind
-        for name, kind in IGNORED_PROVIDER_VARIABLES[provider].items()
-        if env.get(name, "")
-    }
+def provider_key_variable(alias: str) -> str:
+    """The ``VANTE_*`` variable that holds `alias`'s API key."""
+    return f"VANTE_PROVIDERS__{alias.upper()}__API_KEY"
 
 
-def provider_key_advice(provider: str) -> str:
-    """How the analyst gives vante `provider`'s provider key, wherever one is missing."""
+def ignored_variables_in(env: Mapping[str, str]) -> dict[str, IgnoredVariable]:
+    """The SDK variables set in the environment `env`, although vante ignores them, each with
+    why."""
+    return {name: kind for name, kind in IGNORED_LLM_VARIABLES.items() if env.get(name, "")}
+
+
+def provider_key_advice(alias: str) -> str:
+    """How the analyst gives vante `alias`'s key, wherever one is missing."""
     return (
-        "run `vante setup` to store one in the OS keychain, or set "
-        f"{provider_key_variable(provider)}"
+        f"run `vante setup` to store one in the OS keychain, or set {provider_key_variable(alias)}"
     )
 
 
 def configured_providers(config: Config) -> list[str]:
-    """The providers of the models `config` selects, in role order."""
-    models = (config.models.for_role(role) for role in ModelRole)
-    return list(dict.fromkeys(parse_model_id(model)[0] for model in models))
+    """The aliases of the models `config` selects for its roles, in role order; none when no
+    lead model is configured."""
+    try:
+        models = [config.models.for_role(role) for role in ModelRole]
+    except ConfigError:
+        return []
+    aliases = []
+    for model in models:
+        with contextlib.suppress(ValueError):
+            aliases.append(parse_model_id(model)[0])
+    return list(dict.fromkeys(aliases))
 
 
-def provider_key(provider: str, config: Config) -> str | None:
-    """`provider`'s API key: ``VANTE_*`` variable > global config > OS keychain.
+def provider_key(alias: str, config: Config) -> str | None:
+    """`alias`'s API key: ``VANTE_*`` variable > global config > OS keychain.
 
-    `load_config` already merges ``VANTE_PROVIDERS__<PROVIDER>__API_KEY`` over the global
-    config's ``[providers.<provider>] api_key`` into `config`. When neither sets it, this
-    checks the OS keychain and treats an unavailable keychain as unset. Any resolved key is
-    registered with the process redactor (ADR-0014).
+    `None` when `alias` isn't defined, has ``auth = false``, or no source has a key; an
+    unavailable keychain counts as none. `load_config` already merges
+    ``VANTE_PROVIDERS__<ALIAS>__API_KEY`` over the global config into `config`. Any resolved key
+    is registered with the process redactor (ADR-0014).
     """
-    return _registered(provider_account(provider), _configured_provider_key(provider, config))
+    provider = config.providers.get(alias)
+    if provider is None or not provider.auth:
+        return None
+    configured = None if provider.api_key is None else provider.api_key.get_secret_value()
+    value = (
+        configured
+        if configured is not None
+        else _from_keychain(provider_account(alias, provider.base_url))
+    )
+    if value is not None:
+        register_secret(provider_label(alias), value)
+    return value
 
 
 def provider_key_source(
-    provider: str, config: Config, *, env: Mapping[str, str] | None = None
+    alias: str, config: Config, *, env: Mapping[str, str] | None = None
 ) -> str | None:
-    """Where `provider_key` finds `provider`'s key, or `None` if it finds none. Names the
-    source, never the key.
+    """Where `provider_key` finds `alias`'s key, or `None` if it finds none. Names the source,
+    never the key.
 
     `env` is the process environment `config` was loaded from; the real one when `None`.
     """
-    if _configured_provider_key(provider, config) is not None:
-        source = setting_source(provider_account(provider), env=env)
-        return source or "the global config"
-    if _from_keychain(provider_account(provider)) is None:
+    provider = config.providers.get(alias)
+    if provider is None or not provider.auth:
         return None
-    return keychain_entry(provider_account(provider))
+    if provider.api_key is not None:
+        return setting_source(f"{provider_label(alias)}", env=env) or "the global config"
+    account = provider_account(alias, provider.base_url)
+    if _from_keychain(account) is None:
+        return None
+    return keychain_entry(account)
 
 
 def providers_without_key(config: Config) -> list[str]:
-    """The providers of the models `config` selects that no secret source has a key for."""
-    return [p for p in configured_providers(config) if provider_key(p, config) is None]
+    """The defined providers of the models `config` selects that need a key and have none."""
+    return [
+        alias
+        for alias in configured_providers(config)
+        if (provider := config.providers.get(alias)) is not None
+        and provider.auth
+        and provider_key(alias, config) is None
+    ]
 
 
 def register_process_secrets(
@@ -174,12 +210,17 @@ def register_process_secrets(
     else:
         configure_redactor(config)
     # A broken keychain reports its error where the command actually reads it.
-    for provider in KNOWN_PROVIDERS:
+    for alias, base_url in (
+        unvalidated_provider_endpoints(env)
+        if config is None
+        else [(alias, p.base_url) for alias, p in config.providers.items()]
+    ):
         with contextlib.suppress(Exception):
             if config is None:
-                _registered(provider_account(provider), None)
+                if (key := _from_keychain(provider_account(alias, base_url))) is not None:
+                    register_secret(provider_label(alias), key)
             else:
-                provider_key(provider, config)
+                provider_key(alias, config)
     for name in key_names:
         with contextlib.suppress(Exception):
             if config is None:
@@ -234,22 +275,15 @@ def keychain_chains_a_file_keyring() -> bool:
     return any(p >= 1 for p in priorities) and any(p < 1 for p in priorities)
 
 
-def store_provider_key(provider: str, key: str) -> None:
-    """Store `provider`'s API key in the OS keychain; raises `keyring.errors.KeyringError`
-    when the keychain can't take it."""
-    keyring.set_password(KEYRING_SERVICE, provider_account(provider), key)
+def store_provider_key(alias: str, base_url: str, key: str) -> None:
+    """Store `alias`'s API key for the endpoint `base_url` in the OS keychain; raises
+    `keyring.errors.KeyringError` when the keychain can't take it."""
+    keyring.set_password(KEYRING_SERVICE, provider_account(alias, base_url), key)
 
 
 def keychain_entry(account: str) -> str:
     """Where in the OS keychain the key stored under `account` lives, as the analyst reads it."""
     return f"the OS keychain (service {KEYRING_SERVICE}, account {account})"
-
-
-def _configured_provider_key(provider: str, config: Config) -> str | None:
-    if provider == "anthropic":
-        secret = config.providers.anthropic.api_key
-        return None if secret is None else secret.get_secret_value()
-    return None
 
 
 def _registered(account: str, configured: str | None) -> str | None:

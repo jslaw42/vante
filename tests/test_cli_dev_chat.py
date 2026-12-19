@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from fake_containers import FakeContainerCli
-from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
 from langchain_core.messages import ToolMessage
 from test_container_runner import REGISTRY_FIXTURES
 from typer.testing import CliRunner
@@ -90,6 +90,7 @@ def test_dev_chat_runs_one_turn_with_tools_proposes_lead_and_records_usage(
         ]
     )
     monkeypatch.setattr(llm, "test_chat_model", lambda *_: fake)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
     new_investigation("acme", "domain:example.com", purpose="Map external footprint")
 
     result = runner.invoke(app, ["dev", "chat", "acme", "What do we have?"])
@@ -146,6 +147,7 @@ def test_dev_chat_delivers_pending_report_before_answering(
         ]
     )
     monkeypatch.setattr(llm, "test_chat_model", lambda *_: fake)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
 
     result = runner.invoke(app, ["dev", "chat", "acme", "Any updates?"])
 
@@ -196,6 +198,7 @@ def test_dev_chat_exits_cleanly_on_recursion_limit_after_streamed_text(
         ]
     )
     monkeypatch.setattr(llm, "test_chat_model", lambda *_: fake)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
 
     result = runner.invoke(app, ["dev", "chat", "acme", "Loop"])
 

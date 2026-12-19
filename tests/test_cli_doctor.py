@@ -24,12 +24,17 @@ runner = CliRunner()
 
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
+ACCOUNT = "providers.gateway.api_key@https://gateway.example/v1"
+GLOBAL = (
+    '[providers.gateway]\nbase_url = "https://gateway.example/v1"\n'
+    '[models]\nlead = "gateway:big-model"\n'
+)
 
 
 @pytest.fixture(autouse=True)
 def provider_key(fake_keyring: MemoryKeyring) -> None:
     """A key in the keychain, so only the tests about the LLM provider find none."""
-    fake_keyring.set_password("vante", "providers.anthropic.api_key", "sk-ant-doctor-test-key")
+    fake_keyring.set_password("vante", ACCOUNT, "sk-gw-doctor-test-key")
 
 
 def pinned_registry() -> Registry:
@@ -44,9 +49,12 @@ def pinned_registry() -> Registry:
 def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """No real global config or `VANTE_*` variables, the fixture registry and a wide table."""
     for name in list(os.environ):
-        if name.startswith(("VANTE_", "ANTHROPIC_")):
+        if name.startswith(("VANTE_", "OPENAI_", "AZURE_OPENAI_")):
             monkeypatch.delenv(name)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    config_toml = tmp_path / "xdg" / "vante" / "config.toml"
+    config_toml.parent.mkdir(parents=True)
+    config_toml.write_text(GLOBAL)
     monkeypatch.setenv("COLUMNS", "200")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(cli, "adapter_registry", pinned_registry)
@@ -124,9 +132,8 @@ def test_doctor_checks_the_current_project_and_shows_the_selected_profile_and_pi
     containers: FakeContainerCli, network: FakeProxy, tmp_path: Path
 ) -> None:
     global_toml = tmp_path / "xdg" / "vante" / "config.toml"
-    global_toml.parent.mkdir(parents=True)
     global_toml.write_text(
-        '[egress]\nprofile = "local"\n'
+        GLOBAL + '[egress]\nprofile = "local"\n'
         '[egress.profiles.local]\nurl = "http://analyst:s3cret-pass@127.0.0.1:3128"\n'
     )
     assert runner.invoke(app, ["init", "demo"]).exit_code == 0
@@ -152,9 +159,8 @@ def test_doctor_shows_llm_egress_profile_and_exits_1_when_unreachable(
     containers: FakeContainerCli, network: FakeProxy, tmp_path: Path
 ) -> None:
     global_toml = tmp_path / "xdg" / "vante" / "config.toml"
-    global_toml.parent.mkdir(parents=True)
     global_toml.write_text(
-        '[llm]\negress = "corp"\n'
+        GLOBAL + '[llm]\negress = "corp"\n'
         '[egress.profiles.corp]\nurl = "socks5h://analyst:s3cret-pass@127.0.0.1:3128"\n'
     )
 
@@ -186,45 +192,49 @@ def test_doctor_says_where_the_llm_providers_key_comes_from_but_never_shows_it(
     shown = lines(result.stdout)
     assert "LLM" in shown
     assert (
-        "✓ anthropic a key is configured, from the OS keychain "
-        "(service vante, account providers.anthropic.api_key)"
+        "✓ gateway https://gateway.example/v1, a key is configured, from the OS keychain "
+        f"(service vante, account {ACCOUNT})"
     ) in shown
-    assert "sk-ant-doctor-test-key" not in result.output
+    assert "sk-gw-doctor-test-key" not in result.output
 
 
 def test_doctor_names_the_vante_variable_when_the_key_comes_from_it(
     containers: FakeContainerCli, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", "sk-ant-from-the-environment")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", "sk-gw-from-the-environment")
 
     result = runner.invoke(app, ["doctor"])
 
     assert result.exit_code == 0, result.output
-    assert "✓ anthropic a key is configured, from VANTE_PROVIDERS__ANTHROPIC__API_KEY" in lines(
-        result.stdout
-    )
-    assert "sk-ant-from-the-environment" not in result.output
+    assert (
+        "✓ gateway https://gateway.example/v1, a key is configured, from "
+        "VANTE_PROVIDERS__GATEWAY__API_KEY"
+    ) in lines(result.stdout)
+    assert "sk-gw-from-the-environment" not in result.output
 
 
 IGNORED_KEY = (
-    "vante's Anthropic key comes only from VANTE_PROVIDERS__ANTHROPIC__API_KEY, the global "
-    "config or the OS keychain"
+    "a provider's key comes only from VANTE_PROVIDERS__<NAME>__API_KEY, the global config or "
+    "the OS keychain"
 )
-IGNORED_ENDPOINT = "vante's Anthropic calls go only to https://api.anthropic.com"
+IGNORED_ENDPOINT = "LLM calls go only to each provider's base_url"
 IGNORED_PROXY = (
-    "vante's Anthropic calls go out through the egress profile llm.egress names in the global "
-    "config"
+    "LLM calls to a remote provider go out through the egress profile llm.egress names in the "
+    "global config"
 )
+IGNORED_ROUTING = "vante sends no organization, project or extra headers"
 
 
 @pytest.mark.parametrize(
     ("variable", "value", "replacement"),
     [
-        ("ANTHROPIC_API_KEY", "sk-ant-someone-elses-key", IGNORED_KEY),
-        ("ANTHROPIC_AUTH_TOKEN", "tok-someone-elses-token", IGNORED_KEY),
-        ("ANTHROPIC_BASE_URL", "https://llm-gateway.corp.example", IGNORED_ENDPOINT),
-        ("ANTHROPIC_API_URL", "https://llm-gateway.corp.example", IGNORED_ENDPOINT),
-        ("ANTHROPIC_PROXY", "http://proxy.corp.example:3128", IGNORED_PROXY),
+        ("OPENAI_API_KEY", "sk-someone-elses-key", IGNORED_KEY),
+        ("OPENAI_ADMIN_KEY", "sk-admin-someone-elses-key", IGNORED_KEY),
+        ("OPENAI_BASE_URL", "https://llm-gateway.corp.example", IGNORED_ENDPOINT),
+        ("OPENAI_API_BASE", "https://llm-gateway.corp.example", IGNORED_ENDPOINT),
+        ("OPENAI_PROXY", "http://proxy.corp.example:3128", IGNORED_PROXY),
+        ("OPENAI_ORG_ID", "org-someone-else", IGNORED_ROUTING),
+        ("OPENAI_CUSTOM_HEADERS", "X-Team: someone-else", IGNORED_ROUTING),
     ],
 )
 def test_doctor_only_warns_without_a_key_and_that_a_provider_variable_is_ignored(
@@ -235,7 +245,7 @@ def test_doctor_only_warns_without_a_key_and_that_a_provider_variable_is_ignored
     value: str,
     replacement: str,
 ) -> None:
-    fake_keyring.delete_password("vante", "providers.anthropic.api_key")
+    fake_keyring.delete_password("vante", ACCOUNT)
     monkeypatch.setenv(variable, value)
 
     result = runner.invoke(app, ["doctor"])
@@ -245,8 +255,8 @@ def test_doctor_only_warns_without_a_key_and_that_a_provider_variable_is_ignored
     shown = lines(result.stdout)
     assert f"! {variable} is set, but vante ignores it: {replacement}" in shown
     assert (
-        "! anthropic no key is configured, so sessions can't start; run `vante setup` to store "
-        "one in the OS keychain, or set VANTE_PROVIDERS__ANTHROPIC__API_KEY"
+        "! gateway no key is configured, so sessions can't start; run `vante setup` to store "
+        "one in the OS keychain, or set VANTE_PROVIDERS__GATEWAY__API_KEY"
     ) in shown
     assert "Everything selected can run." in shown
     assert value not in result.output

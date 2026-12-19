@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 from fake_containers import FakeContainerCli
-from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
@@ -33,6 +33,7 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(name)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
     monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx.MockTransport(replay_fixtures))
     monkeypatch.setattr(
         cli,
@@ -87,6 +88,7 @@ def test_vante_open_runs_scripted_session_and_defaults_to_only_investigation(
         ]
     )
     monkeypatch.setattr(llm, "test_chat_model", lambda *_: fake)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
     new_investigation("acme", "domain:example.com", purpose="CLI session test")
 
     buf = io.StringIO()

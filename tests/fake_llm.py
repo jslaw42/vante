@@ -19,6 +19,10 @@ from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import PrivateAttr, field_validator
 
+FAKE_LEAD = "fake:scripted-model"
+"""The lead model tests that inject a fake chat model configure: vante ships no default, and
+the injected fake stands in for whatever the model names."""
+
 
 @dataclass(frozen=True)
 class ScriptedCall:

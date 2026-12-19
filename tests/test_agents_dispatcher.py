@@ -9,7 +9,7 @@ from typing import Any, override
 import httpx
 import pytest
 from fake_containers import FakeContainerCli, jsonl
-from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from test_adapters_dns import RESOLVER, replay_fixtures
 
@@ -58,6 +58,7 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(name)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
 
 
 @pytest.fixture
@@ -83,6 +84,7 @@ def install_model(
     factory: Callable[[ModelRole, Config, str], Any],
 ) -> None:
     monkeypatch.setattr(llm, "test_chat_model", factory)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
 
 
 async def create_approved_lead(

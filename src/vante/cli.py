@@ -53,7 +53,6 @@ from vante.inspect import (
     render_investigations,
 )
 from vante.keys import (
-    PROVIDER_NAMES,
     provider_key_advice,
     providers_without_key,
     register_process_secrets,
@@ -241,10 +240,10 @@ def _offer_setup() -> None:
         if not missing:
             return
         if not interactive():
-            for provider in missing:
+            for alias in missing:
                 typer.echo(
-                    f"No {PROVIDER_NAMES[provider]} API key is configured, so sessions can't "
-                    f"start; {provider_key_advice(provider)}"
+                    f"No API key is configured for the provider {alias}, so sessions can't "
+                    f"start; {provider_key_advice(alias)}"
                 )
             return
         if typer.confirm(
