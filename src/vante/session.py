@@ -12,7 +12,6 @@ reports before queued messages while the panel continues to accept input.
 import asyncio
 import difflib
 import shlex
-import sqlite3
 import time
 from collections import Counter, deque
 from collections.abc import (
@@ -471,10 +470,13 @@ class Session:
         """Report a finished background lead in the transcript and dispatch auto-approved leads."""
         lead = finished.lead
         if lead.state is LeadState.DONE:
-            self._notice(f"Lead {lead.id} ({lead.specialist}) done.", style="green")
+            count = len(finished.proposals)
+            noun = "proposal" if count == 1 else "proposals"
+            suffix = f" · {count} {noun}" if count else "."
+            self._notice(f"⎿ Lead {lead.id} ({lead.specialist}) done{suffix}", style="dim")
         else:
             detail = lead.error or "failed"
-            self._notice(f"Lead {lead.id} ({lead.specialist}) failed: {detail}", style="red")
+            self._notice(f"⎿ Lead {lead.id} ({lead.specialist}) failed: {detail}", style="red")
         self._show_proposals(finished.proposals)
         if self._running:
             for proposal in finished.proposals:
@@ -607,7 +609,7 @@ class Session:
     def handle_lead_error(self, lead_id: VanteId, error: BaseException) -> None:
         """Report an unexpected background task failure in the transcript, redacted."""
         detail = str(error) or type(error).__name__
-        self._notice(f"Lead {lead_id} failed to finish: {detail}", style="red")
+        self._notice(f"⎿ Lead {lead_id} failed to finish: {detail}", style="red")
 
     async def handle_line(self, line: str) -> bool:
         """Process one line of analyst input. Returns `False` when the session should exit."""
@@ -1178,37 +1180,10 @@ class Session:
                     loaded[eid] = await self.store.get_entity(eid)
         return loaded
 
-    def _update_counts(self, leads: Sequence[Lead]) -> bool:
-        """Show job and proposed-lead counts in the footer; `True` while there are jobs."""
-        active = set(self.dispatcher.active_leads())
-        # A finishing job is still active until its task returns, but no longer queued.
-        jobs = Counter(lead.state for lead in leads if lead.id in active)
-        proposed = sum(lead.state is LeadState.PROPOSED for lead in leads)
-        running, queued = jobs[LeadState.RUNNING], jobs[LeadState.APPROVED]
-        self._panel.update_counts(running=running, queued=queued, proposed=proposed)
-        return bool(running or queued)
-
-    async def _watch_jobs(self) -> None:
-        # Queued jobs start, and finished ones leave, without a command or notice to refresh
-        # the footer. Poll until progress events can push the change (ADR-0029).
-        shown = True
-        while True:
-            await asyncio.sleep(0.5)
-            if not (shown or self.dispatcher.active_leads()):
-                continue
-            try:
-                leads = await self.store.list_leads(
-                    self.investigation,
-                    state=(LeadState.RUNNING, LeadState.APPROVED, LeadState.PROPOSED),
-                )
-            except sqlite3.Error:
-                continue  # The footer is display only; the next tick retries.
-            shown = self._update_counts(leads)
-
     async def _refresh_panel(self) -> None:
         """Refresh the footer counts and the completion snapshot."""
         leads = await self.store.list_leads(self.investigation)
-        self._update_counts(leads)
+        self._panel.update_proposed(sum(lead.state is LeadState.PROPOSED for lead in leads))
         if self._completer is None:
             return
         entities = await self.store.list_entities()
@@ -1227,7 +1202,6 @@ class Session:
         """Read and handle analyst input in the bottom panel until `/quit` or EOF."""
         self._running = True
         turns = asyncio.create_task(self._turn_loop())
-        job_watcher = asyncio.create_task(self._watch_jobs())
         try:
             await self.dispatcher.dispatch_approved(self.investigation)
             while True:
@@ -1257,8 +1231,7 @@ class Session:
         finally:
             self._running = False
             turns.cancel()
-            job_watcher.cancel()
-            await finish_shielded(self._shutdown(turns, job_watcher))
+            await finish_shielded(self._shutdown(turns))
 
     async def _shutdown(self, *tasks: asyncio.Task[None]) -> None:
         try:
@@ -1391,6 +1364,7 @@ async def run_session(
             )
 
             panel = BottomPanel(
+                progress=dispatcher.progress,
                 history=history,
                 completer=completer,
                 input=prompt_input,

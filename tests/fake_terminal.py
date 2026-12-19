@@ -6,9 +6,14 @@ grid of cells and shows what the terminal would show now.
 """
 
 import asyncio
+from collections.abc import Generator
+from contextlib import contextmanager
 from typing import override
+from unittest.mock import patch
 
+from prompt_toolkit import input as terminal_input
 from prompt_toolkit.data_structures import Size
+from prompt_toolkit.input import PipeInput
 from prompt_toolkit.output import ColorDepth, DummyOutput
 from prompt_toolkit.styles import Attrs
 
@@ -108,3 +113,12 @@ class PanelOutput(DummyOutput):
 
     def last_content_row(self) -> int:
         return max(row for row, cells in self._cells.items() if "".join(cells.values()).strip())
+
+
+@contextmanager
+def create_pipe_input() -> Generator[PipeInput]:
+    """Script lines with Enter (CR). Send raw Ctrl-J (LF) with send_bytes."""
+    with terminal_input.create_pipe_input() as pipe:
+        send = pipe.send_text
+        with patch.object(pipe, "send_text", lambda text: send(text.replace("\n", "\r"))):
+            yield pipe

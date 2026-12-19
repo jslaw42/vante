@@ -14,7 +14,7 @@ import pytest
 from fake_containers import FakeContainerCli
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
 from fake_provider import FakeProvider
-from prompt_toolkit.input import create_pipe_input
+from fake_terminal import create_pipe_input
 from rich.console import Console
 from test_adapters_dns import RESOLVER, replay_fixtures
 from test_cli_setup import ACCOUNT, KEY

@@ -4,11 +4,13 @@ import asyncio
 from collections.abc import Iterator
 
 import pytest
-from fake_terminal import PanelOutput
+from fake_terminal import PanelOutput, create_pipe_input
 from prompt_toolkit.history import InMemoryHistory
-from prompt_toolkit.input import PipeInput, create_pipe_input
+from prompt_toolkit.input import PipeInput
 
 from vante.panel import BottomPanel, format_tokens
+from vante.progress import JobProgress
+from vante.schema import VanteId
 from vante.session import VanteCompleter
 
 
@@ -18,9 +20,16 @@ def pipe() -> Iterator[PipeInput]:
         yield pipe
 
 
-def bottom_panel(pipe: PipeInput, output: PanelOutput, *, policy: str = "off") -> BottomPanel:
+def bottom_panel(
+    pipe: PipeInput,
+    output: PanelOutput,
+    *,
+    policy: str = "off",
+    progress: JobProgress | None = None,
+) -> BottomPanel:
     return BottomPanel(
         history=InMemoryHistory(),
+        progress=progress or JobProgress(),
         completer=VanteCompleter(),
         input=pipe,
         output=output,
@@ -33,12 +42,12 @@ def bottom_panel(pipe: PipeInput, output: PanelOutput, *, policy: str = "off") -
 async def test_footer_shows_model_investigation_policy_tokens_and_counts(pipe: PipeInput) -> None:
     output = PanelOutput()
     panel = bottom_panel(pipe, output)
-    panel.update_counts(running=2, queued=1, proposed=3)
+    panel.update_proposed(3)
     panel.add_tokens(12_000)
     panel.add_tokens(400)
     async with asyncio.timeout(4):
         reading = asyncio.create_task(panel.read())
-        await output.drawn("2 running · 1 queued · 3 proposed leads · ? for shortcuts")
+        await output.drawn("0 running · 0 queued · 3 proposed leads · ? for shortcuts")
         pipe.send_text("\n")
         assert await reading == ""
     assert "sonnet · acme · auto: off · 12.4k tokens" in output.text
@@ -199,3 +208,28 @@ async def test_shortcuts_wrap_on_narrow_terminals(pipe: PipeInput) -> None:
         await output.showing("ctrl+d")
         pipe.send_text("\n")
         await reading
+
+
+async def test_ctrl_j_expands_and_collapses_jobs_without_submitting_the_draft(
+    pipe: PipeInput,
+) -> None:
+    output = PanelOutput()
+    progress = JobProgress()
+    panel = bottom_panel(pipe, output, progress=progress)
+    async with asyncio.timeout(4):
+        reading = asyncio.create_task(panel.read())
+        pipe.send_text("draft")
+        await output.showing("❯ draft")
+        for number in range(1, 6):
+            progress.queue(VanteId.parse(f"l{number}"))
+        await output.showing("+2 more · ctrl+j to expand")
+        assert "⎿ l3 · queued" in output.screen()
+        assert "l4" not in output.screen()
+        await output.showing("0 running · 5 queued")
+        pipe.send_bytes(b"\x0a")
+        await output.showing("⎿ l5 · queued")
+        await output.showing("ctrl+j to collapse")
+        pipe.send_bytes(b"\x0a")
+        await output.showing("+2 more · ctrl+j to expand")
+        pipe.send_text(" intact\r")
+        assert await reading == "draft intact"
