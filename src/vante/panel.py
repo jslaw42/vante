@@ -16,7 +16,7 @@ from prompt_toolkit.completion import Completer
 from prompt_toolkit.filters import Condition, Filter, has_completions
 from prompt_toolkit.formatted_text import AnyFormattedText
 from prompt_toolkit.history import History
-from prompt_toolkit.input import Input
+from prompt_toolkit.input import Input, create_pipe_input
 from prompt_toolkit.input.typeahead import clear_typeahead
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 from prompt_toolkit.key_binding.key_processor import KeyProcessor
@@ -30,7 +30,7 @@ from prompt_toolkit.styles import Style
 
 _SHORTCUTS = (
     "/ for commands · tab to complete · ↑/↓ for history\n"
-    "ctrl+c to clear the input or discard a chat turn · ctrl+d to quit"
+    "ctrl+c to clear input · esc or ctrl+c to discard chat · ctrl+d to quit"
 )
 
 
@@ -78,9 +78,12 @@ class BottomPanel:
         investigation: str,
         policy: Callable[[], str],
         status: Callable[[], str] = _empty_slot,
+        interrupt: Callable[[], bool] | None = None,
+        queued: Callable[[], str] = _empty_slot,
         jobs: Callable[[], str] = _empty_slot,
     ) -> None:
         self._question = ""
+        self._interrupt = interrupt
         self._tokens = 0
         self._counts = (0, 0, 0)
         self._reading = False
@@ -104,6 +107,10 @@ class BottomPanel:
         layout = HSplit(
             [
                 _slot(status),
+                ConditionalContainer(
+                    Window(FormattedTextControl(queued), style="dim", height=1),
+                    Condition(lambda: bool(queued())),
+                ),
                 _slot(jobs),
                 ConditionalContainer(self._editor.window, ~asking),
                 ConditionalContainer(self._answer.window, asking),
@@ -127,6 +134,7 @@ class BottomPanel:
             output=output,
             key_bindings=self._key_bindings(asking),
             erase_when_done=True,
+            refresh_interval=0.25,
             style=Style.from_dict({"accent": "ansicyan"}),
             # no-color.org: a non-empty NO_COLOR turns colour off, whatever the output.
             color_depth=lambda: (
@@ -160,9 +168,16 @@ class BottomPanel:
         keys = KeyBindings()
         empty_input = Condition(lambda: not self._editor.buffer.text)
 
+        @keys.add("escape", filter=~asking & empty_input)
+        def interrupt_chat(event: KeyPressEvent) -> None:
+            if self._interrupt:
+                self._interrupt()
+
         @keys.add("c-c")
         @keys.add("<sigint>")
         def cancel(event: KeyPressEvent) -> None:
+            if not asking() and self._interrupt and self._interrupt():
+                return
             event.app.exit(exception=KeyboardInterrupt())
 
         @keys.add("c-d", filter=asking | empty_input)
@@ -186,6 +201,21 @@ class BottomPanel:
         output.cursor_goto(rows, 1)
         output.write("\n" * rows)
         output.flush()
+
+    async def startup_status(self, status: Callable[[], str]) -> None:
+        """Show startup report progress without consuming the analyst's typeahead."""
+        with create_pipe_input() as idle:
+            app = Application[None](
+                layout=Layout(Window(FormattedTextControl(status), height=1)),
+                input=idle,
+                output=self._app.output,
+                erase_when_done=True,
+                refresh_interval=0.25,
+            )
+            await app.run_async(handle_sigint=False)
+
+    def redraw(self) -> None:
+        self._app.invalidate()
 
     def add_tokens(self, count: int) -> None:
         """Add LLM tokens used in this session to the footer total."""

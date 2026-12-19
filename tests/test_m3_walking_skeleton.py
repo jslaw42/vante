@@ -46,7 +46,12 @@ def session(monkeypatch: pytest.MonkeyPatch, commands: str) -> str:
             def write(self, text: str, /) -> int:
                 written = super().write(text)
                 if text.strip() == SUMMARY:
-                    pipe.send_text(f"{QUESTION}\n/quit\n")
+                    pipe.send_text(f"{QUESTION}\n")
+                if text.startswith("Worked for") and any(
+                    reply in self.getvalue()
+                    for reply in (ANSWER, "We left l2 proposed.", "Starting from the brief.")
+                ):
+                    pipe.send_text("/quit\n")
                 return written
 
         transcript = Transcript()
@@ -178,7 +183,7 @@ def supervised_loop(
         "blackboard",
         "proposed",
     )
-    resumed = session(monkeypatch, "/leads\nWhere did we leave off?\n/quit\n")
+    resumed = session(monkeypatch, "/leads\nWhere did we leave off?\n")
     assert "We left l2 proposed." in resumed
     messages = [message.text for message in agent.calls[-1].messages]
     assert QUESTION in messages
@@ -207,7 +212,7 @@ def test_m3_walking_skeleton(
     for path in stored:
         assert KEY.encode() not in path.read_bytes(), path.name
     Path("checkpoints.db").unlink()
-    fresh = session(monkeypatch, "What is pending?\n/quit\n")
+    fresh = session(monkeypatch, "What is pending?\n")
     assert "Starting from the brief." in fresh
     assert BRIEF in fresh
     assert BRIEF in agent.calls[-1].messages[0].text

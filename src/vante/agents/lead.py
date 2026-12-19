@@ -147,6 +147,7 @@ async def report_turn(
     checkpointer: BaseCheckpointSaver[Any],
     policy: Policy | None = None,
     on_report: OnReport | None = None,
+    on_reporting: Callable[[tuple[VanteId, ...]], None] | None = None,
     max_messages: int = DEFAULT_MAX_MESSAGES,
     llm_network: httpcore2.NetworkBackend | None = None,
 ) -> ReportTurnResult | None:
@@ -164,6 +165,8 @@ async def report_turn(
     unreported = [lead for lead in finished if lead.reported_at is None]
     if not unreported:
         return None
+    if on_reporting is not None:
+        on_reporting(tuple(lead.id for lead in unreported))
 
     effective_policy = config.auto_approve if policy is None else policy
     proposed_leads: list[Lead] = []
@@ -264,6 +267,7 @@ async def chat_turn(
     max_messages: int = DEFAULT_MAX_MESSAGES,
     on_text: OnText | None = None,
     on_report: OnReport | None = None,
+    on_reporting: Callable[[tuple[VanteId, ...]], None] | None = None,
     llm_network: httpcore2.NetworkBackend | None = None,
 ) -> ChatTurnResult:
     """Deliver any pending reports, then run one analyst chat turn and stream the reply."""
@@ -285,6 +289,7 @@ async def chat_turn(
         max_messages=max_messages,
         llm_network=llm_network,
         on_report=on_report,
+        on_reporting=on_reporting,
     )
 
     effective_policy = config.auto_approve if policy is None else policy

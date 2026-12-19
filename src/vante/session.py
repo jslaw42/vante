@@ -5,17 +5,16 @@ interrupted leads, shows the investigation summary (purpose, brief, specialist c
 and lead counts), starts the `LeadDispatcher`, and reads input in the bottom panel
 (`vante.panel`, ADR-0029) while the transcript prints above it (`patch_stdout`).
 
-Chat and report turns share one investigation thread. A lead finishing wakes the report
-loop, which drains pending reports from the store once the foreground turn releases it.
+One worker serializes chat and report turns on the investigation thread. It drains pending
+reports before queued messages while the panel continues to accept input.
 """
 
 import asyncio
 import difflib
 import shlex
-import signal
 import sqlite3
-import threading
-from collections import Counter
+import time
+from collections import Counter, deque
 from collections.abc import (
     AsyncGenerator,
     Awaitable,
@@ -348,9 +347,17 @@ class Session:
         self._completer = completer
         self._on_chat = on_chat
         self._on_lead_finished = on_lead_finished
-        self._turn_lock = asyncio.Lock()
-        self._reports_ready = asyncio.Event()
-        self._notices: list[Text] | None = None
+        self._queue: deque[str] = deque()
+        self._ready = asyncio.Event()
+        self._reports_ready = False
+        self._chat: asyncio.Task[None] | None = None
+        self._started = 0.0
+        self._activity = ""
+        self._stream_done = asyncio.Event()
+        self._stream_done.set()
+        self._notices: list[Text] = []
+        self._partial_line = False
+        self._startup_progress: asyncio.Task[None] | None = None
         self._running = False
         self._commands: dict[str, CommandHandler] = {
             "/leads": self._cmd_leads,
@@ -368,22 +375,34 @@ class Session:
 
     def echo(self, text: str, *, style: str | None = None) -> None:
         """Print one redacted line to the session console."""
-        line = Text(_redact(text), style=style or "")
-        if self._notices is None:
-            self.console.print(line)
+        self.print(Text(_redact(text), style=style or ""))
+
+    def _notice(self, text: str, *, style: str | None = None) -> None:
+        if self._stream_done.is_set():
+            self.echo(text, style=style)
         else:
-            self._notices.append(line)
+            self._notices.append(Text(_redact(text), style=style or ""))
+
+    def _end_line(self) -> None:
+        if self._partial_line:
+            self.console.print()
+            self._partial_line = False
 
     def print(self, renderable: RenderableType) -> None:
-        """Print a Rich renderable (table, text, group) to the session console."""
-        if isinstance(renderable, str):
-            self.echo(renderable)
-        else:
-            self.console.print(renderable)
+        """Keep immediate command output on its own line, even mid-stream."""
+        self._end_line()
+        self.console.print(Text(_redact(renderable)) if isinstance(renderable, str) else renderable)
 
     async def show_start_summary(self, lock: ProjectLock) -> None:
         """Show recovery notices, purpose, brief, specialists and lead counts on session start."""
-        await self._deliver_reports()
+        # ADR-0022 delivers reports before accepting even the first command.
+        try:
+            await self._deliver_reports()
+        finally:
+            if self._startup_progress is not None:
+                self._startup_progress.cancel()
+                await asyncio.gather(self._startup_progress, return_exceptions=True)
+                self._startup_progress = None
         inv = await self.store.get_investigation(self.investigation)
         seeds = await self.store.seeds(self.investigation)
         leads = await self.store.list_leads(self.investigation)
@@ -452,16 +471,17 @@ class Session:
         """Report a finished background lead in the transcript and dispatch auto-approved leads."""
         lead = finished.lead
         if lead.state is LeadState.DONE:
-            self.echo(f"Lead {lead.id} ({lead.specialist}) done.", style="green")
+            self._notice(f"Lead {lead.id} ({lead.specialist}) done.", style="green")
         else:
             detail = lead.error or "failed"
-            self.echo(f"Lead {lead.id} ({lead.specialist}) failed: {detail}", style="red")
+            self._notice(f"Lead {lead.id} ({lead.specialist}) failed: {detail}", style="red")
         self._show_proposals(finished.proposals)
         if self._running:
             for proposal in finished.proposals:
                 if proposal.state is LeadState.APPROVED:
                     self.dispatcher.start(proposal.id)
-        self._reports_ready.set()
+        self._reports_ready = True
+        self._ready.set()
         await self._refresh_panel()
         if self._on_lead_finished is not None:
             await self._on_lead_finished(self, finished)
@@ -469,15 +489,25 @@ class Session:
     def _show_proposals(self, proposals: Sequence[Lead]) -> None:
         for proposal in proposals:
             if proposal.state is LeadState.APPROVED:
-                self.echo(
+                self._notice(
                     f"  Auto-approved {proposal.id} ({proposal.specialist}): {proposal.rationale}"
                 )
             else:
-                self.echo(f"  Proposed {proposal.id} ({proposal.specialist}): {proposal.rationale}")
+                self._notice(
+                    f"  Proposed {proposal.id} ({proposal.specialist}): {proposal.rationale}"
+                )
+
+    def _reporting(self, ids: tuple[VanteId, ...]) -> None:
+        self._begin("Reporting on " + ", ".join(map(str, ids)))
+        if not self._running:
+            self._startup_progress = asyncio.create_task(self._panel.startup_status(self.status))
 
     def _show_report(self, report: ReportTurnResult) -> None:
         self.echo(report.summary)
         self._show_proposals(report.proposed_leads)
+        self._completed()
+        if self._chat is not None:
+            self._begin("Thinking")
 
     @asynccontextmanager
     async def _guard_turn(self) -> AsyncGenerator[None]:
@@ -487,6 +517,8 @@ class Session:
             detail = str(error) or type(error).__name__
             self.echo(f"Lead agent: {detail} Check your provider with `vante setup`.", style="red")
         finally:
+            self._activity = ""
+            self._panel.redraw()
             # Proposals commit independently of the turn, even on Ctrl-C or provider errors.
             # Startup dispatches after the summary, and shutdown must not start new jobs.
             if self._running:
@@ -503,21 +535,79 @@ class Session:
                 policy=lambda: self.policy,
                 llm_network=self._llm_network,
                 on_report=self._show_report,
+                on_reporting=self._reporting,
             )
             if report is not None:
                 await self._refresh_panel()
 
-    async def _report_loop(self) -> None:
+    def interrupt(self) -> bool:
+        if self._chat is None or self._chat.done() or self._activity != "Thinking":
+            return False
+        if not self._chat.cancelling():
+            self._chat.cancel()
+        return True
+
+    def status(self) -> str:
+        if not self._activity:
+            return ""
+        elapsed = int(time.monotonic() - self._started)
+        hint = " · esc to interrupt" if self._activity == "Thinking" else ""
+        return f"✻ {self._activity}… {elapsed}s{hint}"
+
+    def queued(self) -> str:
+        if not self._queue:
+            return ""
+        more = f" (+{len(self._queue) - 1} more)" if len(self._queue) > 1 else ""
+        return "queued: " + _redact(self._queue[0]) + more
+
+    def _begin(self, activity: str) -> None:
+        self._activity = activity
+        self._started = time.monotonic()
+        self._panel.redraw()
+
+    def _completed(self) -> None:
+        elapsed = int(time.monotonic() - self._started)
+        self.echo(f"Worked for {elapsed}s · {time.strftime('%H:%M')}", style="dim")
+        self._activity = ""
+        self._panel.redraw()
+
+    async def _turn_loop(self) -> None:
+        """One writer for the lead agent thread. Reports take priority over queued chat."""
         while True:
-            await self._reports_ready.wait()
-            async with self._turn_lock:
-                self._reports_ready.clear()
-                await self._deliver_reports()
+            await self._ready.wait()
+            self._ready.clear()
+            while self._reports_ready or self._queue:
+                try:
+                    if self._reports_ready:
+                        self._reports_ready = False
+                        await self._deliver_reports()
+                    else:
+                        await self._run_chat(self._queue.popleft())
+                        await self._refresh_panel()
+                except Exception as error:
+                    # A failed dispatch or panel refresh must not strand later messages.
+                    self.echo(f"error: {error}", style="red")
+
+    async def _run_chat(self, text: str) -> None:
+        self.echo(f"› {text}")
+        self._begin("Thinking")
+        self._chat = asyncio.create_task(self.handle_chat(text))
+        try:
+            await self._chat
+        except asyncio.CancelledError:
+            parent = asyncio.current_task()
+            if parent is None or parent.cancelling():
+                raise
+            self.echo("Chat turn discarded.", style="yellow")
+        finally:
+            self._chat = None
+            self._activity = ""
+            self._panel.redraw()
 
     def handle_lead_error(self, lead_id: VanteId, error: BaseException) -> None:
         """Report an unexpected background task failure in the transcript, redacted."""
         detail = str(error) or type(error).__name__
-        self.echo(f"Lead {lead_id} failed to finish: {detail}", style="red")
+        self._notice(f"Lead {lead_id} failed to finish: {detail}", style="red")
 
     async def handle_line(self, line: str) -> bool:
         """Process one line of analyst input. Returns `False` when the session should exit."""
@@ -526,51 +616,23 @@ class Session:
             return True
         if stripped.startswith("/"):
             return await self.dispatch_command(stripped)
-        await self._foreground_chat(stripped)
+        self._queue.append(stripped)
+        self._ready.set()
         return True
-
-    async def _foreground_chat(self, text: str) -> None:
-        # Between prompts the terminal sends SIGINT to the process. Keep the
-        # session task (and its dispatcher) alive while cancelling the chat.
-        async def run_turn() -> None:
-            async with self._turn_lock:
-                await self.handle_chat(text)
-
-        if threading.current_thread() is not threading.main_thread():
-            await run_turn()
-            return
-
-        loop = asyncio.get_running_loop()
-        turn = asyncio.create_task(run_turn())
-        parent = asyncio.current_task()
-
-        def interrupt(*_: object) -> None:
-            loop.call_soon_threadsafe(turn.cancel)
-
-        previous = signal.signal(signal.SIGINT, interrupt)
-        try:
-            await turn
-        except asyncio.CancelledError:
-            if parent is None or parent.cancelling():
-                raise
-            self.echo("Chat turn discarded.", style="yellow")
-        finally:
-            signal.signal(signal.SIGINT, previous)
 
     async def handle_chat(self, text: str) -> None:
         """Stream a foreground chat turn on this investigation's thread."""
         if self._on_chat is not None:
             await self._on_chat(self, text)
+            self._completed()
             return
 
         def stream(chunk: str) -> None:
-            if self._notices is None:
-                self._notices = []
+            self._stream_done.clear()
+            self._partial_line = not chunk.endswith("\n")
             self.console.print(Text(chunk), end="", soft_wrap=True)
 
-        # Pull confirmations share the terminal with the panel and the streamed
-        # reply. Keep it until the final newline and any queued notices are printed.
-        async with self._terminal, self._guard_turn():
+        async with self._guard_turn():
             try:
                 result = await chat_turn(
                     store=self.store,
@@ -583,14 +645,16 @@ class Session:
                     text=text,
                     on_text=stream,
                     on_report=self._show_report,
+                    on_reporting=self._reporting,
                 )
             finally:
-                if self._notices is not None:
-                    notices, self._notices = self._notices, None
-                    self.console.print()
-                    for notice in notices:
-                        self.console.print(notice)
+                self._stream_done.set()
+                self._end_line()
+                for notice in self._notices:
+                    self.console.print(notice)
+                self._notices.clear()
             self._show_proposals(result.proposed_leads)
+            self._completed()
 
     async def dispatch_command(self, line: str) -> bool:
         """Dispatch a slash command. Returns `False` when the session should exit."""
@@ -1074,6 +1138,7 @@ class Session:
 
     async def confirm_pull(self, name: str, size: int | None) -> bool:
         detail = "size unknown" if size is None else f"≈{format_size(size)}"
+        await self._stream_done.wait()
         self._panel.pause()
         async with self._terminal:
             try:
@@ -1094,6 +1159,7 @@ class Session:
             f"{noun} still running ({ids}). Cancel and return leads to approved?",
             style="yellow",
         )
+        self._panel.pause()
         try:
             async with self._terminal:
                 if await self._panel.ask("Cancel running jobs and quit? [y/N] ", default=False):
@@ -1160,7 +1226,7 @@ class Session:
     async def run(self) -> None:
         """Read and handle analyst input in the bottom panel until `/quit` or EOF."""
         self._running = True
-        reports = asyncio.create_task(self._report_loop())
+        turns = asyncio.create_task(self._turn_loop())
         job_watcher = asyncio.create_task(self._watch_jobs())
         try:
             await self.dispatcher.dispatch_approved(self.investigation)
@@ -1178,7 +1244,7 @@ class Session:
                     continue
                 if line is None:
                     continue
-                if line.strip():
+                if line.strip().startswith("/"):
                     # The panel erases the input, so keep the analyst's line in the transcript.
                     self.echo(f"› {line.strip()}")
                 try:
@@ -1190,9 +1256,9 @@ class Session:
                     break
         finally:
             self._running = False
-            reports.cancel()
+            turns.cancel()
             job_watcher.cancel()
-            await finish_shielded(self._shutdown(reports, job_watcher))
+            await finish_shielded(self._shutdown(turns, job_watcher))
 
     async def _shutdown(self, *tasks: asyncio.Task[None]) -> None:
         try:
@@ -1332,6 +1398,9 @@ async def run_session(
                 model=_redact(config.models.lead),
                 investigation=_redact(resolved_inv),
                 policy=current_policy,
+                interrupt=lambda: session_ref[0].interrupt(),
+                status=lambda: session_ref[0].status(),
+                queued=lambda: session_ref[0].queued(),
             )
             panel.open()
             with patch_stdout(raw=True), observe_tokens(panel.add_tokens):
