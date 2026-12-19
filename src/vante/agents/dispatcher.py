@@ -29,7 +29,7 @@ from langgraph.errors import NodeCancelledError
 from vante.adapters.registry import Registry, bundled_registry
 from vante.agents.specialist import SpecialistOutcome, finish_shielded, run_specialist, thread_id
 from vante.blackboard import Blackboard, FinishedLead, finish_lead
-from vante.config import Config, load_config, setting_source
+from vante.config import AutoApprovePolicy, Config, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli
 from vante.project import INVESTIGATIONS_DIR
 from vante.redaction import process_redactor, sync_redactor
@@ -64,6 +64,7 @@ class LeadDispatcher:
         containers: ContainerCli | None = None,
         specialists: Mapping[str, Specialist] | None = None,
         session_pulls: SessionPulls | None = None,
+        auto_approve: Callable[[], AutoApprovePolicy] | None = None,
         setting_source: SettingSource | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         network: httpcore.AsyncNetworkBackend | None = None,
@@ -78,6 +79,7 @@ class LeadDispatcher:
         self._containers = containers
         self._specialists = specialists
         self._session_pulls = session_pulls
+        self._auto_approve = auto_approve
         self._setting_source = setting_source
         self._transport = transport
         self._network = network
@@ -195,7 +197,6 @@ class LeadDispatcher:
             )
             caps_by_name = {c.specialist.name: c for c in caps_list}
             caps = caps_by_name.get(lead.specialist)
-            blackboard = Blackboard.from_config(effective_config, caps_list)
 
             if await _is_retried_failed_lead(self._store, lead):
                 await self._checkpointer.adelete_thread(thread_id(lead.id))
@@ -211,6 +212,16 @@ class LeadDispatcher:
                         lead.id, LeadState.RUNNING, actor=Actor.SYSTEM
                     )
                 outcome = await self._run_specialist(running_lead, caps, effective_config, cli)
+                policy = (
+                    self._auto_approve()
+                    if self._auto_approve is not None
+                    else effective_config.auto_approve
+                )
+                blackboard = Blackboard(
+                    specialists=caps_list,
+                    policy=policy,
+                    max_depth=effective_config.blackboard.max_depth,
+                )
                 finished = await finish_lead(
                     self._store,
                     lead.id,

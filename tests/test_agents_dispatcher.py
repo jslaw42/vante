@@ -19,7 +19,7 @@ from vante.agents import dispatcher as dispatcher_module
 from vante.agents.checkpoints import open_checkpointer
 from vante.agents.dispatcher import LeadDispatcher, LeadDispatchError
 from vante.agents.specialist import STEP_LIMIT_ERROR, thread_id
-from vante.config import Config, ModelRole
+from vante.config import AutoApprovePolicy, Config, ModelRole
 from vante.project import init_project, new_investigation
 from vante.schema import (
     AdapterInfo,
@@ -767,3 +767,40 @@ async def test_a_lead_restarted_before_the_old_task_is_reaped_stays_tracked(
         assert dispatcher.active_leads() == (lead.id,)
         release.set()
         await new
+
+
+async def test_dispatcher_reads_session_auto_approve_policy_without_changing_config(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall("run_adapter", {"name": "subfinder", "entity_ids": ["e1"]}),
+                )
+            ),
+            ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Found www."}),)),
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    policy = AutoApprovePolicy.OFF
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=FakeContainerCli(stdout=FOUND_WWW),
+            transport=dns_transport(),
+            auto_approve=lambda: policy,
+        )
+        policy = AutoApprovePolicy.PASSIVE
+        finished = await dispatcher.run_lead(lead.id)
+
+        assert len(finished.proposals) == 1
+        assert finished.proposals[0].state is LeadState.APPROVED
+        assert 'auto_approve = "passive"' not in (project / "vante.toml").read_text(
+            encoding="utf-8"
+        )

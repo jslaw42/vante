@@ -1,6 +1,7 @@
 """Command-line entry point. It parses arguments and prints; other modules do the work.
 
-`vante.project` creates and finds projects and investigations, `vante.runner`
+`vante.project` creates and finds projects and investigations, `vante.session`
+runs the interactive investigation session, `vante.runner`
 runs adapters, `vante.tools` describes adapters and pulls their images,
 `vante.inspect` builds read-only inspection views, `vante.export` writes the
 knowledge base out, `vante.doctor` checks what can run and `vante.setup` gets
@@ -319,6 +320,66 @@ def inv_new(
         typer.echo("Seeds:")
         _echo_entities(created.seeds, normalized=True)
     _echo_proposals(created.proposals)
+
+
+def session_io() -> tuple[Any | None, Any | None, Console | None]:
+    """Prompt input, prompt output and Rich console for `vante open`: `None` uses the terminal.
+
+    The seam for tests, which replace it with prompt_toolkit's pipe input and `DummyOutput`.
+    """
+    return None, None, None
+
+
+@app.command("open")
+def open_session(
+    investigation: Annotated[
+        str | None,
+        typer.Argument(
+            help="The investigation to open. Defaults to the one you are in, "
+            "or the project's only one."
+        ),
+    ] = None,
+) -> None:
+    """Open an interactive investigation session."""
+    # Lazy imports keep non-session CLI commands free of LangChain and LangGraph (ADR-0005).
+    from vante.agents import LeadDispatchError
+    from vante.session import run_session
+
+    try:
+        project = find_project(Path.cwd())
+        registry = adapter_registry()
+        specialists = load_specialists(specialists_dir(), registry)
+        prompt_input, prompt_output, console = session_io()
+        asyncio.run(
+            run_session(
+                project,
+                investigation,
+                cwd=Path.cwd(),
+                registry=registry,
+                containers=container_cli(),
+                specialists=specialists,
+                transport=dev_run_transport(),
+                network=egress_network(),
+                prompt_input=prompt_input,
+                prompt_output=prompt_output,
+                console=console,
+            )
+        )
+    except (
+        LeadDispatchError,
+        SpecialistError,
+        UnknownSpecialistError,
+        ManifestError,
+        ImagesLockError,
+        ProjectError,
+        RunnerError,
+        AdapterRunError,
+        IngestError,
+        ConfigError,
+        StoreError,
+        OSError,
+    ) as error:
+        _fail(str(error))
 
 
 class ExportFormat(StrEnum):

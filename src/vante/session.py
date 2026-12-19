@@ -1,0 +1,1129 @@
+"""The interactive investigation session: REPL shell, lead backlog and dispatcher lifecycle.
+
+`vante open <investigation>` runs `run_session`, which holds the project lock, recovers any
+interrupted leads, shows the investigation summary (purpose, brief, specialist capabilities
+and lead counts), starts the `LeadDispatcher`, and serves a `prompt_toolkit` + Rich REPL
+where background job progress prints above the active prompt (`patch_stdout`).
+
+Command dispatch, chat turns (`on_chat`) and lead-finished hooks (`on_lead_finished`) are
+clean seams so later work (#52) plugs lead-agent chat and report turns in without rewriting
+the session loop.
+"""
+
+import difflib
+import shlex
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import override
+
+import httpcore
+import httpcore2
+import httpx
+from prompt_toolkit import PromptSession
+from prompt_toolkit.completion import CompleteEvent, Completer, Completion
+from prompt_toolkit.document import Document
+from prompt_toolkit.history import FileHistory
+from prompt_toolkit.input import Input
+from prompt_toolkit.output import Output
+from prompt_toolkit.patch_stdout import patch_stdout
+from rich.console import Console, RenderableType
+from rich.table import Table
+from rich.text import Text
+
+from vante.adapters.registry import Registry, bundled_registry
+from vante.agents import LeadDispatcher, open_checkpointer
+from vante.blackboard import FinishedLead
+from vante.config import AutoApprovePolicy, Config, load_config, setting_source
+from vante.container_runner import ContainerCli, DockerCli
+from vante.export import format_timestamp
+from vante.project import (
+    INVESTIGATIONS_DIR,
+    ProjectLock,
+    choose_investigation,
+    project_lock,
+)
+from vante.redaction import process_redactor, sync_redactor
+from vante.schema import IdKind, VanteId
+from vante.specialists import (
+    AdapterState,
+    Specialist,
+    SpecialistCapabilities,
+    specialist_capabilities,
+)
+from vante.store import (
+    Actor,
+    AnalystInput,
+    Evidence,
+    InvalidTransitionError,
+    Investigation,
+    Lead,
+    LeadState,
+    Store,
+    StoredEntity,
+    UnknownIdError,
+)
+
+HISTORY_NAME = ".history"
+"""Per-investigation REPL history filename under `<project>/investigations/<name>/`."""
+
+type ChatHandler = Callable[["Session", str], Awaitable[None]]
+type LeadFinishedHandler = Callable[["Session", FinishedLead], Awaitable[None]]
+type CommandHandler = Callable[[list[str]], Awaitable[bool]]
+
+_LEAD_STATE_ORDER = (
+    LeadState.PROPOSED,
+    LeadState.APPROVED,
+    LeadState.RUNNING,
+    LeadState.DONE,
+    LeadState.FAILED,
+    LeadState.DISMISSED,
+)
+_OPEN_LEAD_STATES = frozenset(
+    {LeadState.PROPOSED, LeadState.APPROVED, LeadState.RUNNING, LeadState.FAILED}
+)
+_MAX_ID_RANGE = 10_000
+_SUBJECT_PREVIEW_LIMIT = 3
+
+_COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
+    (
+        "/leads",
+        "/leads [state]",
+        "List leads (filter: proposed|approved|running|done|failed|dismissed|open)",
+    ),
+    ("/approve", "/approve <ids>", "Approve one or more leads or ranges (e.g. l1 l3-l7)"),
+    ("/dismiss", "/dismiss <ids>", "Dismiss proposed or approved leads or ranges (e.g. l3-l7)"),
+    (
+        "/auto",
+        "/auto [off|passive]",
+        "Show or change the auto-approve policy for this session only",
+    ),
+    ("/run", "/run <specialist> <entity…>", "Create and approve a lead manually as analyst"),
+    ("/jobs", "/jobs", "Show running and queued specialist jobs"),
+    ("/cancel", "/cancel <l-id>", "Cancel a running job and return its lead to approved"),
+    ("/entity", "/entity <e-id>", "Show an entity's details, relations and evidence"),
+    ("/status", "/status", "Show investigation status, specialists and lead counts"),
+    ("/help", "/help", "Show available commands"),
+    ("/quit", "/quit", "Exit the session (asks before cancelling running jobs)"),
+)
+
+_FUTURE_MILESTONE_COMMANDS: Mapping[str, str] = {
+    "/claims": "M4 (Analyst control and budgets)",
+    "/confirm": "M4 (Analyst control and budgets)",
+    "/reject": "M4 (Analyst control and budgets)",
+    "/seed": "M4 (Analyst control and budgets)",
+    "/budget": "M4 (Analyst control and budgets)",
+    "/graph": "M5 (Graph view and reports)",
+    "/report": "M5 (Graph view and reports)",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class CompletionSnapshot:
+    """Point-in-time IDs and names for tab completion at the session prompt."""
+
+    entity_ids: tuple[tuple[str, str], ...] = ()
+    lead_ids: tuple[tuple[str, str], ...] = ()
+    active_lead_ids: tuple[str, ...] = ()
+    specialists: tuple[str, ...] = ()
+
+
+class VanteCompleter(Completer):
+    """Tab-completes slash commands, their arguments and vante IDs from a `CompletionSnapshot`."""
+
+    def __init__(self, snapshot: CompletionSnapshot | None = None) -> None:
+        self.snapshot = CompletionSnapshot() if snapshot is None else snapshot
+
+    @override
+    def get_completions(
+        self, document: Document, complete_event: CompleteEvent
+    ) -> Iterator[Completion]:
+        text = document.text_before_cursor
+        stripped = text.lstrip()
+
+        if not stripped or (stripped.startswith("/") and " " not in stripped):
+            prefix = stripped.lower()
+            for name, _usage, summary in _COMMAND_HELP:
+                if name.startswith(prefix):
+                    yield Completion(name, start_position=-len(stripped), display_meta=summary)
+            return
+
+        if stripped.startswith("/"):
+            yield from self._complete_command_args(stripped)
+            return
+
+        # Plain-text input: complete known vante IDs for the current word.
+        word = document.get_word_before_cursor(WORD=True)
+        if word:
+            yield from self._complete_ids(word, include_entities=True, include_leads=True)
+
+    def _complete_command_args(self, stripped: str) -> Iterator[Completion]:
+        trailing_space = stripped.endswith(" ")
+        parts = stripped.split()
+        command = parts[0].lower()
+        word = "" if trailing_space else parts[-1]
+        arg_index = len(parts) - 1 if trailing_space else len(parts) - 2
+
+        if command == "/leads" and arg_index == 0:
+            options = [*(s.value for s in _LEAD_STATE_ORDER), "open", "all"]
+            for opt in options:
+                if opt.startswith(word.lower()):
+                    yield Completion(opt, start_position=-len(word))
+            return
+
+        if command == "/auto" and arg_index == 0:
+            for policy in AutoApprovePolicy:
+                if policy.value.startswith(word.lower()):
+                    yield Completion(policy.value, start_position=-len(word))
+            return
+
+        if command in ("/approve", "/dismiss"):
+            yield from self._complete_ids(word, include_entities=False, include_leads=True)
+            return
+
+        if command == "/cancel" and arg_index == 0:
+            for lid in self.snapshot.active_lead_ids:
+                if lid.startswith(word.lower()):
+                    yield Completion(lid, start_position=-len(word), display_meta="active")
+            return
+
+        if command == "/run":
+            if arg_index == 0:
+                for spec in self.snapshot.specialists:
+                    if spec.startswith(word.lower()):
+                        yield Completion(spec, start_position=-len(word), display_meta="specialist")
+            else:
+                yield from self._complete_ids(word, include_entities=True, include_leads=False)
+            return
+
+        if command == "/entity" and arg_index == 0:
+            yield from self._complete_ids(word, include_entities=True, include_leads=False)
+
+    def _complete_ids(
+        self, word: str, *, include_entities: bool, include_leads: bool
+    ) -> Iterator[Completion]:
+        prefix = word.lower()
+        if include_entities:
+            for eid, meta in self.snapshot.entity_ids:
+                if eid.startswith(prefix):
+                    yield Completion(eid, start_position=-len(word), display_meta=meta)
+        if include_leads:
+            for lid, meta in self.snapshot.lead_ids:
+                if lid.startswith(prefix):
+                    yield Completion(lid, start_position=-len(word), display_meta=meta)
+
+
+def parse_lead_ids(tokens: Sequence[str]) -> list[VanteId]:
+    """Parse lead IDs and inclusive ranges such as ``l1``, ``l3-l7``, ``l1,l3-l5``.
+
+    Returns unique lead `VanteId`s in input order. Raises `ValueError` on malformed tokens,
+    non-lead IDs, descending ranges or overly large ranges.
+    """
+    pieces: list[str] = []
+    for token in tokens:
+        for part in token.split(","):
+            part = part.strip()
+            if part:
+                pieces.append(part)
+    if not pieces:
+        raise ValueError("expected at least one lead ID, e.g. l1 or l3-l7")
+
+    result: list[VanteId] = []
+    seen: set[VanteId] = set()
+    for piece in pieces:
+        if "-" in piece:
+            parts = piece.split("-")
+            if len(parts) != 2 or not parts[0] or not parts[1]:
+                raise ValueError(f"invalid lead range {piece!r}; write ranges like l3-l7")
+            start = _parse_single_lead_id(parts[0])
+            end = _parse_single_lead_id(parts[1])
+            if end.number < start.number:
+                raise ValueError(f"invalid lead range {piece!r}: {start} is greater than {end}")
+            if end.number - start.number > _MAX_ID_RANGE:
+                raise ValueError(
+                    f"lead range {piece!r} is too large (at most {_MAX_ID_RANGE + 1} IDs at once)"
+                )
+            ids = [VanteId(IdKind.LEAD, n) for n in range(start.number, end.number + 1)]
+        else:
+            ids = [_parse_single_lead_id(piece)]
+        for lead_id in ids:
+            if lead_id not in seen:
+                seen.add(lead_id)
+                result.append(lead_id)
+    return result
+
+
+def _parse_single_lead_id(text: str) -> VanteId:
+    try:
+        parsed = VanteId.parse(text)
+    except ValueError:
+        parsed = None
+    if parsed is None or parsed.kind is not IdKind.LEAD:
+        raise ValueError(f"{text!r} is not a lead ID; lead IDs look like l1")
+    return parsed
+
+
+def _parse_single_entity_id(text: str) -> VanteId:
+    try:
+        parsed = VanteId.parse(text)
+    except ValueError:
+        parsed = None
+    if parsed is None or parsed.kind is not IdKind.ENTITY:
+        raise ValueError(f"{text!r} is not an entity ID; entity IDs look like e1")
+    return parsed
+
+
+def _redact(text: str) -> str:
+    return process_redactor().redact_text(text)
+
+
+class Session:
+    """An open investigation session driving a `LeadDispatcher` and a REPL command loop."""
+
+    def __init__(
+        self,
+        *,
+        project: Path,
+        investigation: str,
+        config: Config,
+        store: Store,
+        checkpointer: object,
+        dispatcher: LeadDispatcher,
+        capabilities: tuple[SpecialistCapabilities, ...],
+        console: Console,
+        prompt_session: PromptSession[str],
+        confirm_session: PromptSession[str] | None = None,
+        completer: VanteCompleter | None = None,
+        on_chat: ChatHandler | None = None,
+        on_lead_finished: LeadFinishedHandler | None = None,
+    ) -> None:
+        self.project = project
+        self.investigation = investigation
+        self.config = config
+        self.store = store
+        self.checkpointer = checkpointer
+        self.dispatcher = dispatcher
+        self.capabilities = capabilities
+        self.policy: AutoApprovePolicy = config.auto_approve
+        self.console = console
+        self._prompt_session = prompt_session
+        self._confirm_session = confirm_session if confirm_session is not None else prompt_session
+        self._completer = completer
+        self._on_chat = on_chat
+        self._on_lead_finished = on_lead_finished
+        self._closing = False
+        self._commands: dict[str, CommandHandler] = {
+            "/leads": self._cmd_leads,
+            "/approve": self._cmd_approve,
+            "/dismiss": self._cmd_dismiss,
+            "/auto": self._cmd_auto,
+            "/run": self._cmd_run,
+            "/jobs": self._cmd_jobs,
+            "/cancel": self._cmd_cancel,
+            "/entity": self._cmd_entity,
+            "/status": self._cmd_status,
+            "/help": self._cmd_help,
+            "/quit": self._cmd_quit,
+        }
+
+    def echo(self, text: str, *, style: str | None = None) -> None:
+        """Print one redacted line to the session console."""
+        self.console.print(Text(_redact(text), style=style or ""))
+
+    def print(self, renderable: RenderableType) -> None:
+        """Print a Rich renderable (table, text, group) to the session console."""
+        if isinstance(renderable, str):
+            self.echo(renderable)
+        else:
+            self.console.print(renderable)
+
+    async def show_start_summary(self, lock: ProjectLock) -> None:
+        """Show recovery notices, purpose, brief, specialists and lead counts on session start."""
+        inv = await self.store.get_investigation(self.investigation)
+        seeds = await self.store.seeds(self.investigation)
+        leads = await self.store.list_leads(self.investigation)
+
+        self.echo(f"Investigation: {inv.name} (auto-approve: {self.policy.value})", style="bold")
+        if lock.recovered_leads:
+            inv_recovered = [
+                lead for lead in lock.recovered_leads if lead.investigation == self.investigation
+            ]
+            if inv_recovered:
+                ids = ", ".join(str(lead.id) for lead in inv_recovered)
+                noun = "lead" if len(inv_recovered) == 1 else "leads"
+                self.echo(
+                    f"Recovered {len(inv_recovered)} interrupted {noun} back to approved: {ids}",
+                    style="yellow",
+                )
+
+        if inv.purpose:
+            self.echo(f"Purpose: {inv.purpose}")
+
+        self._show_brief(inv, seeds)
+        self._show_specialists()
+        self._show_lead_counts(leads)
+
+    def _show_brief(self, inv: Investigation, seeds: list[StoredEntity]) -> None:
+        if inv.brief is not None and inv.brief:
+            self.echo("Brief:", style="bold")
+            for line in inv.brief.splitlines():
+                self.echo(f"  {line}" if line else "")
+            return
+        if seeds:
+            seed_list = ", ".join(f"{s.id} ({s.type.value}: {s.value})" for s in seeds)
+            self.echo(f"Seeds: {seed_list}")
+        else:
+            self.echo("Seeds: none")
+
+    def _show_specialists(self) -> None:
+        enabled = [c for c in self.capabilities if c.enabled]
+        disabled = [c for c in self.capabilities if not c.enabled]
+        if enabled:
+            parts: list[str] = []
+            for caps in enabled:
+                adapters = ", ".join(
+                    f"{a.name} (not pulled)" if a.state is AdapterState.PULLABLE else a.name
+                    for a in caps.proposing_allowlist
+                )
+                parts.append(f"{caps.specialist.name} [{adapters}]")
+            self.echo(f"Specialists: {'; '.join(parts)}")
+        else:
+            self.echo("Specialists: none enabled", style="yellow")
+        for caps in disabled:
+            reason = caps.disabled_reason or "unavailable"
+            self.echo(f"Disabled specialist: {caps.specialist.name} ({reason})", style="yellow")
+
+    def _show_lead_counts(self, leads: list[Lead]) -> None:
+        if not leads:
+            self.echo("Leads: none")
+            return
+        counts = Counter(lead.state for lead in leads)
+        summary = ", ".join(
+            f"{counts[state]} {state.value}" for state in _LEAD_STATE_ORDER if counts[state]
+        )
+        self.echo(f"Leads: {summary}")
+
+    async def handle_lead_finished(self, finished: FinishedLead) -> None:
+        """Report a finished background lead above the prompt and dispatch auto-approved leads."""
+        lead = finished.lead
+        if lead.state is LeadState.DONE:
+            self.echo(f"Lead {lead.id} ({lead.specialist}) done.", style="green")
+        else:
+            detail = lead.error or "failed"
+            self.echo(f"Lead {lead.id} ({lead.specialist}) failed: {detail}", style="red")
+        for proposal in finished.proposals:
+            if proposal.state is LeadState.APPROVED:
+                self.echo(
+                    f"  Auto-approved {proposal.id} ({proposal.specialist}): {proposal.rationale}"
+                )
+                if not self._closing:
+                    self.dispatcher.start(proposal.id)
+            else:
+                self.echo(f"  Proposed {proposal.id} ({proposal.specialist}): {proposal.rationale}")
+        if self._on_lead_finished is not None:
+            await self._on_lead_finished(self, finished)
+
+    async def handle_line(self, line: str) -> bool:
+        """Process one line of analyst input. Returns `False` when the session should exit."""
+        stripped = line.strip()
+        if not stripped:
+            return True
+        if stripped.startswith("/"):
+            return await self.dispatch_command(stripped)
+        await self.handle_chat(stripped)
+        return True
+
+    async def handle_chat(self, text: str) -> None:
+        """Handle plain-text input; delegates to `on_chat` or explains chat arrives next."""
+        if self._on_chat is not None:
+            await self._on_chat(self, text)
+            return
+        self.echo(
+            "Chatting with the lead agent arrives with the next ticket. "
+            "Use /help to list available commands."
+        )
+
+    async def dispatch_command(self, line: str) -> bool:
+        """Dispatch a slash command. Returns `False` when the session should exit."""
+        try:
+            parts = shlex.split(line)
+        except ValueError as error:
+            self.echo(f"Invalid command syntax: {error}", style="red")
+            return True
+        command = parts[0].lower()
+        args = parts[1:]
+        handler = self._commands.get(command)
+        if handler is not None:
+            return await handler(args)
+        milestone = _FUTURE_MILESTONE_COMMANDS.get(command)
+        if milestone is not None:
+            self.echo(
+                f"{command} is not implemented yet; it arrives in {milestone}.",
+                style="yellow",
+            )
+            return True
+        matches = difflib.get_close_matches(command, self._commands.keys(), n=1, cutoff=0.6)
+        if matches:
+            self.echo(
+                f"Unknown command {command!r}. Did you mean {matches[0]!r}? "
+                "Use /help to list commands.",
+                style="red",
+            )
+        else:
+            self.echo(f"Unknown command {command!r}. Use /help to list commands.", style="red")
+        return True
+
+    async def _cmd_leads(self, args: list[str]) -> bool:
+        if len(args) > 1:
+            self.echo("Usage: /leads [state]", style="red")
+            return True
+        state_filter: LeadState | frozenset[LeadState] | None = None
+        label = ""
+        if args:
+            raw = args[0].lower()
+            if raw == "open":
+                state_filter = _OPEN_LEAD_STATES
+                label = "open "
+            elif raw != "all":
+                try:
+                    state_filter = LeadState(raw)
+                    label = f"{state_filter.value} "
+                except ValueError:
+                    valid = ", ".join([*(s.value for s in _LEAD_STATE_ORDER), "open", "all"])
+                    self.echo(
+                        f"Unknown lead state {args[0]!r}; use one of: {valid}",
+                        style="red",
+                    )
+                    return True
+        leads = await self.store.list_leads(self.investigation, state=state_filter)
+        if not leads:
+            self.echo(f"No {label}leads.")
+            return True
+
+        entities = await self._load_entities(
+            eid for lead in leads for eid in lead.subjects[:_SUBJECT_PREVIEW_LIMIT]
+        )
+
+        table = Table(show_edge=False)
+        for col in ("ID", "State", "Specialist", "Subjects", "Scope", "Proposed by", "Rationale"):
+            table.add_column(
+                col, no_wrap=col in ("ID", "State", "Specialist", "Scope", "Proposed by")
+            )
+        for lead in leads:
+            table.add_row(
+                Text(str(lead.id)),
+                Text(lead.state.value),
+                Text(lead.specialist),
+                Text(_redact(_format_subjects(lead.subjects, entities))),
+                Text(lead.scope.value),
+                Text(lead.proposed_by.value),
+                Text(_redact(lead.rationale)),
+            )
+        self.print(table)
+        return True
+
+    async def _cmd_approve(self, args: list[str]) -> bool:
+        if not args:
+            self.echo(
+                "Usage: /approve <lead-id…> (e.g. /approve l1 or /approve l3-l7)", style="red"
+            )
+            return True
+        try:
+            lead_ids = parse_lead_ids(args)
+        except ValueError as error:
+            self.echo(str(error), style="red")
+            return True
+
+        approved: list[Lead] = []
+        errors: list[str] = []
+        async with self.store.write() as tx:
+            for lead_id in lead_ids:
+                try:
+                    lead = await tx.get_lead(lead_id)
+                except UnknownIdError:
+                    errors.append(f"{lead_id}: no such lead")
+                    continue
+                if lead.investigation != self.investigation:
+                    errors.append(f"{lead_id}: belongs to investigation {lead.investigation!r}")
+                    continue
+                try:
+                    updated = await tx.transition_lead(
+                        lead_id, LeadState.APPROVED, actor=Actor.ANALYST
+                    )
+                except InvalidTransitionError:
+                    errors.append(f"{lead_id}: cannot approve (currently {lead.state.value})")
+                    continue
+                approved.append(updated)
+
+        for lead in approved:
+            self.dispatcher.start(lead.id)
+        if approved:
+            ids = ", ".join(str(lead.id) for lead in approved)
+            self.echo(f"Approved {ids}.", style="green")
+        for msg in errors:
+            self.echo(msg, style="red")
+        return True
+
+    async def _cmd_dismiss(self, args: list[str]) -> bool:
+        if not args:
+            self.echo(
+                "Usage: /dismiss <lead-id…> (e.g. /dismiss l1 or /dismiss l3-l7)", style="red"
+            )
+            return True
+        try:
+            lead_ids = parse_lead_ids(args)
+        except ValueError as error:
+            self.echo(str(error), style="red")
+            return True
+
+        # Cancel any queued (not yet running) tasks for approved leads before dismissing them.
+        active = set(self.dispatcher.active_leads())
+        for lead_id in lead_ids:
+            if lead_id in active:
+                try:
+                    current = await self.store.get_lead(lead_id)
+                except UnknownIdError:
+                    continue
+                if (
+                    current.investigation == self.investigation
+                    and current.state is LeadState.APPROVED
+                ):
+                    await self.dispatcher.cancel(lead_id)
+
+        dismissed: list[Lead] = []
+        errors: list[str] = []
+        async with self.store.write() as tx:
+            for lead_id in lead_ids:
+                try:
+                    lead = await tx.get_lead(lead_id)
+                except UnknownIdError:
+                    errors.append(f"{lead_id}: no such lead")
+                    continue
+                if lead.investigation != self.investigation:
+                    errors.append(f"{lead_id}: belongs to investigation {lead.investigation!r}")
+                    continue
+                try:
+                    updated = await tx.transition_lead(
+                        lead_id, LeadState.DISMISSED, actor=Actor.ANALYST
+                    )
+                except InvalidTransitionError:
+                    hint = " (use /cancel first)" if lead.state is LeadState.RUNNING else ""
+                    errors.append(f"{lead_id}: cannot dismiss (currently {lead.state.value}){hint}")
+                    continue
+                dismissed.append(updated)
+
+        if dismissed:
+            ids = ", ".join(str(lead.id) for lead in dismissed)
+            self.echo(f"Dismissed {ids}.")
+        for msg in errors:
+            self.echo(msg, style="red")
+        return True
+
+    async def _cmd_auto(self, args: list[str]) -> bool:
+        if not args:
+            self.echo(f"Auto-approve policy: {self.policy.value} (this session)")
+            return True
+        if len(args) > 1:
+            self.echo("Usage: /auto [off|passive]", style="red")
+            return True
+        raw = args[0].lower()
+        try:
+            new_policy = AutoApprovePolicy(raw)
+        except ValueError:
+            self.echo(
+                f"Unknown auto-approve policy {args[0]!r}; use 'off' or 'passive'.",
+                style="red",
+            )
+            return True
+        previous = self.policy
+        self.policy = new_policy
+        async with self.store.write() as tx:
+            await tx.append_audit(
+                self.investigation,
+                actor=Actor.ANALYST,
+                action="auto_approve_changed",
+                details={"from": previous.value, "to": new_policy.value, "scope": "session"},
+            )
+        self.echo(f"Auto-approve policy set to {new_policy.value} (this session only).")
+        return True
+
+    async def _cmd_run(self, args: list[str]) -> bool:
+        if len(args) < 2:
+            self.echo("Usage: /run <specialist> <entity-id…>", style="red")
+            return True
+        specialist_name = args[0]
+        caps_by_name = {c.specialist.name: c for c in self.capabilities}
+        caps = caps_by_name.get(specialist_name)
+        if caps is None:
+            known = ", ".join(sorted(caps_by_name)) or "none"
+            self.echo(
+                f"Unknown specialist {specialist_name!r}; known specialists: {known}",
+                style="red",
+            )
+            return True
+        if not caps.enabled:
+            reason = caps.disabled_reason or "unavailable"
+            self.echo(
+                f"Specialist {specialist_name!r} is disabled ({reason}).",
+                style="red",
+            )
+            return True
+
+        entity_tokens = [
+            part.strip() for token in args[1:] for part in token.split(",") if part.strip()
+        ]
+        if not entity_tokens:
+            self.echo("Usage: /run <specialist> <entity-id…>", style="red")
+            return True
+
+        resolved_entities: list[StoredEntity] = []
+        seen_ids: set[VanteId] = set()
+        for token in entity_tokens:
+            try:
+                entity_id = _parse_single_entity_id(token)
+            except ValueError as error:
+                self.echo(str(error), style="red")
+                return True
+            try:
+                entity = await self.store.get_entity(entity_id)
+            except UnknownIdError:
+                self.echo(f"No entity {entity_id}.", style="red")
+                return True
+            if entity.type not in caps.specialist.accepts:
+                accepted = ", ".join(sorted(t.value for t in caps.specialist.accepts))
+                self.echo(
+                    f"Specialist {specialist_name!r} does not accept {entity.type.value} "
+                    f"({entity.id}); accepts: {accepted}",
+                    style="red",
+                )
+                return True
+            if entity.id not in seen_ids:
+                seen_ids.add(entity.id)
+                resolved_entities.append(entity)
+
+        subject_ids = [entity.id for entity in resolved_entities]
+        async with self.store.write() as tx:
+            lead = await tx.create_lead(
+                self.investigation,
+                specialist=specialist_name,
+                subjects=subject_ids,
+                rationale=f"Manual run of {specialist_name} requested by analyst",
+                scope=caps.scope,
+                proposed_by=Actor.ANALYST,
+                depth=0,
+            )
+            lead = await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
+
+        self.dispatcher.start(lead.id)
+        targets = ", ".join(str(eid) for eid in lead.subjects)
+        self.echo(
+            f"Created and approved {lead.id} ({lead.specialist} on {targets}).", style="green"
+        )
+        return True
+
+    async def _cmd_jobs(self, args: list[str]) -> bool:
+        if args:
+            self.echo("Usage: /jobs", style="red")
+            return True
+        active_ids = self.dispatcher.active_leads()
+        if not active_ids:
+            self.echo("No jobs running.")
+            return True
+        leads: list[Lead] = []
+        for lead_id in active_ids:
+            try:
+                lead = await self.store.get_lead(lead_id)
+            except UnknownIdError:
+                continue
+            if lead.investigation == self.investigation:
+                leads.append(lead)
+        if not leads:
+            self.echo("No jobs running.")
+            return True
+
+        entities = await self._load_entities(
+            eid for lead in leads for eid in lead.subjects[:_SUBJECT_PREVIEW_LIMIT]
+        )
+
+        table = Table(show_edge=False)
+        for col in ("ID", "State", "Specialist", "Subjects", "Started"):
+            table.add_column(col, no_wrap=col != "Subjects")
+        for lead in leads:
+            status = "running" if lead.state is LeadState.RUNNING else "queued"
+            started = (
+                lead.started_at.strftime("%Y-%m-%d %H:%M:%S UTC")
+                if lead.started_at is not None
+                else "-"
+            )
+            table.add_row(
+                Text(str(lead.id)),
+                Text(status),
+                Text(lead.specialist),
+                Text(_redact(_format_subjects(lead.subjects, entities))),
+                Text(started),
+            )
+        self.print(table)
+        return True
+
+    async def _cmd_cancel(self, args: list[str]) -> bool:
+        if len(args) != 1:
+            self.echo("Usage: /cancel <lead-id>", style="red")
+            return True
+        try:
+            lead_id = _parse_single_lead_id(args[0])
+        except ValueError as error:
+            self.echo(str(error), style="red")
+            return True
+        try:
+            lead = await self.store.get_lead(lead_id)
+        except UnknownIdError:
+            self.echo(f"No lead {lead_id}.", style="red")
+            return True
+        if lead.investigation != self.investigation:
+            self.echo(
+                f"{lead_id} belongs to investigation {lead.investigation!r}.",
+                style="red",
+            )
+            return True
+        if lead_id not in self.dispatcher.active_leads():
+            self.echo(f"Lead {lead_id} is not running (currently {lead.state.value}).")
+            return True
+        cancelled = await self.dispatcher.cancel(lead_id)
+        if cancelled:
+            async with self.store.write() as tx:
+                await tx.append_audit(
+                    self.investigation,
+                    actor=Actor.ANALYST,
+                    action="lead_cancelled",
+                    subject=lead_id,
+                    details={"returned_to": LeadState.APPROVED.value},
+                )
+            self.echo(f"Cancelled {lead_id} (returned to approved).", style="yellow")
+        else:
+            self.echo(f"Lead {lead_id} already finished.")
+        return True
+
+    async def _cmd_entity(self, args: list[str]) -> bool:
+        if len(args) != 1:
+            self.echo("Usage: /entity <entity-id>", style="red")
+            return True
+        try:
+            entity_id = _parse_single_entity_id(args[0])
+        except ValueError as error:
+            self.echo(str(error), style="red")
+            return True
+        try:
+            entity = await self.store.get_entity(entity_id)
+        except UnknownIdError:
+            self.echo(f"No entity {entity_id}.", style="red")
+            return True
+
+        self.echo(f"{entity.id} ({entity.type.value}): {entity.value}", style="bold")
+        if entity.id != entity_id:
+            self.echo(f"Merged: {entity_id} -> {entity.id}", style="yellow")
+        if entity.attributes:
+            self.echo("Attributes:", style="bold")
+            for key, value in sorted(entity.attributes.items()):
+                self.echo(f"  {key}: {value}")
+
+        relations = await self.store.relations_of(entity.id)
+        if relations:
+            other_ids = {rel.target if rel.source == entity.id else rel.source for rel in relations}
+            others = await self._load_entities(other_ids)
+            rel_table = Table(title="Relations", show_edge=False)
+            for col in ("Dir", "Relation", "Entity", "Evidence"):
+                rel_table.add_column(col, no_wrap=col in ("Dir", "Relation"))
+            for rel in relations:
+                outgoing = rel.source == entity.id
+                other_id = rel.target if outgoing else rel.source
+                other = others.get(other_id)
+                other_label = (
+                    f"{other.id} ({other.type.value}: {other.value})"
+                    if other is not None
+                    else str(other_id)
+                )
+                rel_table.add_row(
+                    Text("->" if outgoing else "<-"),
+                    Text(rel.type.value),
+                    Text(_redact(other_label)),
+                    Text(", ".join(str(v) for v in rel.evidence)),
+                )
+            self.print(rel_table)
+        else:
+            self.echo("Relations: none")
+
+        evidence_list = await self.store.evidence_for(entity.id)
+        if evidence_list:
+            ev_table = Table(title="Evidence", show_edge=False)
+            for col in ("ID", "Recorded", "Kind", "Details"):
+                ev_table.add_column(col, no_wrap=col in ("ID", "Recorded", "Kind"))
+            for ev in evidence_list:
+                ev_table.add_row(
+                    Text(str(ev.id)),
+                    Text(format_timestamp(ev.recorded_at)),
+                    Text(ev.kind.value),
+                    Text(_redact(_format_evidence_summary(ev))),
+                )
+            self.print(ev_table)
+        else:
+            self.echo("Evidence: none")
+        return True
+
+    async def _cmd_status(self, args: list[str]) -> bool:
+        if args:
+            self.echo("Usage: /status", style="red")
+            return True
+        inv = await self.store.get_investigation(self.investigation)
+        seeds = await self.store.seeds(self.investigation)
+        leads = await self.store.list_leads(self.investigation)
+        entities = await self.store.list_entities(investigation=self.investigation)
+
+        self.echo(f"Investigation: {inv.name}", style="bold")
+        if inv.purpose:
+            self.echo(f"Purpose: {inv.purpose}")
+        policy_note = (
+            f"this session (config: {self.config.auto_approve.value})"
+            if self.policy is not self.config.auto_approve
+            else "from config"
+        )
+        self.echo(f"Auto-approve policy: {self.policy.value} ({policy_note})")
+        self.echo(f"Entities: {len(entities)} ({len(seeds)} seeds)")
+        self._show_specialists()
+        self._show_lead_counts(leads)
+        active = self.dispatcher.active_leads()
+        if active:
+            ids = ", ".join(str(lid) for lid in active)
+            self.echo(f"Active jobs: {len(active)} ({ids})")
+        else:
+            self.echo("Active jobs: none")
+        return True
+
+    async def _cmd_help(self, args: list[str]) -> bool:
+        if args:
+            self.echo("Usage: /help", style="red")
+            return True
+        table = Table(show_edge=False)
+        table.add_column("Command", no_wrap=True)
+        table.add_column("Description")
+        for _name, usage, summary in _COMMAND_HELP:
+            table.add_row(Text(usage), Text(summary))
+        self.print(table)
+        return True
+
+    async def _cmd_quit(self, args: list[str]) -> bool:
+        if args:
+            self.echo("Usage: /quit", style="red")
+            return True
+        return not await self._confirm_quit()
+
+    async def _confirm_quit(self) -> bool:
+        """Ask before cancelling running jobs on exit. Returns `True` when exit is confirmed."""
+        active = self.dispatcher.active_leads()
+        if not active:
+            return True
+        ids = ", ".join(str(lid) for lid in active)
+        noun = "1 job is" if len(active) == 1 else f"{len(active)} jobs are"
+        self.echo(
+            f"{noun} still running ({ids}). Cancel and return leads to approved?",
+            style="yellow",
+        )
+        try:
+            answer = await self._confirm_session.prompt_async(
+                "Cancel running jobs and quit? [y/N] "
+            )
+        except KeyboardInterrupt:
+            self.echo("Staying in session.")
+            return False
+        except EOFError:
+            return True
+        if answer.strip().lower() in ("y", "yes"):
+            return True
+        self.echo("Staying in session.")
+        return False
+
+    async def _load_entities(self, entity_ids: Iterable[VanteId]) -> dict[VanteId, StoredEntity]:
+        loaded: dict[VanteId, StoredEntity] = {}
+        for eid in entity_ids:
+            if eid not in loaded:
+                with suppress(UnknownIdError):
+                    loaded[eid] = await self.store.get_entity(eid)
+        return loaded
+
+    async def _refresh_completions(self) -> None:
+        if self._completer is None:
+            return
+        entities = await self.store.list_entities()
+        leads = await self.store.list_leads(self.investigation)
+        active = tuple(str(lid) for lid in self.dispatcher.active_leads())
+        specialists = tuple(c.specialist.name for c in self.capabilities if c.enabled)
+        self._completer.snapshot = CompletionSnapshot(
+            entity_ids=tuple((str(e.id), f"{e.type.value}: {e.value}") for e in entities),
+            lead_ids=tuple(
+                (str(lead.id), f"{lead.state.value} · {lead.specialist}") for lead in leads
+            ),
+            active_lead_ids=active,
+            specialists=specialists,
+        )
+
+    async def run(self) -> None:
+        """Run the interactive prompt loop until `/quit` or EOF."""
+        prompt = f"vante:{self.investigation}> "
+        try:
+            while True:
+                await self._refresh_completions()
+                try:
+                    line = await self._prompt_session.prompt_async(prompt)
+                except KeyboardInterrupt:
+                    continue
+                except EOFError:
+                    if await self._confirm_quit():
+                        break
+                    continue
+                if not await self.handle_line(line):
+                    break
+        finally:
+            self._closing = True
+            await self.dispatcher.cancel_all()
+
+
+def _format_evidence_summary(evidence: Evidence) -> str:
+    record = evidence.record
+    if isinstance(record, AnalystInput):
+        return record.description
+    return f"{record.adapter} {record.adapter_version} (exit {record.exit_status}, {record.egress})"
+
+
+def _format_subjects(
+    subjects: tuple[VanteId, ...],
+    entities: Mapping[VanteId, StoredEntity],
+) -> str:
+    """Format a lead's subject set as its count plus the first few entities."""
+    preview_items: list[str] = []
+    for eid in subjects[:_SUBJECT_PREVIEW_LIMIT]:
+        entity = entities.get(eid)
+        if entity is not None:
+            preview_items.append(f"{eid} ({entity.value})")
+        else:
+            preview_items.append(str(eid))
+    preview = ", ".join(preview_items)
+    extra = len(subjects) - len(preview_items)
+    if extra > 0:
+        preview = f"{preview}, +{extra} more"
+    return f"{len(subjects)}: {preview}"
+
+
+async def run_session(
+    project: Path,
+    investigation: str | None = None,
+    *,
+    cwd: Path | None = None,
+    registry: Registry | None = None,
+    containers: ContainerCli | None = None,
+    specialists: Mapping[str, Specialist] | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    network: httpcore.AsyncNetworkBackend | None = None,
+    llm_network: httpcore2.NetworkBackend | None = None,
+    prompt_input: Input | None = None,
+    prompt_output: Output | None = None,
+    console: Console | None = None,
+    on_chat: ChatHandler | None = None,
+    on_lead_finished: LeadFinishedHandler | None = None,
+) -> None:
+    """Open an interactive session for `investigation` inside `project`.
+
+    Holds the project lock (recovering any leads left `running`), resolves `investigation`
+    if omitted, opens the store and checkpointer, starts the `LeadDispatcher`, and runs
+    the prompt_toolkit REPL until exit. On exit, active jobs are cancelled (containers
+    killed, leads returned to `approved`), the databases close, the WAL is checkpointed,
+    and the lock is released.
+    """
+    project = project.resolve()
+
+    async with project_lock(project) as lock:
+        resolved_inv = await choose_investigation(
+            project, project if cwd is None else cwd, investigation
+        )
+        inv_dir = project / INVESTIGATIONS_DIR / resolved_inv
+        async with (
+            await Store.open(project) as store,
+            open_checkpointer(project) as checkpointer,
+        ):
+            config = load_config(project_dir=project, investigation_dir=inv_dir)
+            sync_redactor(config)
+
+            reg = bundled_registry() if registry is None else registry
+            cli = DockerCli(config.container.cli) if containers is None else containers
+
+            def source(key: str) -> str | None:
+                return setting_source(key, project_dir=project, investigation_dir=inv_dir)
+
+            caps = await specialist_capabilities(
+                config,
+                reg,
+                cli,
+                specialists=specialists,
+                source=source,
+            )
+
+            inv_dir.mkdir(parents=True, exist_ok=True)
+            completer = VanteCompleter()
+            history = FileHistory(str(inv_dir / HISTORY_NAME))
+            prompt_session: PromptSession[str] = PromptSession(
+                history=history,
+                completer=completer,
+                input=prompt_input,
+                output=prompt_output,
+            )
+            confirm_session: PromptSession[str] = PromptSession(
+                input=prompt_input,
+                output=prompt_output,
+            )
+
+            session_ref: list[Session] = []
+
+            def current_policy() -> AutoApprovePolicy:
+                return session_ref[0].policy if session_ref else config.auto_approve
+
+            async def handle_finish(finished: FinishedLead) -> None:
+                if session_ref:
+                    await session_ref[0].handle_lead_finished(finished)
+
+            dispatcher = LeadDispatcher(
+                project=project,
+                store=store,
+                checkpointer=checkpointer,
+                config=config,
+                registry=reg,
+                containers=cli,
+                specialists=specialists,
+                auto_approve=current_policy,
+                setting_source=source,
+                transport=transport,
+                network=network,
+                llm_network=llm_network,
+                on_finish=handle_finish,
+            )
+
+            with patch_stdout(raw=True):
+                out_console = Console() if console is None else console
+                session = Session(
+                    project=project,
+                    investigation=resolved_inv,
+                    config=config,
+                    store=store,
+                    checkpointer=checkpointer,
+                    dispatcher=dispatcher,
+                    capabilities=caps,
+                    console=out_console,
+                    prompt_session=prompt_session,
+                    confirm_session=confirm_session,
+                    completer=completer,
+                    on_chat=on_chat,
+                    on_lead_finished=on_lead_finished,
+                )
+                session_ref.append(session)
+                await session.show_start_summary(lock)
+                await dispatcher.dispatch_approved(resolved_inv)
+                await session.run()
