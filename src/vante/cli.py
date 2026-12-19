@@ -365,6 +365,8 @@ def open_session(
                 console=console,
             )
         )
+    except KeyboardInterrupt:
+        return
     except (
         LeadDispatchError,
         SpecialistError,

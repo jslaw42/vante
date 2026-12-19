@@ -813,3 +813,435 @@ async def test_leads_filters_failed_retry_and_chat_seam(
         lead = await store.get_lead(VanteId.parse("l1"))
         assert lead.state is LeadState.DONE
         assert lead.result_summary == "Retry succeeded."
+
+
+async def test_history_redacts_configured_secrets(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api_key = "sk-ant-top-secret-history-token-987654"
+    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", api_key)
+    project = await setup_project(tmp_path)
+    console, _ = capture_console()
+
+    with create_pipe_input() as pipe:
+        pipe.send_text(f"note with {api_key}\n/quit\n")
+        await run_session(
+            project,
+            "acme",
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            transport=dns_transport(),
+            prompt_input=pipe,
+            prompt_output=DummyOutput(),
+            console=console,
+        )
+
+    history_text = (project / "investigations" / "acme" / ".history").read_text(encoding="utf-8")
+    assert api_key not in history_text
+    assert "[REDACTED:" in history_text
+
+
+async def test_failing_command_prints_redacted_error_and_keeps_session_alive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api_key = "sk-ant-command-failure-key-55555"
+    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", api_key)
+    project = await setup_project(tmp_path)
+    console, buf = capture_console()
+
+    async def broken_get_entity(self: Store, entity_id: VanteId) -> Any:
+        raise RuntimeError(f"store exploded with {api_key}")
+
+    monkeypatch.setattr(Store, "get_entity", broken_get_entity)
+
+    with create_pipe_input() as pipe:
+        pipe.send_text("/entity e1\n/status\n/quit\n")
+        await run_session(
+            project,
+            "acme",
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            transport=dns_transport(),
+            prompt_input=pipe,
+            prompt_output=DummyOutput(),
+            console=console,
+        )
+
+    out = buf.getvalue()
+    assert "error: store exploded with [REDACTED:" in out
+    assert api_key not in out
+    assert "Active jobs: none" in out
+
+
+async def test_cancel_on_failed_background_task_keeps_session_alive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vante.agents.dispatcher import LeadDispatcher
+
+    project = await setup_project(tmp_path)
+    started = asyncio.Event()
+
+    async def failing_run_one(_self: LeadDispatcher, _lead_id: VanteId) -> Any:
+        started.set()
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            raise RuntimeError("cancel handler boom") from None
+
+    monkeypatch.setattr(LeadDispatcher, "_run_one", failing_run_one)
+    console, buf = capture_console()
+
+    with create_pipe_input() as pipe:
+        session_task = asyncio.create_task(
+            run_session(
+                project,
+                "acme",
+                registry=fixture_registry(),
+                containers=FakeContainerCli(),
+                transport=dns_transport(),
+                prompt_input=pipe,
+                prompt_output=DummyOutput(),
+                console=console,
+            )
+        )
+        pipe.send_text("/approve l1\n")
+        await asyncio.wait_for(started.wait(), timeout=5.0)
+        pipe.send_text("/cancel l1\n/status\n/quit\n")
+        await asyncio.wait_for(session_task, timeout=5.0)
+
+    out = buf.getvalue()
+    assert "Lead l1 failed to finish: cancel handler boom" in out
+    assert "Active jobs: none" in out
+
+
+async def test_shutdown_shields_cancel_all_from_second_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = await setup_project(tmp_path)
+    container_started = asyncio.Event()
+    kill_started = asyncio.Event()
+    allow_kill_finish = asyncio.Event()
+
+    class SlowKillCli(FakeContainerCli):
+        @override
+        async def run(self, args: Any, *, stdin: bytes, env: Any = None) -> Any:
+            proc = await super().run(args, stdin=stdin, env=env)
+            container_started.set()
+            return proc
+
+        @override
+        async def kill(self, name: str) -> Any:
+            kill_started.set()
+            await allow_kill_finish.wait()
+            return await super().kill(name)
+
+    containers = SlowKillCli(hangs=True)
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall("run_adapter", {"name": "subfinder", "entity_ids": ["e1"]}),
+                )
+            ),
+            ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Never reached."}),)),
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    console, _ = capture_console()
+
+    with create_pipe_input() as pipe:
+        session_task = asyncio.create_task(
+            run_session(
+                project,
+                "acme",
+                registry=fixture_registry(),
+                containers=containers,
+                transport=dns_transport(),
+                prompt_input=pipe,
+                prompt_output=DummyOutput(),
+                console=console,
+            )
+        )
+        pipe.send_text("/approve l1\n")
+        await asyncio.wait_for(container_started.wait(), timeout=5.0)
+        # First cancel interrupts the session and enters finally -> cancel_all().
+        session_task.cancel()
+        await asyncio.wait_for(kill_started.wait(), timeout=5.0)
+        # Second cancel during teardown must NOT abort cancel_all() before lead resets.
+        session_task.cancel()
+        await asyncio.sleep(0.02)
+        assert not session_task.done()
+        allow_kill_finish.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(session_task, timeout=5.0)
+
+    assert len(containers.kills) == 1
+    async with await Store.open(project) as store:
+        lead = await store.get_lead(VanteId.parse("l1"))
+        assert lead.state is LeadState.APPROVED
+
+
+async def test_completions_refresh_after_background_lead_and_redact_metadata(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from prompt_toolkit.completion import CompleteEvent
+    from prompt_toolkit.document import Document
+
+    from vante.schema import Entity
+    from vante.store import AnalystInput
+
+    api_key = "sk-ant-completion-key-22222"
+    project = await setup_project(tmp_path)
+    async with await Store.open(project) as store, store.write() as tx:
+        ev = await tx.record_evidence(AnalystInput("acme", "analyst note"))
+        await tx.upsert_entity(
+            Entity(type=EntityType.PERSON, value=f"Jane {api_key}"),
+            evidence=ev,
+        )
+    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", api_key)
+
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall("run_adapter", {"name": "subfinder", "entity_ids": ["e1"]}),
+                )
+            ),
+            ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Found www."}),)),
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    captured_completions: list[tuple[str, str]] = []
+    finished_event = asyncio.Event()
+
+    async def on_finish(session: Any, _finished: Any) -> None:
+        completer = session._completer
+        assert completer is not None
+        event = CompleteEvent()
+        for line in ("/approve l", "/entity e"):
+            doc = Document(line, cursor_position=len(line))
+            for comp in completer.get_completions(doc, event):
+                captured_completions.append((comp.text, str(comp.display_meta_text)))
+        finished_event.set()
+
+    console, _ = capture_console()
+    with create_pipe_input() as pipe:
+        session_task = asyncio.create_task(
+            run_session(
+                project,
+                "acme",
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+                prompt_input=pipe,
+                prompt_output=DummyOutput(),
+                console=console,
+                on_lead_finished=on_finish,
+            )
+        )
+        pipe.send_text("/approve l1\n")
+        await asyncio.wait_for(finished_event.wait(), timeout=5.0)
+        pipe.send_text("/quit\n")
+        await asyncio.wait_for(session_task, timeout=5.0)
+
+    texts = {text for text, _meta in captured_completions}
+    # Newly proposed lead l2 and newly discovered entity e3 are in completions before next Enter.
+    assert "l2" in texts
+    assert "e3" in texts
+    e2_metas = [meta for text, meta in captured_completions if text == "e2"]
+    assert e2_metas
+    assert api_key not in e2_metas[0]
+    assert "[REDACTED:" in e2_metas[0]
+
+
+async def test_failed_background_task_is_reported_redacted_in_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api_key = "sk-ant-bg-failure-key-77777"
+    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", api_key)
+    project = await setup_project(tmp_path)
+    fake = ScriptedChatModel(
+        script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    callback_failed = asyncio.Event()
+
+    async def exploding_on_finish(_session: Any, _finished: Any) -> None:
+        callback_failed.set()
+        raise RuntimeError(f"report hook failed with {api_key}")
+
+    console, buf = capture_console()
+    with create_pipe_input() as pipe:
+        session_task = asyncio.create_task(
+            run_session(
+                project,
+                "acme",
+                registry=fixture_registry(),
+                containers=FakeContainerCli(),
+                transport=dns_transport(),
+                prompt_input=pipe,
+                prompt_output=DummyOutput(),
+                console=console,
+                on_lead_finished=exploding_on_finish,
+            )
+        )
+        pipe.send_text("/approve l1\n")
+        await asyncio.wait_for(callback_failed.wait(), timeout=5.0)
+        await asyncio.sleep(0.05)
+        pipe.send_text("/quit\n")
+        await asyncio.wait_for(session_task, timeout=5.0)
+
+    out = buf.getvalue()
+    assert "Lead l1 failed to finish: report hook failed with [REDACTED:" in out
+    assert api_key not in out
+
+
+async def test_entity_loads_all_data_before_printing_so_background_output_never_interleaves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = await setup_project(tmp_path)
+    console, buf = capture_console()
+    original_evidence_for = Store.evidence_for
+
+    async def slow_evidence_for(self: Store, item: Any) -> list[Any]:
+        # Simulate a background lead line arriving while /entity is still awaiting the store.
+        console.print("BG_MARKER")
+        return await original_evidence_for(self, item)
+
+    monkeypatch.setattr(Store, "evidence_for", slow_evidence_for)
+
+    with create_pipe_input() as pipe:
+        pipe.send_text("/entity e1\n/quit\n")
+        await run_session(
+            project,
+            "acme",
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            transport=dns_transport(),
+            prompt_input=pipe,
+            prompt_output=DummyOutput(),
+            console=console,
+        )
+
+    out = buf.getvalue()
+    bg_pos = out.index("BG_MARKER")
+    header_pos = out.index("e1 (domain): example.com")
+    evidence_pos = out.index("Evidence")
+    assert bg_pos < header_pos < evidence_pos
+
+
+async def test_auto_keeps_previous_policy_when_audit_write_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vante.store.store import Transaction
+
+    project = await setup_project(tmp_path)
+    original_append = Transaction.append_audit
+
+    async def failing_audit(
+        self: Transaction,
+        investigation: str | None = None,
+        *,
+        actor: Actor,
+        action: str,
+        subject: VanteId | None = None,
+        details: Any = None,
+    ) -> Any:
+        if action == "auto_approve_changed":
+            raise RuntimeError("audit disk full")
+        return await original_append(
+            self, investigation, actor=actor, action=action, subject=subject, details=details
+        )
+
+    monkeypatch.setattr(Transaction, "append_audit", failing_audit)
+    console, buf = capture_console()
+
+    with create_pipe_input() as pipe:
+        pipe.send_text("/auto passive\n/auto\n/quit\n")
+        await run_session(
+            project,
+            "acme",
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            transport=dns_transport(),
+            prompt_input=pipe,
+            prompt_output=DummyOutput(),
+            console=console,
+        )
+
+    out = buf.getvalue()
+    assert "error: audit disk full" in out
+    assert "Auto-approve policy: off (this session)" in out
+
+
+async def test_dismiss_does_not_kill_lead_that_is_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = await setup_project(tmp_path)
+    container_started = asyncio.Event()
+
+    class NotifyingCli(FakeContainerCli):
+        @override
+        async def run(self, args: Any, *, stdin: bytes, env: Any = None) -> Any:
+            proc = await super().run(args, stdin=stdin, env=env)
+            container_started.set()
+            return proc
+
+    containers = NotifyingCli(hangs=True)
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall("run_adapter", {"name": "subfinder", "entity_ids": ["e1"]}),
+                )
+            ),
+            ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Never reached."}),)),
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    console, buf = capture_console()
+
+    with create_pipe_input() as pipe:
+        session_task = asyncio.create_task(
+            run_session(
+                project,
+                "acme",
+                registry=fixture_registry(),
+                containers=containers,
+                transport=dns_transport(),
+                prompt_input=pipe,
+                prompt_output=DummyOutput(),
+                console=console,
+            )
+        )
+        pipe.send_text("/approve l1\n")
+        await asyncio.wait_for(container_started.wait(), timeout=5.0)
+        # /dismiss on a running lead must refuse without killing the container.
+        pipe.send_text("/dismiss l1\n")
+        await asyncio.sleep(0.05)
+        assert containers.kills == []
+        pipe.send_text("/quit\ny\n")
+        await asyncio.wait_for(session_task, timeout=5.0)
+
+    out = buf.getvalue()
+    assert "l1: cannot dismiss (currently running) (use /cancel first)" in out
+
+
+def test_parse_lead_ids_rejects_mixed_kinds_reversed_and_oversized_ranges() -> None:
+    from vante.session import parse_lead_ids
+
+    assert [str(i) for i in parse_lead_ids(["l1", "l3-l5", "l4,l6"])] == [
+        "l1",
+        "l3",
+        "l4",
+        "l5",
+        "l6",
+    ]
+    with pytest.raises(ValueError, match="not a lead ID"):
+        parse_lead_ids(["l1-e3"])
+    with pytest.raises(ValueError, match="not a lead ID"):
+        parse_lead_ids(["e1-l3"])
+    with pytest.raises(ValueError, match="greater than"):
+        parse_lead_ids(["l7-l3"])
+    with pytest.raises(ValueError, match="too large"):
+        parse_lead_ids(["l1-l20000"])

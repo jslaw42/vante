@@ -335,7 +335,13 @@ def find_project(start: Path) -> Path:
     )
 
 
-async def choose_investigation(project: Path, cwd: Path, name: str | None) -> str:
+async def choose_investigation(
+    project: Path,
+    cwd: Path,
+    name: str | None,
+    *,
+    usage_hint: str = "choose one with --inv",
+) -> str:
     """The investigation a command run in `cwd` is about.
 
     It is `name` if given, else the investigation whose directory `cwd` is in,
@@ -363,7 +369,7 @@ async def choose_investigation(project: Path, cwd: Path, name: str | None) -> st
         )
     raise ProjectError(
         f"this project has several investigations ({', '.join(names)}); "
-        "choose one with --inv or run the command inside its directory"
+        f"{usage_hint} or run the command inside its directory"
     )
 
 

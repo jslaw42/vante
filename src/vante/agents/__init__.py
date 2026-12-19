@@ -16,7 +16,13 @@ from vante.agents.lead import (
     investigation_thread_id,
     report_turn,
 )
-from vante.agents.specialist import STEP_LIMIT_ERROR, SpecialistOutcome, run_specialist, thread_id
+from vante.agents.specialist import (
+    STEP_LIMIT_ERROR,
+    SpecialistOutcome,
+    finish_shielded,
+    run_specialist,
+    thread_id,
+)
 
 __all__ = [
     "DEFAULT_MAX_MESSAGES",
@@ -31,6 +37,7 @@ __all__ = [
     "ReportTurnResult",
     "SpecialistOutcome",
     "chat_turn",
+    "finish_shielded",
     "initial_brief",
     "investigation_thread_id",
     "langchain_tools",

@@ -155,3 +155,37 @@ def test_vante_open_fails_for_unknown_investigation_and_outside_project(
     missing = runner.invoke(app, ["open", "does-not-exist"])
     assert missing.exit_code == 1
     assert "does-not-exist" in missing.output
+
+
+def test_vante_open_multi_investigation_hint_names_positional_arg(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "container_cli", lambda: FakeContainerCli())
+    new_investigation("acme", "domain:example.com")
+    new_investigation("beta", "domain:example.org")
+
+    result = runner.invoke(app, ["open"])
+
+    assert result.exit_code == 1
+    assert "acme" in result.output
+    assert "beta" in result.output
+    assert "vante open <name>" in result.output
+    assert "--inv" not in result.output
+
+
+def test_vante_open_handles_keyboard_interrupt_without_traceback(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import vante.session as session_mod
+
+    monkeypatch.setattr(cli, "container_cli", lambda: FakeContainerCli())
+    new_investigation("acme", "domain:example.com")
+
+    async def _interrupted(*_args: object, **_kwargs: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(session_mod, "run_session", _interrupted)
+    result = runner.invoke(app, ["open", "acme"])
+
+    assert result.exit_code == 0
+    assert "Traceback" not in result.output

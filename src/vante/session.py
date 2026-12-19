@@ -34,7 +34,7 @@ from rich.table import Table
 from rich.text import Text
 
 from vante.adapters.registry import Registry, bundled_registry
-from vante.agents import LeadDispatcher, open_checkpointer
+from vante.agents import LeadDispatcher, finish_shielded, open_checkpointer
 from vante.blackboard import FinishedLead
 from vante.config import AutoApprovePolicy, Config, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli
@@ -118,6 +118,18 @@ _FUTURE_MILESTONE_COMMANDS: Mapping[str, str] = {
     "/graph": "M5 (Graph view and reports)",
     "/report": "M5 (Graph view and reports)",
 }
+
+
+class RedactingFileHistory(FileHistory):
+    """A `FileHistory` that redacts configured secrets before saving to disk (ADR-0014)."""
+
+    @override
+    def append_string(self, string: str) -> None:
+        super().append_string(_redact(string))
+
+    @override
+    def store_string(self, string: str) -> None:
+        super().store_string(_redact(string))
 
 
 @dataclass(frozen=True, slots=True)
@@ -422,8 +434,14 @@ class Session:
                     self.dispatcher.start(proposal.id)
             else:
                 self.echo(f"  Proposed {proposal.id} ({proposal.specialist}): {proposal.rationale}")
+        await self._refresh_completions()
         if self._on_lead_finished is not None:
             await self._on_lead_finished(self, finished)
+
+    def handle_lead_error(self, lead_id: VanteId, error: BaseException) -> None:
+        """Report an unexpected background task failure above the prompt, redacted."""
+        detail = str(error) or type(error).__name__
+        self.echo(f"Lead {lead_id} failed to finish: {detail}", style="red")
 
     async def handle_line(self, line: str) -> bool:
         """Process one line of analyst input. Returns `False` when the session should exit."""
@@ -578,20 +596,6 @@ class Session:
             self.echo(str(error), style="red")
             return True
 
-        # Cancel any queued (not yet running) tasks for approved leads before dismissing them.
-        active = set(self.dispatcher.active_leads())
-        for lead_id in lead_ids:
-            if lead_id in active:
-                try:
-                    current = await self.store.get_lead(lead_id)
-                except UnknownIdError:
-                    continue
-                if (
-                    current.investigation == self.investigation
-                    and current.state is LeadState.APPROVED
-                ):
-                    await self.dispatcher.cancel(lead_id)
-
         dismissed: list[Lead] = []
         errors: list[str] = []
         async with self.store.write() as tx:
@@ -613,6 +617,12 @@ class Session:
                     errors.append(f"{lead_id}: cannot dismiss (currently {lead.state.value}){hint}")
                     continue
                 dismissed.append(updated)
+
+        # Cancel any queued (not yet running) tasks for leads that actually became dismissed.
+        active = set(self.dispatcher.active_leads())
+        for lead in dismissed:
+            if lead.id in active:
+                await self.dispatcher.cancel(lead.id)
 
         if dismissed:
             ids = ", ".join(str(lead.id) for lead in dismissed)
@@ -638,7 +648,6 @@ class Session:
             )
             return True
         previous = self.policy
-        self.policy = new_policy
         async with self.store.write() as tx:
             await tx.append_audit(
                 self.investigation,
@@ -646,6 +655,7 @@ class Session:
                 action="auto_approve_changed",
                 details={"from": previous.value, "to": new_policy.value, "scope": "session"},
             )
+        self.policy = new_policy
         self.echo(f"Auto-approve policy set to {new_policy.value} (this session only).")
         return True
 
@@ -820,6 +830,14 @@ class Session:
             self.echo(f"No entity {entity_id}.", style="red")
             return True
 
+        # Load every piece of store data before printing so background output can't interleave.
+        relations = await self.store.relations_of(entity.id)
+        others: dict[VanteId, StoredEntity] = {}
+        if relations:
+            other_ids = {rel.target if rel.source == entity.id else rel.source for rel in relations}
+            others = await self._load_entities(other_ids)
+        evidence_list = await self.store.evidence_for(entity.id)
+
         self.echo(f"{entity.id} ({entity.type.value}): {entity.value}", style="bold")
         if entity.id != entity_id:
             self.echo(f"Merged: {entity_id} -> {entity.id}", style="yellow")
@@ -828,10 +846,7 @@ class Session:
             for key, value in sorted(entity.attributes.items()):
                 self.echo(f"  {key}: {value}")
 
-        relations = await self.store.relations_of(entity.id)
         if relations:
-            other_ids = {rel.target if rel.source == entity.id else rel.source for rel in relations}
-            others = await self._load_entities(other_ids)
             rel_table = Table(title="Relations", show_edge=False)
             for col in ("Dir", "Relation", "Entity", "Evidence"):
                 rel_table.add_column(col, no_wrap=col in ("Dir", "Relation"))
@@ -854,7 +869,6 @@ class Session:
         else:
             self.echo("Relations: none")
 
-        evidence_list = await self.store.evidence_for(entity.id)
         if evidence_list:
             ev_table = Table(title="Evidence", show_edge=False)
             for col in ("ID", "Recorded", "Kind", "Details"):
@@ -959,9 +973,9 @@ class Session:
         active = tuple(str(lid) for lid in self.dispatcher.active_leads())
         specialists = tuple(c.specialist.name for c in self.capabilities if c.enabled)
         self._completer.snapshot = CompletionSnapshot(
-            entity_ids=tuple((str(e.id), f"{e.type.value}: {e.value}") for e in entities),
+            entity_ids=tuple((str(e.id), _redact(f"{e.type.value}: {e.value}")) for e in entities),
             lead_ids=tuple(
-                (str(lead.id), f"{lead.state.value} · {lead.specialist}") for lead in leads
+                (str(lead.id), _redact(f"{lead.state.value} · {lead.specialist}")) for lead in leads
             ),
             active_lead_ids=active,
             specialists=specialists,
@@ -972,7 +986,10 @@ class Session:
         prompt = f"vante:{self.investigation}> "
         try:
             while True:
-                await self._refresh_completions()
+                try:
+                    await self._refresh_completions()
+                except Exception as error:
+                    self.echo(f"error: {error}", style="red")
                 try:
                     line = await self._prompt_session.prompt_async(prompt)
                 except KeyboardInterrupt:
@@ -981,11 +998,16 @@ class Session:
                     if await self._confirm_quit():
                         break
                     continue
-                if not await self.handle_line(line):
+                try:
+                    should_continue = await self.handle_line(line)
+                except Exception as error:
+                    self.echo(f"error: {error}", style="red")
+                    continue
+                if not should_continue:
                     break
         finally:
             self._closing = True
-            await self.dispatcher.cancel_all()
+            await finish_shielded(self.dispatcher.cancel_all())
 
 
 def _format_evidence_summary(evidence: Evidence) -> str:
@@ -1043,7 +1065,10 @@ async def run_session(
 
     async with project_lock(project) as lock:
         resolved_inv = await choose_investigation(
-            project, project if cwd is None else cwd, investigation
+            project,
+            project if cwd is None else cwd,
+            investigation,
+            usage_hint="pass its name to `vante open <name>`",
         )
         inv_dir = project / INVESTIGATIONS_DIR / resolved_inv
         async with (
@@ -1069,7 +1094,7 @@ async def run_session(
 
             inv_dir.mkdir(parents=True, exist_ok=True)
             completer = VanteCompleter()
-            history = FileHistory(str(inv_dir / HISTORY_NAME))
+            history = RedactingFileHistory(str(inv_dir / HISTORY_NAME))
             prompt_session: PromptSession[str] = PromptSession(
                 history=history,
                 completer=completer,
@@ -1090,6 +1115,10 @@ async def run_session(
                 if session_ref:
                     await session_ref[0].handle_lead_finished(finished)
 
+            def handle_error(lead_id: VanteId, error: BaseException) -> None:
+                if session_ref:
+                    session_ref[0].handle_lead_error(lead_id, error)
+
             dispatcher = LeadDispatcher(
                 project=project,
                 store=store,
@@ -1104,6 +1133,7 @@ async def run_session(
                 network=network,
                 llm_network=llm_network,
                 on_finish=handle_finish,
+                on_error=handle_error,
             )
 
             with patch_stdout(raw=True):

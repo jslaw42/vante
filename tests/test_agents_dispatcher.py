@@ -804,3 +804,78 @@ async def test_dispatcher_reads_session_auto_approve_policy_without_changing_con
         assert 'auto_approve = "passive"' not in (project / "vante.toml").read_text(
             encoding="utf-8"
         )
+
+
+async def test_cancel_returns_false_instead_of_reraising_task_exception(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = asyncio.Event()
+    errors: list[tuple[VanteId, BaseException]] = []
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            transport=dns_transport(),
+            on_error=lambda lid, exc: errors.append((lid, exc)),
+        )
+
+        async def _failing_run(_lead_id: VanteId) -> Any:
+            started.set()
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                raise RuntimeError("cleanup exploded") from None
+
+        monkeypatch.setattr(dispatcher, "_run_one", _failing_run)
+        dispatcher.start(lead.id)
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+
+        assert await dispatcher.cancel(lead.id) is False
+        await asyncio.sleep(0)
+
+    assert len(errors) == 1
+    assert errors[0][0] == lead.id
+    assert "cleanup exploded" in str(errors[0][1])
+
+
+async def test_on_error_retrieves_background_failure_outside_specialist(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = ScriptedChatModel(
+        script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    errors: list[tuple[VanteId, BaseException]] = []
+    error_seen = asyncio.Event()
+
+    def _failing_on_finish(_finished: Any) -> None:
+        raise RuntimeError("callback blew up")
+
+    def _on_error(lead_id: VanteId, exc: BaseException) -> None:
+        errors.append((lead_id, exc))
+        error_seen.set()
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            transport=dns_transport(),
+            on_finish=_failing_on_finish,
+            on_error=_on_error,
+        )
+        task = dispatcher.start(lead.id)
+        await asyncio.wait_for(error_seen.wait(), timeout=5.0)
+        assert task.done()
+
+    assert len(errors) == 1
+    assert errors[0][0] == lead.id
+    assert "callback blew up" in str(errors[0][1])

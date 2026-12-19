@@ -44,6 +44,7 @@ from vante.store import Actor, Lead, LeadState, Store, UnknownIdError
 from vante.tools import SettingSource
 
 type OnLeadFinished = Callable[[FinishedLead], Awaitable[None] | None]
+type OnLeadError = Callable[[VanteId, BaseException], None]
 
 
 class LeadDispatchError(Exception):
@@ -70,6 +71,7 @@ class LeadDispatcher:
         network: httpcore.AsyncNetworkBackend | None = None,
         llm_network: httpcore2.NetworkBackend | None = None,
         on_finish: OnLeadFinished | None = None,
+        on_error: OnLeadError | None = None,
     ) -> None:
         self._project = project.resolve()
         self._store = store
@@ -85,6 +87,7 @@ class LeadDispatcher:
         self._network = network
         self._llm_network = llm_network
         self._on_finish = on_finish
+        self._on_error = on_error
 
         project_config = config if config is not None else load_config(project_dir=self._project)
         self._specialist_semaphore = asyncio.Semaphore(project_config.concurrency.specialists)
@@ -104,13 +107,18 @@ class LeadDispatcher:
             name=f"vante-{thread_id(lead_id)}",
         )
         self._tasks[lead_id] = task
-        task.add_done_callback(lambda done, lid=lead_id: self._forget(lid, done))
+        task.add_done_callback(lambda done, lid=lead_id: self._on_task_done(lid, done))
         return task
 
-    def _forget(self, lead_id: VanteId, task: asyncio.Task[FinishedLead]) -> None:
-        """Stop tracking `task`, unless `lead_id` has already been restarted as a newer task."""
+    def _on_task_done(self, lead_id: VanteId, task: asyncio.Task[FinishedLead]) -> None:
+        """Untrack `task` and retrieve/report unexpected background failures via `on_error`."""
         if self._tasks.get(lead_id) is task:
             del self._tasks[lead_id]
+        if task.cancelled() or self._on_error is None:
+            return
+        exc = task.exception()
+        if exc is not None:
+            self._on_error(lead_id, exc)
 
     async def run_lead(self, lead_id: VanteId) -> FinishedLead:
         """Run one approved lead to completion and return its `FinishedLead`."""
@@ -133,7 +141,8 @@ class LeadDispatcher:
     async def cancel(self, lead_id: VanteId) -> bool:
         """Cancel a running or queued lead task and wait for its clean rollback to `approved`.
 
-        Returns `True` if a live task was cancelled, `False` if `lead_id` was not active.
+        Returns `True` if a live task was cancelled, `False` if `lead_id` was not active
+        or ended with an error rather than cancellation.
         """
         task = self._tasks.get(lead_id)
         if task is None or task.done():
@@ -143,6 +152,8 @@ class LeadDispatcher:
             await task
         except asyncio.CancelledError:
             return True
+        except Exception:
+            return False
         return False
 
     async def cancel_all(self) -> None:
