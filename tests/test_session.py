@@ -139,7 +139,7 @@ async def test_session_start_shows_purpose_brief_specialists_lead_counts_and_wri
     out = buf.getvalue()
     assert "acme" in out
     assert "Check external attack surface" in out
-    assert "example.com" in out
+    assert "Seeds: e1 (domain: example.com)" in out
     assert "infra-mapper" in out
     assert "1 proposed" in out
     assert "next ticket" in out.lower()
@@ -607,9 +607,9 @@ async def test_entity_shows_details_relations_and_evidence(tmp_path: Path) -> No
     out = buf.getvalue()
     assert "e1" in out
     assert "domain" in out
-    assert "example.com" in out
+    assert "e1 (domain): example.com" in out
     assert "subdomain_of" in out
-    assert "www.example.com" in out
+    assert "e2 (domain: www.example.com)" in out
     assert "v1" in out
     assert "seed" in out
     assert "observed subdomain" in out
