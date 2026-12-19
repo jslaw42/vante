@@ -5,5 +5,13 @@
 # <adapter> = "ghcr.io/jslaw42/vante-adapter-<adapter>:<tool-version>-<tree>@sha256:<digest>"
 
 [images]
-egress-forwarder = "ghcr.io/jslaw42/vante-adapter-egress-forwarder:1.0.0-dffe14bb578a@sha256:3a4bcc39c89d4871f0e3b28b3b4fcbc0848ab11c452fc5d3b1231879ff32b3f3"
-subfinder = "ghcr.io/jslaw42/vante-adapter-subfinder:v2.17.0-17ffe24c82a7@sha256:607cf26766c1dad7d09111613cc2af0da5ae3f865a0394cd0f4143845a55277d"
+egress-forwarder = "ghcr.io/jslaw42/vante-adapter-egress-forwarder:1.0.0-769d993ef57a@sha256:1554384bfc49dc415961437ab40a778a3db257b2f0dbe513eef951814a111182"
+subfinder = "ghcr.io/jslaw42/vante-adapter-subfinder:v2.17.0-28972e8dfbb6@sha256:612a1762e8c9d11efac0051db83f75b9964a4033b46587a2c90e64fa123137e0"
+
+[sizes.egress-forwarder]
+amd64 = 44552302
+arm64 = 44788580
+
+[sizes.subfinder]
+amd64 = 54966220
+arm64 = 54286077
