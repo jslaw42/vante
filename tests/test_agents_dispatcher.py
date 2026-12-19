@@ -208,8 +208,9 @@ async def test_dispatcher_reports_each_step_of_a_job_to_subscribers(
         unsubscribe()
 
     assert rows[0] == ("l1 · queued",)
-    assert any(row and row[0].startswith("l1 infra-mapper · example.com · ") for row in rows)
-    assert any(row and row[0].endswith(" · subfinder") for row in rows)
+    running_rows = [row[0] for row in rows if row and row[0] != "l1 · queued"]
+    assert all(row.startswith("l1 infra-mapper · example.com · ") for row in running_rows)
+    assert any(row.endswith(" · subfinder") for row in running_rows)
     assert snapshots[-1] == ()
     job = snapshots[-2][0]
     assert job.specialist == "infra-mapper"

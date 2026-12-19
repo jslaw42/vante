@@ -28,7 +28,13 @@ from langgraph.errors import NodeCancelledError
 
 from vante.adapters.base import RunnerError
 from vante.adapters.registry import Registry, bundled_registry
-from vante.agents.specialist import SpecialistOutcome, finish_shielded, run_specialist, thread_id
+from vante.agents.specialist import (
+    SpecialistOutcome,
+    finish_shielded,
+    resolve_lead_subjects,
+    run_specialist,
+    thread_id,
+)
 from vante.blackboard import Blackboard, FinishedLead, finish_lead
 from vante.config import AutoApprovePolicy, Config, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli, PullError
@@ -255,7 +261,8 @@ class LeadDispatcher:
                     running_lead = await tx.transition_lead(
                         lead.id, LeadState.RUNNING, actor=Actor.SYSTEM
                     )
-                with self.progress.running(running_lead):
+                subjects = await resolve_lead_subjects(self._store, running_lead)
+                with self.progress.running(running_lead, subjects):
                     if pull_error is not None:
                         outcome = SpecialistOutcome(error=pull_error)
                     else:

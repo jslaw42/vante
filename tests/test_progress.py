@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta
 
-from vante.progress import Job, JobProgress, Step, format_job
+from vante.progress import Job, JobProgress, JobStep, format_job
 from vante.schema import VanteId
 
 START = datetime(2026, 12, 19, tzinfo=UTC)
@@ -18,8 +18,8 @@ def test_running_job_row_shows_the_latest_unfinished_step() -> None:
         ("example.com",),
         START,
         (
-            Step("dns_lookup", START),
-            Step("neighbors", START, finished_at=START),
+            JobStep("dns_lookup", START),
+            JobStep("neighbors", START, finished_at=START),
         ),
     )
     assert format_job(job, START + timedelta(seconds=42)) == (
@@ -28,7 +28,7 @@ def test_running_job_row_shows_the_latest_unfinished_step() -> None:
 
 
 def test_job_row_between_steps_and_after_a_minute() -> None:
-    job = Job(L12, "whois", ("example.com",), START, (Step("dns", START, finished_at=START),))
+    job = Job(L12, "whois", ("example.com",), START, (JobStep("dns", START, finished_at=START),))
     assert format_job(job, START + timedelta(minutes=3, seconds=7)) == (
         "l12 whois · example.com · 3m 07s · running"
     )
@@ -42,7 +42,7 @@ def test_job_row_stays_on_one_line_and_counts_further_subjects() -> None:
     assert format_job(job, START) == "l1 mapper · a b +2 · 0s · running"
 
 
-def test_registry_rows_and_listeners() -> None:
+def test_job_progress_rows_and_listeners() -> None:
     progress = JobProgress()
     seen: list[tuple[str, ...]] = []
 

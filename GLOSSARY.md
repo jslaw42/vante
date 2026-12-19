@@ -100,8 +100,8 @@ _Avoid_: Task, adapter run
 A notice that a tool call or **adapter run** has started or finished during a **job**.
 _Avoid_: Log entry, audit entry
 
-**Step**:
-One tool call or **adapter run** in a **job**, from the **progress event** that starts it to the one that finishes it.
+**Job step**:
+One tool call or **adapter run** in a **job**, from the **progress event** that starts it to the one that finishes it. A specialist's step limit counts model turns, not job steps.
 _Avoid_: Task, action
 
 **Auto-approve policy**:

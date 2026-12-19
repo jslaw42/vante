@@ -51,7 +51,7 @@ from vante.config import Config, ModelRole
 from vante.container_runner import ContainerCli
 from vante.ingest import IngestError
 from vante.llm import chat_model
-from vante.progress import track_step, track_subjects
+from vante.progress import track_step
 from vante.redaction import process_redactor, redacting_errors, sync_redactor
 from vante.runner import AdapterRunResult
 from vante.runner import run_adapter as runner_run_adapter
@@ -153,8 +153,7 @@ async def run_specialist(
         else config.models.for_role(ModelRole.SPECIALIST)
     )
 
-    subjects = await _resolve_lead_subjects(store, lead)
-    track_subjects(subjects)
+    subjects = await resolve_lead_subjects(store, lead)
     finished_reports: list[str] = []
 
     run_adapter_tool = _build_run_adapter_tool(
@@ -292,7 +291,8 @@ def _outcome_from_state(state: dict[str, Any]) -> SpecialistOutcome:
     return SpecialistOutcome(error=_STOPPED_WITHOUT_FINISH)
 
 
-async def _resolve_lead_subjects(store: Store, lead: Lead) -> tuple[StoredEntity, ...]:
+async def resolve_lead_subjects(store: Store, lead: Lead) -> tuple[StoredEntity, ...]:
+    """The lead's subject entities, following merges, each once."""
     resolved: list[StoredEntity] = []
     seen: set[VanteId] = set()
     for subject_id in lead.subjects:

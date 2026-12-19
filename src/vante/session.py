@@ -869,26 +869,31 @@ class Session:
         )
         return True
 
+    async def _lead_in_investigation(self, text: str) -> Lead | None:
+        """The lead `text` names in this investigation, or `None` after echoing why not."""
+        try:
+            lead_id = _parse_single_lead_id(text)
+        except ValueError as error:
+            self.echo(str(error), style="red")
+            return None
+        try:
+            lead = await self.store.get_lead(lead_id)
+        except (UnknownIdError, OverflowError):
+            self.echo(f"No lead {lead_id}.", style="red")
+            return None
+        if lead.investigation != self.investigation:
+            self.echo(f"{lead_id} belongs to investigation {lead.investigation!r}.", style="red")
+            return None
+        return lead
+
     async def _cmd_jobs(self, args: list[str]) -> bool:
         if len(args) > 1:
             self.echo("Usage: /jobs [<lead-id>]", style="red")
             return True
         if args:
-            try:
-                lead_id = _parse_single_lead_id(args[0])
-                lead = await self.store.get_lead(lead_id)
-            except ValueError as error:
-                self.echo(str(error), style="red")
-                return True
-            except (UnknownIdError, OverflowError):
-                self.echo(f"No lead {args[0]}.", style="red")
-                return True
-            if lead.investigation != self.investigation:
-                self.echo(
-                    f"{lead_id} belongs to investigation {lead.investigation!r}.", style="red"
-                )
-                return True
-            self.echo(await job_detail(self.store, lead, self.dispatcher.progress))
+            lead = await self._lead_in_investigation(args[0])
+            if lead is not None:
+                self.echo(await job_detail(self.store, lead, self.dispatcher.progress))
             return True
         active_ids = self.dispatcher.active_leads()
         if not active_ids:
