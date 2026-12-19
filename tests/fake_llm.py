@@ -1,8 +1,9 @@
 """A scripted fake chat model for agent and CLI tests.
 
 `ScriptedChatModel` replays a predetermined sequence of tool calls and text replies, supports
-`bind_tools`, records every call's messages and bound tools, and reports token usage on every
-reply. CLI and integration tests inject it through ``vante.llm.test_chat_model``.
+`bind_tools`, records every call's messages and bound tools, and reports token usage and its
+model name on every reply unless a turn or the model says the provider reports none. CLI and
+integration tests inject it through ``vante.llm.test_chat_model``.
 """
 
 from collections.abc import Callable, Sequence
@@ -12,7 +13,13 @@ from typing import Any, override
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.base import LanguageModelInput
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, ToolCall, UsageMetadata
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    InvalidToolCall,
+    ToolCall,
+    UsageMetadata,
+)
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
@@ -36,8 +43,11 @@ class ScriptedTurn:
 
     content: str = ""
     tool_calls: tuple[ScriptedCall, ...] = ()
-    input_tokens: int = 10
-    output_tokens: int = 5
+    input_tokens: int | None = 10
+    output_tokens: int | None = 5
+    """Set either count to `None` for a provider that reports no usage on this reply."""
+    invalid_tool_calls: tuple[InvalidToolCall, ...] = ()
+    """Tool calls the provider sent but LangChain couldn't parse (e.g. malformed JSON)."""
 
 
 @dataclass(frozen=True)
@@ -53,7 +63,8 @@ class ScriptedChatModel(BaseChatModel):
     """A `BaseChatModel` that replays scripted turns and records every invocation."""
 
     script: Sequence[ScriptedTurn | AIMessage | str]
-    model_name: str = "fake-chat-model"
+    model_name: str | None = "fake-chat-model"
+    """The model ID the fake provider reports on each reply; `None` for a provider that omits it."""
 
     _cursor: int = PrivateAttr(default=0)
     _call_seq: int = PrivateAttr(default=0)
@@ -136,7 +147,9 @@ class ScriptedChatModel(BaseChatModel):
         raw = self.script[self._cursor]
         self._cursor += 1
         message = self._to_ai_message(raw)
-        llm_output: dict[str, Any] = {"model_name": self.model_name}
+        llm_output: dict[str, Any] = {}
+        if self.model_name is not None:
+            llm_output["model_name"] = self.model_name
         if message.usage_metadata is not None:
             llm_output["token_usage"] = dict(message.usage_metadata)
         return ChatResult(generations=[ChatGeneration(message=message)], llm_output=llm_output)
@@ -156,16 +169,19 @@ class ScriptedChatModel(BaseChatModel):
             tool_calls.append(
                 ToolCall(name=call.name, args=dict(call.args), id=call_id, type="tool_call")
             )
-        usage: UsageMetadata = {
-            "input_tokens": turn.input_tokens,
-            "output_tokens": turn.output_tokens,
-            "total_tokens": turn.input_tokens + turn.output_tokens,
-        }
+        usage: UsageMetadata | None = None
+        if turn.input_tokens is not None and turn.output_tokens is not None:
+            usage = {
+                "input_tokens": turn.input_tokens,
+                "output_tokens": turn.output_tokens,
+                "total_tokens": turn.input_tokens + turn.output_tokens,
+            }
         return AIMessage(
             content=turn.content,
             tool_calls=tool_calls,
+            invalid_tool_calls=list(turn.invalid_tool_calls),
             usage_metadata=usage,
-            response_metadata={"model_name": self.model_name},
+            response_metadata={} if self.model_name is None else {"model_name": self.model_name},
         )
 
     def _next_call_id(self) -> str:

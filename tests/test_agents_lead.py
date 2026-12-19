@@ -166,6 +166,8 @@ async def test_chat_turn_calls_graph_tool_streams_reply_records_usage_and_builds
         ("lead", None, 120, 15),
         ("lead", None, 180, 22),
     ]
+    # The configured model and the one the provider reported are both kept.
+    assert {(u.model, u.returned_model) for u in usage} == {(config.models.lead, "fake-chat-model")}
 
     # System prompt contains role, purpose, initial brief, only enabled specialists (with
     # pullable adapter marked not pulled yet) and lead backlog counts.
@@ -1052,6 +1054,8 @@ async def test_chat_turn_streams_multiple_chunks_incrementally(
     assert chunks == ["Hell", "o an", "alys", "t!"]
     assert result.reply == "Hello analyst!"
     assert [(u.input_tokens, u.output_tokens) for u in usage] == [(40, 8)]
+    # The streamed chunks carry no model name, so the returned model is unknown.
+    assert [u.returned_model for u in usage] == [None]
 
 
 async def test_propose_lead_rejects_disabled_specialist_and_computes_hop_depth(

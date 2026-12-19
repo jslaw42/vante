@@ -606,3 +606,56 @@ async def test_interrupted_thread_resumes_from_newest_checkpoint_without_danglin
                 assert tc["id"] in tool_ids
     # Step 1's find_entities result is still present in the resumed conversation!
     assert any(isinstance(m, ToolMessage) and m.name == "find_entities" for m in resumed_messages)
+
+
+@pytest.mark.parametrize(
+    ("returned", "tokens", "expected"),
+    [
+        pytest.param("gpt-6-2026-11-01", (0, 7), ("gpt-6-2026-11-01", 0, 7), id="reported"),
+        pytest.param(None, (None, None), (None, None, None), id="not-reported"),
+    ],
+)
+async def test_usage_records_configured_and_returned_model_and_unknown_counts(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    returned: str | None,
+    tokens: tuple[int | None, int | None],
+    expected: tuple[str | None, int | None, int | None],
+) -> None:
+    input_tokens, output_tokens = tokens
+    fake = ScriptedChatModel(
+        model_name=returned,
+        script=[
+            ScriptedTurn(
+                tool_calls=(ScriptedCall("finish", {"report": "Done."}),),
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+            )
+        ],
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    reg = fixture_registry()
+    containers = FakeContainerCli(stdout=FOUND_WWW)
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    [caps] = await specialist_capabilities(config, reg, containers)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_running_lead(store)
+        outcome = await run_specialist(
+            project=project,
+            store=store,
+            lead=lead,
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+            registry=reg,
+            containers=containers,
+            transport=dns_transport(),
+        )
+        [row] = await store.list_usage("acme")
+
+    assert outcome.succeeded
+    assert row.model == config.models.specialist
+    assert row.lead == lead.id
+    assert row.role == "specialist"
+    assert (row.returned_model, row.input_tokens, row.output_tokens) == expected

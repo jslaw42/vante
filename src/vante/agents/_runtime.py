@@ -79,12 +79,29 @@ def chunk_text(chunk: AIMessage | AIMessageChunk) -> str:
     return "".join(_text_parts(chunk))
 
 
-def token_counts(message: AIMessage) -> tuple[int, int]:
-    """Return `(input_tokens, output_tokens)` from `message.usage_metadata`."""
+def token_counts(message: AIMessage) -> tuple[int | None, int | None]:
+    """Return `(input_tokens, output_tokens)` from `message.usage_metadata`.
+
+    A count the provider didn't report is `None` (unknown); a reported zero stays zero.
+    """
     usage = message.usage_metadata
     if not isinstance(usage, dict):
-        return 0, 0
-    return int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
+        return None, None
+    return _count(usage.get("input_tokens")), _count(usage.get("output_tokens"))
+
+
+def _count(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
+
+
+def returned_model(message: AIMessage) -> str | None:
+    """The model ID the provider reported answering with, if it reported one."""
+    name: object = message.response_metadata.get("model_name")
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    return None
 
 
 async def record_llm_usage(
@@ -96,8 +113,12 @@ async def record_llm_usage(
     message: AIMessage,
     lead: VanteId | None = None,
 ) -> None:
-    """Persist token usage for one LLM call, shielded against cancellation."""
+    """Persist token usage for one LLM call, shielded against cancellation.
+
+    `model` is the configured model; the model the provider reports is recorded next to it.
+    """
     input_tokens, output_tokens = token_counts(message)
+    reported_model = returned_model(message)
 
     async def _write() -> None:
         async with store.write() as tx:
@@ -105,6 +126,7 @@ async def record_llm_usage(
                 investigation,
                 role=role.value,
                 model=model,
+                returned_model=reported_model,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 lead=lead,
