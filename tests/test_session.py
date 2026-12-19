@@ -231,7 +231,10 @@ async def test_recovery_notice_at_start_and_stored_brief_in_status(
         await asyncio.wait_for(session_task, timeout=5.0)
 
     out = buf.getvalue()
-    assert "Stored brief: example.com is the primary domain." in out.split("› /status")[1]
+    header, detail = out.split("› /status")
+    assert "disabled · /status for details" in header
+    assert "Disabled specialist: infra-mapper" in detail
+    assert "Stored brief: example.com is the primary domain." in detail
     assert "Recovered" in out
     assert "l1" in out
     assert "infra-mapper" in out

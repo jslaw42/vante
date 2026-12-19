@@ -389,6 +389,10 @@ class Session:
         )
         if inv.purpose:
             self.echo(f"Purpose: {inv.purpose}")
+        disabled = sum(not cap.enabled for cap in self.capabilities)
+        if disabled:
+            noun = "specialist" if disabled == 1 else "specialists"
+            self.echo(f"{disabled} {noun} disabled · /status for details", style="dim")
         if lock.recovered_leads:
             inv_recovered = [
                 lead for lead in lock.recovered_leads if lead.investigation == self.investigation
