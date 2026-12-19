@@ -70,6 +70,7 @@ from vante.project import (
     new_investigation,
     project_lock,
 )
+from vante.providers import provider_summaries
 from vante.redaction import process_redactor, redact_exception, redacting_errors
 from vante.runner import AdapterRunResult, RunnerError, run_adapter
 from vante.schema import EntityType, IdKind, RelationType, VanteId
@@ -155,6 +156,8 @@ ls = typer.Typer(help="Inspect entities, investigations, claims and evidence.")
 app.add_typer(ls, name="ls")
 tools = typer.Typer(no_args_is_help=True, help="List adapters, pull their images, show details.")
 app.add_typer(tools, name="tools")
+providers = typer.Typer(no_args_is_help=True, help="Inspect the configured LLM providers.")
+app.add_typer(providers, name="providers")
 dev = typer.Typer(no_args_is_help=True, help="Commands for developing vante.")
 app.add_typer(dev, name="dev", hidden=True)
 
@@ -706,6 +709,31 @@ def tools_list() -> None:
             Text(size),
         )
     Console().print(table)
+
+
+@providers.command("list")
+def providers_list() -> None:
+    """List the configured LLM providers: endpoint, where the key comes from (never the key),
+    transport, streaming, the roles that use each and where it is defined. Sends nothing."""
+    try:
+        config = _tools_config()
+    except ConfigError as error:
+        _fail(str(error))
+    summaries = provider_summaries(config)
+    if not summaries:
+        _echo(
+            "No providers are configured; run `vante setup`, or define [providers.<alias>] in "
+            f"{global_config_path()}"
+        )
+        return
+    for summary in summaries:
+        roles = ", ".join(summary.roles) or "no role"
+        _echo(f"{summary.alias}  {summary.base_url}")
+        _echo(f"  key: {summary.key}")
+        _echo(f"  transport: {summary.transport}")
+        _echo(f"  streaming: {'on' if summary.streaming else 'off'}")
+        _echo(f"  used by: {roles}")
+        _echo(f"  defined in: {summary.defined_in or 'unknown'}")
 
 
 @tools.command("pull")
