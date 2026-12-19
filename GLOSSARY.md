@@ -150,6 +150,36 @@ _Avoid_: Callback, notification, update
 The project knowledge base in its role as the coordination medium. It proposes **leads** by a fixed rule for new **entities** found by adapters and for newly added **seeds** in an **investigation**, even when the project already knows those seeds.
 _Avoid_: Event bus, queue
 
+## Models
+
+**Provider**:
+A configured LLM endpoint: an alias the **analyst** chose in the global config for one OpenAI-compatible API base URL. vante has no built-in providers.
+_Avoid_: Vendor, backend, LLM service, gateway (for this meaning)
+
+**Model reference**:
+The `provider:model` string that picks a model: a **provider** alias, a colon, then the model ID exactly as that provider expects it, for example `ollama:qwen3:32b`.
+_Avoid_: Model name, model string
+
+**Model role**:
+The job a model is configured for: `lead` for the **lead agent**, `specialist` for **specialists** and `report` for the report agent. `specialist` and `report` default to the `lead` model.
+_Avoid_: Tier, model slot
+
+**Local provider**:
+A **provider** whose endpoint is on the analyst's own machine, at `localhost` or a loopback IP. Every other provider is remote, one on a private network included.
+_Avoid_: Self-hosted provider, offline model
+
+**Trusted provider**:
+A **provider** that the analyst's global **model role** defaults select, so they chose it for every project. Any other provider needs a **provider approval** before vante sends it anything.
+_Avoid_: Default provider, allowed provider
+
+**Provider approval**:
+The **analyst**'s consent, remembered outside the **project**, that one project may send its evidence and conversations to one **provider** at one endpoint. Moving the project or changing the endpoint needs a new one.
+_Avoid_: Allowlist, permission, grant
+
+**Provider key**:
+The API key vante sends to a **provider** that requires authentication. It comes only from `VANTE_PROVIDERS__<ALIAS>__API_KEY`, `[providers.<alias>] api_key` in the global config or the OS keychain, where it is bound to the provider's endpoint. The provider SDK's own variables, such as `OPENAI_API_KEY`, are ignored.
+_Avoid_: API token, LLM credential
+
 ## Collection
 
 **Adapter**:
@@ -243,10 +273,6 @@ _Avoid_: Orphan, zombie, garbage
 **Adapter key**:
 An API key an adapter's manifest lists in `required_keys`, by name. It comes only from `[keys] <name>` in the global config, `VANTE_KEYS__<NAME>` or the OS keychain (service `vante`, account `keys.<name>`).
 _Avoid_: Token, credential, secret (for this meaning)
-
-**Provider key**:
-The API key vante uses for an LLM provider, such as Anthropic. It comes only from `VANTE_PROVIDERS__<PROVIDER>__API_KEY`, `[providers.<provider>] api_key` in the global config or the OS keychain (service `vante`, account `providers.<provider>.api_key`), where `vante setup` stores it. The provider SDK's own variables, such as `ANTHROPIC_API_KEY`, are ignored.
-_Avoid_: API token, LLM credential
 
 **Redaction**:
 Replacing every configured secret of at least 8 characters, an **adapter key** or **provider key** resolved from the keychain included, with `[REDACTED:<config key>]` before vante stores, logs or shows anything. It also catches the secret percent-encoded in a URL (ADR-0014).

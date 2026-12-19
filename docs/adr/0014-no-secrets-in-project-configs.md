@@ -12,7 +12,7 @@ A key can still reach the project when a tool or API echoes it back, in a URL, a
 
 ## Amendment (2026-12-17): where adapter keys live
 
-An adapter's manifest names the keys it requires (`required_keys`). Each is a secret field of the global config's `[keys]` table, `[keys] <name> = "…"`, and so also `VANTE_KEYS__<NAME>`; the OS keychain holds it under service `vante`, account `keys.<name>`, the config key path, as with `providers.<provider>.api_key` (ADR-0025). Config and `VANTE_*` win over the keychain. `vante doctor` reports an adapter whose required key none of them has as unable to run.
+An adapter's manifest names the keys it requires (`required_keys`). Each is a secret field of the global config's `[keys]` table, `[keys] <name> = "…"`, and so also `VANTE_KEYS__<NAME>`; the OS keychain holds it under service `vante`, account `keys.<name>`, the config key path. (A provider key's keychain entry is bound to the provider's alias and endpoint instead; ADR-0028.) Config and `VANTE_*` win over the keychain. `vante doctor` reports an adapter whose required key none of them has as unable to run.
 
 ## Amendment (2026-12-17): redaction applies to binary artifacts too
 
@@ -20,7 +20,7 @@ Redaction replaces a secret's UTF-8 bytes in every artifact, not only in those t
 
 ## Amendment (2026-12-18): every command reads the keychain at start
 
-Redaction can only replace a key it knows. A key held only in the OS keychain is otherwise known once something uses it, yet any command may echo it before then: an investigation's purpose or a claim note can quote a key no adapter run has resolved. So every command except `vante --help` and `vante --version` reads the keychain at start, a subcommand's `--help` included: once for each known provider whose key the global config and `VANTE_*` don't set, and once for each key an adapter vante knows requires. That includes read-only commands such as `vante ls`.
+Redaction can only replace a key it knows. A key held only in the OS keychain is otherwise known once something uses it, yet any command may echo it before then: an investigation's purpose or a claim note can quote a key no adapter run has resolved. So every command except `vante --help` and `vante --version` reads the keychain at start, a subcommand's `--help` included: once for each configured provider with authentication on whose key the global config and `VANTE_*` don't set (ADR-0028), and once for each key an adapter vante knows requires. That includes read-only commands such as `vante ls`.
 
 The cost is a keychain read per key on every run. On macOS a keychain item's access list names the Python binary that stored it, so after a Python upgrade, `vante ls` can raise a keychain prompt where before only a command that used the key would. We accept that, since a prompt is visible and a stored key is a leak.
 

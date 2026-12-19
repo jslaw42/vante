@@ -11,6 +11,11 @@ entity outside the lead's subjects, or an adapter failure) are returned to the m
 messages rather than raised, with secrets redacted (ADR-0014). Subjects whose type an adapter
 doesn't accept are skipped and named with the reason in the run summary.
 
+A reply with an invalid tool call (an unknown tool, or malformed or schema-violating
+arguments) runs none of its calls; the model gets the errors and one corrective turn, which
+counts toward ``max_steps``. A second invalid reply in a row ends the run with an
+``"invalid tool call ..."`` error. A context-limit error ends it with advice on what to change.
+
 Every LLM call records token usage against the lead in the store. Hitting ``max_steps`` ends
 the run with the error ``"step limit"``. An interrupted thread resumes from the newest
 checkpoint in which every tool call has its result (no dangling tool calls).
@@ -25,7 +30,13 @@ from typing import Annotated, Any, cast
 import httpcore
 import httpcore2
 import httpx
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -39,12 +50,15 @@ from vante.adapters.base import AdapterRunError, RunnerError
 from vante.adapters.registry import Registry, bundled_registry
 from vante.agent_tools import MAX_CITED_IDS, AgentTools
 from vante.agents._runtime import (
+    context_limit_advice,
     finish_shielded,
     has_dangling_tool_calls,
+    is_context_limit_error,
     message_text,
     record_llm_usage,
     state_messages,
 )
+from vante.agents._tool_calls import CORRECTIVE_TURNS, check_tool_calls
 from vante.agents.langchain_tools import langchain_tools
 from vante.config import Config, ModelRole
 from vante.container_runner import ContainerCli
@@ -98,6 +112,9 @@ class _SpecialistState:
     steps: int = 0
     report: str | None = None
     step_limit_exceeded: bool = False
+    corrections: int = 0
+    """Invalid replies in a row so far; one corrective turn is allowed."""
+    tool_call_error: str | None = None
 
 
 class _ToolArgs(BaseModel):
@@ -192,7 +209,18 @@ async def run_specialist(
             message=response,
             lead=lead.id,
         )
-        return {"messages": [response], "steps": state.steps + 1}
+        steps = state.steps + 1
+        checked = check_tool_calls(response, tools)
+        if not checked.rejected:
+            return {"messages": checked.messages, "steps": steps, "corrections": 0}
+        update: dict[str, Any] = {"messages": checked.messages, "steps": steps}
+        if state.corrections >= CORRECTIVE_TURNS:
+            update["tool_call_error"] = checked.failure()
+        elif steps >= specialist.max_steps:
+            update["step_limit_exceeded"] = True
+        else:
+            update["corrections"] = state.corrections + 1
+        return update
 
     async def tools_node(state: _SpecialistState) -> dict[str, Any]:
         finished_reports.clear()
@@ -207,7 +235,11 @@ async def run_specialist(
         }
 
     def after_model(state: _SpecialistState) -> str:
+        if state.tool_call_error is not None or state.step_limit_exceeded:
+            return END
         last = state.messages[-1]
+        if isinstance(last, ToolMessage):
+            return "model"  # the corrective turn after a rejected reply
         if isinstance(last, AIMessage) and last.tool_calls:
             return "tools"
         return END
@@ -221,7 +253,9 @@ async def run_specialist(
     builder.add_node("model", model_node)
     builder.add_node("tools", tools_node)
     builder.add_edge(START, "model")
-    builder.add_conditional_edges("model", after_model, {"tools": "tools", END: END})
+    builder.add_conditional_edges(
+        "model", after_model, {"model": "model", "tools": "tools", END: END}
+    )
     builder.add_conditional_edges("tools", after_tools, {"model": "model", END: END})
     graph = builder.compile(checkpointer=checkpointer)
 
@@ -229,6 +263,24 @@ async def run_specialist(
     base_config: RunnableConfig = {"configurable": {"thread_id": tid}}
     recursion_limit = max(25, specialist.max_steps * 2 + 10)
 
+    try:
+        final_state = await _run_graph(graph, base_config, tid, recursion_limit, lead, subjects)
+    except Exception as error:
+        if not is_context_limit_error(error):
+            raise
+        return SpecialistOutcome(error=context_limit_advice(ModelRole.SPECIALIST, model_spec))
+    return _outcome_from_state(final_state)
+
+
+async def _run_graph(
+    graph: Any,
+    base_config: RunnableConfig,
+    tid: str,
+    recursion_limit: int,
+    lead: Lead,
+    subjects: Sequence[StoredEntity],
+) -> dict[str, Any]:
+    """Run or resume the specialist graph to its end and return the final state."""
     clean_snapshot = await _newest_clean_checkpoint(graph, base_config)
     if clean_snapshot is None:
         initial_state = _SpecialistState(
@@ -247,8 +299,7 @@ async def run_specialist(
             "recursion_limit": recursion_limit,
         }
         final_state = cast(dict[str, Any], await graph.ainvoke(None, config=resume_config))
-
-    return _outcome_from_state(final_state)
+    return final_state
 
 
 async def _newest_clean_checkpoint(graph: Any, base_config: RunnableConfig) -> StateSnapshot | None:
@@ -270,6 +321,9 @@ def _outcome_from_state(state: dict[str, Any]) -> SpecialistOutcome:
         return SpecialistOutcome(report=redactor.redact_text(report.strip()))
     if state.get("step_limit_exceeded"):
         return SpecialistOutcome(error=STEP_LIMIT_ERROR)
+    tool_call_error = state.get("tool_call_error")
+    if isinstance(tool_call_error, str):
+        return SpecialistOutcome(error=tool_call_error)
     messages = state_messages(state)
     for message in reversed(messages):
         if isinstance(message, AIMessage):

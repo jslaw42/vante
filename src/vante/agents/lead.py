@@ -10,6 +10,9 @@ The lead agent has only read-only `AgentTools` graph queries and `propose_lead`:
 runs adapters or approves, dismisses or cancels leads. Every LLM call (chat turns, report
 turns and regenerating the brief) uses the `lead` model role and records usage with `lead`
 empty.
+
+A reply with an invalid tool call runs none of its calls; the model gets the errors and one
+corrective turn, and a second invalid reply in a row fails the turn with `LeadAgentError`.
 """
 
 import inspect
@@ -41,12 +44,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from vante.agent_tools import OPEN_LEAD_STATES, AgentTools
 from vante.agents._runtime import (
     chunk_text,
+    context_limit_advice,
     finish_shielded,
     has_dangling_tool_calls,
+    is_context_limit_error,
     message_text,
     record_llm_usage,
     state_messages,
 )
+from vante.agents._tool_calls import CORRECTIVE_TURNS, check_tool_calls
 from vante.agents.langchain_tools import langchain_tools
 from vante.blackboard import propose_lead as blackboard_propose_lead
 from vante.config import AutoApprovePolicy, Config, ModelRole
@@ -115,6 +121,9 @@ class _LeadState:
     messages: Annotated[list[BaseMessage], add_messages]
     mode: str = "chat"
     generated_brief: str | None = None
+    corrections: int = 0
+    """Invalid replies in a row this turn; one corrective turn is allowed."""
+    tool_call_error: str | None = None
 
 
 def investigation_thread_id(investigation: str) -> str:
@@ -208,6 +217,8 @@ async def report_turn(
                     "messages": [HumanMessage(content=delivery_prompt)],
                     "mode": "report",
                     "generated_brief": None,
+                    "corrections": 0,
+                    "tool_call_error": None,
                 },
                 config=run_config,
             ),
@@ -216,6 +227,11 @@ async def report_turn(
         raise LeadAgentError(
             f"lead agent exceeded the {_DEFAULT_RECURSION_LIMIT}-step recursion limit"
         ) from error
+    except Exception as error:
+        if is_context_limit_error(error):
+            raise LeadAgentError(context_limit_advice(ModelRole.LEAD, model_spec)) from error
+        raise
+    _raise_on_tool_call_error(final_state)
     summary = _final_reply_text(final_state)
     generated = final_state.get("generated_brief")
     if not isinstance(generated, str) or not generated.strip():
@@ -329,6 +345,8 @@ async def chat_turn(
                     "messages": [HumanMessage(content=safe_text)],
                     "mode": "chat",
                     "generated_brief": None,
+                    "corrections": 0,
+                    "tool_call_error": None,
                 },
                 config=run_config,
             ),
@@ -337,6 +355,11 @@ async def chat_turn(
         raise LeadAgentError(
             f"lead agent exceeded the {_DEFAULT_RECURSION_LIMIT}-step recursion limit"
         ) from error
+    except Exception as error:
+        if is_context_limit_error(error):
+            raise LeadAgentError(context_limit_advice(ModelRole.LEAD, model_spec)) from error
+        raise
+    _raise_on_tool_call_error(final_state)
     reply = _final_reply_text(final_state)
     return ChatTurnResult(
         reply=reply,
@@ -390,7 +413,12 @@ def _compile_graph(
             message=response,
             lead=None,
         )
-        return {"messages": [response]}
+        checked = check_tool_calls(response, tools)
+        if not checked.rejected:
+            return {"messages": checked.messages, "corrections": 0}
+        if state.corrections >= CORRECTIVE_TURNS:
+            return {"messages": checked.messages, "tool_call_error": checked.failure()}
+        return {"messages": checked.messages, "corrections": state.corrections + 1}
 
     async def tools_node(state: _LeadState) -> dict[str, Any]:
         result = await tool_node.ainvoke({"messages": state.messages})
@@ -416,7 +444,11 @@ def _compile_graph(
         return {"generated_brief": regenerated}
 
     def after_model(state: _LeadState) -> str:
+        if state.tool_call_error is not None:
+            return END
         last = state.messages[-1]
+        if isinstance(last, ToolMessage):
+            return "model"  # the corrective turn after a rejected reply
         if isinstance(last, AIMessage) and last.tool_calls:
             return "tools"
         if state.mode == "report":
@@ -429,7 +461,7 @@ def _compile_graph(
     builder.add_node("brief", brief_node)
     builder.add_edge(START, "model")
     builder.add_conditional_edges(
-        "model", after_model, {"tools": "tools", "brief": "brief", END: END}
+        "model", after_model, {"model": "model", "tools": "tools", "brief": "brief", END: END}
     )
     builder.add_edge("tools", "model")
     builder.add_edge("brief", END)
@@ -525,6 +557,14 @@ def _is_complete_turn(snapshot: StateSnapshot) -> bool:
     if not isinstance(last, AIMessage) or last.tool_calls:
         return False
     return not has_dangling_tool_calls(messages)
+
+
+def _raise_on_tool_call_error(state: dict[str, Any]) -> None:
+    """Fail the turn if its corrective turn was invalid too. The thread then ends in error
+    replies, not a complete turn, so the next turn continues from the last complete one."""
+    error = state.get("tool_call_error")
+    if isinstance(error, str):
+        raise LeadAgentError(error)
 
 
 def _trim_messages(messages: Sequence[BaseMessage], max_messages: int) -> list[BaseMessage]:

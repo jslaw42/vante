@@ -745,3 +745,31 @@ async def test_usage_validates_inputs(store: Store) -> None:
                     input_tokens=bad_in,
                     output_tokens=bad_out,
                 )
+
+
+async def test_usage_keeps_the_returned_model_and_unknown_counts_apart_from_zero(
+    store: Store,
+) -> None:
+    async with store.write() as tx:
+        reported = await tx.record_usage(
+            INVESTIGATION,
+            role="lead",
+            model="gateway:gpt-6",
+            returned_model="gpt-6-2026-11-01",
+            input_tokens=0,
+            output_tokens=12,
+        )
+        unreported = await tx.record_usage(
+            INVESTIGATION,
+            role="lead",
+            model="local:qwen",
+            input_tokens=None,
+            output_tokens=None,
+        )
+
+    assert reported.model == "gateway:gpt-6"
+    assert reported.returned_model == "gpt-6-2026-11-01"
+    assert (reported.input_tokens, reported.output_tokens) == (0, 12)
+    assert unreported.returned_model is None
+    assert (unreported.input_tokens, unreported.output_tokens) == (None, None)
+    assert await store.list_usage(INVESTIGATION) == [reported, unreported]

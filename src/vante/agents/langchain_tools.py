@@ -210,11 +210,11 @@ def _tool(
         description=description,
         args_schema=args_schema,
         handle_tool_error=True,
-        handle_validation_error=lambda error: _invalid_arguments(error, args_schema),
+        handle_validation_error=lambda error: invalid_arguments(error, args_schema),
     )
 
 
-def _invalid_arguments(error: ValidationError, args_schema: type[BaseModel]) -> str:
+def invalid_arguments(error: ValidationError, args_schema: type[BaseModel]) -> str:
     """Say which arguments were invalid and, for a choice, which values are valid."""
     problems = []
     for problem in error.errors():

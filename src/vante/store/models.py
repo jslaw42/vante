@@ -268,8 +268,13 @@ class UsageRecord:
     lead: VanteId | None
     role: str
     model: str
-    input_tokens: int
-    output_tokens: int
+    """The configured model the call was sent to."""
+    returned_model: str | None
+    """The model the provider reported answering with, or `None` if it reported none."""
+    input_tokens: int | None
+    """`None` when the provider didn't report the count (unknown, not zero)."""
+    output_tokens: int | None
+    """`None` when the provider didn't report the count (unknown, not zero)."""
 
 
 @dataclass(frozen=True, slots=True)
