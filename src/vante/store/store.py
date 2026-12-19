@@ -5,6 +5,7 @@ import sqlite3
 from collections.abc import AsyncGenerator, Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from datetime import datetime
 from pathlib import Path
 from types import TracebackType
 from typing import Self
@@ -218,9 +219,13 @@ class Transaction:
             )
         )
 
-    async def mark_lead_reported(self, lead: VanteId) -> Lead:
-        """Record when a done or failed lead's report reached the lead agent."""
-        return await self._run(lambda conn: _writes.mark_lead_reported(conn, lead))
+    async def mark_lead_reported(
+        self, lead: VanteId, *, finished_at: datetime | None = None
+    ) -> Lead:
+        """Mark the delivered attempt only if its finish time still matches."""
+        return await self._run(
+            lambda conn: _writes.mark_lead_reported(conn, lead, finished_at=finished_at)
+        )
 
     async def append_audit(
         self,

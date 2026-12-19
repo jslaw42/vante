@@ -1591,3 +1591,56 @@ async def test_brief_prompt_notes_entity_cutoff_when_exceeding_limit(
     # 1 seed entity + 4 extra IP entities = 5 total; limit=2 leaves 3 omitted.
     brief_prompt = str(fake.calls[1].messages[1].content)
     assert "- ... (3 more entities)" in brief_prompt
+
+
+async def test_report_of_failed_attempt_does_not_consume_successful_retry(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        async with store.write() as tx:
+            lead = await tx.create_lead(
+                "acme",
+                specialist="infra-mapper",
+                subjects=[VanteId.parse("e1")],
+                rationale="map seed",
+                proposed_by=Actor.BLACKBOARD,
+            )
+            await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
+            await tx.transition_lead(lead.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+            await tx.transition_lead(lead.id, LeadState.FAILED, actor=Actor.SYSTEM, error="timeout")
+
+        class RetryDuringReport(ScriptedChatModel):
+            @override
+            async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+                if not self.calls:
+                    async with store.write() as tx:
+                        await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
+                        await tx.transition_lead(lead.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+                        await tx.transition_lead(
+                            lead.id,
+                            LeadState.DONE,
+                            actor=Actor.SYSTEM,
+                            result_summary="Retry succeeded.",
+                        )
+                return await super()._agenerate(*args, **kwargs)
+
+        model = RetryDuringReport(script=["Failed.", "First brief.", "Success.", "Final brief."])
+        install_model(monkeypatch, lambda *_: model)
+
+        async def deliver() -> ReportTurnResult | None:
+            return await report_turn(
+                store=store,
+                investigation="acme",
+                capabilities=(),
+                config=load_config(project_dir=project),
+                checkpointer=checkpointer,
+            )
+
+        assert await deliver() is not None
+        assert (await store.get_lead(lead.id)).reported_at is None
+        retry = await deliver()
+        assert retry is not None
+        assert retry.summary == "Success."
+        assert "Retry succeeded." in model.calls[2].messages[-1].content
+        assert await deliver() is None

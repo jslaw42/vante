@@ -3,6 +3,7 @@
 import math
 import sqlite3
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 
 from pydantic import JsonValue, ValidationError
 
@@ -754,12 +755,19 @@ def transition_lead(
     return _rows.lead(conn, lead_number)
 
 
-def mark_lead_reported(conn: sqlite3.Connection, lead_id: VanteId) -> Lead:
+def mark_lead_reported(
+    conn: sqlite3.Connection, lead_id: VanteId, *, finished_at: datetime | None
+) -> Lead:
     """Record when a done or failed lead's report reached the lead agent (ADR-0022)."""
     lead_number = _rows.number(lead_id, IdKind.LEAD)
-    row = conn.execute("SELECT state FROM leads WHERE id = ?", (lead_number,)).fetchone()
+    row = conn.execute(
+        "SELECT state, finished_at FROM leads WHERE id = ?", (lead_number,)
+    ).fetchone()
     if row is None:
         raise UnknownIdError(f"no lead {lead_id}")
+    # The writer transaction serializes this comparison with the update below.
+    if finished_at is not None and row["finished_at"] != _rows.to_text(finished_at):
+        return _rows.lead(conn, lead_number)
     state = LeadState(row["state"])
     if state not in (LeadState.DONE, LeadState.FAILED):
         raise StoreError(

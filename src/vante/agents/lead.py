@@ -41,6 +41,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from vante.agent_tools import OPEN_LEAD_STATES, AgentTools
 from vante.agents._runtime import (
     chunk_text,
+    finish_shielded,
     has_dangling_tool_calls,
     message_text,
     record_llm_usage,
@@ -74,6 +75,7 @@ _DEFAULT_RECURSION_LIMIT = 50
 _BRIEF_ENTITY_LIMIT = 50
 _BRIEF_OPEN_LEAD_LIMIT = 50
 
+type Policy = AutoApprovePolicy | Callable[[], AutoApprovePolicy]
 type OnText = Callable[[str], Awaitable[None] | None]
 type OnReport = Callable[[ReportTurnResult], Awaitable[None] | None]
 
@@ -143,7 +145,8 @@ async def report_turn(
     capabilities: Sequence[SpecialistCapabilities],
     config: Config,
     checkpointer: BaseCheckpointSaver[Any],
-    policy: AutoApprovePolicy | None = None,
+    policy: Policy | None = None,
+    on_report: OnReport | None = None,
     max_messages: int = DEFAULT_MAX_MESSAGES,
     llm_network: httpcore2.NetworkBackend | None = None,
 ) -> ReportTurnResult | None:
@@ -219,25 +222,34 @@ async def report_turn(
         raise LeadAgentError("report turn finished without regenerating the brief")
     new_brief = process_redactor().redact_text(generated.strip())
 
-    # After the turn's last checkpoint, commit the brief, audit entry and reported_at atomically.
-    async with store.write() as tx:
-        updated_inv = await tx.set_brief(investigation, new_brief)
-        await tx.append_audit(
-            investigation,
-            actor=Actor.LEAD_AGENT,
-            action=BRIEF_UPDATED_ACTION,
-            details={"leads": [str(lead.id) for lead in unreported]},
-        )
-        for lead in unreported:
-            await tx.mark_lead_reported(lead.id)
+    # Cancellation may stop the model, but once delivery starts the commit
+    # and its notification must both finish before the session closes.
+    async def commit_and_notify() -> ReportTurnResult:
+        async with store.write() as tx:
+            updated_inv = await tx.set_brief(investigation, new_brief)
+            await tx.append_audit(
+                investigation,
+                actor=Actor.LEAD_AGENT,
+                action=BRIEF_UPDATED_ACTION,
+                details={"leads": [str(lead.id) for lead in unreported]},
+            )
+            for lead in unreported:
+                await tx.mark_lead_reported(lead.id, finished_at=lead.finished_at)
 
-    stored_brief = updated_inv.brief if updated_inv.brief is not None else new_brief
-    return ReportTurnResult(
-        summary=summary,
-        brief=stored_brief,
-        delivered_leads=tuple(lead.id for lead in unreported),
-        proposed_leads=tuple(proposed_leads),
-    )
+        stored_brief = updated_inv.brief if updated_inv.brief is not None else new_brief
+        result = ReportTurnResult(
+            summary=summary,
+            brief=stored_brief,
+            delivered_leads=tuple(lead.id for lead in unreported),
+            proposed_leads=tuple(proposed_leads),
+        )
+        if on_report is not None:
+            callback = on_report(result)
+            if inspect.isawaitable(callback):
+                await callback
+        return result
+
+    return await finish_shielded(commit_and_notify())
 
 
 async def chat_turn(
@@ -248,7 +260,7 @@ async def chat_turn(
     capabilities: Sequence[SpecialistCapabilities],
     config: Config,
     checkpointer: BaseCheckpointSaver[Any],
-    policy: AutoApprovePolicy | None = None,
+    policy: Policy | None = None,
     max_messages: int = DEFAULT_MAX_MESSAGES,
     on_text: OnText | None = None,
     on_report: OnReport | None = None,
@@ -272,11 +284,8 @@ async def chat_turn(
         policy=policy,
         max_messages=max_messages,
         llm_network=llm_network,
+        on_report=on_report,
     )
-    if delivered is not None and on_report is not None:
-        callback = on_report(delivered)
-        if inspect.isawaitable(callback):
-            await callback
 
     effective_policy = config.auto_approve if policy is None else policy
     proposed_leads: list[Lead] = []
@@ -624,7 +633,7 @@ def _build_propose_lead_tool(
     store: Store,
     investigation: str,
     capabilities: Sequence[SpecialistCapabilities],
-    policy: AutoApprovePolicy,
+    policy: Policy,
     recorded: list[Lead],
 ) -> BaseTool:
     by_name = {cap.specialist.name: cap for cap in capabilities}
@@ -658,7 +667,7 @@ def _build_propose_lead_tool(
                     scope=cap.scope,
                     proposed_by=Actor.LEAD_AGENT,
                     depth=depth,
-                    policy=policy,
+                    policy=policy() if callable(policy) else policy,
                 )
         except (StoreError, ValueError) as error:
             raise _tool_error(str(error)) from None

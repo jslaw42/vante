@@ -16,8 +16,16 @@ import shlex
 import signal
 import threading
 from collections import Counter
-from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from collections.abc import (
+    AsyncGenerator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, override
@@ -347,6 +355,7 @@ class Session:
         self._on_lead_finished = on_lead_finished
         self._turn_lock = asyncio.Lock()
         self._reports_ready = asyncio.Event()
+        self._notices: list[Text] | None = None
         self._running = False
         self._commands: dict[str, CommandHandler] = {
             "/leads": self._cmd_leads,
@@ -364,7 +373,11 @@ class Session:
 
     def echo(self, text: str, *, style: str | None = None) -> None:
         """Print one redacted line to the session console."""
-        self.console.print(Text(_redact(text), style=style or ""))
+        line = Text(_redact(text), style=style or "")
+        if self._notices is None:
+            self.console.print(line)
+        else:
+            self._notices.append(line)
 
     def print(self, renderable: RenderableType) -> None:
         """Print a Rich renderable (table, text, group) to the session console."""
@@ -449,6 +462,10 @@ class Session:
             detail = lead.error or "failed"
             self.echo(f"Lead {lead.id} ({lead.specialist}) failed: {detail}", style="red")
         self._show_proposals(finished.proposals)
+        if self._running:
+            for proposal in finished.proposals:
+                if proposal.state is LeadState.APPROVED:
+                    self.dispatcher.start(proposal.id)
         self._reports_ready.set()
         await self._refresh_completions()
         if self._on_lead_finished is not None:
@@ -460,8 +477,6 @@ class Session:
                 self.echo(
                     f"  Auto-approved {proposal.id} ({proposal.specialist}): {proposal.rationale}"
                 )
-                if self._running:
-                    self.dispatcher.start(proposal.id)
             else:
                 self.echo(f"  Proposed {proposal.id} ({proposal.specialist}): {proposal.rationale}")
 
@@ -469,27 +484,32 @@ class Session:
         self.echo(report.summary)
         self._show_proposals(report.proposed_leads)
 
-    @contextmanager
-    def _guard_turn(self) -> Generator[None]:
+    @asynccontextmanager
+    async def _guard_turn(self) -> AsyncGenerator[None]:
         try:
             yield
         except Exception as error:
             detail = str(error) or type(error).__name__
             self.echo(f"Lead agent: {detail} Check your provider with `vante setup`.", style="red")
+        finally:
+            # Proposals commit independently of the turn, even on Ctrl-C or provider errors.
+            # Startup dispatches after the summary, and shutdown must not start new jobs.
+            if self._running:
+                await self.dispatcher.dispatch_approved(self.investigation)
 
     async def _deliver_reports(self) -> None:
-        with self._guard_turn():
+        async with self._guard_turn():
             report = await report_turn(
                 store=self.store,
                 investigation=self.investigation,
                 config=self.config,
                 capabilities=self.capabilities,
                 checkpointer=self.checkpointer,
-                policy=self.policy,
+                policy=lambda: self.policy,
                 llm_network=self._llm_network,
+                on_report=self._show_report,
             )
             if report is not None:
-                self._show_report(report)
                 await self._refresh_completions()
 
     async def _report_loop(self) -> None:
@@ -549,9 +569,11 @@ class Session:
             return
 
         def stream(chunk: str) -> None:
+            if self._notices is None:
+                self._notices = []
             self.console.print(Text(chunk), end="", soft_wrap=True)
 
-        with self._guard_turn():
+        async with self._guard_turn():
             try:
                 result = await chat_turn(
                     store=self.store,
@@ -559,14 +581,18 @@ class Session:
                     config=self.config,
                     capabilities=self.capabilities,
                     checkpointer=self.checkpointer,
-                    policy=self.policy,
+                    policy=lambda: self.policy,
                     llm_network=self._llm_network,
                     text=text,
                     on_text=stream,
                     on_report=self._show_report,
                 )
             finally:
-                self.console.print()
+                if self._notices is not None:
+                    notices, self._notices = self._notices, None
+                    self.console.print()
+                    for notice in notices:
+                        self.console.print(notice)
             self._show_proposals(result.proposed_leads)
 
     async def dispatch_command(self, line: str) -> bool:

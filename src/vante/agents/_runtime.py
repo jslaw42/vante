@@ -11,7 +11,7 @@ from vante.schema import VanteId
 from vante.store import Store
 
 
-async def finish_shielded(write: Coroutine[Any, Any, None]) -> None:
+async def finish_shielded[T](write: Coroutine[Any, Any, T]) -> T:
     """Run `write` to completion even if the caller is cancelled, then re-raise the cancellation.
 
     For store writes that must land once started: a usage row for a call the provider has
@@ -21,7 +21,7 @@ async def finish_shielded(write: Coroutine[Any, Any, None]) -> None:
     cancelled = False
     while True:
         try:
-            await asyncio.shield(task)
+            result = await asyncio.shield(task)
         except asyncio.CancelledError:
             if task.cancelled() or task.done():
                 raise
@@ -30,6 +30,7 @@ async def finish_shielded(write: Coroutine[Any, Any, None]) -> None:
         break
     if cancelled:
         raise asyncio.CancelledError
+    return result
 
 
 def state_messages(values: Any) -> list[BaseMessage]:

@@ -4,7 +4,7 @@ import asyncio
 import io
 import os
 import signal
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any, override
 
@@ -12,6 +12,8 @@ import httpx
 import pytest
 from fake_containers import DAEMON_DOWN, FakeContainerCli, jsonl
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
+from langchain_core.messages import AIMessageChunk
+from langchain_core.outputs import ChatGenerationChunk
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
@@ -1271,7 +1273,7 @@ def test_parse_lead_ids_rejects_mixed_kinds_reversed_and_oversized_ranges() -> N
         parse_lead_ids(["l1-l20000"])
 
 
-async def test_finished_lead_reports_above_prompt_and_updates_brief(
+async def test_report_uses_policy_at_proposal_time_and_updates_brief(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1279,7 +1281,17 @@ async def test_finished_lead_reports_above_prompt_and_updates_brief(
     specialist = ScriptedChatModel(
         script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Check again."}),))]
     )
-    agent = ScriptedChatModel(
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class BlockedModel(ScriptedChatModel):
+        @override
+        async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+            started.set()
+            await release.wait()
+            return await super()._agenerate(*args, **kwargs)
+
+    agent = BlockedModel(
         script=[
             ScriptedTurn(
                 tool_calls=(
@@ -1300,7 +1312,7 @@ async def test_finished_lead_reports_above_prompt_and_updates_brief(
     install_model(monkeypatch, lambda role, *_: agent if role is ModelRole.LEAD else specialist)
     console, buf = capture_console()
     with create_pipe_input() as pipe:
-        pipe.send_text("/approve l1\n")
+        pipe.send_text("/auto passive\n/approve l1\n")
         task = asyncio.create_task(
             run_session(
                 project,
@@ -1314,6 +1326,11 @@ async def test_finished_lead_reports_above_prompt_and_updates_brief(
         )
         try:
             async with asyncio.timeout(3):
+                await started.wait()
+                pipe.send_text("/auto off\n")
+                while "Auto-approve policy set to off" not in buf.getvalue():
+                    await asyncio.sleep(0.01)
+                release.set()
                 while "Mapping complete." not in buf.getvalue():
                     await asyncio.sleep(0.01)
         finally:
@@ -1321,6 +1338,7 @@ async def test_finished_lead_reports_above_prompt_and_updates_brief(
             await asyncio.wait_for(task, 5)
     assert "Proposed l2 (infra-mapper): Double check." in buf.getvalue()
     async with await Store.open(project) as store:
+        assert (await store.get_lead(VanteId.parse("l2"))).state is LeadState.PROPOSED
         assert (await store.get_investigation("acme")).brief == "Check the perimeter again."
 
 
@@ -1386,20 +1404,30 @@ async def test_reports_wait_for_foreground_chat_and_print_once(
     project = await setup_project(tmp_path)
     console, buf = capture_console()
     finished = asyncio.Event()
-    specialist = ScriptedChatModel(
+    streaming = asyncio.Event()
+
+    class SpecialistModel(ScriptedChatModel):
+        @override
+        async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+            await streaming.wait()
+            return await super()._agenerate(*args, **kwargs)
+
+    class ChatModel(ScriptedChatModel):
+        @override
+        async def _astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[ChatGenerationChunk]:
+            yield ChatGenerationChunk(message=AIMessageChunk(content="Chat "))
+            streaming.set()
+            await finished.wait()
+            yield ChatGenerationChunk(message=AIMessageChunk(content="complete."))
+
+    specialist = SpecialistModel(
         script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
     )
-    agent = ScriptedChatModel(script=["Report delivered.", "Updated brief."])
+    agent = ChatModel(script=["Report delivered.", "Updated brief."])
     install_model(monkeypatch, lambda role, *_: agent if role is ModelRole.LEAD else specialist)
 
-    async def chat(session: Any, _: str) -> None:
-        await session.handle_line("/approve l1")
-        await finished.wait()
-        await asyncio.sleep(0.1)
-        session.echo("Chat complete.")
-
     with create_pipe_input() as pipe:
-        pipe.send_text("Question\n")
+        pipe.send_text("/approve l1\nQuestion\n")
         task = asyncio.create_task(
             run_session(
                 project,
@@ -1409,27 +1437,28 @@ async def test_reports_wait_for_foreground_chat_and_print_once(
                 prompt_input=pipe,
                 prompt_output=DummyOutput(),
                 console=console,
-                on_chat=chat,
                 on_lead_finished=lambda *_: _set_event(finished),
             )
         )
         try:
             async with asyncio.timeout(5):
                 while (
-                    "Report delivered." not in buf.getvalue()
-                    or "Chat complete." not in buf.getvalue()
+                    "Report delivered." not in buf.getvalue() or "complete." not in buf.getvalue()
                 ):
                     await asyncio.sleep(0.01)
         finally:
             pipe.send_text("/quit\n")
             await asyncio.wait_for(task, 5)
     out = buf.getvalue()
+    assert "Chat complete.\nLead l1 (infra-mapper) done.\n" in out
     assert out.index("Chat complete.") < out.index("Report delivered.")
     assert out.count("Report delivered.") == 1
 
 
+@pytest.mark.parametrize("passive", [False, True])
 async def test_ctrl_c_discards_only_chat_keeps_history_and_proposal(
     tmp_path: Path,
+    passive: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     project = await setup_project(tmp_path)
@@ -1464,10 +1493,23 @@ async def test_ctrl_c_discards_only_chat_keeps_history_and_proposal(
             "Next answer.",
         ]
     )
-    install_model(monkeypatch, lambda *_: model)
+
+    class WaitingSpecialist(ScriptedChatModel):
+        @override
+        async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+            await asyncio.Event().wait()
+
+    specialist = WaitingSpecialist(script=[])
+    install_model(monkeypatch, lambda role, *_: model if role is ModelRole.LEAD else specialist)
     previous = signal.signal(signal.SIGINT, lambda *_: None)
     try:
-        out = await scripted_session(project, "First\nDiscard this\nTry again\n")
+        policy = "/auto passive\n" if passive else ""
+        out = await scripted_session(
+            project, policy + "First\nDiscard this\n/jobs\nTry again\n/quit\ny\n"
+        )
+        if passive:
+            assert "No jobs running." not in out
+            assert "1 job is still running (l2)" in out
     finally:
         signal.signal(signal.SIGINT, previous)
     assert "discarded" in out.lower()
@@ -1479,6 +1521,62 @@ async def test_ctrl_c_discards_only_chat_keeps_history_and_proposal(
     assert "Discard this" in (project / INVESTIGATIONS_DIR / "acme" / ".history").read_text()
     async with await Store.open(project) as store:
         assert (await store.get_lead(VanteId.parse("l2"))).rationale == "Keep this proposal."
+
+
+async def test_quit_during_report_commit_still_shows_committed_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from collections.abc import AsyncGenerator
+    from contextlib import asynccontextmanager
+
+    from vante.store.store import Transaction
+
+    project = await setup_project(tmp_path)
+    specialist = ScriptedChatModel(
+        script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
+    )
+    agent = ScriptedChatModel(script=["Mapping complete.", "Updated brief."])
+    report_task: asyncio.Task[Any] | None = None
+
+    def model_for(role: ModelRole, *_: Any) -> ScriptedChatModel:
+        nonlocal report_task
+        if role is ModelRole.LEAD:
+            report_task = asyncio.current_task()
+            return agent
+        return specialist
+
+    install_model(monkeypatch, model_for)
+    console, buf = capture_console()
+    write = Store.write
+    with create_pipe_input() as pipe:
+
+        @asynccontextmanager
+        async def delayed_commit_return(store: Store) -> AsyncGenerator[Transaction]:
+            async with write(store) as tx:
+                yield tx
+            if (await store.get_investigation("acme")).brief == "Updated brief.":
+                # The commit has landed but its caller has not regained control.
+                pipe.send_text("/quit\n")
+                assert report_task is not None
+                while not report_task.cancelling():
+                    await asyncio.sleep(0)
+
+        monkeypatch.setattr(Store, "write", delayed_commit_return)
+        pipe.send_text("/approve l1\n")
+        async with asyncio.timeout(5):
+            await run_session(
+                project,
+                "acme",
+                registry=fixture_registry(),
+                containers=FakeContainerCli(),
+                prompt_input=pipe,
+                prompt_output=DummyOutput(),
+                console=console,
+            )
+    async with await Store.open(project) as store:
+        assert (await store.get_lead(VanteId.parse("l1"))).reported_at is not None
+    assert buf.getvalue().splitlines().count("Mapping complete.") == 1
 
 
 class PullAnswer(DummyOutput):
