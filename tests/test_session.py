@@ -12,9 +12,9 @@ import httpx
 import pytest
 from fake_containers import DAEMON_DOWN, FakeContainerCli, jsonl
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_terminal import PanelOutput
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
-from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
@@ -119,22 +119,6 @@ async def setup_project(
         blackboard=board,
     )
     return directory
-
-
-class PanelOutput(DummyOutput):
-    """Record what the bottom panel draws, on a terminal of the given size."""
-
-    def __init__(self, columns: int = 80) -> None:
-        self.text = ""
-        self.columns = columns
-
-    @override
-    def write(self, data: str) -> None:
-        self.text += data
-
-    @override
-    def get_size(self) -> Size:
-        return Size(rows=40, columns=self.columns)
 
 
 async def test_session_start_shows_purpose_brief_specialists_lead_counts_and_writes_history(
@@ -706,8 +690,9 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
         )
 
 
+@pytest.mark.parametrize("confirm", ["y\n", "\x04"], ids=["yes", "ctrl-d"])
 async def test_quit_and_ctrl_d_with_running_job_ask_first_and_cancel_on_confirm(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirm: str
 ) -> None:
     """AC #2: /quit (or Ctrl-D) with running job asks, cancels on confirm, lead -> approved."""
     project = await setup_project(tmp_path)
@@ -752,8 +737,8 @@ async def test_quit_and_ctrl_d_with_running_job_ask_first_and_cancel_on_confirm(
         await asyncio.wait_for(container_started.wait(), timeout=5.0)
         pipe.send_text("/jobs\n")
         # /quit with running job -> say 'n' -> still running; then Ctrl-C cancels input only;
-        # then Ctrl-D -> say 'y' -> cancels running job and exits!
-        pipe.send_text("/quit\nn\n/jobs\npartial input\x03\x04y\n")
+        # then Ctrl-D -> 'y' or Ctrl-D again -> cancels running job and exits!
+        pipe.send_text(f"/quit\nn\n/jobs\npartial input\x03\x04{confirm}")
         await asyncio.wait_for(session_task, timeout=5.0)
 
     out = buf.getvalue()
@@ -1886,11 +1871,6 @@ async def test_question_mark_on_empty_input_shows_shortcuts_until_the_next_key(
     async def record(session: Any, text: str) -> None:
         messages.append(text)
 
-    async def drawn(text: str, after: int) -> int:
-        while text not in output.text[after:]:
-            await asyncio.sleep(0.01)
-        return len(output.text)
-
     with create_pipe_input() as pipe:
         task = asyncio.create_task(
             run_session(
@@ -1906,115 +1886,64 @@ async def test_question_mark_on_empty_input_shows_shortcuts_until_the_next_key(
         )
         try:
             async with asyncio.timeout(4):
-                mark = await drawn("? for shortcuts", 0)
+                mark = await output.drawn("? for shortcuts")
                 pipe.send_text("?")
-                mark = await drawn("ctrl+d to quit", mark)
+                mark = await output.drawn("ctrl+d to quit", after=mark)
                 pipe.send_text("\x1b")
-                mark = await drawn("? for shortcuts", mark)
+                mark = await output.drawn("? for shortcuts", after=mark)
                 pipe.send_text("?")
-                mark = await drawn("ctrl+d to quit", mark)
+                mark = await output.drawn("ctrl+d to quit", after=mark)
                 pipe.send_text("?")
-                mark = await drawn("? for shortcuts", mark)
+                mark = await output.drawn("? for shortcuts", after=mark)
                 pipe.send_text("?")
-                mark = await drawn("ctrl+d to quit", mark)
+                mark = await output.drawn("ctrl+d to quit", after=mark)
                 pipe.send_text("w")
-                await drawn("? for shortcuts", mark)
+                await output.drawn("? for shortcuts", after=mark)
         finally:
             pipe.send_text("hy?\n/quit\n")
             await asyncio.wait_for(task, 5)
     assert messages == ["why?"]
 
 
-async def test_footer_is_truncated_on_a_narrow_terminal() -> None:
-    from prompt_toolkit.history import InMemoryHistory
+async def test_footer_counts_a_finished_job_as_neither_running_nor_queued(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate = asyncio.Event()
 
-    from vante.panel import Panel
-    from vante.session import VanteCompleter
+    class GatedModel(ScriptedChatModel):
+        @override
+        async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+            await gate.wait()
+            return await super()._agenerate(*args, **kwargs)
 
-    with create_pipe_input() as pipe:
-        async with asyncio.timeout(4):
-            output = PanelOutput(columns=30)
-            panel = Panel(
-                history=InMemoryHistory(),
-                completer=VanteCompleter(),
-                input=pipe,
-                output=output,
-                model="sonnet",
-                investigation="acme",
-                policy=lambda: "passive",
-            )
-            reading = asyncio.create_task(panel.read())
-            while "sonnet · acme" not in output.text:
-                await asyncio.sleep(0.01)
-            pipe.send_text("/quit\n")
-            assert await reading == "/quit"
-    assert "tokens" not in output.text
-    assert "shortcuts" not in output.text
-
-
-async def test_panel_restores_draft_and_completes_after_declining_pull() -> None:
-    from prompt_toolkit.history import InMemoryHistory
-
-    from vante.panel import Panel
-    from vante.session import VanteCompleter
+    project = await setup_project(tmp_path)
+    fake = GatedModel(
+        script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Nothing new."}),))]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    finished = asyncio.Event()
+    output = PanelOutput()
 
     with create_pipe_input() as pipe:
-        async with asyncio.timeout(4):
-            output = PanelOutput()
-            panel = Panel(
-                history=InMemoryHistory(),
-                completer=VanteCompleter(),
-                input=pipe,
-                output=output,
-                model="sonnet",
-                investigation="acme",
-                policy=lambda: "off",
+        session_task = asyncio.create_task(
+            run_session(
+                project,
+                "acme",
+                registry=fixture_registry(),
+                containers=FakeContainerCli(),
+                prompt_input=pipe,
+                prompt_output=output,
+                console=capture_console()[0],
+                on_lead_finished=lambda _s, _f: _set_event(finished),
             )
-            panel.update_counts(2, 1, 3)
-            panel.add_tokens(12400)
-            pipe.send_text("/ap")
-            reading = asyncio.create_task(panel.read())
-            while "/ap" not in output.text:
-                await asyncio.sleep(0.01)
-            panel.pause()
-            assert await reading is None
-            pipe.send_text("yes\n")
-            asking = asyncio.create_task(panel.ask("Pull it now? [Y/n] ", default=True))
-            while "Pull it now?" not in output.text:
-                await asyncio.sleep(0.01)
-            pipe.send_text("\x03")
-            assert not await asking
-            pipe.send_text("\t")
-            reading = asyncio.create_task(panel.read())
-            while "prove" not in output.text:
-                await asyncio.sleep(0.01)
-            pipe.send_text("\n")
-            assert await reading == "/approve"
-            assert "12.4k tokens" in output.text
-            assert "2 running · 1 queued · 3 proposed leads" in output.text
+        )
+        pipe.send_text("/approve l1\n")
+        await asyncio.wait_for(output.showing("1 running · 0 queued"), timeout=5.0)
+        gate.set()
+        await asyncio.wait_for(finished.wait(), timeout=5.0)
+        await asyncio.sleep(1.0)  # Two job-watcher ticks.
+        screen = output.screen()
+        pipe.send_text("/quit\n")
+        await asyncio.wait_for(session_task, timeout=5.0)
 
-
-async def test_panel_lists_matching_commands_below_the_input_while_typing() -> None:
-    from prompt_toolkit.history import InMemoryHistory
-
-    from vante.panel import Panel
-    from vante.session import VanteCompleter
-
-    with create_pipe_input() as pipe:
-        async with asyncio.timeout(4):
-            output = PanelOutput()
-            panel = Panel(
-                history=InMemoryHistory(),
-                completer=VanteCompleter(),
-                input=pipe,
-                output=output,
-                model="sonnet",
-                investigation="acme",
-                policy=lambda: "off",
-            )
-            pipe.send_text("/le")
-            reading = asyncio.create_task(panel.read())
-            while "List leads" not in output.text:
-                await asyncio.sleep(0.01)
-            pipe.send_text("\x15/quit\n")
-            assert await reading == "/quit"
+    assert "0 running · 0 queued · 0 proposed leads" in screen

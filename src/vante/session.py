@@ -13,6 +13,7 @@ import asyncio
 import difflib
 import shlex
 import signal
+import sqlite3
 import threading
 from collections import Counter
 from collections.abc import (
@@ -57,7 +58,7 @@ from vante.blackboard import FinishedLead
 from vante.config import AutoApprovePolicy, Config, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli
 from vante.export import format_timestamp
-from vante.panel import Panel
+from vante.panel import BottomPanel
 from vante.project import (
     INVESTIGATIONS_DIR,
     ProjectLock,
@@ -326,7 +327,7 @@ class Session:
         dispatcher: LeadDispatcher,
         capabilities: tuple[SpecialistCapabilities, ...],
         console: Console,
-        panel: Panel,
+        panel: BottomPanel,
         completer: VanteCompleter | None = None,
         on_chat: ChatHandler | None = None,
         on_lead_finished: LeadFinishedHandler | None = None,
@@ -460,7 +461,7 @@ class Session:
                 if proposal.state is LeadState.APPROVED:
                     self.dispatcher.start(proposal.id)
         self._reports_ready.set()
-        await self._refresh_completions()
+        await self._refresh_panel()
         if self._on_lead_finished is not None:
             await self._on_lead_finished(self, finished)
 
@@ -503,7 +504,7 @@ class Session:
                 on_report=self._show_report,
             )
             if report is not None:
-                await self._refresh_completions()
+                await self._refresh_panel()
 
     async def _report_loop(self) -> None:
         while True:
@@ -1064,9 +1065,12 @@ class Session:
         detail = "size unknown" if size is None else f"≈{format_size(size)}"
         self._panel.pause()
         async with self._terminal:
-            return await self._panel.ask(
-                f"{name}'s image isn't pulled ({detail}). Pull it now? [Y/n] ", default=True
-            )
+            try:
+                return await self._panel.ask(
+                    f"{name}'s image isn't pulled ({detail}). Pull it now? [Y/n] ", default=True
+                )
+            except EOFError:
+                return False
 
     async def _confirm_quit(self) -> bool:
         """Ask before cancelling running jobs on exit. Returns `True` when exit is confirmed."""
@@ -1079,9 +1083,13 @@ class Session:
             f"{noun} still running ({ids}). Cancel and return leads to approved?",
             style="yellow",
         )
-        async with self._terminal:
-            if await self._panel.ask("Cancel running jobs and quit? [y/N] ", default=False):
-                return True
+        try:
+            async with self._terminal:
+                if await self._panel.ask("Cancel running jobs and quit? [y/N] ", default=False):
+                    return True
+        except EOFError:
+            # Ctrl-D at the question confirms, so Ctrl-D twice quits.
+            return True
         self.echo("Staying in session.")
         return False
 
@@ -1093,32 +1101,40 @@ class Session:
                     loaded[eid] = await self.store.get_entity(eid)
         return loaded
 
-    def _update_counts(self, leads: list[Lead]) -> None:
-        """Show jobs as `/jobs` counts them and proposed leads as `/leads` does."""
+    def _update_counts(self, leads: Sequence[Lead]) -> bool:
+        """Show job and proposed-lead counts in the footer; `True` while there are jobs."""
         active = set(self.dispatcher.active_leads())
-        jobs = [lead for lead in leads if lead.id in active]
-        running = sum(lead.state is LeadState.RUNNING for lead in jobs)
+        # A finishing job is still active until its task returns, but no longer queued.
+        jobs = Counter(lead.state for lead in leads if lead.id in active)
         proposed = sum(lead.state is LeadState.PROPOSED for lead in leads)
-        self._panel.update_counts(running, len(jobs) - running, proposed)
+        running, queued = jobs[LeadState.RUNNING], jobs[LeadState.APPROVED]
+        self._panel.update_counts(running=running, queued=queued, proposed=proposed)
+        return bool(running or queued)
 
     async def _watch_jobs(self) -> None:
-        # A queued job can start without another command or completion notice.
+        # Queued jobs start, and finished ones leave, without a command or notice to refresh
+        # the footer. Poll until progress events can push the change (ADR-0029).
+        shown = True
         while True:
             await asyncio.sleep(0.5)
-            if self.dispatcher.active_leads():
-                self._update_counts(
-                    await self.store.list_leads(
-                        self.investigation,
-                        state=(LeadState.RUNNING, LeadState.APPROVED, LeadState.PROPOSED),
-                    )
+            if not (shown or self.dispatcher.active_leads()):
+                continue
+            try:
+                leads = await self.store.list_leads(
+                    self.investigation,
+                    state=(LeadState.RUNNING, LeadState.APPROVED, LeadState.PROPOSED),
                 )
+            except sqlite3.Error:
+                continue  # The footer is display only; the next tick retries.
+            shown = self._update_counts(leads)
 
-    async def _refresh_completions(self) -> None:
+    async def _refresh_panel(self) -> None:
+        """Refresh the footer counts and the completion snapshot."""
+        leads = await self.store.list_leads(self.investigation)
+        self._update_counts(leads)
         if self._completer is None:
             return
         entities = await self.store.list_entities()
-        leads = await self.store.list_leads(self.investigation)
-        self._update_counts(leads)
         active = tuple(str(lid) for lid in self.dispatcher.active_leads())
         specialists = tuple(c.specialist.name for c in self.capabilities if c.enabled)
         self._completer.snapshot = CompletionSnapshot(
@@ -1134,12 +1150,12 @@ class Session:
         """Read and handle analyst input in the bottom panel until `/quit` or EOF."""
         self._running = True
         reports = asyncio.create_task(self._report_loop())
-        jobs = asyncio.create_task(self._watch_jobs())
+        job_watcher = asyncio.create_task(self._watch_jobs())
         try:
             await self.dispatcher.dispatch_approved(self.investigation)
             while True:
                 try:
-                    await self._refresh_completions()
+                    await self._refresh_panel()
                 except Exception as error:
                     self.echo(f"error: {error}", style="red")
                 try:
@@ -1164,12 +1180,12 @@ class Session:
         finally:
             self._running = False
             reports.cancel()
-            jobs.cancel()
-            await finish_shielded(self._shutdown(reports, jobs))
+            job_watcher.cancel()
+            await finish_shielded(self._shutdown(reports, job_watcher))
 
-    async def _shutdown(self, reports: asyncio.Task[None], jobs: asyncio.Task[None]) -> None:
+    async def _shutdown(self, *tasks: asyncio.Task[None]) -> None:
         try:
-            await asyncio.gather(reports, jobs, return_exceptions=True)
+            await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             await self.dispatcher.cancel_all()
 
@@ -1297,7 +1313,7 @@ async def run_session(
                 on_error=handle_error,
             )
 
-            panel = Panel(
+            panel = BottomPanel(
                 history=history,
                 completer=completer,
                 input=prompt_input,

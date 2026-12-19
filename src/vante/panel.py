@@ -8,22 +8,25 @@ slots take no rows. The transcript prints above the panel into the terminal's ow
 import os
 import select
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from prompt_toolkit import Application
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.completion import Completer
 from prompt_toolkit.filters import Condition, Filter, has_completions
-from prompt_toolkit.history import DummyHistory, History
+from prompt_toolkit.formatted_text import AnyFormattedText
+from prompt_toolkit.history import History
 from prompt_toolkit.input import Input
 from prompt_toolkit.input.typeahead import clear_typeahead
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
 from prompt_toolkit.key_binding.key_processor import KeyProcessor
 from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, Window
-from prompt_toolkit.layout.controls import FormattedTextControl
+from prompt_toolkit.layout.containers import Container
+from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.menus import CompletionsMenu
-from prompt_toolkit.output import Output
+from prompt_toolkit.layout.processors import BeforeInput
+from prompt_toolkit.output import ColorDepth, Output
 from prompt_toolkit.styles import Style
-from prompt_toolkit.widgets import TextArea
 
 _SHORTCUTS = (
     "/ for commands · tab to complete · ↑/↓ for history\n"
@@ -35,7 +38,15 @@ class _Paused(Exception):
     """A question needs the panel while the analyst is typing."""
 
 
-def _nothing() -> str:
+@dataclass(frozen=True)
+class _Line:
+    """A one-line input that wraps instead of scrolling sideways."""
+
+    buffer: Buffer
+    window: Window
+
+
+def _empty_slot() -> str:
     return ""
 
 
@@ -43,17 +54,17 @@ def format_tokens(count: int) -> str:
     """Format a token count compactly: `950`, `12.4k`, `3.1M`."""
     if count < 1000:
         return str(count)
-    if count < 1_000_000:
+    if round(count / 1000, 1) < 1000:
         return f"{count / 1000:.1f}k"
     return f"{count / 1_000_000:.1f}M"
 
 
-class Panel:
+class BottomPanel:
     """The bottom panel: owns the terminal between transcript writes, including the draft.
 
     `status` and `jobs` return the text of their slots, re-read on every redraw; an empty
-    string hides the slot. Footer counts and tokens are pushed in with `update_counts` and
-    `add_tokens`. Only one of `read` and `ask` runs at a time.
+    string hides the slot. The footer's counts and token total are pushed in with
+    `update_counts` and `add_tokens`. Only one of `read` and `ask` runs at a time.
     """
 
     def __init__(
@@ -66,14 +77,14 @@ class Panel:
         model: str,
         investigation: str,
         policy: Callable[[], str],
-        status: Callable[[], str] = _nothing,
-        jobs: Callable[[], str] = _nothing,
+        status: Callable[[], str] = _empty_slot,
+        jobs: Callable[[], str] = _empty_slot,
     ) -> None:
         self._question = ""
         self._tokens = 0
         self._counts = (0, 0, 0)
         self._reading = False
-        self._shortcuts = False
+        self._showing_shortcuts = False
         self._shortcuts_before_key = False
 
         def footer() -> str:
@@ -86,75 +97,78 @@ class Panel:
                 " · ? for shortcuts"
             )
 
+        self._editor = self._line([("class:accent", "❯ ")], history=history, completer=completer)
+        self._answer = self._line(lambda: self._question)
+        asking = Condition(lambda: bool(self._question))
+        showing_shortcuts = Condition(lambda: self._showing_shortcuts)
+        layout = HSplit(
+            [
+                _slot(status),
+                _slot(jobs),
+                ConditionalContainer(self._editor.window, ~asking),
+                ConditionalContainer(self._answer.window, asking),
+                CompletionsMenu(max_height=8, scroll_offset=1),
+                _footer(_SHORTCUTS, showing_shortcuts & ~has_completions),
+                _footer(footer, ~showing_shortcuts & ~has_completions),
+            ]
+        )
+        self._app = Application[str](
+            layout=Layout(layout, focused_element=self._editor.window),
+            input=input,
+            output=output,
+            key_bindings=self._key_bindings(asking),
+            erase_when_done=True,
+            style=Style.from_dict({"accent": "ansicyan"}),
+            # no-color.org: a non-empty NO_COLOR turns colour off, whatever the output.
+            color_depth=lambda: (
+                ColorDepth.DEPTH_1_BIT if bool(os.environ.get("NO_COLOR")) else None
+            ),
+        )
+        self._app.key_processor.before_key_press += self._dismiss_shortcuts
+
+    def _line(
+        self,
+        prompt: AnyFormattedText,
+        *,
+        history: History | None = None,
+        completer: Completer | None = None,
+    ) -> _Line:
         def accept(buffer: Buffer) -> bool:
             self._app.exit(result=buffer.text)
             return False
 
-        self._editor = TextArea(
+        buffer = Buffer(
             multiline=False,
             history=history,
             completer=completer,
+            complete_while_typing=completer is not None,
             accept_handler=accept,
-            prompt=[("class:accent", "❯ ")],
         )
-        self._answer = TextArea(
-            multiline=False,
-            history=DummyHistory(),
-            accept_handler=accept,
-            prompt=lambda: self._question,
-        )
-        asking = Condition(lambda: bool(self._question))
-        showing_shortcuts = Condition(lambda: self._shortcuts)
+        control = BufferControl(buffer, input_processors=[BeforeInput(prompt)])
+        return _Line(buffer, Window(control, wrap_lines=True, dont_extend_height=True))
+
+    def _key_bindings(self, asking: Filter) -> KeyBindings:
         keys = KeyBindings()
+        empty_input = Condition(lambda: not self._editor.buffer.text)
 
         @keys.add("c-c")
         @keys.add("<sigint>")
         def cancel(event: KeyPressEvent) -> None:
             event.app.exit(exception=KeyboardInterrupt())
 
-        @keys.add("c-d", filter=asking | Condition(lambda: not self._editor.text))
+        @keys.add("c-d", filter=asking | empty_input)
         def eof(event: KeyPressEvent) -> None:
             event.app.exit(exception=EOFError())
 
-        @keys.add("?", filter=~asking & Condition(lambda: not self._editor.text))
+        @keys.add("?", filter=~asking & empty_input)
         def toggle_shortcuts(event: KeyPressEvent) -> None:
-            self._shortcuts = not self._shortcuts_before_key
+            self._showing_shortcuts = not self._shortcuts_before_key
 
-        def footer_slot(content: str | Callable[[], str], visible: Filter) -> ConditionalContainer:
-            window = Window(FormattedTextControl(content), height=2, wrap_lines=False, style="dim")
-            return ConditionalContainer(window, visible & ~has_completions)
+        return keys
 
-        def slot(content: Callable[[], str]) -> ConditionalContainer:
-            window = Window(FormattedTextControl(content), dont_extend_height=True)
-            return ConditionalContainer(window, Condition(lambda: bool(content())))
-
-        layout = HSplit(
-            [
-                slot(status),
-                slot(jobs),
-                ConditionalContainer(self._editor, ~asking),
-                ConditionalContainer(self._answer, asking),
-                CompletionsMenu(max_height=8, scroll_offset=1),
-                footer_slot(_SHORTCUTS, showing_shortcuts),
-                footer_slot(footer, ~showing_shortcuts),
-            ]
-        )
-        # no-color.org: an empty NO_COLOR does not count.
-        accent = "" if os.environ.get("NO_COLOR", "") else "ansicyan"
-        self._app = Application[str](
-            layout=Layout(layout, focused_element=self._editor),
-            input=input,
-            output=output,
-            key_bindings=keys,
-            erase_when_done=True,
-            style=Style.from_dict({"accent": accent}),
-        )
-
-        def dismiss_shortcuts(_: KeyProcessor) -> None:
-            # Any key hides the shortcuts and then does what it normally does; `?` toggles them.
-            self._shortcuts_before_key, self._shortcuts = self._shortcuts, False
-
-        self._app.key_processor.before_key_press += dismiss_shortcuts
+    def _dismiss_shortcuts(self, _: KeyProcessor) -> None:
+        # Any key hides the shortcuts and then does what it normally does; `?` toggles them.
+        self._shortcuts_before_key, self._showing_shortcuts = self._showing_shortcuts, False
 
     def open(self) -> None:
         """Scroll the visible screen into scrollback so the panel starts at the bottom rows."""
@@ -169,7 +183,7 @@ class Panel:
         self._tokens += count
         self._app.invalidate()
 
-    def update_counts(self, running: int, queued: int, proposed: int) -> None:
+    def update_counts(self, *, running: int, queued: int, proposed: int) -> None:
         """Show the running and queued jobs and the proposed leads in the footer."""
         self._counts = (running, queued, proposed)
         self._app.invalidate()
@@ -186,6 +200,8 @@ class Panel:
         reads again. Raises `EOFError` on Ctrl-D with an empty input.
         """
         self._reading = True
+        # Completions computed while the last line was submitted would list every command.
+        self._editor.buffer.complete_state = None
         try:
             return await self._app.run_async()
         except _Paused:
@@ -195,29 +211,41 @@ class Panel:
             return None
         finally:
             self._reading = False
-            self._shortcuts = False
+            self._showing_shortcuts = False
 
     async def ask(self, question: str, *, default: bool) -> bool:
         """Ask a yes/no question in place of the input, then restore the draft.
 
-        Enter gives `default`; Ctrl-C and Ctrl-D answer no. When Enter would consent, keys
-        typed before the question was visible are dropped.
+        Enter gives `default` and Ctrl-C answers no. Raises `EOFError` on Ctrl-D, which each
+        caller interprets. When Enter would consent, keys typed before the question was
+        visible are dropped.
         """
         self._question = question
         self._answer.buffer.reset()
-        self._app.layout.focus(self._answer)
+        self._app.layout.focus(self._answer.window)
         if default:
             clear_typeahead(self._app.input)
             self._app.after_render += _discard_pending_keys
         try:
             answer = (await self._app.run_async()).strip().lower()
-            return answer in ("y", "yes") if answer else default
-        except (KeyboardInterrupt, EOFError):
+        except KeyboardInterrupt:
             return False
         finally:
             self._app.after_render -= _discard_pending_keys
             self._question = ""
-            self._app.layout.focus(self._editor)
+            self._app.layout.focus(self._editor.window)
+        return answer in ("y", "yes") if answer else default
+
+
+def _slot(content: Callable[[], str]) -> Container:
+    window = Window(FormattedTextControl(content), dont_extend_height=True)
+    return ConditionalContainer(window, Condition(lambda: bool(content())))
+
+
+def _footer(content: str | Callable[[], str], visible: Filter) -> Container:
+    # Truncated rather than wrapped on narrow terminals.
+    window = Window(FormattedTextControl(content), height=2, wrap_lines=False, style="dim")
+    return ConditionalContainer(window, visible)
 
 
 def _discard_pending_keys(app: Application[str]) -> None:
