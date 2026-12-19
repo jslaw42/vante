@@ -5,21 +5,22 @@ interrupted leads, shows the investigation summary (purpose, brief, specialist c
 and lead counts), starts the `LeadDispatcher`, and serves a `prompt_toolkit` + Rich REPL
 where background job progress prints above the active prompt (`patch_stdout`).
 
-Command dispatch, chat turns (`on_chat`) and lead-finished hooks (`on_lead_finished`) are
-clean seams so later work (#52) plugs lead-agent chat and report turns in without rewriting
-the session loop.
+Chat and report turns share one investigation thread. A lead finishing wakes the report
+loop, which drains pending reports from the store once the foreground turn releases it.
 """
 
 import asyncio
 import difflib
 import select
 import shlex
+import signal
+import threading
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import suppress
+from collections.abc import Awaitable, Callable, Generator, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import httpcore
 import httpcore2
@@ -38,7 +39,14 @@ from rich.text import Text
 
 from vante.adapters.images import download_size
 from vante.adapters.registry import Registry, bundled_registry
-from vante.agents import LeadDispatcher, finish_shielded, open_checkpointer
+from vante.agents import (
+    LeadDispatcher,
+    ReportTurnResult,
+    chat_turn,
+    finish_shielded,
+    open_checkpointer,
+    report_turn,
+)
 from vante.blackboard import FinishedLead
 from vante.config import AutoApprovePolicy, Config, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli
@@ -310,7 +318,8 @@ class Session:
         investigation: str,
         config: Config,
         store: Store,
-        checkpointer: object,
+        checkpointer: Any,
+        llm_network: httpcore2.NetworkBackend | None = None,
         dispatcher: LeadDispatcher,
         capabilities: tuple[SpecialistCapabilities, ...],
         console: Console,
@@ -325,6 +334,7 @@ class Session:
         self.config = config
         self.store = store
         self.checkpointer = checkpointer
+        self._llm_network = llm_network
         self.dispatcher = dispatcher
         self.capabilities = capabilities
         self.policy: AutoApprovePolicy = config.auto_approve
@@ -335,7 +345,9 @@ class Session:
         self._completer = completer
         self._on_chat = on_chat
         self._on_lead_finished = on_lead_finished
-        self._closing = False
+        self._turn_lock = asyncio.Lock()
+        self._reports_ready = asyncio.Event()
+        self._running = False
         self._commands: dict[str, CommandHandler] = {
             "/leads": self._cmd_leads,
             "/approve": self._cmd_approve,
@@ -363,6 +375,7 @@ class Session:
 
     async def show_start_summary(self, lock: ProjectLock) -> None:
         """Show recovery notices, purpose, brief, specialists and lead counts on session start."""
+        await self._deliver_reports()
         inv = await self.store.get_investigation(self.investigation)
         seeds = await self.store.seeds(self.investigation)
         leads = await self.store.list_leads(self.investigation)
@@ -435,18 +448,56 @@ class Session:
         else:
             detail = lead.error or "failed"
             self.echo(f"Lead {lead.id} ({lead.specialist}) failed: {detail}", style="red")
-        for proposal in finished.proposals:
+        self._show_proposals(finished.proposals)
+        self._reports_ready.set()
+        await self._refresh_completions()
+        if self._on_lead_finished is not None:
+            await self._on_lead_finished(self, finished)
+
+    def _show_proposals(self, proposals: Sequence[Lead]) -> None:
+        for proposal in proposals:
             if proposal.state is LeadState.APPROVED:
                 self.echo(
                     f"  Auto-approved {proposal.id} ({proposal.specialist}): {proposal.rationale}"
                 )
-                if not self._closing:
+                if self._running:
                     self.dispatcher.start(proposal.id)
             else:
                 self.echo(f"  Proposed {proposal.id} ({proposal.specialist}): {proposal.rationale}")
-        await self._refresh_completions()
-        if self._on_lead_finished is not None:
-            await self._on_lead_finished(self, finished)
+
+    def _show_report(self, report: ReportTurnResult) -> None:
+        self.echo(report.summary)
+        self._show_proposals(report.proposed_leads)
+
+    @contextmanager
+    def _guard_turn(self) -> Generator[None]:
+        try:
+            yield
+        except Exception as error:
+            detail = str(error) or type(error).__name__
+            self.echo(f"Lead agent: {detail} Check your provider with `vante setup`.", style="red")
+
+    async def _deliver_reports(self) -> None:
+        with self._guard_turn():
+            report = await report_turn(
+                store=self.store,
+                investigation=self.investigation,
+                config=self.config,
+                capabilities=self.capabilities,
+                checkpointer=self.checkpointer,
+                policy=self.policy,
+                llm_network=self._llm_network,
+            )
+            if report is not None:
+                self._show_report(report)
+                await self._refresh_completions()
+
+    async def _report_loop(self) -> None:
+        while True:
+            await self._reports_ready.wait()
+            async with self._turn_lock:
+                self._reports_ready.clear()
+                await self._deliver_reports()
 
     def handle_lead_error(self, lead_id: VanteId, error: BaseException) -> None:
         """Report an unexpected background task failure above the prompt, redacted."""
@@ -460,18 +511,63 @@ class Session:
             return True
         if stripped.startswith("/"):
             return await self.dispatch_command(stripped)
-        await self.handle_chat(stripped)
+        await self._foreground_chat(stripped)
         return True
 
+    async def _foreground_chat(self, text: str) -> None:
+        # Between prompts the terminal sends SIGINT to the process. Keep the
+        # session task (and its dispatcher) alive while cancelling the chat.
+        async def run_turn() -> None:
+            async with self._turn_lock:
+                await self.handle_chat(text)
+
+        if threading.current_thread() is not threading.main_thread():
+            await run_turn()
+            return
+
+        loop = asyncio.get_running_loop()
+        turn = asyncio.create_task(run_turn())
+        parent = asyncio.current_task()
+
+        def interrupt(*_: object) -> None:
+            loop.call_soon_threadsafe(turn.cancel)
+
+        previous = signal.signal(signal.SIGINT, interrupt)
+        try:
+            await turn
+        except asyncio.CancelledError:
+            if parent is None or parent.cancelling():
+                raise
+            self.echo("Chat turn discarded.", style="yellow")
+        finally:
+            signal.signal(signal.SIGINT, previous)
+
     async def handle_chat(self, text: str) -> None:
-        """Handle plain-text input; delegates to `on_chat` or explains chat arrives next."""
+        """Stream a foreground chat turn on this investigation's thread."""
         if self._on_chat is not None:
             await self._on_chat(self, text)
             return
-        self.echo(
-            "Chatting with the lead agent arrives with the next ticket. "
-            "Use /help to list available commands."
-        )
+
+        def stream(chunk: str) -> None:
+            self.console.print(Text(chunk), end="", soft_wrap=True)
+
+        with self._guard_turn():
+            try:
+                result = await chat_turn(
+                    store=self.store,
+                    investigation=self.investigation,
+                    config=self.config,
+                    capabilities=self.capabilities,
+                    checkpointer=self.checkpointer,
+                    policy=self.policy,
+                    llm_network=self._llm_network,
+                    text=text,
+                    on_text=stream,
+                    on_report=self._show_report,
+                )
+            finally:
+                self.console.print()
+            self._show_proposals(result.proposed_leads)
 
     async def dispatch_command(self, line: str) -> bool:
         """Dispatch a slash command. Returns `False` when the session should exit."""
@@ -1024,9 +1120,12 @@ class Session:
 
     async def run(self) -> None:
         """Run the interactive prompt loop until `/quit` or EOF."""
+        self._running = True
+        reports = asyncio.create_task(self._report_loop())
         prompt = f"vante:{self.investigation}> "
         draft = Document()
         try:
+            await self.dispatcher.dispatch_approved(self.investigation)
             while True:
                 try:
                     await self._refresh_completions()
@@ -1053,8 +1152,16 @@ class Session:
                 if not should_continue:
                     break
         finally:
-            self._closing = True
-            await finish_shielded(self.dispatcher.cancel_all())
+            self._running = False
+            reports.cancel()
+            await finish_shielded(self._shutdown(reports))
+
+    async def _shutdown(self, reports: asyncio.Task[None]) -> None:
+        try:
+            with suppress(asyncio.CancelledError):
+                await reports
+        finally:
+            await self.dispatcher.cancel_all()
 
 
 def _format_evidence_summary(evidence: Evidence) -> str:
@@ -1200,6 +1307,7 @@ async def run_session(
                     store=store,
                     checkpointer=checkpointer,
                     dispatcher=dispatcher,
+                    llm_network=llm_network,
                     capabilities=caps,
                     console=out_console,
                     prompt_session=prompt_session,
@@ -1210,5 +1318,4 @@ async def run_session(
                 )
                 session_ref.append(session)
                 await session.show_start_summary(lock)
-                await dispatcher.dispatch_approved(resolved_inv)
                 await session.run()

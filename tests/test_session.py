@@ -3,6 +3,7 @@
 import asyncio
 import io
 import os
+import signal
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, override
@@ -119,12 +120,30 @@ async def setup_project(
 
 async def test_session_start_shows_purpose_brief_specialists_lead_counts_and_writes_history(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    class GraphModel(ScriptedChatModel):
+        @override
+        async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+            if self.calls:
+                assert "Looking up domains." in buf.getvalue()
+            return await super()._agenerate(*args, **kwargs)
+
+    model = GraphModel(
+        script=[
+            ScriptedTurn(
+                content="Looking up domains.",
+                tool_calls=(ScriptedCall("find_entities", {"type": "domain"}),),
+            ),
+            "Found one domain.",
+        ]
+    )
+    install_model(monkeypatch, lambda *_: model)
     project = await setup_project(tmp_path, purpose="Check external attack surface")
     console, buf = capture_console()
 
     with create_pipe_input() as pipe:
-        pipe.send_text("hello lead agent\n/quit\n")
+        pipe.send_text("Which domains are known?\n/quit\n")
         await run_session(
             project,
             "acme",
@@ -142,12 +161,14 @@ async def test_session_start_shows_purpose_brief_specialists_lead_counts_and_wri
     assert "Seeds: e1 (domain: example.com)" in out
     assert "infra-mapper" in out
     assert "1 proposed" in out
-    assert "next ticket" in out.lower()
+    assert "Found one domain." in out.splitlines()
+    assert model.calls[-1].messages[-1].type == "tool"
+    assert "e1" in model.calls[-1].messages[-1].content
 
     history_file = project / INVESTIGATIONS_DIR / "acme" / ".history"
     assert history_file.is_file()
     history_text = history_file.read_text(encoding="utf-8")
-    assert "hello lead agent" in history_text
+    assert "Which domains are known?" in history_text
     assert "/quit" in history_text
 
 
@@ -389,7 +410,8 @@ async def test_auto_passive_changes_session_policy_only_audits_and_dispatches_au
             ),
         ]
     )
-    install_model(monkeypatch, lambda *_: next(scripts))
+    agent = ScriptedChatModel(script=["Found www.", "First brief.", "Checked www.", "Done."])
+    install_model(monkeypatch, lambda role, *_: agent if role is ModelRole.LEAD else next(scripts))
 
     finished_leads: list[VanteId] = []
     two_done = asyncio.Event()
@@ -773,7 +795,8 @@ async def test_leads_filters_failed_retry_and_chat_seam(
     fake = ScriptedChatModel(
         script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Retry succeeded."}),))]
     )
-    install_model(monkeypatch, lambda *_: fake)
+    agent = ScriptedChatModel(script=["Failed.", "Retry pending.", "Succeeded.", "Complete."])
+    install_model(monkeypatch, lambda role, *_: agent if role is ModelRole.LEAD else fake)
     finished = asyncio.Event()
     chats: list[str] = []
 
@@ -818,6 +841,7 @@ async def test_leads_filters_failed_retry_and_chat_seam(
 async def test_history_redacts_configured_secrets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    install_model(monkeypatch, lambda *_: ScriptedChatModel(script=["Noted."]))
     api_key = "sk-ant-top-secret-history-token-987654"
     monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", api_key)
     project = await setup_project(tmp_path)
@@ -1245,6 +1269,216 @@ def test_parse_lead_ids_rejects_mixed_kinds_reversed_and_oversized_ranges() -> N
         parse_lead_ids(["l7-l3"])
     with pytest.raises(ValueError, match="too large"):
         parse_lead_ids(["l1-l20000"])
+
+
+async def test_finished_lead_reports_above_prompt_and_updates_brief(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = await setup_project(tmp_path)
+    specialist = ScriptedChatModel(
+        script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Check again."}),))]
+    )
+    agent = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall(
+                        "propose_lead",
+                        {
+                            "specialist": "infra-mapper",
+                            "subjects": ["e1"],
+                            "rationale": "Double check.",
+                        },
+                    ),
+                )
+            ),
+            "Mapping complete.",
+            "Check the perimeter again.",
+        ]
+    )
+    install_model(monkeypatch, lambda role, *_: agent if role is ModelRole.LEAD else specialist)
+    console, buf = capture_console()
+    with create_pipe_input() as pipe:
+        pipe.send_text("/approve l1\n")
+        task = asyncio.create_task(
+            run_session(
+                project,
+                "acme",
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                prompt_input=pipe,
+                prompt_output=DummyOutput(),
+                console=console,
+            )
+        )
+        try:
+            async with asyncio.timeout(3):
+                while "Mapping complete." not in buf.getvalue():
+                    await asyncio.sleep(0.01)
+        finally:
+            pipe.send_text("/quit\ny\n")
+            await asyncio.wait_for(task, 5)
+    assert "Proposed l2 (infra-mapper): Double check." in buf.getvalue()
+    async with await Store.open(project) as store:
+        assert (await store.get_investigation("acme")).brief == "Check the perimeter again."
+
+
+async def scripted_session(project: Path, lines: str) -> str:
+    console, buf = capture_console()
+    with create_pipe_input() as pipe:
+        pipe.send_text(lines + "/quit\n")
+        await run_session(
+            project,
+            "acme",
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            prompt_input=pipe,
+            prompt_output=DummyOutput(),
+            console=console,
+        )
+    return buf.getvalue()
+
+
+async def test_reopen_delivers_pending_reports_before_commands_and_resumes_thread(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = await setup_project(tmp_path)
+    agent = ScriptedChatModel(
+        script=["First answer.", "Retry needed.", "New brief.", "Last answer."]
+    )
+    install_model(monkeypatch, lambda *_: agent)
+    await scripted_session(project, "First question\n")
+    async with await Store.open(project) as store, store.write() as tx:
+        lid = VanteId.parse("l1")
+        await tx.transition_lead(lid, LeadState.APPROVED, actor=Actor.ANALYST)
+        await tx.transition_lead(lid, LeadState.RUNNING, actor=Actor.SYSTEM)
+        await tx.transition_lead(lid, LeadState.FAILED, actor=Actor.SYSTEM, error="timeout")
+    out = await scripted_session(project, "/jobs\nFollow up\n")
+    assert out.index("Retry needed.") < out.index("No jobs running.")
+    assert "New brief." in out
+    assert "Last answer." in out
+    assert "First answer." in [m.content for m in agent.calls[-1].messages]
+
+
+async def test_provider_error_is_redacted_and_commands_still_work(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", "sensitive-key")
+    project = await setup_project(tmp_path)
+
+    def fail(*_: Any) -> None:
+        raise RuntimeError("Provider rejected sensitive-key")
+
+    install_model(monkeypatch, fail)
+    out = await scripted_session(project, "Hello\n/jobs\n")
+    assert "sensitive-key" not in out
+    assert "Provider rejected [REDACTED:" in out
+    assert out.index("vante setup") < out.index("No jobs running.")
+
+
+async def test_reports_wait_for_foreground_chat_and_print_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = await setup_project(tmp_path)
+    console, buf = capture_console()
+    finished = asyncio.Event()
+    specialist = ScriptedChatModel(
+        script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
+    )
+    agent = ScriptedChatModel(script=["Report delivered.", "Updated brief."])
+    install_model(monkeypatch, lambda role, *_: agent if role is ModelRole.LEAD else specialist)
+
+    async def chat(session: Any, _: str) -> None:
+        await session.handle_line("/approve l1")
+        await finished.wait()
+        await asyncio.sleep(0.1)
+        session.echo("Chat complete.")
+
+    with create_pipe_input() as pipe:
+        pipe.send_text("Question\n")
+        task = asyncio.create_task(
+            run_session(
+                project,
+                "acme",
+                registry=fixture_registry(),
+                containers=FakeContainerCli(),
+                prompt_input=pipe,
+                prompt_output=DummyOutput(),
+                console=console,
+                on_chat=chat,
+                on_lead_finished=lambda *_: _set_event(finished),
+            )
+        )
+        try:
+            async with asyncio.timeout(5):
+                while (
+                    "Report delivered." not in buf.getvalue()
+                    or "Chat complete." not in buf.getvalue()
+                ):
+                    await asyncio.sleep(0.01)
+        finally:
+            pipe.send_text("/quit\n")
+            await asyncio.wait_for(task, 5)
+    out = buf.getvalue()
+    assert out.index("Chat complete.") < out.index("Report delivered.")
+    assert out.count("Report delivered.") == 1
+
+
+async def test_ctrl_c_discards_only_chat_keeps_history_and_proposal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = await setup_project(tmp_path)
+
+    interrupted = False
+
+    class InterruptingModel(ScriptedChatModel):
+        @override
+        async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+            nonlocal interrupted
+            if len(self.calls) == 2 and not interrupted:
+                interrupted = True
+                signal.raise_signal(signal.SIGINT)
+                await asyncio.sleep(0.1)
+            return await super()._agenerate(*args, **kwargs)
+
+    model = InterruptingModel(
+        script=[
+            "Saved answer.",
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall(
+                        "propose_lead",
+                        {
+                            "specialist": "infra-mapper",
+                            "subjects": ["e1"],
+                            "rationale": "Keep this proposal.",
+                        },
+                    ),
+                )
+            ),
+            "Next answer.",
+        ]
+    )
+    install_model(monkeypatch, lambda *_: model)
+    previous = signal.signal(signal.SIGINT, lambda *_: None)
+    try:
+        out = await scripted_session(project, "First\nDiscard this\nTry again\n")
+    finally:
+        signal.signal(signal.SIGINT, previous)
+    assert "discarded" in out.lower()
+    assert "Next answer." in out
+    messages = [m.content for m in model.calls[-1].messages]
+    assert "Saved answer." in messages
+    assert "Discard this" not in messages
+    assert "Try again" in messages
+    assert "Discard this" in (project / INVESTIGATIONS_DIR / "acme" / ".history").read_text()
+    async with await Store.open(project) as store:
+        assert (await store.get_lead(VanteId.parse("l2"))).rationale == "Keep this proposal."
 
 
 class PullAnswer(DummyOutput):
