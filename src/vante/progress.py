@@ -48,6 +48,7 @@ class Job:
     subjects: tuple[str, ...] = ()
     started_at: datetime | None = None
     steps: tuple[JobStep, ...] = ()
+    previous_runs: tuple[VanteId, ...] = ()
 
 
 @dataclass
@@ -119,7 +120,15 @@ class JobProgress:
     def running(self, lead: Lead, subjects: Sequence[StoredEntity]) -> Generator[None]:
         """Track the now running `lead` on its resolved `subjects`, and collect the job
         steps that `track_step` reports inside the block."""
-        self._update(Job(lead.id, lead.specialist, _values(subjects), lead.started_at))
+        self._update(
+            Job(
+                lead.id,
+                lead.specialist,
+                _values(subjects),
+                lead.started_at,
+                previous_runs=lead.runs,
+            )
+        )
         token = _current.set((self, lead.id))
         try:
             yield
@@ -205,8 +214,7 @@ def _elapsed(start: datetime, end: datetime) -> str:
 async def job_detail(store: Store, lead: Lead, progress: JobProgress) -> str:
     """The lead's job in full for `/jobs <lead-id>`.
 
-    A running lead shows its job steps so far; any other lead shows its adapter runs
-    from the evidence.
+    Live steps cover this attempt. Earlier attempts are available through evidence.
     """
     job = progress.job(lead.id)
     queued = job is not None and job.started_at is None
@@ -220,12 +228,14 @@ async def job_detail(store: Store, lead: Lead, progress: JobProgress) -> str:
         f"Elapsed: {elapsed}",
         f"Evidence: {len(lead.runs)}",
     ]
+    runs = lead.runs
     if job is not None and job.steps:
+        runs = job.previous_runs
         lines.append("Steps (UTC):")
         lines += [_step_line(step) for step in job.steps]
-    elif lead.runs:
+    if runs:
         lines.append("Adapter runs (UTC):")
-        for evidence_id in lead.runs:
+        for evidence_id in runs:
             run = (await store.get_evidence(evidence_id)).record
             if isinstance(run, AdapterRun):
                 lines.append(

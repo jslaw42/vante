@@ -939,22 +939,10 @@ class Session:
         if len(args) != 1:
             self.echo("Usage: /cancel <lead-id>", style="red")
             return True
-        try:
-            lead_id = _parse_single_lead_id(args[0])
-        except ValueError as error:
-            self.echo(str(error), style="red")
+        lead = await self._lead_in_investigation(args[0])
+        if lead is None:
             return True
-        try:
-            lead = await self.store.get_lead(lead_id)
-        except UnknownIdError:
-            self.echo(f"No lead {lead_id}.", style="red")
-            return True
-        if lead.investigation != self.investigation:
-            self.echo(
-                f"{lead_id} belongs to investigation {lead.investigation!r}.",
-                style="red",
-            )
-            return True
+        lead_id = lead.id
         if lead_id not in self.dispatcher.active_leads():
             self.echo(f"Lead {lead_id} is not running (currently {lead.state.value}).")
             return True

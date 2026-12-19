@@ -24,6 +24,7 @@ from vante.adapters.registry import Registry, load_registry
 from vante.blackboard import Blackboard
 from vante.config import Config, ModelRole, load_config
 from vante.container_runner import Completed
+from vante.progress import JobProgress, job_detail, track_step
 from vante.project import (
     INVESTIGATIONS_DIR,
     ProjectLockedError,
@@ -316,6 +317,13 @@ async def test_scripted_session_leads_approve_runs_in_background_and_proposes_fo
             (VanteId.parse("l1"), LeadState.DONE),
             (VanteId.parse("l2"), LeadState.PROPOSED),
         ]
+        # A new attempt retains the previous runs alongside its own live steps.
+        progress = JobProgress()
+        with progress.running(leads[0], ()), track_step("lookup"):
+            detail = await job_detail(store, leads[0], progress)
+        assert "lookup · running" in detail
+        assert detail.count("dns · exit 0 · direct") == 1
+        assert detail.count("subfinder · exit 0 · direct") == 1
         audit = await store.audit_log("acme")
         assert any(
             e.subject == VanteId.parse("l1")
