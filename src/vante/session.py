@@ -573,7 +573,9 @@ class Session:
                 self._notices = []
             self.console.print(Text(chunk), end="", soft_wrap=True)
 
-        async with self._guard_turn():
+        # Pull confirmations share the terminal with the prompt and the streamed
+        # reply. Keep it until the final newline and any queued notices are printed.
+        async with self._terminal, self._guard_turn():
             try:
                 result = await chat_turn(
                     store=self.store,

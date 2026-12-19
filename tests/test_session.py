@@ -1637,7 +1637,8 @@ async def test_auto_approved_lead_asks_before_pulling_and_runs_without_recording
             ),
         ]
     )
-    install_model(monkeypatch, lambda *_: next(models))
+    agent = ScriptedChatModel(script=["Mapped.", "First brief.", "Done.", "Updated brief."])
+    install_model(monkeypatch, lambda role, *_: agent if role is ModelRole.LEAD else next(models))
     console, buf = capture_console()
     with create_pipe_input() as pipe:
 
@@ -1785,4 +1786,65 @@ async def test_run_rechecks_a_declined_specialists_only_image_after_external_pul
     assert "vante tools pull subfinder" in buf.getvalue()
     assert "Lead l2 (infra-mapper) done." in buf.getvalue()
     assert len(cli.runs) == 1
+    assert not cli.pulls
+
+
+async def test_pull_question_waits_for_streamed_chat_to_finish(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    project = await setup_project(tmp_path)
+    streaming = asyncio.Event()
+    checked = asyncio.Event()
+
+    class DelayedImageCheck(FakeContainerCli):
+        @override
+        async def has_image(self, reference: str) -> bool:
+            # Let startup inspect the image. Hold the lead's check until mid-reply.
+            if reference == SUBFINDER_IMAGE and reference in self.inspected:
+                await streaming.wait()
+                checked.set()
+            return await super().has_image(reference)
+
+    class ChatModel(ScriptedChatModel):
+        @override
+        async def _astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[ChatGenerationChunk]:
+            yield ChatGenerationChunk(message=AIMessageChunk(content="First "))
+            streaming.set()
+            await checked.wait()
+            # Give an unguarded prompt time to render before the final chunk.
+            await asyncio.sleep(0.1)
+            yield ChatGenerationChunk(message=AIMessageChunk(content="second."))
+
+    cli = DelayedImageCheck(missing_images={SUBFINDER_IMAGE})
+    agent = ChatModel(script=["Reported.", "Brief."])
+    specialist = ScriptedChatModel(
+        script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
+    )
+    install_model(monkeypatch, lambda role, *_: agent if role is ModelRole.LEAD else specialist)
+    console, buf = capture_console()
+    at_question: list[str] = []
+    with create_pipe_input() as pipe:
+
+        def decline(data: str) -> None:
+            at_question.append(buf.getvalue())
+            pipe.send_text(data)
+
+        async def done(*_: Any) -> None:
+            pipe.send_text("/quit\n")
+
+        pipe.send_text("/approve l1\nQuestion\n")
+        async with asyncio.timeout(5):
+            await run_session(
+                project,
+                "acme",
+                registry=fixture_registry(),
+                containers=cli,
+                prompt_input=pipe,
+                prompt_output=PullAnswer(decline, "n"),
+                console=console,
+                on_lead_finished=done,
+            )
+    assert len(at_question) == 1
+    assert "First second." in at_question[0].splitlines()
     assert not cli.pulls
