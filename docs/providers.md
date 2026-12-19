@@ -88,9 +88,9 @@ A role you set explicitly keeps its model when `lead` changes. A specialist defi
 
 The providers your global `[models]` defaults select are trusted: you chose them for every project. Defining another provider doesn't trust it. When a project override, an investigation override or a specialist definition would first send a request to a different provider, vante stops and shows where the setting comes from, the alias, the endpoint and the model, and asks before it sends anything, conversation history included.
 
-- **Deny**, and only the operation that needed that provider is blocked; the session goes on.
+- **Deny**, and only the operation that needed that provider is blocked: a chat turn or report turn is skipped (pending reports wait for later), and a lead whose specialist needed it fails and can be approved again. The session goes on, and it doesn't ask about that provider again; `vante providers approve <name>` in another terminal still takes effect.
 - **Approve**, and vante remembers it for this project and endpoint. Changing the model on that endpoint doesn't ask again.
-- **Unattended work**, with no one to ask, fails closed. The auto-approve policy and setup's `--yes` never approve a provider.
+- **Unattended work**, with no one to ask, fails closed and names the `vante providers approve` command to run. The auto-approve policy and setup's `--yes` never approve a provider.
 
 ```sh
 vante providers approvals          # approvals for the current project
@@ -98,7 +98,7 @@ vante providers approve <name>     # approve a provider ahead of time, e.g. for 
 vante providers revoke <name>      # withdraw an approval
 ```
 
-Approvals are stored on your machine, outside the project, keyed by the project's path, the provider alias and its endpoint. Moving the project or changing the provider's `base_url` asks again. A project you hand over carries no approvals. One limitation: a *different* project later created at the same path inherits the old approvals, so revoke them when you delete a project you won't recreate.
+Approvals are stored on your machine, outside the project, in `$XDG_STATE_HOME/vante/approvals.json` (by default `~/.local/state/vante/approvals.json`), keyed by the project's resolved path, the provider alias and its endpoint. Moving the project or changing the provider's `base_url` asks again; `vante providers approvals` marks an approval whose provider now points elsewhere. A project you hand over carries no approvals. One limitation: a *different* project later created at the same path inherits the old approvals, so revoke them when you delete a project you won't recreate.
 
 Configuration changes take effect in the next session; a running session keeps the providers it opened with. When you resume with a different model, vante tells you, asks for approval before sending the conversation to a new endpoint, keeps the history the new model can use and reports anything it can't, without deleting it.
 

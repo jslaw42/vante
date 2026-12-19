@@ -82,7 +82,7 @@ A **project** is a case workspace holding several **investigations** that share 
 - Entities, relations, evidence and claims are **project-level and shared**. Each evidence record notes which investigation produced it.
 - Seeds, the purpose, leads, the brief, agent sessions and reports belong to an **investigation**. An investigation can see the whole project graph but works its own lead backlog.
 - Only one command writes a project at a time; a second one fails at once, while read-only commands such as `vante export` still work. A project nobody has open is a consistent copy and can be zipped and handed over, with or without `checkpoints.db` (ADR-0004).
-- **Provider approvals** live in the analyst's user-local state, not in the project, so a project that is handed over carries none and can't approve an endpoint for its recipient (ADR-0028).
+- **Provider approvals** live in the analyst's user-local state (`$XDG_STATE_HOME/vante/approvals.json`), not in the project, so a project that is handed over carries none and can't approve an endpoint for its recipient (ADR-0028).
 
 ### Data model
 
