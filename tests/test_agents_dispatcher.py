@@ -879,3 +879,62 @@ async def test_on_error_retrieves_background_failure_outside_specialist(
     assert len(errors) == 1
     assert errors[0][0] == lead.id
     assert "callback blew up" in str(errors[0][1])
+
+
+async def test_concurrent_leads_share_one_decline_and_fail_with_pull_hint(project: Path) -> None:
+    containers = FakeContainerCli(missing_images={SUBFINDER_IMAGE})
+    specialist = Specialist(
+        name="subfinder-only",
+        description="Only subfinder",
+        accepts=frozenset({EntityType.DOMAIN}),
+        adapters=("subfinder",),
+        prompt="Run subfinder.",
+    )
+    questions: list[str] = []
+
+    async def decline(name: str) -> bool:
+        questions.append(name)
+        await asyncio.sleep(0)
+        return False
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        leads = [await create_approved_lead(store, specialist=specialist.name) for _ in range(2)]
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=containers,
+            specialists={specialist.name: specialist},
+            confirm_pull=decline,
+        )
+        results = await asyncio.gather(*(dispatcher.run_lead(lead.id) for lead in leads))
+        assert questions == ["subfinder"]
+        assert not containers.pulls
+        for result in results:
+            assert result.lead.state is LeadState.FAILED
+            assert "vante tools pull subfinder" in (result.lead.error or "")
+
+
+async def test_failed_pull_finishes_lead_with_retry_hint(project: Path) -> None:
+    containers = FakeContainerCli(
+        missing_images={SUBFINDER_IMAGE}, pull_errors={SUBFINDER_IMAGE: "registry offline"}
+    )
+
+    async def accept(name: str) -> bool:
+        return True
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=containers,
+            confirm_pull=accept,
+        )
+        result = await dispatcher.run_lead(lead.id)
+        assert result.lead.state is LeadState.FAILED
+        assert "registry offline" in (result.lead.error or "")
+        assert "vante tools pull subfinder" in (result.lead.error or "")
