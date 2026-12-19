@@ -1150,6 +1150,96 @@ def dev_lead(
     _echo_proposals(finished.proposals)
 
 
+@dev.command("chat")
+def dev_chat(
+    investigation: Annotated[
+        str,
+        typer.Argument(help="The investigation to chat in, e.g. acme."),
+    ],
+    text: Annotated[
+        str,
+        typer.Argument(help="The message to send to the lead agent."),
+    ],
+) -> None:
+    """Run one lead-agent chat turn in `investigation` and print the reply."""
+    # Lazy imports keep non-agent CLI commands free of LangChain and LangGraph (ADR-0005).
+    from vante.agents import (
+        ChatTurnResult,
+        LeadAgentError,
+        ReportTurnResult,
+        chat_turn,
+        open_checkpointer,
+    )
+    from vante.llm import LlmError
+
+    if not text.strip():
+        _fail("chat message must not be blank")
+
+    streamed = False
+    ends_with_newline = False
+
+    def on_report(report: ReportTurnResult) -> None:
+        if report.summary:
+            _echo(report.summary)
+        _echo_proposals(report.proposed_leads)
+
+    def on_text(chunk: str) -> None:
+        nonlocal streamed, ends_with_newline
+        if chunk:
+            typer.echo(chunk, nl=False)
+            streamed = True
+            ends_with_newline = chunk.endswith("\n")
+
+    try:
+        project = find_project(Path.cwd())
+
+        async def _run() -> ChatTurnResult:
+            async with (
+                project_lock(project),
+                await Store.open(project) as store,
+                open_checkpointer(project) as checkpointer,
+            ):
+                await store.get_investigation(investigation)
+                inv_dir = project / INVESTIGATIONS_DIR / investigation
+                config, capabilities = await _capabilities(project, inv_dir, adapter_registry())
+                return await chat_turn(
+                    store=store,
+                    investigation=investigation,
+                    text=text,
+                    capabilities=capabilities,
+                    config=config,
+                    checkpointer=checkpointer,
+                    on_text=on_text,
+                    on_report=on_report,
+                )
+
+        result = asyncio.run(_run())
+    except (
+        LeadAgentError,
+        LlmError,
+        SpecialistError,
+        UnknownSpecialistError,
+        ManifestError,
+        ImagesLockError,
+        ProjectError,
+        RunnerError,
+        ConfigError,
+        StoreError,
+        ValueError,
+        OSError,
+    ) as error:
+        if streamed and not ends_with_newline:
+            typer.echo()
+        _fail(str(error))
+
+    if streamed:
+        if not ends_with_newline:
+            typer.echo()
+    elif result.reply:
+        _echo(result.reply)
+    _echo_proposals(result.proposed_leads)
+
+
 def _entity_id(text: str) -> VanteId:
     try:
         entity_id = VanteId.parse(text)

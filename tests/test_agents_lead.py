@@ -1,0 +1,1214 @@
+"""Lead agent (`vante.agents.lead`): chat turns, report turns, the brief and incomplete turns."""
+
+import asyncio
+import os
+from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, override
+
+import pytest
+from fake_containers import FakeContainerCli
+from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
+from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    HumanMessage,
+    SystemMessage,
+    ToolMessage,
+)
+from langchain_core.outputs import ChatGenerationChunk
+
+from vante import llm
+from vante.adapters.registry import Registry, load_registry
+from vante.agents import (
+    DEFAULT_MAX_MESSAGES,
+    ChatTurnResult,
+    LeadAgentError,
+    ReportTurnResult,
+    chat_turn,
+    initial_brief,
+    investigation_thread_id,
+    open_checkpointer,
+    report_turn,
+)
+from vante.config import AutoApprovePolicy, Config, ModelRole, load_config
+from vante.project import CHECKPOINTS_NAME, init_project, new_investigation
+from vante.schema import Entity, EntityType, Scope, VanteId
+from vante.specialists import Specialist, specialist_capabilities
+from vante.store import Actor, AdapterRun, AnalystInput, LeadState, Store
+
+REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
+DIGEST = "sha256:" + "ab" * 32
+SUBFINDER_IMAGE = f"ghcr.io/jslaw42/vante-adapter-subfinder@{DIGEST}"
+
+
+@pytest.fixture(autouse=True)
+def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in list(os.environ):
+        if name.startswith("VANTE_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+
+
+@pytest.fixture
+async def project(tmp_path: Path) -> Path:
+    directory = await init_project(tmp_path / "case")
+    await new_investigation(
+        directory,
+        "acme",
+        ["domain:example.com"],
+        purpose="Map Acme's external perimeter",
+    )
+    return directory
+
+
+def fixture_registry() -> Registry:
+    return load_registry(
+        adapters_dir=REGISTRY_FIXTURES / "adapters",
+        lock=REGISTRY_FIXTURES / "images.lock",
+    )
+
+
+def install_model(
+    monkeypatch: pytest.MonkeyPatch,
+    factory: Callable[[ModelRole, Config, str], ScriptedChatModel],
+) -> None:
+    monkeypatch.setattr(llm, "test_chat_model", factory)
+
+
+async def test_chat_turn_calls_graph_tool_streams_reply_records_usage_and_builds_system_prompt(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(ScriptedCall("find_entities", {"type": "domain"}),),
+                input_tokens=120,
+                output_tokens=15,
+            ),
+            ScriptedTurn(
+                content="We currently have e1 (example.com) in the knowledge base.",
+                input_tokens=180,
+                output_tokens=22,
+            ),
+        ]
+    )
+    seen_roles: list[tuple[ModelRole, str]] = []
+
+    def factory(role: ModelRole, cfg: Config, model_spec: str) -> ScriptedChatModel:
+        seen_roles.append((role, model_spec))
+        return fake
+
+    install_model(monkeypatch, factory)
+    reg = fixture_registry()
+    # Mark subfinder image missing so it is pullable (not pulled yet), and add a second
+    # specialist that is disabled by config to verify only enabled specialists appear.
+    containers = FakeContainerCli(missing_images={SUBFINDER_IMAGE})
+    base_config = load_config(
+        project_dir=project, investigation_dir=project / "investigations" / "acme"
+    )
+    config = base_config.model_copy(update={"specialists": ("infra-mapper",)})
+    catalog = {
+        "infra-mapper": Specialist(
+            name="infra-mapper",
+            description="Maps a domain's infrastructure",
+            accepts=frozenset({EntityType.DOMAIN}),
+            adapters=("dns", "subfinder"),
+            prompt="Map infrastructure.",
+        ),
+        "disabled-recon": Specialist(
+            name="disabled-recon",
+            description="Disabled specialist that must not appear in prompt",
+            accepts=frozenset({EntityType.DOMAIN}),
+            adapters=("dns",),
+            prompt="Disabled.",
+        ),
+    }
+    caps = await specialist_capabilities(config, reg, containers, specialists=catalog)
+    streamed: list[str] = []
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        inv = await store.get_investigation("acme")
+        seeds = await store.seeds("acme")
+        expected_brief = initial_brief(inv, seeds)
+        assert "Map Acme's external perimeter" in expected_brief
+        assert "example.com" in expected_brief
+
+        result = await chat_turn(
+            store=store,
+            investigation="acme",
+            text="What domains do we have?",
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+            on_text=streamed.append,
+        )
+        usage = await store.list_usage("acme")
+        inv_after = await store.get_investigation("acme")
+
+    assert isinstance(result, ChatTurnResult)
+    assert DEFAULT_MAX_MESSAGES == 40
+    assert investigation_thread_id("acme") == "inv-acme"
+    assert result.reply == "We currently have e1 (example.com) in the knowledge base."
+    assert "".join(streamed) == result.reply
+    assert result.delivered_report is None
+    assert inv_after.brief is None
+
+    # Every LLM call used the lead role and recorded usage with lead=None.
+    assert seen_roles == [(ModelRole.LEAD, config.models.lead)]
+    assert len(usage) == 2
+    assert [(u.role, u.lead, u.input_tokens, u.output_tokens) for u in usage] == [
+        ("lead", None, 120, 15),
+        ("lead", None, 180, 22),
+    ]
+
+    # System prompt contains role, purpose, initial brief, only enabled specialists (with
+    # pullable adapter marked not pulled yet) and lead backlog counts.
+    assert len(fake.calls) == 2
+    first_msg = fake.calls[0].messages[0]
+    assert isinstance(first_msg, SystemMessage)
+    system = str(first_msg.content)
+    assert "Map Acme's external perimeter" in system
+    assert expected_brief in system
+    assert "infra-mapper" in system
+    assert "dns" in system
+    assert "subfinder" in system
+    assert "not pulled" in system.lower()
+    assert "disabled-recon" not in system
+    assert "proposed" in system.lower()
+
+
+async def test_propose_lead_creates_audited_lead_under_off_and_passive_policy_and_limits_tools(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall(
+                        "propose_lead",
+                        {
+                            "specialist": "infra-mapper",
+                            "subjects": ["e1"],
+                            "rationale": "Map example.com DNS and subdomains.",
+                        },
+                    ),
+                ),
+            ),
+            "Proposed infra-mapper on e1.",
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall(
+                        "propose_lead",
+                        {
+                            "specialist": "infra-mapper",
+                            "subjects": ["e1"],
+                            "rationale": "Re-map example.com under passive auto-approve.",
+                        },
+                    ),
+                ),
+            ),
+            "Proposed and auto-approved infra-mapper on e1.",
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, reg, containers)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        # Turn 1: policy off -> stays proposed, audited with actor=lead_agent.
+        first = await chat_turn(
+            store=store,
+            investigation="acme",
+            text="Propose infra-mapper for example.com.",
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+            policy=AutoApprovePolicy.OFF,
+        )
+        # Turn 2: policy passive -> auto-approved, audited with lead_proposed + lead_approved.
+        second = await chat_turn(
+            store=store,
+            investigation="acme",
+            text="Propose it again with passive auto-approve.",
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+            policy=AutoApprovePolicy.PASSIVE,
+        )
+        audit = await store.audit_log("acme")
+
+    # Tool boundary: ONLY the 5 AgentTools graph queries + propose_lead.
+    assert set(fake.calls[0].tool_names) == {
+        "find_entities",
+        "neighbors",
+        "evidence_for",
+        "open_leads",
+        "get_lead",
+        "propose_lead",
+    }
+
+    assert len(first.proposed_leads) == 1
+    proposed_off = first.proposed_leads[0]
+    assert proposed_off.specialist == "infra-mapper"
+    assert proposed_off.subjects == (VanteId.parse("e1"),)
+    assert proposed_off.scope is Scope.PASSIVE
+    assert proposed_off.proposed_by is Actor.LEAD_AGENT
+    assert proposed_off.state is LeadState.PROPOSED
+    assert proposed_off.depth == 0
+
+    assert len(second.proposed_leads) == 1
+    proposed_passive = second.proposed_leads[0]
+    assert proposed_passive.proposed_by is Actor.LEAD_AGENT
+    assert proposed_passive.state is LeadState.APPROVED
+
+    off_entries = [(e.actor, e.action) for e in audit if e.subject == proposed_off.id]
+    assert off_entries == [(Actor.LEAD_AGENT, "lead_proposed")]
+    passive_entries = [(e.actor, e.action) for e in audit if e.subject == proposed_passive.id]
+    assert passive_entries == [
+        (Actor.LEAD_AGENT, "lead_proposed"),
+        (Actor.AUTO_APPROVE, "lead_approved"),
+    ]
+
+
+async def test_propose_lead_returns_tool_errors_for_invalid_specialist_or_subjects(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with await Store.open(project) as store:
+        async with store.write() as tx:
+            ev = await tx.record_evidence(AnalystInput(investigation="acme", description="add ip"))
+            ip_entity = await tx.upsert_entity(
+                Entity(type=EntityType.IP, value="192.0.2.10"), evidence=ev
+            )
+
+        fake = ScriptedChatModel(
+            script=[
+                ScriptedTurn(
+                    tool_calls=(
+                        ScriptedCall(
+                            "propose_lead",
+                            {
+                                "specialist": "unknown-spec",
+                                "subjects": ["e1"],
+                                "rationale": "bad specialist",
+                            },
+                        ),
+                        ScriptedCall(
+                            "propose_lead",
+                            {
+                                "specialist": "infra-mapper",
+                                "subjects": [str(ip_entity.id)],
+                                "rationale": "wrong type",
+                            },
+                        ),
+                        ScriptedCall(
+                            "propose_lead",
+                            {
+                                "specialist": "infra-mapper",
+                                "subjects": ["e999"],
+                                "rationale": "missing entity",
+                            },
+                        ),
+                    ),
+                ),
+                "Handled refusals.",
+            ]
+        )
+        install_model(monkeypatch, lambda *_: fake)
+        reg = fixture_registry()
+        containers = FakeContainerCli()
+        config = load_config(
+            project_dir=project, investigation_dir=project / "investigations" / "acme"
+        )
+        caps = await specialist_capabilities(config, reg, containers)
+
+        async with open_checkpointer(project) as checkpointer:
+            result = await chat_turn(
+                store=store,
+                investigation="acme",
+                text="Try invalid proposals.",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+            )
+
+    assert result.reply == "Handled refusals."
+    assert result.proposed_leads == ()
+    tool_msgs = [m for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
+    assert len(tool_msgs) == 3
+    assert "unknown-spec" in str(tool_msgs[0].content)
+    assert "ip" in str(tool_msgs[1].content).lower()
+    assert "e999" in str(tool_msgs[2].content)
+
+
+async def test_report_turn_returns_none_when_no_unreported_leads(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = ScriptedChatModel(script=[])
+    install_model(monkeypatch, lambda *_: fake)
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, reg, containers)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        result = await report_turn(
+            store=store,
+            investigation="acme",
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+        )
+        inv = await store.get_investigation("acme")
+
+    assert result is None
+    assert fake.calls == []
+    assert inv.brief is None
+
+
+async def test_report_turn_delivers_finished_leads_once_updates_brief_and_audits(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with await Store.open(project) as store:
+        async with store.write() as tx:
+            ev = await tx.record_evidence(
+                AnalystInput(investigation="acme", description="discovered subdomain")
+            )
+            sub = await tx.upsert_entity(
+                Entity(type=EntityType.DOMAIN, value="mail.example.com"), evidence=ev
+            )
+            l1 = await tx.create_lead(
+                "acme",
+                specialist="infra-mapper",
+                subjects=[VanteId.parse("e1")],
+                rationale="map seed",
+                proposed_by=Actor.BLACKBOARD,
+            )
+            await tx.transition_lead(l1.id, LeadState.APPROVED, actor=Actor.ANALYST)
+            await tx.transition_lead(l1.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+            await tx.transition_lead(
+                l1.id,
+                LeadState.DONE,
+                actor=Actor.SYSTEM,
+                result_summary="Found mail.example.com (e2) via DNS.",
+            )
+            l2 = await tx.create_lead(
+                "acme",
+                specialist="infra-mapper",
+                subjects=[sub.id],
+                rationale="map mail host",
+                proposed_by=Actor.BLACKBOARD,
+            )
+            await tx.transition_lead(l2.id, LeadState.APPROVED, actor=Actor.ANALYST)
+            await tx.transition_lead(l2.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+            await tx.transition_lead(
+                l2.id,
+                LeadState.FAILED,
+                actor=Actor.SYSTEM,
+                error="subfinder timed out",
+            )
+            # An approved (not yet finished) lead must not be delivered or marked reported.
+            l3 = await tx.create_lead(
+                "acme",
+                specialist="infra-mapper",
+                subjects=[VanteId.parse("e1")],
+                rationale="queued follow-up",
+                proposed_by=Actor.ANALYST,
+            )
+            await tx.transition_lead(l3.id, LeadState.APPROVED, actor=Actor.ANALYST)
+
+        fake = ScriptedChatModel(
+            script=[
+                # Report turn model call: proposes a follow-up lead then summarizes.
+                ScriptedTurn(
+                    tool_calls=(
+                        ScriptedCall(
+                            "propose_lead",
+                            {
+                                "specialist": "infra-mapper",
+                                "subjects": [str(sub.id)],
+                                "rationale": "Retry mapping mail.example.com.",
+                            },
+                        ),
+                    ),
+                    input_tokens=200,
+                    output_tokens=25,
+                ),
+                ScriptedTurn(
+                    content="l1 found mail.example.com (e2); l2 failed on timeout. Proposed retry.",
+                    input_tokens=250,
+                    output_tokens=30,
+                ),
+                # Brief regeneration call (uses the same lead role).
+                ScriptedTurn(
+                    content=(
+                        "Acme perimeter brief: e1 (example.com) has subdomain e2 "
+                        "(mail.example.com). Retry proposed for e2 after l2 timeout."
+                    ),
+                    input_tokens=300,
+                    output_tokens=40,
+                ),
+            ]
+        )
+        seen_roles: list[ModelRole] = []
+
+        def factory(role: ModelRole, cfg: Config, model_spec: str) -> ScriptedChatModel:
+            seen_roles.append(role)
+            return fake
+
+        install_model(monkeypatch, factory)
+        reg = fixture_registry()
+        containers = FakeContainerCli()
+        config = load_config(
+            project_dir=project, investigation_dir=project / "investigations" / "acme"
+        )
+        caps = await specialist_capabilities(config, reg, containers)
+
+        async with open_checkpointer(project) as checkpointer:
+            first = await report_turn(
+                store=store,
+                investigation="acme",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+            )
+            # Second call immediately afterwards delivers nothing (delivered once).
+            second = await report_turn(
+                store=store,
+                investigation="acme",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+            )
+
+        inv_after = await store.get_investigation("acme")
+        l1_after = await store.get_lead(l1.id)
+        l2_after = await store.get_lead(l2.id)
+        l3_after = await store.get_lead(l3.id)
+        audit = await store.audit_log("acme")
+        usage = await store.list_usage("acme")
+
+    assert isinstance(first, ReportTurnResult)
+    assert second is None
+    assert first.summary == "l1 found mail.example.com (e2); l2 failed on timeout. Proposed retry."
+    assert first.delivered_leads == (l1.id, l2.id)
+    assert len(first.proposed_leads) == 1
+    assert "mail.example.com" in first.brief
+    assert inv_after.brief == first.brief
+    assert inv_after.brief_updated_at is not None
+    assert l1_after.reported_at is not None
+    assert l2_after.reported_at is not None
+    assert l3_after.reported_at is None
+
+    # Brief update is audited as brief_updated by lead_agent.
+    brief_audits = [e for e in audit if e.action == "brief_updated"]
+    assert len(brief_audits) == 1
+    assert brief_audits[0].actor is Actor.LEAD_AGENT
+    assert brief_audits[0].details == {"leads": [str(l1.id), str(l2.id)]}
+
+    # Every call (report turn + brief regeneration) used the lead role with lead=None.
+    assert seen_roles == [ModelRole.LEAD]
+    assert len(usage) == 3
+    assert [(u.role, u.lead, u.input_tokens, u.output_tokens) for u in usage] == [
+        ("lead", None, 200, 25),
+        ("lead", None, 250, 30),
+        ("lead", None, 300, 40),
+    ]
+
+    # Brief regeneration prompt received the old brief, delivered reports, and store context.
+    brief_prompt = "\n".join(str(m.content) for m in fake.calls[2].messages)
+    assert "Map Acme's external perimeter" in brief_prompt
+    assert "Found mail.example.com (e2) via DNS." in brief_prompt
+    assert "subfinder timed out" in brief_prompt
+    assert "mail.example.com" in brief_prompt
+
+
+async def test_chat_turn_delivers_pending_reports_before_answering(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with await Store.open(project) as store:
+        async with store.write() as tx:
+            l1 = await tx.create_lead(
+                "acme",
+                specialist="infra-mapper",
+                subjects=[VanteId.parse("e1")],
+                rationale="map seed",
+                proposed_by=Actor.BLACKBOARD,
+            )
+            await tx.transition_lead(l1.id, LeadState.APPROVED, actor=Actor.ANALYST)
+            await tx.transition_lead(l1.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+            await tx.transition_lead(
+                l1.id,
+                LeadState.DONE,
+                actor=Actor.SYSTEM,
+                result_summary="DNS returned MX mail.example.com.",
+            )
+
+        fake = ScriptedChatModel(
+            script=[
+                # 1) Report turn summary
+                "Delivered l1: found MX mail.example.com.",
+                # 2) Brief regeneration
+                "Updated brief: example.com has MX mail.example.com.",
+                # 3) Chat turn answer
+                "The new finding is MX mail.example.com from l1.",
+            ]
+        )
+        install_model(monkeypatch, lambda *_: fake)
+        reg = fixture_registry()
+        containers = FakeContainerCli()
+        config = load_config(
+            project_dir=project, investigation_dir=project / "investigations" / "acme"
+        )
+        caps = await specialist_capabilities(config, reg, containers)
+        events: list[str] = []
+
+        async with open_checkpointer(project) as checkpointer:
+            result = await chat_turn(
+                store=store,
+                investigation="acme",
+                text="What changed?",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+                on_report=lambda r: events.append(f"report:{r.summary}"),
+                on_text=lambda chunk: events.append(f"text:{chunk}"),
+            )
+
+        l1_after = await store.get_lead(l1.id)
+        inv_after = await store.get_investigation("acme")
+
+    assert result.delivered_report is not None
+    assert result.delivered_report.delivered_leads == (l1.id,)
+    assert result.reply == "The new finding is MX mail.example.com from l1."
+    assert l1_after.reported_at is not None
+    assert inv_after.brief == "Updated brief: example.com has MX mail.example.com."
+    # Report callback fired before chat text streamed.
+    assert events[0] == "report:Delivered l1: found MX mail.example.com."
+    assert events[1] == "text:The new finding is MX mail.example.com from l1."
+    # The chat call's system prompt already contains the updated brief.
+    chat_system = str(fake.calls[2].messages[0].content)
+    assert "Updated brief: example.com has MX mail.example.com." in chat_system
+
+
+async def test_message_trimming_keeps_system_prompt_and_recent_messages_while_checkpoint_keeps_all(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = ScriptedChatModel(
+        script=[
+            "answer-1",
+            "answer-2",
+            "answer-3",
+            "answer-4",
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, reg, containers)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        for i in range(1, 5):
+            await chat_turn(
+                store=store,
+                investigation="acme",
+                text=f"question-{i}",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+                max_messages=4,
+            )
+        stored = await checkpointer.aget_tuple(
+            {"configurable": {"thread_id": investigation_thread_id("acme")}}
+        )
+
+    # Call 4 had 7 messages in checkpoint (q1,a1,q2,a2,q3,a3,q4); trimmed to recent <= 4
+    # starting cleanly at a HumanMessage, with SystemMessage prepended.
+    sent = fake.calls[3].messages
+    assert isinstance(sent[0], SystemMessage)
+    non_system = sent[1:]
+    assert len(non_system) <= 4
+    assert isinstance(non_system[0], HumanMessage)
+    contents = [str(m.content) for m in non_system]
+    assert "question-1" not in contents
+    assert "question-2" not in contents
+    assert contents == ["question-3", "answer-3", "question-4"]
+
+    # Older messages stay in checkpoints.db even though they weren't sent.
+    assert stored is not None
+    checkpoint_messages = stored.checkpoint["channel_values"]["messages"]
+    assert [str(m.content) for m in checkpoint_messages] == [
+        "question-1",
+        "answer-1",
+        "question-2",
+        "answer-2",
+        "question-3",
+        "answer-3",
+        "question-4",
+        "answer-4",
+    ]
+
+
+async def test_deleting_checkpoints_db_keeps_brief_and_starts_fresh_conversation(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with await Store.open(project) as store:
+        async with store.write() as tx:
+            l1 = await tx.create_lead(
+                "acme",
+                specialist="infra-mapper",
+                subjects=[VanteId.parse("e1")],
+                rationale="map seed",
+                proposed_by=Actor.BLACKBOARD,
+            )
+            await tx.transition_lead(l1.id, LeadState.APPROVED, actor=Actor.ANALYST)
+            await tx.transition_lead(l1.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+            await tx.transition_lead(
+                l1.id,
+                LeadState.DONE,
+                actor=Actor.SYSTEM,
+                result_summary="Mapped example.com.",
+            )
+
+        first_fake = ScriptedChatModel(
+            script=[
+                "Reported l1.",
+                "Stored brief: example.com mapped cleanly.",
+                "First chat answer.",
+            ]
+        )
+        install_model(monkeypatch, lambda *_: first_fake)
+        reg = fixture_registry()
+        containers = FakeContainerCli()
+        config = load_config(
+            project_dir=project, investigation_dir=project / "investigations" / "acme"
+        )
+        caps = await specialist_capabilities(config, reg, containers)
+
+        async with open_checkpointer(project) as checkpointer:
+            await chat_turn(
+                store=store,
+                investigation="acme",
+                text="Remember this secret phrase: alpha-bravo.",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+            )
+
+        # Delete checkpoints.db and any WAL/SHM files.
+        for path in project.glob(f"{CHECKPOINTS_NAME}*"):
+            path.unlink()
+        assert not (project / CHECKPOINTS_NAME).exists()
+
+        # Brief is still in vante.db and the next chat starts a fresh conversation from it.
+        inv = await store.get_investigation("acme")
+        assert inv.brief == "Stored brief: example.com mapped cleanly."
+
+        fresh_fake = ScriptedChatModel(script=["Fresh answer using stored brief."])
+        install_model(monkeypatch, lambda *_: fresh_fake)
+
+        async with open_checkpointer(project) as checkpointer:
+            result = await chat_turn(
+                store=store,
+                investigation="acme",
+                text="Where are we?",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+            )
+
+    assert result.reply == "Fresh answer using stored brief."
+    sent = fresh_fake.calls[0].messages
+    assert len(sent) == 2
+    assert isinstance(sent[0], SystemMessage)
+    assert "Stored brief: example.com mapped cleanly." in str(sent[0].content)
+    assert isinstance(sent[1], HumanMessage)
+    assert sent[1].content == "Where are we?"
+    assert "alpha-bravo" not in "\n".join(str(m.content) for m in sent)
+
+
+async def test_unanswered_tool_call_continues_from_last_complete_turn_without_dangling_calls(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, reg, containers)
+
+    # Turn 1 completes cleanly.
+    fake1 = ScriptedChatModel(script=["First turn complete."])
+    install_model(monkeypatch, lambda *_: fake1)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        await chat_turn(
+            store=store,
+            investigation="acme",
+            text="Turn 1 question",
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+        )
+
+        # Turn 2 emits a tool call, then is cancelled mid-tool before any ToolMessage is written.
+        tool_started = asyncio.Event()
+        orig_find_entities = store.list_entities
+
+        async def hanging_list_entities(*args: Any, **kwargs: Any) -> Any:
+            tool_started.set()
+            await asyncio.sleep(60)
+            return await orig_find_entities(*args, **kwargs)
+
+        monkeypatch.setattr(store, "list_entities", hanging_list_entities)
+        fake2 = ScriptedChatModel(
+            script=[
+                ScriptedTurn(
+                    tool_calls=(ScriptedCall("find_entities", {}, id="dangling_call_1"),),
+                )
+            ]
+        )
+        install_model(monkeypatch, lambda *_: fake2)
+
+        task = asyncio.create_task(
+            chat_turn(
+                store=store,
+                investigation="acme",
+                text="Turn 2 interrupted",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+            )
+        )
+        await tool_started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        # Confirm the latest checkpoint currently ends in an unanswered tool call.
+        latest_before = await checkpointer.aget_tuple(
+            {"configurable": {"thread_id": investigation_thread_id("acme")}}
+        )
+        assert latest_before is not None
+        msgs_before = latest_before.checkpoint["channel_values"]["messages"]
+        assert isinstance(msgs_before[-1], AIMessage)
+        assert msgs_before[-1].tool_calls
+
+        # Turn 3 continues from Turn 1's complete checkpoint; fake receives no dangling tool call
+        # and no trace of Turn 2.
+        monkeypatch.setattr(store, "list_entities", orig_find_entities)
+        fake3 = ScriptedChatModel(script=["Turn 3 recovered cleanly."])
+        install_model(monkeypatch, lambda *_: fake3)
+
+        recovered = await chat_turn(
+            store=store,
+            investigation="acme",
+            text="Turn 3 question",
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+        )
+
+    assert recovered.reply == "Turn 3 recovered cleanly."
+    sent = fake3.calls[0].messages
+    assert isinstance(sent[0], SystemMessage)
+    assert [(type(m), str(m.content)) for m in sent[1:]] == [
+        (HumanMessage, "Turn 1 question"),
+        (AIMessage, "First turn complete."),
+        (HumanMessage, "Turn 3 question"),
+    ]
+    assert not any(isinstance(m, AIMessage) and m.tool_calls for m in sent)
+
+
+async def test_cut_short_first_turn_deletes_thread_and_starts_empty(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, reg, containers)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        tool_started = asyncio.Event()
+        orig_list = store.list_entities
+
+        async def hanging_list(*args: Any, **kwargs: Any) -> Any:
+            tool_started.set()
+            await asyncio.sleep(60)
+            return await orig_list(*args, **kwargs)
+
+        monkeypatch.setattr(store, "list_entities", hanging_list)
+        fake1 = ScriptedChatModel(
+            script=[ScriptedTurn(tool_calls=(ScriptedCall("find_entities", {}),))]
+        )
+        install_model(monkeypatch, lambda *_: fake1)
+
+        task = asyncio.create_task(
+            chat_turn(
+                store=store,
+                investigation="acme",
+                text="Aborted first turn",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+            )
+        )
+        await tool_started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        # Next turn sees no complete checkpoint, deletes the thread, and starts fresh.
+        monkeypatch.setattr(store, "list_entities", orig_list)
+        fake2 = ScriptedChatModel(script=["Clean start."])
+        install_model(monkeypatch, lambda *_: fake2)
+
+        result = await chat_turn(
+            store=store,
+            investigation="acme",
+            text="Fresh first question",
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+        )
+        # Verify checkpoints.db has only the fresh turn's messages and no trace of the aborted one.
+        latest = await checkpointer.aget_tuple(
+            {"configurable": {"thread_id": investigation_thread_id("acme")}}
+        )
+
+    assert result.reply == "Clean start."
+    sent = fake2.calls[0].messages
+    assert len(sent) == 2
+    assert isinstance(sent[0], SystemMessage)
+    assert isinstance(sent[1], HumanMessage)
+    assert sent[1].content == "Fresh first question"
+    assert latest is not None
+    assert [str(m.content) for m in latest.checkpoint["channel_values"]["messages"]] == [
+        "Fresh first question",
+        "Clean start.",
+    ]
+
+
+async def test_incomplete_report_turn_leaves_brief_audit_and_reported_at_unchanged(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async with await Store.open(project) as store:
+        async with store.write() as tx:
+            await tx.set_brief("acme", "Existing brief before report turn.")
+            l1 = await tx.create_lead(
+                "acme",
+                specialist="infra-mapper",
+                subjects=[VanteId.parse("e1")],
+                rationale="map seed",
+                proposed_by=Actor.BLACKBOARD,
+            )
+            await tx.transition_lead(l1.id, LeadState.APPROVED, actor=Actor.ANALYST)
+            await tx.transition_lead(l1.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+            await tx.transition_lead(
+                l1.id,
+                LeadState.DONE,
+                actor=Actor.SYSTEM,
+                result_summary="Found new host api.example.com.",
+            )
+
+        reg = fixture_registry()
+        containers = FakeContainerCli()
+        config = load_config(
+            project_dir=project, investigation_dir=project / "investigations" / "acme"
+        )
+        caps = await specialist_capabilities(config, reg, containers)
+
+        # Case 1: report turn fails during brief regeneration (empty brief / interrupted brief).
+        failing_brief_fake = ScriptedChatModel(
+            script=[
+                "Summary of l1.",
+                "",  # empty brief raises LeadAgentError inside brief_node before END
+            ]
+        )
+        install_model(monkeypatch, lambda *_: failing_brief_fake)
+
+        async with open_checkpointer(project) as checkpointer:
+            with pytest.raises(LeadAgentError):
+                await report_turn(
+                    store=store,
+                    investigation="acme",
+                    capabilities=caps,
+                    config=config,
+                    checkpointer=checkpointer,
+                )
+
+            # Brief, audit log, and reported_at are all unchanged!
+            inv_mid = await store.get_investigation("acme")
+            l1_mid = await store.get_lead(l1.id)
+            audits_mid = [e for e in await store.audit_log("acme") if e.action == "brief_updated"]
+            assert inv_mid.brief == "Existing brief before report turn."
+            assert l1_mid.reported_at is None
+            assert audits_mid == []
+
+            # Case 2: a subsequent healthy report turn discards the incomplete report turn and
+            # delivers l1 cleanly.
+            healthy_fake = ScriptedChatModel(
+                script=[
+                    "Delivered l1: found api.example.com.",
+                    "Updated brief: example.com has api.example.com.",
+                ]
+            )
+            install_model(monkeypatch, lambda *_: healthy_fake)
+
+            delivered = await report_turn(
+                store=store,
+                investigation="acme",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+            )
+
+            inv_after = await store.get_investigation("acme")
+            l1_after = await store.get_lead(l1.id)
+            audits_after = [e for e in await store.audit_log("acme") if e.action == "brief_updated"]
+
+    assert delivered is not None
+    assert delivered.delivered_leads == (l1.id,)
+    assert inv_after.brief == "Updated brief: example.com has api.example.com."
+    assert l1_after.reported_at is not None
+    assert len(audits_after) == 1
+    # Because the incomplete first turn was deleted, healthy_fake received only its own message.
+    assert len(healthy_fake.calls[0].messages) == 2
+
+
+class _StreamingFakeModel(ScriptedChatModel):
+    """Fake model that streams each scripted reply in multiple `AIMessageChunk` deltas."""
+
+    chunk_size: int = 5
+
+    @override
+    async def _astream(
+        self,
+        messages: list[BaseMessage],
+        stop: list[str] | None = None,
+        run_manager: AsyncCallbackManagerForLLMRun | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[ChatGenerationChunk]:
+        result = self._next_result(messages, kwargs)
+        msg = result.generations[0].message
+        assert isinstance(msg, AIMessage)
+        text = str(msg.content)
+        pieces = [text[i : i + self.chunk_size] for i in range(0, len(text), self.chunk_size)] or [
+            ""
+        ]
+        for idx, piece in enumerate(pieces):
+            is_last = idx == len(pieces) - 1
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(
+                    content=piece,
+                    usage_metadata=msg.usage_metadata if is_last else None,
+                )
+            )
+
+
+async def test_chat_turn_streams_multiple_chunks_incrementally(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = _StreamingFakeModel(
+        script=[ScriptedTurn(content="Hello analyst!", input_tokens=40, output_tokens=8)],
+        chunk_size=4,
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, reg, containers)
+    chunks: list[str] = []
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        result = await chat_turn(
+            store=store,
+            investigation="acme",
+            text="Hi",
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+            on_text=chunks.append,
+        )
+        usage = await store.list_usage("acme")
+
+    assert chunks == ["Hell", "o an", "alys", "t!"]
+    assert result.reply == "Hello analyst!"
+    assert [(u.input_tokens, u.output_tokens) for u in usage] == [(40, 8)]
+
+
+async def test_propose_lead_rejects_disabled_specialist_and_computes_hop_depth(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    disabled_spec = Specialist(
+        name="email-recon",
+        description="needs holehe which is unpinned",
+        accepts=frozenset({EntityType.EMAIL}),
+        adapters=("holehe",),
+        prompt="Needs holehe.",
+    )
+    infra = Specialist(
+        name="infra-mapper",
+        description="maps DNS and subdomains",
+        accepts=frozenset({EntityType.DOMAIN}),
+        adapters=("dns", "subfinder"),
+        prompt="Map infra.",
+    )
+    caps = await specialist_capabilities(
+        config,
+        reg,
+        containers,
+        specialists={infra.name: infra, disabled_spec.name: disabled_spec},
+    )
+
+    async with await Store.open(project) as store:
+        # Create l1 (depth 0) with an adapter run v2 that produced entity e2.
+        async with store.write() as tx:
+            l1 = await tx.create_lead(
+                "acme",
+                specialist="infra-mapper",
+                subjects=[VanteId.parse("e1")],
+                rationale="seed lead",
+                proposed_by=Actor.BLACKBOARD,
+                depth=0,
+            )
+            now = datetime.now(UTC)
+            ev = await tx.record_evidence(
+                AdapterRun(
+                    investigation="acme",
+                    adapter="dns",
+                    adapter_version="1.0",
+                    contract_version="1",
+                    image_digest=None,
+                    command="dns example.com",
+                    started_at=now,
+                    ended_at=now,
+                    egress="direct",
+                    endpoint="https://dns.quad9.net/dns-query",
+                    exit_status=0,
+                )
+            )
+            e2 = await tx.upsert_entity(
+                Entity(type=EntityType.DOMAIN, value="sub.example.com"),
+                evidence=ev,
+            )
+            await tx.transition_lead(l1.id, LeadState.APPROVED, actor=Actor.ANALYST)
+            await tx.transition_lead(l1.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+            await tx.add_lead_run(l1.id, ev)
+            await tx.transition_lead(
+                l1.id, LeadState.DONE, actor=Actor.SYSTEM, result_summary="Found sub.example.com."
+            )
+            await tx.mark_lead_reported(l1.id)
+
+        fake = ScriptedChatModel(
+            script=[
+                ScriptedTurn(
+                    tool_calls=(
+                        ScriptedCall(
+                            "propose_lead",
+                            {
+                                "specialist": "email-recon",
+                                "subjects": [str(e2.id)],
+                                "rationale": "try disabled specialist",
+                            },
+                        ),
+                    )
+                ),
+                ScriptedTurn(
+                    tool_calls=(
+                        ScriptedCall(
+                            "propose_lead",
+                            {
+                                "specialist": "infra-mapper",
+                                "subjects": [str(e2.id)],
+                                "rationale": f"follow up on {e2.id}",
+                            },
+                        ),
+                    )
+                ),
+                "Proposed infra-mapper on sub.example.com instead.",
+            ]
+        )
+        install_model(monkeypatch, lambda *_: fake)
+
+        async with open_checkpointer(project) as checkpointer:
+            result = await chat_turn(
+                store=store,
+                investigation="acme",
+                text="Follow up on sub.example.com",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+            )
+
+    # First call was refused with a ToolMessage; second succeeded with depth = parent(0) + 1 = 1.
+    tool_msgs = [m for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
+    assert len(tool_msgs) == 1
+    assert "disabled" in str(tool_msgs[0].content).lower()
+    assert len(result.proposed_leads) == 1
+    assert result.proposed_leads[0].specialist == "infra-mapper"
+    assert result.proposed_leads[0].depth == 1
+
+
+async def test_lead_agent_redacts_secrets_in_chat_and_brief(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api_key = "sk-ant-fixture-value-9876543210"
+    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", api_key)
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, reg, containers)
+
+    async with await Store.open(project) as store:
+        async with store.write() as tx:
+            l1 = await tx.create_lead(
+                "acme",
+                specialist="infra-mapper",
+                subjects=[VanteId.parse("e1")],
+                rationale="map seed",
+                proposed_by=Actor.BLACKBOARD,
+            )
+            await tx.transition_lead(l1.id, LeadState.APPROVED, actor=Actor.ANALYST)
+            await tx.transition_lead(l1.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+            await tx.transition_lead(
+                l1.id, LeadState.DONE, actor=Actor.SYSTEM, result_summary="Done."
+            )
+
+        fake = ScriptedChatModel(
+            script=[
+                f"Summary leaked {api_key}",
+                f"Brief leaked {api_key}",
+                f"Reply leaked {api_key}",
+            ]
+        )
+        install_model(monkeypatch, lambda *_: fake)
+        streamed: list[str] = []
+
+        async with open_checkpointer(project) as checkpointer:
+            result = await chat_turn(
+                store=store,
+                investigation="acme",
+                text="Status?",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+                on_text=streamed.append,
+            )
+        inv = await store.get_investigation("acme")
+
+    assert api_key not in result.reply
+    assert "[REDACTED:" in result.reply
+    assert api_key not in "".join(streamed)
+    assert result.delivered_report is not None
+    assert api_key not in result.delivered_report.summary
+    assert api_key not in result.delivered_report.brief
+    assert inv.brief is not None
+    assert api_key not in inv.brief

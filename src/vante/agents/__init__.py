@@ -4,16 +4,38 @@ that may import them (ADR-0005)."""
 from vante.agents.checkpoints import RedactingSerializer, open_checkpointer
 from vante.agents.dispatcher import LeadDispatcher, LeadDispatchError
 from vante.agents.langchain_tools import langchain_tools
+from vante.agents.lead import (
+    DEFAULT_MAX_MESSAGES,
+    ChatTurnResult,
+    LeadAgentError,
+    OnReport,
+    OnText,
+    ReportTurnResult,
+    chat_turn,
+    initial_brief,
+    investigation_thread_id,
+    report_turn,
+)
 from vante.agents.specialist import STEP_LIMIT_ERROR, SpecialistOutcome, run_specialist, thread_id
 
 __all__ = [
+    "DEFAULT_MAX_MESSAGES",
     "STEP_LIMIT_ERROR",
+    "ChatTurnResult",
+    "LeadAgentError",
     "LeadDispatchError",
     "LeadDispatcher",
+    "OnReport",
+    "OnText",
     "RedactingSerializer",
+    "ReportTurnResult",
     "SpecialistOutcome",
+    "chat_turn",
+    "initial_brief",
+    "investigation_thread_id",
     "langchain_tools",
     "open_checkpointer",
+    "report_turn",
     "run_specialist",
     "thread_id",
 ]

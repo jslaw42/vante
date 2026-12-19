@@ -16,9 +16,8 @@ the run with the error ``"step limit"``. An interrupted thread resumes from the 
 checkpoint in which every tool call has its result (no dangling tool calls).
 """
 
-import asyncio
 import json
-from collections.abc import Coroutine, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -26,7 +25,7 @@ from typing import Annotated, Any, cast
 import httpcore
 import httpcore2
 import httpx
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -39,6 +38,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from vante.adapters.base import AdapterRunError, RunnerError
 from vante.adapters.registry import Registry, bundled_registry
 from vante.agent_tools import MAX_CITED_IDS, AgentTools
+from vante.agents._runtime import (
+    finish_shielded,
+    has_dangling_tool_calls,
+    message_text,
+    record_llm_usage,
+    state_messages,
+)
 from vante.agents.langchain_tools import langchain_tools
 from vante.config import Config, ModelRole
 from vante.container_runner import ContainerCli
@@ -62,25 +68,13 @@ def thread_id(lead_id: VanteId) -> str:
     return f"lead-{lead_id}"
 
 
-async def finish_shielded(write: Coroutine[Any, Any, None]) -> None:
-    """Run `write` to completion even if the caller is cancelled, then re-raise the cancellation.
-
-    For store writes that must land once started: a usage row for a call the provider has
-    already charged for, or a lead's reset to `approved`.
-    """
-    task = asyncio.ensure_future(write)
-    cancelled = False
-    while True:
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            if task.cancelled() or task.done():
-                raise
-            cancelled = True
-            continue
-        break
-    if cancelled:
-        raise asyncio.CancelledError
+__all__ = [
+    "STEP_LIMIT_ERROR",
+    "SpecialistOutcome",
+    "finish_shielded",
+    "run_specialist",
+    "thread_id",
+]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -189,21 +183,15 @@ async def run_specialist(
             *state.messages,
         ]
         response = await model.ainvoke(prompt_messages)
-        input_tokens, output_tokens = _token_counts(response)
-
-        async def record_usage() -> None:
-            async with store.write() as tx:
-                await tx.record_usage(
-                    lead.investigation,
-                    role=ModelRole.SPECIALIST.value,
-                    model=model_spec,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    lead=lead.id,
-                )
-
         # The provider has charged for the call, so a cancellation must not lose its row.
-        await finish_shielded(record_usage())
+        await record_llm_usage(
+            store,
+            lead.investigation,
+            role=ModelRole.SPECIALIST,
+            model=model_spec,
+            message=response,
+            lead=lead.id,
+        )
         return {"messages": [response], "steps": state.steps + 1}
 
     async def tools_node(state: _SpecialistState) -> dict[str, Any]:
@@ -266,33 +254,13 @@ async def run_specialist(
 async def _newest_clean_checkpoint(graph: Any, base_config: RunnableConfig) -> StateSnapshot | None:
     """Newest checkpoint on `thread_id` that has started and has no dangling tool calls."""
     async for snapshot in graph.aget_state_history(base_config):
-        messages = _state_messages(snapshot.values)
+        messages = state_messages(snapshot.values)
         if not messages or snapshot.next == ("__start__",):
             continue
-        if _has_dangling_tool_calls(messages):
+        if has_dangling_tool_calls(messages):
             continue
         return cast(StateSnapshot, snapshot)
     return None
-
-
-def _state_messages(values: Any) -> list[BaseMessage]:
-    """Extract the `messages` list from a LangGraph state dict or dataclass."""
-    raw = values.get("messages") if isinstance(values, dict) else getattr(values, "messages", None)
-    if not isinstance(raw, list):
-        return []
-    return [m for m in raw if isinstance(m, BaseMessage)]
-
-
-def _has_dangling_tool_calls(messages: Sequence[BaseMessage]) -> bool:
-    """Whether any `AIMessage` in `messages` has a tool call without a matching `ToolMessage`."""
-    answered = {m.tool_call_id for m in messages if isinstance(m, ToolMessage) and m.tool_call_id}
-    for message in messages:
-        if isinstance(message, AIMessage) and message.tool_calls:
-            for call in message.tool_calls:
-                call_id = call.get("id")
-                if call_id is None or call_id == "" or call_id not in answered:
-                    return True
-    return False
 
 
 def _outcome_from_state(state: dict[str, Any]) -> SpecialistOutcome:
@@ -302,36 +270,14 @@ def _outcome_from_state(state: dict[str, Any]) -> SpecialistOutcome:
         return SpecialistOutcome(report=redactor.redact_text(report.strip()))
     if state.get("step_limit_exceeded"):
         return SpecialistOutcome(error=STEP_LIMIT_ERROR)
-    messages = _state_messages(state)
+    messages = state_messages(state)
     for message in reversed(messages):
         if isinstance(message, AIMessage):
-            text = _message_text(message).strip()
+            text = message_text(message).strip()
             if text:
                 return SpecialistOutcome(error=redactor.redact_text(text))
             break
     return SpecialistOutcome(error=_STOPPED_WITHOUT_FINISH)
-
-
-def _message_text(message: AIMessage) -> str:
-    content = message.content
-    if isinstance(content, str):
-        return content
-    parts: list[str] = []
-    for block in content:
-        if isinstance(block, str):
-            parts.append(block)
-        elif block.get("type") == "text":
-            text = block.get("text")
-            if isinstance(text, str):
-                parts.append(text)
-    return "\n".join(parts)
-
-
-def _token_counts(message: AIMessage) -> tuple[int, int]:
-    usage = message.usage_metadata
-    if not isinstance(usage, dict):
-        return 0, 0
-    return int(usage.get("input_tokens") or 0), int(usage.get("output_tokens") or 0)
 
 
 async def _resolve_lead_subjects(store: Store, lead: Lead) -> tuple[StoredEntity, ...]:
