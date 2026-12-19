@@ -885,9 +885,19 @@ _MARKS = {
 
 
 @app.command()
-def doctor() -> None:
+def doctor(
+    test_llm: Annotated[
+        bool,
+        typer.Option(
+            "--test-llm",
+            help="Also send each LLM provider in use one GET of its models list, to check the "
+            "endpoint is reachable and accepts the key. Never requests inference.",
+        ),
+    ] = False,
+) -> None:
     """Check what can run here, and why not: the container runtime, the project's mount,
-    images, egress profiles, adapters and specialists. Removes stale leftovers of earlier runs."""
+    images, egress profiles, the LLM configuration, adapters and specialists. Sends nothing to
+    an LLM provider unless --test-llm is given. Removes stale leftovers of earlier runs."""
     try:
         project, investigation = _config_dirs()
         config = load_config(project_dir=project, investigation_dir=investigation)
@@ -904,6 +914,7 @@ def doctor() -> None:
                 source=lambda key: setting_source(
                     key, project_dir=project, investigation_dir=investigation
                 ),
+                test_llm=test_llm,
             )
         )
     except (
@@ -924,6 +935,7 @@ def doctor() -> None:
         ("Egress profiles", report.egress),
         ("Leftovers", report.leftovers),
         ("LLM", report.llm),
+        ("LLM connection (--test-llm)", report.llm_connection),
         (
             f"Adapters, under the egress profile {config.egress.profile} ({selected})",
             report.adapters,

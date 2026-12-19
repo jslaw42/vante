@@ -31,7 +31,7 @@ from vante.doctor import (
     Status,
     check_runtime,
     ignored_variables,
-    provider_key_check,
+    provider_check,
 )
 from vante.keys import (
     configured_providers,
@@ -200,7 +200,7 @@ def _provider(
     verify: bool,
 ) -> bool:
     """Make sure `alias`'s key resolves, asking for one and storing it if it doesn't."""
-    configured = provider_key_check(alias, config, env)
+    configured = provider_check(alias, config, env)
     provider = config.providers.get(alias)
     if configured.status is Status.OK or provider is None:
         prompter.report(None, [configured])

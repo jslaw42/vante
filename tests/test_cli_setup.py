@@ -144,8 +144,8 @@ def test_a_second_run_shows_what_is_done_and_asks_nothing(
     shown = lines(result.output)
     for line in (
         "✓ images all 2 pinned images are pulled",
-        "✓ gateway https://gateway.example/v1, a key is configured, from the OS keychain "
-        f"(service vante, account {ACCOUNT})",
+        "✓ gateway https://gateway.example/v1, remote, through the egress profile direct; key "
+        f"from the OS keychain (service vante, account {ACCOUNT})",
         MODELS,
         "vante is ready.",
     ):
@@ -413,8 +413,8 @@ def test_a_key_in_the_vante_variable_counts_as_configured(
 
     assert result.exit_code == 0, result.output
     assert (
-        "✓ gateway https://gateway.example/v1, a key is configured, from "
-        "VANTE_PROVIDERS__GATEWAY__API_KEY"
+        "✓ gateway https://gateway.example/v1, remote, through the egress profile direct; key "
+        "from VANTE_PROVIDERS__GATEWAY__API_KEY"
     ) in lines(result.output)
     assert KEY not in result.output
     assert keyring.get_password("vante", ACCOUNT) is None
