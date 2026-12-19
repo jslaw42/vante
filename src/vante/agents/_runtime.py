@@ -1,7 +1,9 @@
 """Shared LangGraph runtime helpers for specialists and the lead agent (ADR-0005, ADR-0022)."""
 
 import asyncio
-from collections.abc import Coroutine, Sequence
+from collections.abc import Callable, Coroutine, Generator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolMessage
@@ -79,6 +81,25 @@ def chunk_text(chunk: AIMessage | AIMessageChunk) -> str:
     return "".join(_text_parts(chunk))
 
 
+_token_observer: ContextVar[Callable[[int], None] | None] = ContextVar(
+    "vante_token_observer", default=None
+)
+
+
+@contextmanager
+def observe_tokens(observer: Callable[[int], None]) -> Generator[None]:
+    """Call `observer` with the tokens of every LLM call made in this context, for all roles.
+
+    Tasks started inside the block inherit the observer, so lead runs started by the
+    dispatcher count as well as lead agent turns.
+    """
+    token = _token_observer.set(observer)
+    try:
+        yield
+    finally:
+        _token_observer.reset(token)
+
+
 def token_counts(message: AIMessage) -> tuple[int, int]:
     """Return `(input_tokens, output_tokens)` from `message.usage_metadata`."""
     usage = message.usage_metadata
@@ -98,6 +119,8 @@ async def record_llm_usage(
 ) -> None:
     """Persist token usage for one LLM call, shielded against cancellation."""
     input_tokens, output_tokens = token_counts(message)
+    if observer := _token_observer.get():
+        observer(input_tokens + output_tokens)
 
     async def _write() -> None:
         async with store.write() as tx:

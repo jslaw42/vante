@@ -94,6 +94,8 @@ select = [
     "PT",      # pytest style
     "S",       # bandit (security)
 ]
+# The bottom panel prompts with `❯` and the transcript marks analyst lines with `›` (ADR-0029).
+allowed-confusables = ["❯", "›"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]  # asserts are how pytest works

@@ -14,6 +14,7 @@ from fake_containers import DAEMON_DOWN, FakeContainerCli, jsonl
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
+from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
@@ -120,6 +121,22 @@ async def setup_project(
     return directory
 
 
+class PanelOutput(DummyOutput):
+    """Record what the bottom panel draws, on a terminal of the given size."""
+
+    def __init__(self, columns: int = 80) -> None:
+        self.text = ""
+        self.columns = columns
+
+    @override
+    def write(self, data: str) -> None:
+        self.text += data
+
+    @override
+    def get_size(self) -> Size:
+        return Size(rows=40, columns=self.columns)
+
+
 async def test_session_start_shows_purpose_brief_specialists_lead_counts_and_writes_history(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -145,6 +162,7 @@ async def test_session_start_shows_purpose_brief_specialists_lead_counts_and_wri
     console, buf = capture_console()
 
     with create_pipe_input() as pipe:
+        output = PanelOutput()
         pipe.send_text("Which domains are known?\n/quit\n")
         await run_session(
             project,
@@ -153,10 +171,13 @@ async def test_session_start_shows_purpose_brief_specialists_lead_counts_and_wri
             containers=FakeContainerCli(stdout=FOUND_WWW),
             transport=dns_transport(),
             prompt_input=pipe,
-            prompt_output=DummyOutput(),
+            prompt_output=output,
             console=console,
         )
 
+    assert "claude-sonnet-5-5 · acme · auto: off · 0 tokens" in output.text
+    assert "0 running · 0 queued · 1 proposed lead · ? for shortcuts" in output.text
+    assert "30 tokens" in output.text
     out = buf.getvalue()
     assert "acme" in out
     assert "Check external attack surface" in out
@@ -164,6 +185,7 @@ async def test_session_start_shows_purpose_brief_specialists_lead_counts_and_wri
     assert "infra-mapper" in out
     assert "1 proposed" in out
     assert "Found one domain." in out.splitlines()
+    assert "› Which domains are known?" in out.splitlines()
     assert model.calls[-1].messages[-1].type == "tool"
     assert "e1" in model.calls[-1].messages[-1].content
 
@@ -713,6 +735,7 @@ async def test_quit_and_ctrl_d_with_running_job_ask_first_and_cancel_on_confirm(
     console, buf = capture_console()
 
     with create_pipe_input() as pipe:
+        output = PanelOutput()
         session_task = asyncio.create_task(
             run_session(
                 project,
@@ -721,19 +744,22 @@ async def test_quit_and_ctrl_d_with_running_job_ask_first_and_cancel_on_confirm(
                 containers=containers,
                 transport=dns_transport(),
                 prompt_input=pipe,
-                prompt_output=DummyOutput(),
+                prompt_output=output,
                 console=console,
             )
         )
         pipe.send_text("/approve l1\n")
         await asyncio.wait_for(container_started.wait(), timeout=5.0)
+        pipe.send_text("/jobs\n")
         # /quit with running job -> say 'n' -> still running; then Ctrl-C cancels input only;
         # then Ctrl-D -> say 'y' -> cancels running job and exits!
         pipe.send_text("/quit\nn\n/jobs\npartial input\x03\x04y\n")
         await asyncio.wait_for(session_task, timeout=5.0)
 
     out = buf.getvalue()
-    assert "Cancel" in out or "cancel" in out
+    assert "1 running · 0 queued" in output.text
+    assert "15 tokens" in output.text
+    assert "Cancel running jobs and quit? [y/N]" in output.text
     assert "running" in out
     assert len(containers.kills) >= 1
 
@@ -1848,3 +1874,147 @@ async def test_pull_question_waits_for_streamed_chat_to_finish(
     assert len(at_question) == 1
     assert "First second." in at_question[0].splitlines()
     assert not cli.pulls
+
+
+async def test_question_mark_on_empty_input_shows_shortcuts_until_the_next_key(
+    tmp_path: Path,
+) -> None:
+    project = await setup_project(tmp_path)
+    output = PanelOutput()
+    messages: list[str] = []
+
+    async def record(session: Any, text: str) -> None:
+        messages.append(text)
+
+    async def drawn(text: str, after: int) -> int:
+        while text not in output.text[after:]:
+            await asyncio.sleep(0.01)
+        return len(output.text)
+
+    with create_pipe_input() as pipe:
+        task = asyncio.create_task(
+            run_session(
+                project,
+                "acme",
+                registry=fixture_registry(),
+                containers=FakeContainerCli(),
+                prompt_input=pipe,
+                prompt_output=output,
+                console=capture_console()[0],
+                on_chat=record,
+            )
+        )
+        try:
+            async with asyncio.timeout(4):
+                mark = await drawn("? for shortcuts", 0)
+                pipe.send_text("?")
+                mark = await drawn("ctrl+d to quit", mark)
+                pipe.send_text("\x1b")
+                mark = await drawn("? for shortcuts", mark)
+                pipe.send_text("?")
+                mark = await drawn("ctrl+d to quit", mark)
+                pipe.send_text("?")
+                mark = await drawn("? for shortcuts", mark)
+                pipe.send_text("?")
+                mark = await drawn("ctrl+d to quit", mark)
+                pipe.send_text("w")
+                await drawn("? for shortcuts", mark)
+        finally:
+            pipe.send_text("hy?\n/quit\n")
+            await asyncio.wait_for(task, 5)
+    assert messages == ["why?"]
+
+
+async def test_footer_is_truncated_on_a_narrow_terminal() -> None:
+    from prompt_toolkit.history import InMemoryHistory
+
+    from vante.panel import Panel
+    from vante.session import VanteCompleter
+
+    with create_pipe_input() as pipe:
+        async with asyncio.timeout(4):
+            output = PanelOutput(columns=30)
+            panel = Panel(
+                history=InMemoryHistory(),
+                completer=VanteCompleter(),
+                input=pipe,
+                output=output,
+                model="sonnet",
+                investigation="acme",
+                policy=lambda: "passive",
+            )
+            reading = asyncio.create_task(panel.read())
+            while "sonnet · acme" not in output.text:
+                await asyncio.sleep(0.01)
+            pipe.send_text("/quit\n")
+            assert await reading == "/quit"
+    assert "tokens" not in output.text
+    assert "shortcuts" not in output.text
+
+
+async def test_panel_restores_draft_and_completes_after_declining_pull() -> None:
+    from prompt_toolkit.history import InMemoryHistory
+
+    from vante.panel import Panel
+    from vante.session import VanteCompleter
+
+    with create_pipe_input() as pipe:
+        async with asyncio.timeout(4):
+            output = PanelOutput()
+            panel = Panel(
+                history=InMemoryHistory(),
+                completer=VanteCompleter(),
+                input=pipe,
+                output=output,
+                model="sonnet",
+                investigation="acme",
+                policy=lambda: "off",
+            )
+            panel.update_counts(2, 1, 3)
+            panel.add_tokens(12400)
+            pipe.send_text("/ap")
+            reading = asyncio.create_task(panel.read())
+            while "/ap" not in output.text:
+                await asyncio.sleep(0.01)
+            panel.pause()
+            assert await reading is None
+            pipe.send_text("yes\n")
+            asking = asyncio.create_task(panel.ask("Pull it now? [Y/n] ", default=True))
+            while "Pull it now?" not in output.text:
+                await asyncio.sleep(0.01)
+            pipe.send_text("\x03")
+            assert not await asking
+            pipe.send_text("\t")
+            reading = asyncio.create_task(panel.read())
+            while "prove" not in output.text:
+                await asyncio.sleep(0.01)
+            pipe.send_text("\n")
+            assert await reading == "/approve"
+            assert "12.4k tokens" in output.text
+            assert "2 running · 1 queued · 3 proposed leads" in output.text
+
+
+async def test_panel_lists_matching_commands_below_the_input_while_typing() -> None:
+    from prompt_toolkit.history import InMemoryHistory
+
+    from vante.panel import Panel
+    from vante.session import VanteCompleter
+
+    with create_pipe_input() as pipe:
+        async with asyncio.timeout(4):
+            output = PanelOutput()
+            panel = Panel(
+                history=InMemoryHistory(),
+                completer=VanteCompleter(),
+                input=pipe,
+                output=output,
+                model="sonnet",
+                investigation="acme",
+                policy=lambda: "off",
+            )
+            pipe.send_text("/le")
+            reading = asyncio.create_task(panel.read())
+            while "List leads" not in output.text:
+                await asyncio.sleep(0.01)
+            pipe.send_text("\x15/quit\n")
+            assert await reading == "/quit"

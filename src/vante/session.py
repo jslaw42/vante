@@ -2,8 +2,8 @@
 
 `vante open <investigation>` runs `run_session`, which holds the project lock, recovers any
 interrupted leads, shows the investigation summary (purpose, brief, specialist capabilities
-and lead counts), starts the `LeadDispatcher`, and serves a `prompt_toolkit` + Rich REPL
-where background job progress prints above the active prompt (`patch_stdout`).
+and lead counts), starts the `LeadDispatcher`, and reads input in the bottom panel
+(`vante.panel`, ADR-0029) while the transcript prints above it (`patch_stdout`).
 
 Chat and report turns share one investigation thread. A lead finishing wakes the report
 loop, which drains pending reports from the store once the foreground turn releases it.
@@ -11,7 +11,6 @@ loop, which drains pending reports from the store once the foreground turn relea
 
 import asyncio
 import difflib
-import select
 import shlex
 import signal
 import threading
@@ -33,12 +32,10 @@ from typing import Any, override
 import httpcore
 import httpcore2
 import httpx
-from prompt_toolkit import Application, PromptSession
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.document import Document
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.input import Input
-from prompt_toolkit.input.typeahead import clear_typeahead
 from prompt_toolkit.output import Output
 from prompt_toolkit.patch_stdout import patch_stdout
 from rich.console import Console, RenderableType
@@ -52,6 +49,7 @@ from vante.agents import (
     ReportTurnResult,
     chat_turn,
     finish_shielded,
+    observe_tokens,
     open_checkpointer,
     report_turn,
 )
@@ -59,6 +57,7 @@ from vante.blackboard import FinishedLead
 from vante.config import AutoApprovePolicy, Config, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli
 from vante.export import format_timestamp
+from vante.panel import Panel
 from vante.project import (
     INVESTIGATIONS_DIR,
     ProjectLock,
@@ -312,10 +311,6 @@ def _redact(text: str) -> str:
     return process_redactor().redact_text(text)
 
 
-class _PausePrompt(Exception):
-    """Yield the terminal to a pull question without submitting the current line."""
-
-
 class Session:
     """An open investigation session driving a `LeadDispatcher` and a REPL command loop."""
 
@@ -331,8 +326,7 @@ class Session:
         dispatcher: LeadDispatcher,
         capabilities: tuple[SpecialistCapabilities, ...],
         console: Console,
-        prompt_session: PromptSession[str],
-        confirm_session: PromptSession[str] | None = None,
+        panel: Panel,
         completer: VanteCompleter | None = None,
         on_chat: ChatHandler | None = None,
         on_lead_finished: LeadFinishedHandler | None = None,
@@ -348,8 +342,7 @@ class Session:
         self.policy: AutoApprovePolicy = config.auto_approve
         self.console = console
         self._terminal = asyncio.Lock()
-        self._prompt_session = prompt_session
-        self._confirm_session = confirm_session if confirm_session is not None else prompt_session
+        self._panel = panel
         self._completer = completer
         self._on_chat = on_chat
         self._on_lead_finished = on_lead_finished
@@ -454,7 +447,7 @@ class Session:
         self.echo(f"Leads: {summary}")
 
     async def handle_lead_finished(self, finished: FinishedLead) -> None:
-        """Report a finished background lead above the prompt and dispatch auto-approved leads."""
+        """Report a finished background lead in the transcript and dispatch auto-approved leads."""
         lead = finished.lead
         if lead.state is LeadState.DONE:
             self.echo(f"Lead {lead.id} ({lead.specialist}) done.", style="green")
@@ -520,7 +513,7 @@ class Session:
                 await self._deliver_reports()
 
     def handle_lead_error(self, lead_id: VanteId, error: BaseException) -> None:
-        """Report an unexpected background task failure above the prompt, redacted."""
+        """Report an unexpected background task failure in the transcript, redacted."""
         detail = str(error) or type(error).__name__
         self.echo(f"Lead {lead_id} failed to finish: {detail}", style="red")
 
@@ -573,7 +566,7 @@ class Session:
                 self._notices = []
             self.console.print(Text(chunk), end="", soft_wrap=True)
 
-        # Pull confirmations share the terminal with the prompt and the streamed
+        # Pull confirmations share the terminal with the panel and the streamed
         # reply. Keep it until the final newline and any queued notices are printed.
         async with self._terminal, self._guard_turn():
             try:
@@ -1069,32 +1062,11 @@ class Session:
 
     async def confirm_pull(self, name: str, size: int | None) -> bool:
         detail = "size unknown" if size is None else f"≈{format_size(size)}"
-        app = self._prompt_session.app
-        if app.is_running and not app.is_done:
-            app.exit(exception=_PausePrompt())
+        self._panel.pause()
         async with self._terminal:
-            # prompt_toolkit processes typeahead before rendering the question.
-            confirmation = self._confirm_session.app
-            clear_typeahead(confirmation.input)
-
-            def discard_pending_keys(rendered: Application[str]) -> None:
-                # Also discard input that arrived while the question was being drawn.
-                rendered.after_render -= discard_pending_keys
-                terminal = rendered.input
-                while not terminal.closed and select.select([terminal], [], [], 0)[0]:
-                    terminal.read_keys()
-                terminal.flush_keys()
-
-            confirmation.after_render += discard_pending_keys
-            try:
-                answer = await self._confirm_session.prompt_async(
-                    f"{name}'s image isn't pulled ({detail}). Pull it now? [Y/n] "
-                )
-            except (KeyboardInterrupt, EOFError):
-                return False
-            finally:
-                confirmation.after_render -= discard_pending_keys
-            return answer.strip().lower() in ("", "y", "yes")
+            return await self._panel.ask(
+                f"{name}'s image isn't pulled ({detail}). Pull it now? [Y/n] ", default=True
+            )
 
     async def _confirm_quit(self) -> bool:
         """Ask before cancelling running jobs on exit. Returns `True` when exit is confirmed."""
@@ -1107,18 +1079,9 @@ class Session:
             f"{noun} still running ({ids}). Cancel and return leads to approved?",
             style="yellow",
         )
-        try:
-            async with self._terminal:
-                answer = await self._confirm_session.prompt_async(
-                    "Cancel running jobs and quit? [y/N] "
-                )
-        except KeyboardInterrupt:
-            self.echo("Staying in session.")
-            return False
-        except EOFError:
-            return True
-        if answer.strip().lower() in ("y", "yes"):
-            return True
+        async with self._terminal:
+            if await self._panel.ask("Cancel running jobs and quit? [y/N] ", default=False):
+                return True
         self.echo("Staying in session.")
         return False
 
@@ -1130,11 +1093,32 @@ class Session:
                     loaded[eid] = await self.store.get_entity(eid)
         return loaded
 
+    def _update_counts(self, leads: list[Lead]) -> None:
+        """Show jobs as `/jobs` counts them and proposed leads as `/leads` does."""
+        active = set(self.dispatcher.active_leads())
+        jobs = [lead for lead in leads if lead.id in active]
+        running = sum(lead.state is LeadState.RUNNING for lead in jobs)
+        proposed = sum(lead.state is LeadState.PROPOSED for lead in leads)
+        self._panel.update_counts(running, len(jobs) - running, proposed)
+
+    async def _watch_jobs(self) -> None:
+        # A queued job can start without another command or completion notice.
+        while True:
+            await asyncio.sleep(0.5)
+            if self.dispatcher.active_leads():
+                self._update_counts(
+                    await self.store.list_leads(
+                        self.investigation,
+                        state=(LeadState.RUNNING, LeadState.APPROVED, LeadState.PROPOSED),
+                    )
+                )
+
     async def _refresh_completions(self) -> None:
         if self._completer is None:
             return
         entities = await self.store.list_entities()
         leads = await self.store.list_leads(self.investigation)
+        self._update_counts(leads)
         active = tuple(str(lid) for lid in self.dispatcher.active_leads())
         specialists = tuple(c.specialist.name for c in self.capabilities if c.enabled)
         self._completer.snapshot = CompletionSnapshot(
@@ -1147,11 +1131,10 @@ class Session:
         )
 
     async def run(self) -> None:
-        """Run the interactive prompt loop until `/quit` or EOF."""
+        """Read and handle analyst input in the bottom panel until `/quit` or EOF."""
         self._running = True
         reports = asyncio.create_task(self._report_loop())
-        prompt = f"vante:{self.investigation}> "
-        draft = Document()
+        jobs = asyncio.create_task(self._watch_jobs())
         try:
             await self.dispatcher.dispatch_approved(self.investigation)
             while True:
@@ -1161,17 +1144,16 @@ class Session:
                     self.echo(f"error: {error}", style="red")
                 try:
                     async with self._terminal:
-                        default, draft = draft, Document()
-                        line = await self._prompt_session.prompt_async(prompt, default=default)
-                except _PausePrompt:
-                    draft = self._prompt_session.default_buffer.document
-                    continue
-                except KeyboardInterrupt:
-                    continue
+                        line = await self._panel.read()
                 except EOFError:
                     if await self._confirm_quit():
                         break
                     continue
+                if line is None:
+                    continue
+                if line.strip():
+                    # The panel erases the input, so keep the analyst's line in the transcript.
+                    self.echo(f"› {line.strip()}")
                 try:
                     should_continue = await self.handle_line(line)
                 except Exception as error:
@@ -1182,12 +1164,12 @@ class Session:
         finally:
             self._running = False
             reports.cancel()
-            await finish_shielded(self._shutdown(reports))
+            jobs.cancel()
+            await finish_shielded(self._shutdown(reports, jobs))
 
-    async def _shutdown(self, reports: asyncio.Task[None]) -> None:
+    async def _shutdown(self, reports: asyncio.Task[None], jobs: asyncio.Task[None]) -> None:
         try:
-            with suppress(asyncio.CancelledError):
-                await reports
+            await asyncio.gather(reports, jobs, return_exceptions=True)
         finally:
             await self.dispatcher.cancel_all()
 
@@ -1239,7 +1221,7 @@ async def run_session(
 
     Holds the project lock (recovering any leads left `running`), resolves `investigation`
     if omitted, opens the store and checkpointer, starts the `LeadDispatcher`, and runs
-    the prompt_toolkit REPL until exit. On exit, active jobs are cancelled (containers
+    the bottom panel until exit. On exit, active jobs are cancelled (containers
     killed, leads returned to `approved`), the databases close, the WAL is checkpointed,
     and the lock is released.
     """
@@ -1277,17 +1259,6 @@ async def run_session(
             inv_dir.mkdir(parents=True, exist_ok=True)
             completer = VanteCompleter()
             history = RedactingFileHistory(str(inv_dir / HISTORY_NAME))
-            prompt_session: PromptSession[str] = PromptSession(
-                history=history,
-                completer=completer,
-                input=prompt_input,
-                output=prompt_output,
-            )
-            confirm_session: PromptSession[str] = PromptSession(
-                input=prompt_input,
-                output=prompt_output,
-            )
-
             session_ref: list[Session] = []
 
             def current_policy() -> AutoApprovePolicy:
@@ -1326,7 +1297,17 @@ async def run_session(
                 on_error=handle_error,
             )
 
-            with patch_stdout(raw=True):
+            panel = Panel(
+                history=history,
+                completer=completer,
+                input=prompt_input,
+                output=prompt_output,
+                model=_redact(config.models.lead),
+                investigation=_redact(resolved_inv),
+                policy=current_policy,
+            )
+            panel.open()
+            with patch_stdout(raw=True), observe_tokens(panel.add_tokens):
                 out_console = Console() if console is None else console
                 session = Session(
                     project=project,
@@ -1338,8 +1319,7 @@ async def run_session(
                     llm_network=llm_network,
                     capabilities=caps,
                     console=out_console,
-                    prompt_session=prompt_session,
-                    confirm_session=confirm_session,
+                    panel=panel,
                     completer=completer,
                     on_chat=on_chat,
                     on_lead_finished=on_lead_finished,
