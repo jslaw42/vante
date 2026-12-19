@@ -19,7 +19,7 @@ that could not be established. A response that broke off is never replayed, stre
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Mapping
 from typing import Any, override
 
 import httpcore2
@@ -44,6 +44,7 @@ from vante.llm_transport import (
 from vante.telemetry import configure_tracing
 
 __all__ = [
+    "UNREPORTED_TOKENS",
     "LlmError",
     "ProbeResult",
     "ProbeStatus",
@@ -60,6 +61,12 @@ RETRY_WAIT: tuple[float, ...] = (1.0, 4.0)
 
 MAX_RETRY_WAIT = 30.0
 """The longest a provider's Retry-After may ask vante to wait; a longer one fails at once."""
+
+UNREPORTED_TOKENS = "unreported_tokens"
+"""The response metadata key listing the token counts (``input_tokens``, ``output_tokens``) a
+provider's usage left out, which LangChain would otherwise report as 0."""
+
+_TOKEN_FIELDS = (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"))
 
 _RETRIED_STATUSES = frozenset({429, 503})
 """Rate limited or overloaded: the provider refused the request without working on it."""
@@ -206,8 +213,38 @@ class _KeylessAsyncOpenAI(openai.AsyncOpenAI):
 
 
 class _ProviderChatModel(ChatOpenAI):
-    """`ChatOpenAI` with vante's retry policy: a failed request is sent again only while
-    `_retry_wait` allows it, and a response that has begun is never sent again."""
+    """`ChatOpenAI` with vante's retry policy, and token counts a provider left out marked
+    as unreported (`UNREPORTED_TOKENS`).
+
+    A failed request is sent again only while `_retry_wait` allows it, and a response that
+    has begun is never sent again.
+    """
+
+    @override
+    def _create_chat_result(
+        self,
+        response: dict[str, Any] | openai.BaseModel,
+        generation_info: dict[str, Any] | None = None,
+    ) -> ChatResult:
+        result = super()._create_chat_result(response, generation_info)
+        usage = (result.llm_output or {}).get("token_usage")
+        for generation in result.generations:
+            _mark_unreported(generation.message.response_metadata, usage)
+        return result
+
+    @override
+    def _convert_chunk_to_generation_chunk(
+        self,
+        chunk: dict[str, Any],
+        default_chunk_class: type,
+        base_generation_info: dict[str, Any] | None,
+    ) -> ChatGenerationChunk | None:
+        generation = super()._convert_chunk_to_generation_chunk(
+            chunk, default_chunk_class, base_generation_info
+        )
+        if generation is not None:
+            _mark_unreported(generation.message.response_metadata, chunk.get("usage"))
+        return generation
 
     @override
     def _generate(
@@ -292,6 +329,22 @@ class _ProviderChatModel(ChatOpenAI):
                     raise
             retries += 1
             await asyncio.sleep(wait)
+
+
+def _mark_unreported(metadata: dict[str, Any], usage: object) -> None:
+    """List in `metadata` the token counts `usage`, a provider's usage object, leaves out.
+
+    No usage object at all already gives no usage metadata, so there is nothing to mark.
+    """
+    if not isinstance(usage, Mapping) or not usage:
+        return
+    missing = [field for field, reported in _TOKEN_FIELDS if not _is_count(usage.get(reported))]
+    if missing:
+        metadata[UNREPORTED_TOKENS] = missing
+
+
+def _is_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _retry_wait(error: BaseException, retries: int) -> float | None:

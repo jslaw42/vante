@@ -21,6 +21,7 @@ from langchain_core.messages.ai import add_ai_message_chunks
 from langchain_core.runnables import Runnable
 
 from vante.config import ModelRole
+from vante.llm import UNREPORTED_TOKENS
 from vante.redaction import process_redactor
 from vante.schema import VanteId
 from vante.store import Store
@@ -180,12 +181,18 @@ def _arguments(raw: str) -> dict[str, Any] | None:
 def token_counts(message: AIMessage) -> tuple[int | None, int | None]:
     """Return `(input_tokens, output_tokens)` from `message.usage_metadata`.
 
-    A count the provider didn't report is `None` (unknown); a reported zero stays zero.
+    A count the provider didn't report is `None` (unknown), including one the provider's
+    model client lists as unreported (`UNREPORTED_TOKENS`); a reported zero stays zero.
     """
     usage = message.usage_metadata
     if not isinstance(usage, dict):
         return None, None
-    return _count(usage.get("input_tokens")), _count(usage.get("output_tokens"))
+    unreported = message.response_metadata.get(UNREPORTED_TOKENS) or ()
+    input_tokens, output_tokens = (
+        None if field in unreported else _count(usage.get(field))
+        for field in ("input_tokens", "output_tokens")
+    )
+    return input_tokens, output_tokens
 
 
 def _count(value: object) -> int | None:

@@ -996,3 +996,38 @@ async def test_a_tool_call_cut_off_at_the_output_limit_is_rejected_not_repaired(
     assert "not valid JSON" in rejection["content"]
     assert [bool(body.get("stream")) for body in endpoint.bodies()] == [streaming] * 2
     assert len(usage) == 2
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["streamed", "complete"])
+@pytest.mark.parametrize(
+    ("model", "usage", "expected"),
+    [
+        pytest.param(
+            "big-model-2026-01",
+            {"prompt_tokens": 7, "completion_tokens": 0, "total_tokens": 7},
+            ("big-model-2026-01", 7, 0),
+            id="reported",
+        ),
+        pytest.param("", {"prompt_tokens": 7}, (None, 7, None), id="partly-reported"),
+        pytest.param("", None, (None, None, None), id="unreported"),
+    ],
+)
+async def test_usage_records_what_the_provider_reported_and_nothing_else(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    streaming: bool,
+    model: str,
+    usage: dict[str, int] | None,
+    expected: tuple[str | None, int | None, int | None],
+) -> None:
+    endpoint = FakeEndpoint(replies=[Reply(text="", tool_calls=[FINISH], model=model, usage=usage)])
+
+    outcome, _lead, rows = await _run_against(
+        project, monkeypatch, tmp_path, endpoint, streaming=streaming
+    )
+
+    assert outcome.report == "Done."
+    [row] = rows
+    assert row.model == "gateway:big-model"
+    assert (row.returned_model, row.input_tokens, row.output_tokens) == expected

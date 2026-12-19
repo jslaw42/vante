@@ -47,7 +47,8 @@ class Reply:
     chunks: Sequence[str] | None = None
     """How a streamed answer splits `text`; one chunk per character when `None`."""
     model: str | None = None
-    """The model the endpoint says answered; the requested one when `None`."""
+    """The model the endpoint says answered; the requested one when `None`, none at all when
+    empty."""
     usage: dict[str, int] | None = field(
         default_factory=lambda: {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
     )
@@ -211,7 +212,7 @@ def _completion(model: str, reply: Reply) -> dict[str, Any]:
         "id": "chatcmpl-fake",
         "object": "chat.completion",
         "created": 0,
-        "model": reply.model or model,
+        "model": _answered(model, reply),
         "choices": [
             {
                 "index": 0,
@@ -222,20 +223,29 @@ def _completion(model: str, reply: Reply) -> dict[str, Any]:
     }
     if reply.usage is not None:
         completion["usage"] = reply.usage
+    if completion["model"] is None:
+        del completion["model"]
     return completion
 
 
+def _answered(model: str, reply: Reply) -> str | None:
+    if reply.model is None:
+        return model
+    return reply.model or None
+
+
 def _sse(model: str, reply: Reply, *, include_usage: bool) -> Iterator[str]:
-    answered = reply.model or model
+    answered = _answered(model, reply)
 
     def chunk(delta: dict[str, Any], finish: str | None = None) -> str:
-        data = {
+        data: dict[str, Any] = {
             "id": "chatcmpl-fake",
             "object": "chat.completion.chunk",
             "created": 0,
-            "model": answered,
             "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
         }
+        if answered is not None:
+            data["model"] = answered
         return f"data: {json.dumps(data)}\n\n"
 
     yield chunk({"role": "assistant", "content": ""})
@@ -262,13 +272,14 @@ def _sse(model: str, reply: Reply, *, include_usage: bool) -> Iterator[str]:
         )
     yield chunk({}, _finish_reason(reply))
     if include_usage and reply.usage is not None:
-        usage = {
+        usage: dict[str, Any] = {
             "id": "chatcmpl-fake",
             "object": "chat.completion.chunk",
             "created": 0,
-            "model": answered,
             "choices": [],
             "usage": reply.usage,
         }
+        if answered is not None:
+            usage["model"] = answered
         yield f"data: {json.dumps(usage)}\n\n"
     yield "data: [DONE]\n\n"
