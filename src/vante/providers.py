@@ -5,13 +5,11 @@ where its key comes from (never the key), how its requests travel and which role
 Nothing here sends a request or imports LangChain (ADR-0005).
 """
 
-import contextlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from vante.config import (
     Config,
-    ConfigError,
     ModelRole,
     ProviderSettings,
     parse_model_id,
@@ -78,12 +76,9 @@ def transport_description(provider: ProviderSettings, config: Config) -> str:
 
 def roles_using(alias: str, config: Config) -> tuple[ModelRole, ...]:
     """The roles whose effective model `alias` serves."""
-    roles = []
-    for role in ModelRole:
-        with contextlib.suppress(ConfigError, ValueError):
-            if parse_model_id(config.models.for_role(role))[0] == alias:
-                roles.append(role)
-    return tuple(roles)
+    return tuple(
+        role for role, model in config.models.by_role().items() if parse_model_id(model)[0] == alias
+    )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -105,22 +100,21 @@ def models_in_use(config: Config, definitions: Mapping[str, str]) -> list[ModelI
     """The models `config`'s roles and the specialist `definitions` (name to ``model``) select,
     one entry per ``provider:model`` in role order; empty without a lead model."""
     users: dict[str, list[str]] = {}
-    for role in ModelRole:
-        with contextlib.suppress(ConfigError):
-            users.setdefault(config.models.for_role(role), []).append(role.value)
+    for role, model in config.models.by_role().items():
+        users.setdefault(model, []).append(role.value)
     if not users:
         return []
-    for name, spec in definitions.items():
-        users.setdefault(spec, []).append(f"the {name} specialist")
-    return [
-        ModelInUse(
-            spec=spec,
-            users=tuple(names),
-            alias=spec.partition(":")[0],
-            provider=config.providers.get(spec.partition(":")[0]),
+    for name, model in definitions.items():
+        users.setdefault(model, []).append(f"the {name} specialist")
+    in_use = []
+    for model, names in users.items():
+        alias, _ = parse_model_id(model)
+        in_use.append(
+            ModelInUse(
+                spec=model, users=tuple(names), alias=alias, provider=config.providers.get(alias)
+            )
         )
-        for spec, names in users.items()
-    ]
+    return in_use
 
 
 def model_route(model: ModelInUse, config: Config) -> str:

@@ -26,7 +26,6 @@ from vante.config import (
     KEYRING_SERVICE,
     Config,
     ConfigError,
-    ModelRole,
     load_config,
     normalize_base_url,
     parse_model_id,
@@ -120,15 +119,7 @@ def provider_key_advice(alias: str) -> str:
 def configured_providers(config: Config) -> list[str]:
     """The aliases of the models `config` selects for its roles, in role order; none when no
     lead model is configured."""
-    try:
-        models = [config.models.for_role(role) for role in ModelRole]
-    except ConfigError:
-        return []
-    aliases = []
-    for model in models:
-        with contextlib.suppress(ValueError):
-            aliases.append(parse_model_id(model)[0])
-    return list(dict.fromkeys(aliases))
+    return list(dict.fromkeys(parse_model_id(m)[0] for m in config.models.by_role().values()))
 
 
 def provider_key(alias: str, config: Config) -> str | None:

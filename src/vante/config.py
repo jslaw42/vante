@@ -370,16 +370,28 @@ class ModelsSettings(_Section):
     specialist: ModelId | None = None
     report: ModelId | None = None
 
+    def explicit(self, role: ModelRole) -> str | None:
+        """The model reference set for `role` itself, before an unset role takes the lead."""
+        match role:
+            case ModelRole.LEAD:
+                return self.lead
+            case ModelRole.SPECIALIST:
+                return self.specialist
+            case ModelRole.REPORT:
+                return self.report
+
+    def by_role(self) -> dict[ModelRole, str]:
+        """Each role's effective model reference, in role order; empty without a lead model."""
+        if self.lead is None:
+            return {}
+        return {role: self.for_role(role) for role in ModelRole}
+
     def for_role(self, role: ModelRole) -> str:
-        """The effective ``provider:model`` string for `role`.
+        """The effective model reference for `role`.
 
         Raises `NoModelError` when neither `role` nor ``lead`` names a model.
         """
-        explicit = {
-            ModelRole.LEAD: self.lead,
-            ModelRole.SPECIALIST: self.specialist,
-            ModelRole.REPORT: self.report,
-        }[role]
+        explicit = self.explicit(role)
         model = explicit if explicit is not None else self.lead
         if model is None:
             raise NoModelError(

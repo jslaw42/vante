@@ -770,7 +770,7 @@ def model_checks(config: Config, source: SettingSource | None = None) -> tuple[C
         return (Check(name="models.lead", status=Status.WARNING, detail=detail),)
     checks = []
     for role in ModelRole:
-        explicit = getattr(config.models, role.value)
+        explicit = config.models.explicit(role)
         if explicit is None:
             detail = f"{lead}, the lead model"
         else:

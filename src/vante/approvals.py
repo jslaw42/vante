@@ -217,7 +217,7 @@ def _role_source(role: ModelRole, config: Config, source: SettingSource) -> str 
     # An unset specialist or report role takes the effective lead, so the lead's setting is
     # what selects it.
     key = f"models.{role.value}"
-    if role is not ModelRole.LEAD and getattr(config.models, role.value) is None:
+    if role is not ModelRole.LEAD and config.models.explicit(role) is None:
         key = "models.lead"
     layer = source(key)
     return None if layer is None else f"{layer} ({key})"
@@ -227,12 +227,10 @@ def trusted_providers(config: Config) -> frozenset[tuple[str, str]]:
     """The ``(alias, endpoint)`` pairs `config`'s global role defaults select: the global config
     and ``VANTE_*`` alone, after missing roles take the lead (`Config.global_models`)."""
     trusted: set[tuple[str, str]] = set()
-    for role in ModelRole:
-        try:
-            choice = resolve_model(config, role, config.global_models.for_role(role))
-        except ConfigError:
-            continue
-        trusted.add((choice.alias, choice.provider.base_url))
+    for model in config.global_models.by_role().values():
+        alias, _ = parse_model_id(model)
+        if (provider := config.providers.get(alias)) is not None:
+            trusted.add((alias, provider.base_url))
     return frozenset(trusted)
 
 
