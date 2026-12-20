@@ -88,12 +88,15 @@ class ModelTurn:
             full = cast(AIMessage, message_chunk_to_message(full))
         if not self.enabled or not isinstance(full.content, list):
             return full
-        # Keep the encrypted signature in checkpoints, as in Anthropic's omitted display.
+        # Signed blocks must be replayed intact within a tool loop. Omit the
+        # entire sequence from durable history so later turns never send edits.
         content = [
-            {**block, "thinking": ""}
-            if isinstance(block, dict) and block.get("type") == "thinking"
-            else block
+            block
             for block in full.content
+            if not (
+                isinstance(block, dict)
+                and block.get("type") in ("thinking", "redacted_thinking", "reasoning")
+            )
         ]
         if not full.tool_calls:
             self._originals.clear()

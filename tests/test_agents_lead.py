@@ -1675,9 +1675,11 @@ async def test_report_of_failed_attempt_does_not_consume_successful_retry(
         assert await deliver() is None
 
 
+@pytest.mark.parametrize("version", ["v0", "v1"])
 async def test_thinking_is_redacted_replayed_for_tools_and_absent_from_checkpoints(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    project: Path, monkeypatch: pytest.MonkeyPatch, version: str
 ) -> None:
+    monkeypatch.setenv("LC_OUTPUT_VERSION", version)
 
     monkeypatch.setenv("VANTE_THINKING__LEAD", "high")
     monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", "sensitive-key")
@@ -1687,7 +1689,9 @@ async def test_thinking_is_redacted_replayed_for_tools_and_absent_from_checkpoin
         script=[
             ScriptedTurn(tool_calls=(ScriptedCall("find_entities", {"type": "domain"}),)),
             "Answer",
+            "Follow-up",
         ],
+        output_version="v0",  # Match the native format pinned by chat_model.
         thoughts=("private sensitive-", "key details"),
     )
     install_model(monkeypatch, lambda *_: fake)
@@ -1705,6 +1709,15 @@ async def test_thinking_is_redacted_replayed_for_tools_and_absent_from_checkpoin
                 on_text=replies.append,
             )
 
+            await chat_turn(
+                store=store,
+                investigation="acme",
+                text="Next",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+            )
+
     assert "".join(replies) == "Answer"
     assert (
         "".join(text or "" for _, text, _ in events)
@@ -1713,4 +1726,7 @@ async def test_thinking_is_redacted_replayed_for_tools_and_absent_from_checkpoin
     assert events[-1][:2] == ("lead", None)
     assert "private sensitive-key details" in str(fake.calls[1].messages)
     assert "signed-block" in str(fake.calls[1].messages)
+    assert "Answer" in str(fake.calls[2].messages)
+    assert "signed-block" not in str(fake.calls[2].messages)
+    assert b"signed-block" not in (project / CHECKPOINTS_NAME).read_bytes()
     assert b"private" not in (project / CHECKPOINTS_NAME).read_bytes()

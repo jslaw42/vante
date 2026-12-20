@@ -497,7 +497,8 @@ def test_llm_test_network_seam_fails_closed_if_httpx2_moves_its_pool(
         chat_model("lead", config, network=direct_net.sync_backend())
 
 
-def test_thinking_is_opt_in_per_role(tmp_path: Path) -> None:
+def test_thinking_is_opt_in_per_role(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LC_OUTPUT_VERSION", "v1")
     config = _config_with_key(
         tmp_path,
         global_key="test-key",
@@ -508,6 +509,7 @@ def test_thinking_is_opt_in_per_role(tmp_path: Path) -> None:
     network = FakeProxy(_ok_proxy_response, protocol="direct")
     for role, effort in (("lead", "high"), ("specialist", "low"), ("report", "medium")):
         model = chat_model(role, config, network=network.sync_backend())
+        assert model.output_version == "v0"
         model.invoke("ping")
         body = json.loads(network.requests[-1].content)
         assert body["thinking"] == {"type": "adaptive", "display": "summarized"}

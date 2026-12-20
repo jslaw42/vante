@@ -235,7 +235,7 @@ report = "off"      # reserved for the report agent (ADR-0025)
 
 With `off`, vante leaves the provider defaults unchanged and shows no summary. On Anthropic models supporting [adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/thinking), `low`, `medium` and `high` request summarized display and the corresponding [effort](https://platform.claude.com/docs/en/build-with-claude/effort). Effort can affect cost and latency. It sets no fixed token budget. The provider may return no summary.
 
-Signed tool-use blocks are replayed in memory during the turn. Checkpoints retain the encrypted signatures with empty summary text. Report summaries still print as one Markdown reply.
+Signed tool-use blocks are replayed in memory during the turn. Checkpoints omit the thinking blocks, including their signatures. Report summaries still print as one Markdown reply.
 
 ### Offline pricing
 

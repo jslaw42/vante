@@ -253,6 +253,8 @@ def _build_anthropic_model(
     _discard_env_custom_headers(async_client)
     return ChatAnthropic(
         model_name=model_name,
+        # Keep Anthropic's native signed blocks regardless of LC_OUTPUT_VERSION.
+        output_version="v0",
         thinking=None if thinking == "off" else {"type": "adaptive", "display": "summarized"},
         reasoning_effort=None if thinking == "off" else thinking,
         api_key=SecretStr(api_key),
