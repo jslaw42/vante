@@ -45,6 +45,7 @@ from vante.adapters.images import download_size
 from vante.adapters.registry import Registry, bundled_registry
 from vante.agents import (
     LeadDispatcher,
+    LeadHeldError,
     ReportTurnResult,
     chat_turn,
     finish_shielded,
@@ -67,7 +68,18 @@ from vante.approvals import (
     provider_use,
     trusted_providers,
 )
-from vante.blackboard import Blackboard, FinishedLead
+from vante.blackboard import Blackboard, FinishedLead, hold_reason, scope_refusal
+from vante.claim_review import (
+    UNKNOWN_ORIGIN,
+    assertion,
+    blocked_reason,
+    decision,
+    endpoint_label,
+    endpoint_state,
+    endpoints,
+    origin,
+    rejected_endpoints,
+)
 from vante.config import (
     AutoApprovePolicy,
     Config,
@@ -91,7 +103,7 @@ from vante.project import (
 )
 from vante.providers import ModelInUse, model_route, models_in_use, remote_when_mixed
 from vante.redaction import process_redactor, sync_redactor
-from vante.schema import IdKind, VanteId
+from vante.schema import IdKind, Scope, VanteId
 from vante.specialists import (
     AdapterState,
     Specialist,
@@ -101,6 +113,7 @@ from vante.specialists import (
 from vante.store import (
     Actor,
     AnalystInput,
+    ClaimStatus,
     Evidence,
     InvalidTransitionError,
     Investigation,
@@ -108,6 +121,7 @@ from vante.store import (
     LeadState,
     Store,
     StoredEntity,
+    Transaction,
     UnknownIdError,
     UsageRecord,
 )
@@ -146,7 +160,7 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
     ("/dismiss", "/dismiss <ids>", "Dismiss proposed or approved leads or ranges (e.g. l3-l7)"),
     (
         "/auto",
-        "/auto [off|passive]",
+        "/auto [off|passive|on]",
         "Show or change the auto-approve policy for this session only",
     ),
     ("/run", "/run <specialist> <entity…>", "Create and approve a lead manually as analyst"),
@@ -157,6 +171,11 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
         "/seed",
         "/seed <type:value|e-id>",
         "Add a seed to this investigation, typed or by a confirmed entity's ID",
+    ),
+    (
+        "/claims",
+        "/claims [all|confirmed|rejected|<c-id>]",
+        "List project claims (proposed by default) or inspect one claim",
     ),
     (
         "/usage",
@@ -172,8 +191,9 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
     ("/quit", "/quit", "Exit the session (asks before cancelling running jobs)"),
 )
 
+_CLAIMS_USAGE = "/claims [all|confirmed|rejected|<claim-id>]"
+
 _FUTURE_MILESTONE_COMMANDS: Mapping[str, str] = {
-    "/claims": "M4 (Analyst control and knowledge management)",
     "/confirm": "M4 (Analyst control and knowledge management)",
     "/reject": "M4 (Analyst control and knowledge management)",
     "/graph": "M5 (Graph view and reports)",
@@ -262,6 +282,12 @@ class VanteCompleter(Completer):
             yield from self._complete_ids(word, include_entities=False, include_leads=True)
             return
 
+        if command == "/claims" and arg_index == 0:
+            for opt in ("all", ClaimStatus.CONFIRMED.value, ClaimStatus.REJECTED.value):
+                if opt.startswith(word.lower()):
+                    yield Completion(opt, start_position=-len(word))
+            return
+
         if command == "/cancel" and arg_index == 0:
             for lid in self.snapshot.active_lead_ids:
                 if lid.startswith(word.lower()):
@@ -342,6 +368,11 @@ def _parse_single_lead_id(text: str) -> VanteId:
     if parsed is None or parsed.kind is not IdKind.LEAD:
         raise ValueError(f"{text!r} is not a lead ID; lead IDs look like l1")
     return parsed
+
+
+def _looks_like_id(text: str) -> bool:
+    """Whether a command argument is meant as a vante ID (`c7`, `e2`) rather than a keyword."""
+    return len(text) > 1 and text[0].isalpha() and text[1:].isdigit()
 
 
 def _parse_single_entity_id(text: str) -> VanteId:
@@ -436,6 +467,7 @@ class Session:
             "/cancel": self._cmd_cancel,
             "/entity": self._cmd_entity,
             "/seed": self._cmd_seed,
+            "/claims": self._cmd_claims,
             "/status": self._cmd_status,
             "/usage": self._cmd_usage,
             "/help": self._cmd_help,
@@ -664,6 +696,29 @@ class Session:
                 self._notice(
                     f"  Proposed {proposal.id} ({proposal.specialist}): {proposal.rationale}"
                 )
+                refusal = scope_refusal(proposal.scope, allow_active=self.config.allow_active)
+                if refusal is not None:
+                    self._notice(f"    Waits for review: {refusal}", style="yellow")
+
+    def _scope_label(self, lead: Lead) -> str:
+        """A lead's scope, marked when the investigation scope doesn't permit it (ADR-0031)."""
+        waiting = lead.state in (LeadState.PROPOSED, LeadState.APPROVED, LeadState.FAILED)
+        if not waiting:
+            return lead.scope.value
+        current = next(
+            (c.scope for c in self.capabilities if c.specialist.name == lead.specialist),
+            lead.scope,
+        )
+        if scope_refusal(current, allow_active=self.config.allow_active) is not None:
+            return f"{current.value} (not permitted)"
+        if current is Scope.ACTIVE and lead.scope is Scope.PASSIVE:
+            return "active (widened)"
+        return current.value
+
+    def _investigation_scope(self) -> str:
+        if self.config.allow_active:
+            return "active (allow_active = true in this investigation's vante.toml)"
+        return "passive"
 
     def thinking(self, source: str, delta: str | None, seconds: int) -> None:
         self._panel.thinking(source, delta)
@@ -798,6 +853,9 @@ class Session:
 
     def handle_lead_error(self, lead_id: VanteId, error: BaseException) -> None:
         """Report an unexpected background task failure in the transcript, redacted."""
+        if isinstance(error, LeadHeldError):
+            self._notice(f"⎿ Lead {lead_id} held for review: {error.reason}", style="yellow")
+            return
         detail = str(error) or type(error).__name__
         self._notice(f"⎿ Lead {lead_id} failed to finish: {detail}", style="red")
 
@@ -923,7 +981,7 @@ class Session:
                 Text(lead.state.value),
                 Text(lead.specialist),
                 Text(_redact(_format_subjects(lead.subjects, entities))),
-                Text(lead.scope.value),
+                Text(self._scope_label(lead)),
                 Text(lead.proposed_by.value),
                 Text(_redact(lead.rationale)),
             )
@@ -944,6 +1002,9 @@ class Session:
 
         approved: list[Lead] = []
         errors: list[str] = []
+        # Approval is checked against the specialists' scope now, not when they were proposed.
+        # Scope comes from the manifests, so the session's snapshot is current.
+        scopes = {c.specialist.name: c.scope for c in self.capabilities}
         async with self.store.write() as tx:
             for lead_id in lead_ids:
                 try:
@@ -954,6 +1015,11 @@ class Session:
                 if lead.investigation != self.investigation:
                     errors.append(f"{lead_id}: belongs to investigation {lead.investigation!r}")
                     continue
+                if lead.state in (LeadState.PROPOSED, LeadState.FAILED):
+                    refusal = await self._refuse_approval(tx, lead, scopes.get(lead.specialist))
+                    if refusal is not None:
+                        errors.append(f"{lead_id}: {refusal}")
+                        continue
                 try:
                     updated = await tx.transition_lead(
                         lead_id, LeadState.APPROVED, actor=Actor.ANALYST
@@ -971,6 +1037,21 @@ class Session:
         for msg in errors:
             self.echo(msg, style="red")
         return True
+
+    async def _refuse_approval(
+        self, tx: Transaction, lead: Lead, current: Scope | None
+    ) -> str | None:
+        """Why the analyst can't approve `lead` now, or `None` (ADR-0031).
+
+        A lead whose specialist widened since it was proposed records its new scope and waits
+        for a fresh approval, so no approval given for the narrower scope covers it.
+        """
+        if current is None:
+            return scope_refusal(lead.scope, allow_active=self.config.allow_active)
+        reason = hold_reason(lead, current, allow_active=self.config.allow_active)
+        if reason is not None and lead.scope is not current:
+            await tx.hold_lead(lead.id, scope=current, reason=reason)
+        return reason
 
     async def _cmd_dismiss(self, args: list[str]) -> bool:
         if not args:
@@ -1024,14 +1105,14 @@ class Session:
             self.echo(f"Auto-approve policy: {self.policy.value} (this session)")
             return True
         if len(args) > 1:
-            self.echo("Usage: /auto [off|passive]", style="red")
+            self.echo("Usage: /auto [off|passive|on]", style="red")
             return True
         raw = args[0].lower()
         try:
             new_policy = AutoApprovePolicy(raw)
         except ValueError:
             self.echo(
-                f"Unknown auto-approve policy {args[0]!r}; use 'off' or 'passive'.",
+                f"Unknown auto-approve policy {args[0]!r}; use 'off', 'passive' or 'on'.",
                 style="red",
             )
             return True
@@ -1045,6 +1126,11 @@ class Session:
             )
         self.policy = new_policy
         self.echo(f"Auto-approve policy set to {new_policy.value} (this session only).")
+        self.echo(
+            "It applies to new proposals within the investigation scope "
+            f"({self._investigation_scope()}); existing leads are unchanged.",
+            style="dim",
+        )
         return True
 
     async def _cmd_run(self, args: list[str]) -> bool:
@@ -1067,6 +1153,12 @@ class Session:
             self.echo(
                 f"Specialist {specialist_name!r} is disabled ({reason}).",
                 style="red",
+            )
+            return True
+        refusal = scope_refusal(caps.scope, allow_active=self.config.allow_active)
+        if refusal is not None:
+            self.echo(
+                f"Specialist {specialist_name!r} is {caps.scope.value}: {refusal}.", style="red"
             )
             return True
 
@@ -1319,6 +1411,109 @@ class Session:
                 self.dispatcher.start(lead.id)
         return True
 
+    async def _cmd_claims(self, args: list[str]) -> bool:
+        if len(args) > 1:
+            self.echo(f"Usage: {_CLAIMS_USAGE}", style="red")
+            return True
+        raw = args[0].lower() if args else ClaimStatus.PROPOSED.value
+        if _looks_like_id(raw):
+            return await self._show_claim(raw)
+        if raw != "all" and raw not in ClaimStatus:
+            self.echo(
+                f"Unknown claim filter {args[0]!r}; use all, confirmed, rejected or a claim ID "
+                "such as c7",
+                style="red",
+            )
+            return True
+        status = None if raw == "all" else ClaimStatus(raw)
+        # Load every piece of store data before printing so background output can't interleave.
+        every_claim = {claim.id: claim for claim in await self.store.claims()}
+        shown = [claim for claim in every_claim.values() if status in (None, claim.status)]
+        if not shown:
+            label = "" if status is None else f"{status.value} "
+            self.echo(f"No {label}claims in this project.")
+            return True
+        entities = await self._load_entities(
+            endpoint
+            for claim in shown
+            for endpoint in endpoints(claim)
+            if endpoint.kind is IdKind.ENTITY
+        )
+
+        table = Table(show_edge=False)
+        for col in ("ID", "Status", "Origin", "Confidence", "Assertion", "Note"):
+            table.add_column(col, no_wrap=col in ("ID", "Status", "Confidence"))
+        for claim in shown:
+            rejected = rejected_endpoints(claim, every_claim)
+            table.add_row(
+                Text(str(claim.id)),
+                Text(claim.status.value),
+                Text(_redact(origin(claim))),
+                Text(f"{claim.confidence:.2f}"),
+                Text(_redact(assertion(claim, every_claim, entities))),
+                Text(blocked_reason(rejected) if rejected else "", style="yellow"),
+            )
+        self.print(table)
+        return True
+
+    async def _show_claim(self, text: str) -> bool:
+        try:
+            parsed = VanteId.parse(text)
+        except ValueError:
+            parsed = None
+        if parsed is None or parsed.kind is not IdKind.CLAIM:
+            self.echo(f"{text!r} is not a claim ID; claim IDs look like c7", style="red")
+            return True
+        # Load every piece of store data before printing so background output can't interleave.
+        every_claim = {claim.id: claim for claim in await self.store.claims()}
+        claim = every_claim.get(parsed)
+        if claim is None:
+            self.echo(f"No claim {parsed}. Use /claims all to list claims.", style="red")
+            return True
+        evidence_list = [await self.store.get_evidence(ev) for ev in claim.evidence]
+        entities = await self._load_entities(
+            endpoint for endpoint in endpoints(claim) if endpoint.kind is IdKind.ENTITY
+        )
+
+        kind = "relation" if endpoints(claim) else "entity"
+        summary = assertion(claim, every_claim, entities)
+        self.echo(f"{claim.id} ({kind}, {claim.status.value}): {summary}", style="bold")
+        claim_origin = origin(claim)
+        if claim.originating_investigation is None:
+            claim_origin = f"{UNKNOWN_ORIGIN} (proposed before vante recorded origins)"
+        self.echo(f"Origin: {claim_origin}")
+        self.echo(f"Confidence: {claim.confidence:.2f}")
+        self.echo(f"Rationale: {claim.rationale}")
+
+        ev_table = Table(title="Evidence", show_edge=False)
+        for col in ("ID", "Investigation", "Kind", "Source"):
+            ev_table.add_column(col, no_wrap=col in ("ID", "Kind"))
+        for ev in evidence_list:
+            ev_table.add_row(
+                Text(str(ev.id)),
+                Text(_redact(ev.record.investigation)),
+                Text(ev.kind.value),
+                Text(_redact(_format_evidence_summary(ev))),
+            )
+        self.print(ev_table)
+
+        if endpoints(claim):
+            ends = Table(title="Endpoints", show_edge=False)
+            for col in ("End", "Refers to", "State"):
+                ends.add_column(col)
+            for end, endpoint in zip(("source", "target"), endpoints(claim), strict=True):
+                ends.add_row(
+                    Text(end),
+                    Text(_redact(endpoint_label(endpoint, every_claim, entities))),
+                    Text(endpoint_state(endpoint, every_claim, entities)),
+                )
+            self.print(ends)
+            rejected = rejected_endpoints(claim, every_claim)
+            if rejected:
+                self.echo(blocked_reason(rejected).capitalize() + ".", style="yellow")
+        self.echo(f"Decision: {decision(claim)}")
+        return True
+
     async def _cmd_status(self, args: list[str]) -> bool:
         if args:
             self.echo("Usage: /status", style="red")
@@ -1337,6 +1532,7 @@ class Session:
             else "from config"
         )
         self.echo(f"Auto-approve policy: {self.policy.value} ({policy_note})")
+        self.echo(f"Investigation scope: {self._investigation_scope()}")
         self._show_endpoints()
         self.echo(f"Entities: {len(entities)} ({len(seeds)} seeds)")
         self._show_brief(inv, seeds)

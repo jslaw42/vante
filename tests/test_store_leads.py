@@ -760,3 +760,58 @@ async def test_usage_keeps_the_returned_model_and_unknown_counts_apart_from_zero
     assert unreported.returned_model is None
     assert (unreported.input_tokens, unreported.output_tokens) == (None, None)
     assert await store.list_usage(INVESTIGATION) == [reported, unreported]
+
+
+@pytest.mark.parametrize("from_state", [LeadState.PROPOSED, LeadState.APPROVED])
+async def test_holding_a_lead_returns_it_for_review_with_its_current_scope_and_audits_why(
+    store: Store, from_state: LeadState
+) -> None:
+    lead = await _lead_in_state(store, from_state)
+
+    async with store.write() as tx:
+        held = await tx.hold_lead(lead.id, scope=Scope.ACTIVE, reason="its scope widened")
+
+    assert held.state is LeadState.PROPOSED
+    assert held.scope is Scope.ACTIVE
+    assert await store.get_lead(lead.id) == held
+    entry = (await store.audit_log(INVESTIGATION))[-1]
+    assert (entry.actor, entry.action, entry.subject) == (Actor.SYSTEM, "lead_held", lead.id)
+    assert entry.details == {
+        "from": from_state.value,
+        "to": "proposed",
+        "scope_from": "passive",
+        "scope_to": "active",
+        "reason": "its scope widened",
+    }
+
+
+async def test_holding_a_failed_lead_keeps_it_failed_with_its_current_scope(store: Store) -> None:
+    lead = await _lead_in_state(store, LeadState.FAILED)
+
+    async with store.write() as tx:
+        held = await tx.hold_lead(lead.id, scope=Scope.ACTIVE, reason="its scope widened")
+
+    assert held.state is LeadState.FAILED
+    assert held.scope is Scope.ACTIVE
+    assert held.error == lead.error
+    entry = (await store.audit_log(INVESTIGATION))[-1]
+    assert (entry.action, entry.details["from"], entry.details["to"]) == (
+        "lead_held",
+        "failed",
+        "failed",
+    )
+
+
+@pytest.mark.parametrize("from_state", [LeadState.RUNNING, LeadState.DONE, LeadState.DISMISSED])
+async def test_only_a_lead_waiting_for_review_can_be_held(
+    store: Store, from_state: LeadState
+) -> None:
+    lead = await _lead_in_state(store, from_state)
+    audit_before = await store.audit_log(INVESTIGATION)
+
+    with pytest.raises(InvalidTransitionError):
+        async with store.write() as tx:
+            await tx.hold_lead(lead.id, scope=Scope.ACTIVE, reason="widened")
+
+    assert await store.get_lead(lead.id) == lead
+    assert await store.audit_log(INVESTIGATION) == audit_before

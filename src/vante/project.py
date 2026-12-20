@@ -94,9 +94,10 @@ _PROJECT_CONFIG = f"""\
 # Specialists enabled for this project. Defaults to every built-in specialist.
 # specialists = ["infra-mapper"]
 
-# The auto-approve policy: "off" leaves every lead for you to approve;
-# "passive" approves passive leads as soon as they are proposed. An
-# investigation's vante.toml can choose another.
+# The auto-approve policy for new leads: "off" leaves every lead for you to
+# approve; "passive" approves passive leads as soon as they are proposed; "on"
+# approves every lead the investigation scope permits. An investigation's
+# vante.toml can choose another. Active scope is enabled only per investigation.
 # auto_approve = "off"
 
 {_THINKING_EXAMPLE}
@@ -144,7 +145,12 @@ _INVESTIGATION_CONFIG = f"""\
 #
 # Settings left at the project's choice are commented out.
 
-# The auto-approve policy for this investigation: "off" or "passive".
+# The investigation scope: passive unless you explicitly permit active collection,
+# which touches systems the subject owns. Only this file can permit it.
+# allow_active = false
+
+# The auto-approve policy for this investigation: "off", "passive" or "on". It
+# never approves a lead outside the investigation scope.
 # auto_approve = "off"
 
 {_THINKING_EXAMPLE}
@@ -432,15 +438,10 @@ async def new_investigation(
 ) -> NewInvestigation:
     """Create an investigation in `project` with seeds written as `type:value` or entity IDs.
 
-    The name and every seed are checked before anything is created, so a bad
-    one leaves no directory or store rows behind. Seeds are added by `add_seeds`,
-    alongside the investigation's creation and purpose in the audit log; a repeated
-    seed adds nothing.
-    `blackboard`, if given, loads the blackboard that proposes leads for the seeds
-    in the same transaction, even for seeds the project already knew (ADR-0027). It
-    is called only once the name and seeds are valid and the investigation doesn't
-    exist yet, since loading it may ask the container runtime, and only if there are
-    seeds.
+    Check syntax before loading the blackboard, which may query the container runtime.
+    Resolve IDs inside the transaction that creates the investigation, records seed
+    evidence and proposes leads. Invalid IDs leave no directory or store rows behind.
+    Each new seed is eligible for proposals even if the project knows it (ADR-0027).
     """
     check_investigation_name(name)
     entities = parse_seeds(seeds)

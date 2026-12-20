@@ -916,6 +916,55 @@ def transition_lead(
     return _rows.lead(conn, lead_number)
 
 
+_HELD_LEAD_STATES: dict[LeadState, LeadState] = {
+    LeadState.PROPOSED: LeadState.PROPOSED,
+    LeadState.APPROVED: LeadState.PROPOSED,
+    LeadState.FAILED: LeadState.FAILED,
+}
+"""Where holding a lead leaves it: waiting for the analyst, never approved."""
+
+
+def hold_lead(conn: sqlite3.Connection, lead_id: VanteId, *, scope: Scope, reason: str) -> Lead:
+    """Record `lead_id`'s current `scope` and leave it waiting for the analyst's fresh review:
+    an approved lead goes back to `proposed`, a proposed or failed one stays as it is. Audits
+    why as `system` in the same transaction (ADR-0031)."""
+    lead_number = _rows.number(lead_id, IdKind.LEAD)
+    if not isinstance(scope, Scope):
+        raise TypeError(f"scope must be a Scope, got {scope!r}")
+    if not reason.strip():
+        raise ValueError("holding a lead requires a non-blank reason")
+    row = conn.execute(
+        "SELECT investigation_id, state, scope FROM leads WHERE id = ?", (lead_number,)
+    ).fetchone()
+    if row is None:
+        raise UnknownIdError(f"no lead {lead_id}")
+    from_state = LeadState(row["state"])
+    to_state = _HELD_LEAD_STATES.get(from_state)
+    if to_state is None:
+        raise InvalidTransitionError(f"can't hold lead {lead_id}: it is {from_state.value}")
+    timestamp = _rows.to_text(_rows.now())
+    conn.execute(
+        "UPDATE leads SET state = ?, scope = ?, updated_at = ? WHERE id = ?",
+        (to_state.value, scope.value, timestamp, lead_number),
+    )
+    _insert_audit(
+        conn,
+        _rows.row_id(row, "investigation_id"),
+        actor=Actor.SYSTEM,
+        action="lead_held",
+        subject=lead_id,
+        details={
+            "from": from_state.value,
+            "to": to_state.value,
+            "scope_from": row["scope"],
+            "scope_to": scope.value,
+            "reason": reason,
+        },
+        recorded_at=timestamp,
+    )
+    return _rows.lead(conn, lead_number)
+
+
 def mark_lead_reported(
     conn: sqlite3.Connection, lead_id: VanteId, *, finished_at: datetime | None
 ) -> Lead:

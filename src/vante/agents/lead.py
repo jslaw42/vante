@@ -56,6 +56,7 @@ from vante.agents._runtime import (
 from vante.agents._tool_calls import check_tool_calls, corrective_update
 from vante.agents.langchain_tools import langchain_tools
 from vante.blackboard import propose_lead as blackboard_propose_lead
+from vante.blackboard import scope_refusal
 from vante.config import AutoApprovePolicy, Config, ModelRole, model_endpoint
 from vante.llm import chat_model
 from vante.redaction import process_redactor, sync_redactor
@@ -185,6 +186,7 @@ async def report_turn(
             investigation=investigation,
             capabilities=capabilities,
             policy=effective_policy,
+            allow_active=config.allow_active,
             recorded=proposed_leads,
         ),
     ]
@@ -309,6 +311,7 @@ async def chat_turn(
             investigation=investigation,
             capabilities=capabilities,
             policy=effective_policy,
+            allow_active=config.allow_active,
             recorded=proposed_leads,
         ),
     ]
@@ -663,6 +666,7 @@ def _build_propose_lead_tool(
     investigation: str,
     capabilities: Sequence[SpecialistCapabilities],
     policy: Policy,
+    allow_active: bool,
     recorded: list[Lead],
 ) -> BaseTool:
     by_name = {cap.specialist.name: cap for cap in capabilities}
@@ -697,12 +701,13 @@ def _build_propose_lead_tool(
                     proposed_by=Actor.LEAD_AGENT,
                     depth=depth,
                     policy=policy() if callable(policy) else policy,
+                    allow_active=allow_active,
                 )
         except (StoreError, ValueError) as error:
             raise _tool_error(str(error)) from None
 
         recorded.append(lead)
-        payload = {
+        payload: dict[str, object] = {
             "id": str(lead.id),
             "specialist": lead.specialist,
             "subjects": [str(eid) for eid in lead.subjects],
@@ -711,6 +716,9 @@ def _build_propose_lead_tool(
             "depth": lead.depth,
             "rationale": lead.rationale,
         }
+        held = scope_refusal(lead.scope, allow_active=allow_active)
+        if held is not None:
+            payload["held"] = held
         return redactor.redact_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 
     return StructuredTool.from_function(

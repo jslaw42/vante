@@ -235,3 +235,16 @@ async def test_seeding_an_unknown_entity_id_writes_nothing(store: Store) -> None
         await seeded(store, VanteId(IdKind.ENTITY, 9))
 
     assert await store.list_evidence() == []
+
+
+async def test_seeding_one_namesake_by_id_does_not_seed_the_other(store: Store) -> None:
+    async with store.write() as tx:
+        await tx.add_investigation("other")
+    person = Entity(type=EntityType.PERSON, value="Jane Doe")
+    first, _ = await seeded(store, person, "other")
+    second, _ = await seeded(store, person, "other")
+
+    await seeded(store, second.id)
+
+    assert first.id != second.id
+    assert [s.id for s in await store.seeds(INVESTIGATION)] == [second.id]
