@@ -237,3 +237,46 @@ async def test_equivalent_hard_identifiers_reuse_the_pending_claim(store: Store)
     first = await propose(store, DOMAIN, [said], key="first")
     alias = Entity(type=EntityType.DOMAIN, value="EXAMPLE.org")
     assert (await propose(store, alias, [said], key="second")).id == first.id
+
+
+async def record_message(store: Store, key: str, text: str, investigation: str = ACME) -> VanteId:
+    async with store.write() as tx:
+        return await tx.record_analyst_message(investigation, key=key, text=text)
+
+
+async def test_one_chat_message_is_stored_once_as_analyst_input(store: Store) -> None:
+    first = await record_message(store, "m1", "Jane Doe works at Acme")
+    again = await record_message(store, "m1", "Jane Doe works at Acme")
+    other = await record_message(store, "m2", "Jane Doe works at Acme")
+    elsewhere = await record_message(store, "m1", "Jane Doe works at Acme", investigation=OTHER)
+
+    assert again == first
+    assert len({first, other, elsewhere}) == 3
+    evidence = await store.get_evidence(first)
+    assert evidence.record == AnalystInput(ACME, "Jane Doe works at Acme")
+    assert (await store.get_evidence(elsewhere)).record == AnalystInput(
+        OTHER, "Jane Doe works at Acme"
+    )
+
+
+async def test_a_message_key_cannot_stand_for_different_text(store: Store) -> None:
+    await record_message(store, "m1", "Jane Doe works at Acme")
+
+    with pytest.raises(StoreError, match="m1"):
+        await record_message(store, "m1", "John Roe works at Globex")
+
+
+@pytest.mark.parametrize(("key", "text"), [(" ", "Jane Doe"), ("m1", " ")])
+async def test_a_message_needs_a_key_and_text(store: Store, key: str, text: str) -> None:
+    with pytest.raises(ValueError, match="blank"):
+        await record_message(store, key, text)
+    assert await store.list_evidence() == []
+
+
+async def test_a_proposal_key_looks_up_its_claim_in_its_investigation(store: Store) -> None:
+    said = await message(store, "Jane Doe works at Acme")
+    claim = await propose(store, JANE, [said], key="call-1")
+
+    assert await store.proposed_claim(ACME, "call-1") == claim
+    assert await store.proposed_claim(ACME, "call-2") is None
+    assert await store.proposed_claim(OTHER, "call-1") is None

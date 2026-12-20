@@ -6,10 +6,11 @@ effective allowlist for proposing, and the lead backlog's counts) plus the most 
 messages (40 by default); older messages stay in the checkpoint, and the brief in `vante.db`
 is the long-term memory.
 
-The lead agent has only read-only `AgentTools` graph queries and `propose_lead`: it never
-runs adapters or approves, dismisses or cancels leads. Every LLM call (chat turns, report
-turns and regenerating the brief) uses the `lead` model role and records usage with `lead`
-empty.
+The lead agent has only read-only `AgentTools` graph queries and `propose_lead`, plus
+`propose_entity` and `propose_relation` in chat turns (`vante.agents.claims`): it never runs
+adapters, approves, dismisses or cancels leads, or decides claims. Every LLM call (chat turns,
+report turns and regenerating the brief) uses the `lead` model role and records usage with
+`lead` empty.
 
 A reply with an invalid tool call runs none of its calls; the model gets the errors and one
 corrective turn, and a second invalid reply in a row fails the turn with `LeadAgentError`.
@@ -54,6 +55,7 @@ from vante.agents._runtime import (
     state_messages,
 )
 from vante.agents._tool_calls import check_tool_calls, corrective_update
+from vante.agents.claims import ClaimProposals
 from vante.agents.langchain_tools import langchain_tools
 from vante.blackboard import propose_lead as blackboard_propose_lead
 from vante.config import AutoApprovePolicy, Config, ModelRole, model_endpoint
@@ -63,6 +65,7 @@ from vante.schema import IdKind, VanteId
 from vante.specialists import SpecialistCapabilities
 from vante.store import (
     Actor,
+    Claim,
     Investigation,
     Lead,
     LeadState,
@@ -114,6 +117,8 @@ class ChatTurnResult:
     """Pending reports delivered before answering, or `None` if there were none."""
     proposed_leads: tuple[Lead, ...] = ()
     """Leads the lead agent proposed while answering the analyst."""
+    proposed_claims: tuple[Claim, ...] = ()
+    """Claims the lead agent proposed or got back from a retry while answering, as stored."""
 
 
 @dataclass
@@ -302,6 +307,7 @@ async def chat_turn(
 
     effective_policy = config.auto_approve if policy is None else policy
     proposed_leads: list[Lead] = []
+    claims = ClaimProposals(store, investigation)
     tools: list[BaseTool] = [
         *langchain_tools(AgentTools(store, investigation)),
         _build_propose_lead_tool(
@@ -311,6 +317,7 @@ async def chat_turn(
             policy=effective_policy,
             recorded=proposed_leads,
         ),
+        *claims.tools(),
     ]
     model_reference = config.models.for_role(ModelRole.LEAD)
     base_model = chat_model(ModelRole.LEAD, config, network=llm_network)
@@ -330,6 +337,7 @@ async def chat_turn(
         on_text=on_text,
         on_response_end=on_response_end,
         delivered_leads=(),
+        claims=claims,
     )
 
     tid = investigation_thread_id(investigation)
@@ -344,6 +352,7 @@ async def chat_turn(
         reply=reply,
         delivered_report=delivered,
         proposed_leads=tuple(proposed_leads),
+        proposed_claims=tuple(claims.proposed),
     )
 
 
@@ -406,6 +415,7 @@ def _compile_graph(
     on_text: OnText | None,
     delivered_leads: Sequence[Lead],
     on_response_end: Callable[[], None] | None = None,
+    claims: ClaimProposals | None = None,
 ) -> Any:
     tool_node = ToolNode(list(tools), handle_tool_errors=False)
     streamed_before = False
@@ -444,6 +454,8 @@ def _compile_graph(
         return corrective_update(check_tool_calls(response, tools), state.corrections)
 
     async def tools_node(state: _LeadState) -> dict[str, Any]:
+        if claims is not None:
+            claims.follow(state.messages)
         result = await tool_node.ainvoke({"messages": state.messages})
         return {"messages": list(result.get("messages", ()))}
 
@@ -607,6 +619,11 @@ async def _build_system_prompt(
         "specialist reports are LLM summaries, not facts. Anything you infer or extract stays "
         "a claim until the analyst confirms it. Cite vante IDs (e.g. e1, v1, l1) whenever "
         "referring to entities, evidence or leads.",
+        "When the analyst states entities or relations, or you infer them from existing "
+        "evidence, propose them with `propose_entity` and `propose_relation`: cite the "
+        "analyst's message or evidence IDs, never your own output or a specialist's report. "
+        "A proposed entity's claim ID can be a relation's endpoint. Only the analyst decides a "
+        "claim, and a claim is never a seed or a lead subject until confirmed.",
         "",
         "## Purpose",
         purpose,

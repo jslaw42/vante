@@ -97,6 +97,19 @@ class Transaction:
             lambda conn: _writes.record_evidence(conn, self._artifacts, record, self._redactor)
         )
 
+    async def record_analyst_message(self, investigation: str, *, key: str, text: str) -> VanteId:
+        """Store an analyst's chat message as analyst input and return its evidence ID.
+
+        `key` identifies the message within `investigation`, such as its ID in the
+        lead agent's thread: recording it again returns the same evidence, and the
+        key can't stand for different text.
+        """
+        return await self._run(
+            lambda conn: _writes.record_analyst_message(
+                conn, self._artifacts, investigation, key, text, self._redactor
+            )
+        )
+
     async def upsert_entity(self, entity: Entity, *, evidence: VanteId) -> StoredEntity:
         """Store an entity resting on `evidence` and return it as stored."""
         return await self._run(
@@ -554,6 +567,12 @@ class Store:
         """The claim with this ID. Raises `UnknownIdError` if there is none."""
         row_number = _rows.number(claim, IdKind.CLAIM)
         return await self._read(lambda conn: _rows.claim(conn, row_number))
+
+    async def proposed_claim(self, investigation: str, proposal_key: str) -> Claim | None:
+        """The claim proposed under `proposal_key` in `investigation`, or `None`."""
+        return await self._read(
+            lambda conn: _rows.proposed_claim(conn, investigation, proposal_key)
+        )
 
     async def claims(self, status: ClaimStatus | None = None) -> list[Claim]:
         """The claims with this status, or all of them, oldest first."""

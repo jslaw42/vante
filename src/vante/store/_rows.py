@@ -428,6 +428,14 @@ def evidence_for(
     return [evidence(conn, evidence_id.number) for evidence_id in evidence_ids]
 
 
+def proposed_claim(conn: sqlite3.Connection, investigation: str, key: str) -> Claim | None:
+    row = conn.execute(
+        "SELECT claim_id FROM claim_proposals WHERE investigation_id = ? AND key = ?",
+        (investigation_number(conn, investigation), key),
+    ).fetchone()
+    return None if row is None else claim(conn, row["claim_id"])
+
+
 def claim(conn: sqlite3.Connection, row_number: int) -> Claim:
     row = conn.execute(
         """

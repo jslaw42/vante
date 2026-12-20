@@ -261,7 +261,7 @@ async def test_propose_lead_creates_audited_lead_under_off_and_passive_policy_an
         )
         audit = await store.audit_log("acme")
 
-    # Tool boundary: ONLY the 5 AgentTools graph queries + propose_lead.
+    # Tool boundary: ONLY the 5 AgentTools graph queries, propose_lead and claim proposals.
     assert set(fake.calls[0].tool_names) == {
         "find_entities",
         "neighbors",
@@ -269,6 +269,8 @@ async def test_propose_lead_creates_audited_lead_under_off_and_passive_policy_an
         "open_leads",
         "get_lead",
         "propose_lead",
+        "propose_entity",
+        "propose_relation",
     }
 
     assert len(first.proposed_leads) == 1

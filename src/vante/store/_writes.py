@@ -105,6 +105,39 @@ def record_evidence(
     return VanteId(IdKind.EVIDENCE, _lastrowid(cursor))
 
 
+def record_analyst_message(
+    conn: sqlite3.Connection,
+    artifacts: ArtifactDirectory,
+    investigation: str,
+    key: str,
+    text: str,
+    redactor: Redactor,
+) -> VanteId:
+    """Store a chat message as analyst input once per key; return its evidence."""
+    if not key.strip():
+        raise ValueError("a message key must not be blank")
+    record = AnalystInput(investigation, text)
+    investigation_number = _rows.investigation_number(conn, investigation)
+    row = conn.execute(
+        """
+        SELECT evidence.id, evidence.description FROM analyst_messages
+        JOIN evidence ON evidence.id = analyst_messages.evidence_id
+        WHERE analyst_messages.investigation_id = ? AND analyst_messages.key = ?
+        """,
+        (investigation_number, key),
+    ).fetchone()
+    if row is not None:
+        if row["description"] != redactor.redact_text(text):
+            raise StoreError(f"message key {key!r} already stores a different message")
+        return VanteId(IdKind.EVIDENCE, row["id"])
+    evidence = record_evidence(conn, artifacts, record, redactor)
+    conn.execute(
+        "INSERT INTO analyst_messages (investigation_id, key, evidence_id) VALUES (?, ?, ?)",
+        (investigation_number, key, evidence.number),
+    )
+    return evidence
+
+
 def _insert_adapter_run(
     conn: sqlite3.Connection,
     artifacts: ArtifactDirectory,
