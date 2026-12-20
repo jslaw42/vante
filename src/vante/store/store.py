@@ -166,7 +166,6 @@ class Transaction:
         scope: Scope = Scope.PASSIVE,
         proposed_by: Actor,
         depth: int = 0,
-        estimated_cost_usd: float | None = None,
     ) -> Lead:
         """Create a proposed lead with its subject entities and audit its proposal."""
         # An LLM proposal can name the specialist, not just the rationale.
@@ -182,7 +181,6 @@ class Transaction:
                 scope=scope,
                 proposed_by=proposed_by,
                 depth=depth,
-                estimated_cost_usd=estimated_cost_usd,
             )
         )
 

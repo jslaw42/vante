@@ -197,7 +197,6 @@ async def test_lead_round_trips_with_subjects_and_run_evidence_ids(store: Store)
             scope=Scope.PASSIVE,
             proposed_by=Actor.BLACKBOARD,
             depth=1,
-            estimated_cost_usd=0.05,
         )
         with_run1 = await tx.add_lead_run(created.id, run1)
         with_runs = await tx.add_lead_run(created.id, run2)
@@ -216,7 +215,6 @@ async def test_lead_round_trips_with_subjects_and_run_evidence_ids(store: Store)
     assert created.proposed_by is Actor.BLACKBOARD
     assert created.depth == 1
     assert created.state is LeadState.PROPOSED
-    assert created.estimated_cost_usd == 0.05
     assert created.result_summary is None
     assert created.error is None
     assert created.runs == ()
@@ -379,18 +377,6 @@ async def test_create_lead_and_add_lead_run_validate_inputs(store: Store) -> Non
                 proposed_by=Actor.ANALYST,
                 depth=-1,
             )
-
-    for bad_cost in (10**400, -0.01, float("nan"), float("inf")):
-        with pytest.raises(ValueError, match="estimated_cost_usd"):
-            async with store.write() as tx:
-                await tx.create_lead(
-                    INVESTIGATION,
-                    specialist="infra-mapper",
-                    subjects=[domain],
-                    rationale="Bad cost",
-                    proposed_by=Actor.ANALYST,
-                    estimated_cost_usd=bad_cost,
-                )
 
     async with store.write() as tx:
         lead = await tx.create_lead(

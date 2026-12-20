@@ -234,7 +234,6 @@ class Lead:
     proposed_by: Actor
     depth: int
     state: LeadState
-    estimated_cost_usd: float | None = None
     result_summary: str | None = None
     error: str | None = None
     runs: tuple[VanteId, ...] = ()

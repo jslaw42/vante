@@ -564,7 +564,6 @@ def _lead_from_row(row: sqlite3.Row, subjects: Collection[int], runs: list[Vante
         proposed_by=Actor(row["proposed_by"]),
         depth=row["depth"],
         state=LeadState(row["state"]),
-        estimated_cost_usd=row["estimated_cost_usd"],
         result_summary=row["result_summary"],
         error=row["error"],
         runs=tuple(runs),

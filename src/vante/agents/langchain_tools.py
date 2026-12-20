@@ -171,9 +171,9 @@ def langchain_tools(tools: AgentTools) -> list[BaseTool]:
             tools.get_lead,
             "get_lead",
             _describe(
-                "One lead of this investigation in any state, with its estimated cost if it "
-                "has one, its specialist's report if it is done, its error if it failed, and "
-                "the evidence IDs of the adapter runs it produced.",
+                "One lead of this investigation in any state, with its specialist's report if "
+                "it is done, its error if it failed, and the evidence IDs of the adapter runs "
+                "it produced.",
                 "Its rationale is why someone proposed it and may be LLM-written; it is not "
                 "evidence.",
                 "The `report` is the specialist's own LLM-written summary, not a fact: what it "

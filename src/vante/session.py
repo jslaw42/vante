@@ -159,11 +159,10 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
 )
 
 _FUTURE_MILESTONE_COMMANDS: Mapping[str, str] = {
-    "/claims": "M4 (Analyst control and budgets)",
-    "/confirm": "M4 (Analyst control and budgets)",
-    "/reject": "M4 (Analyst control and budgets)",
-    "/seed": "M4 (Analyst control and budgets)",
-    "/budget": "M4 (Analyst control and budgets)",
+    "/claims": "M4 (Analyst control and knowledge management)",
+    "/confirm": "M4 (Analyst control and knowledge management)",
+    "/reject": "M4 (Analyst control and knowledge management)",
+    "/seed": "M4 (Analyst control and knowledge management)",
     "/graph": "M5 (Graph view and reports)",
     "/report": "M5 (Graph view and reports)",
 }
