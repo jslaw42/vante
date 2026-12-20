@@ -699,24 +699,29 @@ async def test_cancelling_a_lead_while_it_finishes_returns_it_to_approved(
         assert (await store.get_lead(lead.id)).state is LeadState.APPROVED
 
 
-async def test_cancelling_while_the_move_to_running_commits_returns_the_lead_to_approved(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("committing", "expected"),
+    [(LeadState.RUNNING, LeadState.APPROVED), (LeadState.DONE, LeadState.DONE)],
+)
+async def test_cancellation_respects_the_in_flight_commit(
+    project: Path, monkeypatch: pytest.MonkeyPatch, committing: LeadState, expected: LeadState
 ) -> None:
-    # A cancellation can arrive while the shielded commit of `running` is still on the writer
-    # thread. The reset must see that commit, not a read made before it lands (#161).
-    install_model(monkeypatch, lambda *_: ScriptedChatModel(script=[]))
+    # Only the writer thread can pause exactly between the state update and its commit.
+    # This reproduces the race in #161 without relying on scheduling or sleeps.
+    finish = ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Nothing new."}),))
+    install_model(monkeypatch, lambda *_: ScriptedChatModel(script=[finish]))
     loop = asyncio.get_running_loop()
-    committing_running = asyncio.Event()
+    commit_started = asyncio.Event()
     land_commit = threading.Event()
     real_commit = store_module._commit
 
-    def commit_held_while_running(conn: sqlite3.Connection) -> None:
-        if conn.execute("SELECT 1 FROM leads WHERE state = 'running'").fetchone():
-            loop.call_soon_threadsafe(committing_running.set)
+    def hold_commit(conn: sqlite3.Connection) -> None:
+        if conn.execute("SELECT 1 FROM leads WHERE state = ?", (committing.value,)).fetchone():
+            loop.call_soon_threadsafe(commit_started.set)
             land_commit.wait(timeout=5.0)
         real_commit(conn)
 
-    monkeypatch.setattr(store_module, "_commit", commit_held_while_running)
+    monkeypatch.setattr(store_module, "_commit", hold_commit)
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_approved_lead(store)
@@ -729,7 +734,7 @@ async def test_cancelling_while_the_move_to_running_commits_returns_the_lead_to_
             transport=dns_transport(),
         )
         dispatcher.start(lead.id)
-        await asyncio.wait_for(committing_running.wait(), timeout=2.0)
+        await asyncio.wait_for(commit_started.wait(), timeout=2.0)
 
         # The commit lands once the reset has looked: after a read on the reader connection,
         # or as soon as a write is queued behind it on the writer.
@@ -752,13 +757,16 @@ async def test_cancelling_while_the_move_to_running_commits_returns_the_lead_to_
 
         async with store.write():
             pass  # Anything still queued on the writer has landed.
-        assert (await real_get_lead(lead.id)).state is LeadState.APPROVED
+        assert (await real_get_lead(lead.id)).state is expected
         resets = [
             e
             for e in await store.audit_log("acme")
             if e.subject == lead.id and e.details.get("reason") == "cancelled"
         ]
-        assert len(resets) == 1
+        if expected is LeadState.APPROVED:
+            assert [entry.actor for entry in resets] == [Actor.SYSTEM]
+        else:
+            assert resets == []
 
 
 async def test_a_failing_finish_returns_the_lead_to_approved_and_propagates(
