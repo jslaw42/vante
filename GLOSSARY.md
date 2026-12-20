@@ -70,6 +70,10 @@ _Avoid_: Site, service, website (for this meaning)
 A domain whose addresses belong to unrelated people, such as `gmail.com`. An email at one doesn't pivot to the domain.
 _Avoid_: Free-mail domain, webmail
 
+**Registry identifier**:
+An authority's identifier for a Person or Organization, written `<scheme>:<value>` from a closed set of schemes, for example an LEI or a UK company number. It makes the soft entity merge automatically like a hard identifier (ADR-0035).
+_Avoid_: External ID, registration number (as a general term)
+
 **Relation**:
 A typed, directed link between two entities, for example `resolves_to`, `registered`, `employed_by` or `uses_alias`.
 _Avoid_: Edge, link, connection
@@ -144,19 +148,27 @@ One model call, tool call or **adapter run** in a **job**, from the **progress e
 _Avoid_: Task, action
 
 **Auto-approve policy**:
-A rule for new **leads** within the **investigation scope**. `off` requires review, `passive` approves passive leads and `on` approves every permitted lead.
+A rule for new **leads** the **blackboard** proposes within the **investigation scope**. `off` requires review, `passive` approves passive leads and `on` approves every permitted lead. Leads an LLM proposes always wait for the analyst (ADR-0034).
 _Avoid_: Autopilot, auto mode
 
 **Token usage**:
 Input and output token counts reported by a **provider** for an LLM call. Missing counts remain unknown. A **partial total** adds only known counts and discloses missing data.
 _Avoid_: Spend, cost
 
+**Subject host**:
+A host that equals or falls under a Domain the project holds as a fact or confirmed claim, or an IP the project holds. Fetching a page on one is active (ADR-0033).
+_Avoid_: Target host, own site
+
+**Untrusted text**:
+Free text an adapter returns, such as page text, search snippets, profile bios and registry names. It is shown to models as data, can lead to claims, and never starts work by itself (ADR-0034).
+_Avoid_: Tainted input, user content
+
 **Investigation scope**:
 The collection an **analyst** permits in one **investigation**. It starts passive. Only the analyst can explicitly enable active collection for that investigation.
 The **auto-approve policy** operates within this boundary.
 
 **Scope**:
-Whether a lead is passive (only queries third-party sources) or active (touches systems the subject owns). A **permitted lead** falls within the **investigation scope**.
+Whether a lead is passive (only queries third-party sources) or active (touches systems the subject owns). It is the widest scope of the adapters on its effective allowlist for its subjects; a `per-host` adapter is active only on a **subject host** (ADR-0033). A **permitted lead** falls within the **investigation scope**.
 _Avoid_: Mode, aggressiveness
 
 **Test persona**:
@@ -263,7 +275,7 @@ The unit that queries one source or tool and returns entities, relations and evi
 _Avoid_: Plugin, module, integration, connector
 
 **Container adapter**:
-An adapter that runs an external tool (for example holehe or maigret) inside a vante-maintained container image.
+An adapter that runs an external tool (for example maigret or subfinder) inside a vante-maintained container image.
 _Avoid_: Docker tool, tool image
 
 **Adapter contract**:

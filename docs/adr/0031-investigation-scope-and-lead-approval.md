@@ -12,3 +12,7 @@ Enforce the restriction for manual and automatic work alike. Recheck current per
 
 - A single switch could let an inherited approval policy silently widen the investigation.
 - Reapplying policy changes to existing leads could start an entire backlog unexpectedly.
+
+## Amendment (2026-12-20) — Scope per adapter and subject; LLM-proposed leads
+
+[ADR-0033](0033-scope-per-adapter-and-subject.md) decides scope per adapter and subject: in an investigation without active scope, active pairs are left off a lead's effective allowlist instead of making the whole lead out of scope. [ADR-0034](0034-untrusted-text-and-llm-proposed-leads.md) limits the auto-approve policy to blackboard proposals: leads an LLM proposes always wait for the analyst.

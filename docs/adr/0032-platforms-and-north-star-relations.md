@@ -20,3 +20,7 @@ Adding types and relations is additive, so the adapter contract moves to 1.2. Pl
 - Registered platforms as attributes on the Email: no schema change, but graph queries, exports and the lead agent can't see them.
 - An Account keyed by handle or by the email when the ID is unknown: a renamed handle would split one account in two, and ADR-0017 forbids merging Accounts by claim.
 - Platforms as Domain entities (`github.com`): the blackboard would propose infrastructure leads on every service an email was found on.
+
+## Amendment (2026-12-20) — Platform names never change
+
+A platform's name is vante's own identifier, fixed when it first ships, for example `twitter`. When a service renames itself, the new name becomes an alias of the existing identifier, and the current brand name goes into a `display_name` attribute. Renaming the identifier would split one service into two hard identifiers and require a migration of every store. The alias table is append-only.

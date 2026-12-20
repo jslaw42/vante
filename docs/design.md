@@ -22,7 +22,7 @@ Open source, built first for the author's own investigations. Third-party integr
 
 ### North-star scenario
 
-> Seed `email:jane@acme.com`. vante finds accounts registered to the email (holehe), derives candidate usernames and enumerates them (maigret), pivots from the email to `acme.com` (subdomains, hosting, certificates) and to the Acme organization (registry data, other employees), and links Jane ↔ Acme. The result is a sourced entity graph, a report, and an open lead backlog for the analyst to steer.
+> Seed `email:jane@acme.com`. vante finds accounts registered to the email (user-scanner), derives candidate usernames and enumerates them (maigret), pivots from the email to `acme.com` (subdomains, hosting, certificates) and to the Acme organization (registry data, other employees), and links Jane ↔ Acme. The result is a sourced entity graph, a report, and an open lead backlog for the analyst to steer.
 
 The scenario crosses all three domains on purpose. The point of the harness is cross-domain pivoting.
 
@@ -59,9 +59,9 @@ The analyst chats with the lead agent in plain text and uses slash commands:
 | `/jobs`, `/cancel <id>` | Show a snapshot of jobs or cancel a job |
 | `/jobs <lead-id>` | Print steps so far, adapter runs with exit status and egress, evidence count and any failure in the transcript |
 | `/entity <id>`, `/graph [query]` | Inspect the knowledge base |
-| `/claims [all\|confirmed\|rejected\|<id>]`, `/confirm <id>`, `/reject <id> [reason]` | Review project claims |
+| `/claims [all\|confirmed\|rejected\|<id>\|<lead-id>]`, `/confirm <id>`, `/reject <ids> [reason]` | Review project claims |
 | `/seed <type:value>`, `/seed <entity-id>` | Add a seed |
-| `/usage [models\|<lead-id>]`, `/status` | Investigation usage, proposed claims and role endpoints |
+| `/usage [models\|adapters\|<lead-id>]`, `/status` | Investigation usage, proposed claims and role endpoints |
 | `/report` | Write a report |
 
 [M4 — Analyst control and knowledge management](m4.md) adds evidence-backed claims from chat, review, explicit seeding, scope checks and offline usage inspection. [M5 — North-star collection](m5.md) adds the people, web, certificate, registration and corporate adapters the [north-star scenario](#north-star-scenario) needs. M6 adds interactive graph exploration and reporting. The CLI already supports `vante graph` and GraphML export.
@@ -106,7 +106,7 @@ A **project** is a case workspace holding several **investigations** that share 
 - **Entities:** a fixed set of core types: Person, Organization, Username, Account, Platform, Email, Phone, Domain, IP, Netblock/ASN, Certificate, URL, Location, Document. Aligned with STIX 2.1 cyber-observables where it fits.
 - **Relations:** typed and directed, from a closed vocabulary with allowed source and target types (`owns`, `registered`, `resolves_to`, `subdomain_of`, `uses_alias`, `employed_by`, `has_account_on`, …; ADR-0032). `subdomain_of` (Domain → Domain) links a host to the input domain it was found under, not to an intermediate label. `same_as` is only valid inside a claim and only between two soft-type entities of the same type (ADR-0017).
 - **Provenance rule (ADR-0003):** every entity and relation must point to evidence: an adapter run with its artifact, an analyst input, or a note. LLM inferences and anything an LLM extracts from page text are **claims** with a confidence score and the evidence they rest on. Claims become facts only when the analyst confirms them.
-- **Merging (ADR-0008, ADR-0017):** automatic only on normalized hard identifiers (lowercased email, punycode/lowercased domain, canonical IP, bare username handle, platform name, platform plus account ID). The store keeps one entity per hard identifier, so ingesting a known one adds evidence to it. Soft identity matches are claims. Person ↔ person or organization ↔ organization is a `same_as` claim; confirming one merges the two soft-type entities and leaves a redirect from the merged-away ID. "The same human behind these two accounts" never merges the Accounts, since each keeps its own hard identifier; it is a claim that one Person `owns` both.
+- **Merging (ADR-0008, ADR-0017):** automatic only on normalized hard identifiers (lowercased email, punycode/lowercased domain, canonical IP, bare username handle, platform name, platform plus account ID), and on a registry identifier such as an LEI that a Person or Organization carries (ADR-0035). The store keeps one entity per hard identifier, so ingesting a known one adds evidence to it. Soft identity matches are claims. Person ↔ person or organization ↔ organization is a `same_as` claim; confirming one merges the two soft-type entities and leaves a redirect from the merged-away ID. "The same human behind these two accounts" never merges the Accounts, since each keeps its own hard identifier; it is a claim that one Person `owns` both.
 - **IDs:** per-project integers with a kind prefix (`e42` entity, `v103` evidence, `c7` claim, `l12` lead), short enough to type in the session and cite in reports (ADR-0017).
 - **Store access:** stdlib `sqlite3` behind one store module, with a single serialized writer for vante's asyncio code (ADR-0018).
 
@@ -116,12 +116,13 @@ A **project** is a case workspace holding several **investigations** that share 
 
 - One **lead agent**. It talks with the analyst, keeps the **brief**, triages leads and delegates. It never calls collection adapters itself.
 - **Specialists** defined declaratively in Markdown files with TOML front matter (accepted entity types, adapter allowlist, optional model override and step limit, then the prompt; ADR-0024). v1 ships built-in specialists only, in the same file format a project directory could use later. A specialist runs only with the adapters on its allowlist that can run right now (or, in the session, that the analyst agrees to pull), and one with none is disabled. It works only on its lead's subjects:
-  - `email-recon`: holehe, HIBP. Accepts Email.
-  - `username-hunter`: maigret. Accepts Username.
-  - `infra-mapper`: subfinder, DNS, crt.sh, RDAP, Shodan. Accepts Domain, IP.
-  - `corp-registry`: OpenCorporates and registries. Accepts Organization, Person.
-  - `web-researcher`: web_search, fetch_page. Accepts anything and works from a brief.
-- **Blackboard:** when entities of a type a specialist accepts enter the knowledge base, that specialist gets a cheap, rule-based chance to propose a lead. When a lead finishes, the new entities it found become one lead per specialist that accepts them, and proposals stop a configured number of hops from the seeds (ADR-0023). The lead agent and the analyst decide what runs.
+  - `email-recon`: user-scanner, email-domain, web search (HIBP later). Accepts Email.
+  - `username-hunter`: maigret, web search. Accepts Username.
+  - `infra-mapper`: subfinder, DNS, crt.sh, RDAP (Shodan later). Accepts Domain, IP.
+  - `org-profiler`: GLEIF, Companies House, web search. Accepts Organization.
+  - `page-reader`: archived and live page capture. Accepts URL.
+  - [M5](m5.md#specialists) lists their allowlists. Every specialist can propose claims, which the analyst decides.
+- **Blackboard:** when entities of a type a specialist accepts enter the knowledge base, that specialist gets a cheap, rule-based chance to propose a lead. When a lead finishes, the new entities it found become one lead per specialist that accepts them, and proposals stop a configured number of hops from the seeds (ADR-0023). The lead agent and the analyst decide what runs. The auto-approve policy applies to blackboard proposals only; leads the lead agent proposes always wait for the analyst, because its context holds untrusted text from collected sources (ADR-0034).
 - **Delegation is proposing a lead** (ADR-0022). The lead agent, the blackboard and the analyst all propose leads the same way, and only the **lead dispatcher** runs them, once approved. Specialists suggest next steps in their reports instead. Because "spawn a subagent" is this one primitive, a specialist could later spawn sub-specialists (a hierarchical topology). v1 caps the depth at 1 in config.
 
 ### Leads (ADR-0007)
@@ -201,13 +202,13 @@ Each adapter has a **manifest**: accepted and produced entity types, passive/act
 
 | Domain | Adapters |
 |---|---|
-| People | holehe, maigret |
+| People | user-scanner (email), maigret (username) |
 | Infra | subfinder, DNS (batched), crt.sh, RDAP/WHOIS, Shodan (optional key) |
-| Corporate | OpenCorporates (API key) and/or priority national registries |
-| Web | `web-search` (search API, e.g. Brave), `fetch-page` (page capture plus extracted text) |
+| Corporate | GLEIF (no key), UK Companies House (free key); more national registries later |
+| Web | `web-search` (the analyst's SearXNG instance), `fetch-page` (live capture plus extracted text), `archive-page` (Internet Archive capture) |
 | Breach metadata | HIBP (optional key) |
 
-Specialists that work on emails, usernames or organizations can search the web. Page fetch takes URLs, so result pages reach a page-reading specialist through leads (ADR-0023). Facts an LLM extracts from page text are claims that cite the capture. [M5](m5.md#adapters) builds the adapters the north-star scenario needs; Shodan and HIBP come later.
+Specialists that work on emails, usernames or organizations can search the web. Page fetch takes URLs, so result pages reach a page-reading specialist through leads (ADR-0023). Fetching a page on a subject host is active, and reading its archived copy is passive (ADR-0033). Facts an LLM extracts from page text are claims that cite the capture. [M5](m5.md#adapters) builds the adapters the north-star scenario needs; Shodan and HIBP come later.
 
 ### Egress (ADR-0021)
 
@@ -224,7 +225,7 @@ built-in defaults < global ~/.config/vante/config.toml < project vante.toml
   < investigation vante.toml < VANTE_* env < CLI flags
 ```
 
-- **Global:** providers (`[providers.<alias>] base_url`, `auth`, `streaming`, `allow_insecure`) and their keys (`api_key`, or the OS keychain; ADR-0028), adapter keys (`[keys] <name>`, or the OS keychain), models per role (`[models]`), the LLM egress (`llm.egress`, global only; ADR-0025), container CLI and extra arguments, egress profile definitions and the default egress selection.
+- **Global:** providers (`[providers.<alias>] base_url`, `auth`, `streaming`, `allow_insecure`) and their keys (`api_key`, or the OS keychain; ADR-0028), adapter keys (`[keys] <name>`, or the OS keychain), models per role (`[models]`), the LLM egress (`llm.egress`, global only; ADR-0025), container CLI and extra arguments, egress profile definitions and the default egress selection, and the SearXNG instance for web search (`[search] url`, global only, since it can carry credentials).
 - **Project:** model overrides that name the analyst's own providers (never provider definitions; ADR-0028), enabled specialists (`specialists`), the egress profile and per-adapter egress pins (which win over every layer's `egress.profile` selection, ADR-0021), the auto-approve policy (`auto_approve`), the blackboard's depth cap (`[blackboard] max_depth`), concurrency caps (`[concurrency] specialists`, `containers`).
 - **Investigation:** description, seeds, model overrides, the egress profile, its own auto-approve policy and explicit investigation scope (passive by default).
 
