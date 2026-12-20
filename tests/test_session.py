@@ -696,8 +696,7 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
 
     with create_pipe_input() as pipe:
         pipe.send_text(
-            "/status\n/help\n/aprove\n/zzz\n"
-            "/claims\n/seed domain:foo.com\n/budget\n/graph\n/report\n/quit\n"
+            "/status\n/help\n/aprove\n/zzz\n/seed domain:foo.com\n/budget\n/graph\n/report\n/quit\n"
         )
         await run_session(
             project,
@@ -720,7 +719,6 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
     assert "M4" in out
     assert "M5" in out
     for cmd, milestone in [
-        ("/claims", "M4"),
         ("/seed", "M4"),
         ("/graph", "M5"),
         ("/report", "M5"),
@@ -840,6 +838,9 @@ def test_session_completer_completes_commands_arguments_and_vante_ids() -> None:
     assert texts("/usage ") == ["models", "l1", "l2"]
     assert texts("/usage m") == ["models"]
     assert texts("/usage l") == ["l1", "l2"]
+    assert "/claims" in texts("/cl")
+    assert texts("/claims ") == ["all", "confirmed", "rejected"]
+    assert texts("/claims r") == ["rejected"]
     assert "e1" in texts("tell me about e")
 
 

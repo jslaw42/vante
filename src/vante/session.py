@@ -68,6 +68,17 @@ from vante.approvals import (
     trusted_providers,
 )
 from vante.blackboard import FinishedLead
+from vante.claim_review import (
+    UNKNOWN_ORIGIN,
+    assertion,
+    blocked_reason,
+    decision,
+    endpoint_label,
+    endpoint_state,
+    endpoints,
+    origin,
+    rejected_endpoints,
+)
 from vante.config import (
     AutoApprovePolicy,
     Config,
@@ -98,6 +109,7 @@ from vante.specialists import (
 from vante.store import (
     Actor,
     AnalystInput,
+    ClaimStatus,
     Evidence,
     InvalidTransitionError,
     Investigation,
@@ -151,6 +163,11 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
     ("/cancel", "/cancel <l-id>", "Cancel a running job and return its lead to approved"),
     ("/entity", "/entity <e-id>", "Show an entity's details, relations and evidence"),
     (
+        "/claims",
+        "/claims [all|confirmed|rejected|<c-id>]",
+        "List project claims (proposed by default) or inspect one claim",
+    ),
+    (
         "/usage",
         "/usage [models|<l-id>]",
         "Show LLM calls and tokens by role, by endpoint and model, or for one lead",
@@ -164,8 +181,9 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
     ("/quit", "/quit", "Exit the session (asks before cancelling running jobs)"),
 )
 
+_CLAIMS_USAGE = "/claims [all|confirmed|rejected|<claim-id>]"
+
 _FUTURE_MILESTONE_COMMANDS: Mapping[str, str] = {
-    "/claims": "M4 (Analyst control and knowledge management)",
     "/confirm": "M4 (Analyst control and knowledge management)",
     "/reject": "M4 (Analyst control and knowledge management)",
     "/seed": "M4 (Analyst control and knowledge management)",
@@ -255,6 +273,12 @@ class VanteCompleter(Completer):
             yield from self._complete_ids(word, include_entities=False, include_leads=True)
             return
 
+        if command == "/claims" and arg_index == 0:
+            for opt in ("all", ClaimStatus.CONFIRMED.value, ClaimStatus.REJECTED.value):
+                if opt.startswith(word.lower()):
+                    yield Completion(opt, start_position=-len(word))
+            return
+
         if command == "/cancel" and arg_index == 0:
             for lid in self.snapshot.active_lead_ids:
                 if lid.startswith(word.lower()):
@@ -335,6 +359,11 @@ def _parse_single_lead_id(text: str) -> VanteId:
     if parsed is None or parsed.kind is not IdKind.LEAD:
         raise ValueError(f"{text!r} is not a lead ID; lead IDs look like l1")
     return parsed
+
+
+def _looks_like_id(text: str) -> bool:
+    """Whether a command argument is meant as a vante ID (`c7`, `e2`) rather than a keyword."""
+    return len(text) > 1 and text[0].isalpha() and text[1:].isdigit()
 
 
 def _parse_single_entity_id(text: str) -> VanteId:
@@ -428,6 +457,7 @@ class Session:
             "/jobs": self._cmd_jobs,
             "/cancel": self._cmd_cancel,
             "/entity": self._cmd_entity,
+            "/claims": self._cmd_claims,
             "/status": self._cmd_status,
             "/usage": self._cmd_usage,
             "/help": self._cmd_help,
@@ -1274,6 +1304,109 @@ class Session:
             self.print(ev_table)
         else:
             self.echo("Evidence: none")
+        return True
+
+    async def _cmd_claims(self, args: list[str]) -> bool:
+        if len(args) > 1:
+            self.echo(f"Usage: {_CLAIMS_USAGE}", style="red")
+            return True
+        raw = args[0].lower() if args else ClaimStatus.PROPOSED.value
+        if _looks_like_id(raw):
+            return await self._show_claim(raw)
+        if raw != "all" and raw not in ClaimStatus:
+            self.echo(
+                f"Unknown claim filter {args[0]!r}; use all, confirmed, rejected or a claim ID "
+                "such as c7",
+                style="red",
+            )
+            return True
+        status = None if raw == "all" else ClaimStatus(raw)
+        # Load every piece of store data before printing so background output can't interleave.
+        every_claim = {claim.id: claim for claim in await self.store.claims()}
+        shown = [claim for claim in every_claim.values() if status in (None, claim.status)]
+        if not shown:
+            label = "" if status is None else f"{status.value} "
+            self.echo(f"No {label}claims in this project.")
+            return True
+        entities = await self._load_entities(
+            endpoint
+            for claim in shown
+            for endpoint in endpoints(claim)
+            if endpoint.kind is IdKind.ENTITY
+        )
+
+        table = Table(show_edge=False)
+        for col in ("ID", "Status", "Origin", "Confidence", "Assertion", "Note"):
+            table.add_column(col, no_wrap=col in ("ID", "Status", "Confidence"))
+        for claim in shown:
+            rejected = rejected_endpoints(claim, every_claim)
+            table.add_row(
+                Text(str(claim.id)),
+                Text(claim.status.value),
+                Text(origin(claim)),
+                Text(f"{claim.confidence:.2f}"),
+                Text(_redact(assertion(claim, every_claim, entities))),
+                Text(blocked_reason(rejected) if rejected else "", style="yellow"),
+            )
+        self.print(table)
+        return True
+
+    async def _show_claim(self, text: str) -> bool:
+        try:
+            parsed = VanteId.parse(text)
+        except ValueError:
+            parsed = None
+        if parsed is None or parsed.kind is not IdKind.CLAIM:
+            self.echo(f"{text!r} is not a claim ID; claim IDs look like c7", style="red")
+            return True
+        # Load every piece of store data before printing so background output can't interleave.
+        every_claim = {claim.id: claim for claim in await self.store.claims()}
+        claim = every_claim.get(parsed)
+        if claim is None:
+            self.echo(f"No claim {parsed}. Use /claims all to list claims.", style="red")
+            return True
+        evidence_list = [await self.store.get_evidence(ev) for ev in claim.evidence]
+        entities = await self._load_entities(
+            endpoint for endpoint in endpoints(claim) if endpoint.kind is IdKind.ENTITY
+        )
+
+        kind = "relation" if endpoints(claim) else "entity"
+        summary = assertion(claim, every_claim, entities)
+        self.echo(f"{claim.id} ({kind}, {claim.status.value}): {summary}", style="bold")
+        claim_origin = origin(claim)
+        if claim.originating_investigation is None:
+            claim_origin = f"{UNKNOWN_ORIGIN} (proposed before vante recorded origins)"
+        self.echo(f"Origin: {claim_origin}")
+        self.echo(f"Confidence: {claim.confidence:.2f}")
+        self.echo(f"Rationale: {claim.rationale}")
+
+        ev_table = Table(title="Evidence", show_edge=False)
+        for col in ("ID", "Investigation", "Kind", "Source"):
+            ev_table.add_column(col, no_wrap=col in ("ID", "Kind"))
+        for ev in evidence_list:
+            ev_table.add_row(
+                Text(str(ev.id)),
+                Text(ev.record.investigation),
+                Text(ev.kind.value),
+                Text(_redact(_format_evidence_summary(ev))),
+            )
+        self.print(ev_table)
+
+        if endpoints(claim):
+            ends = Table(title="Endpoints", show_edge=False)
+            for col in ("End", "Entity", "State"):
+                ends.add_column(col)
+            for end, endpoint in zip(("source", "target"), endpoints(claim), strict=True):
+                ends.add_row(
+                    Text(end),
+                    Text(_redact(endpoint_label(endpoint, every_claim, entities))),
+                    Text(endpoint_state(endpoint, every_claim, entities)),
+                )
+            self.print(ends)
+            rejected = rejected_endpoints(claim, every_claim)
+            if rejected:
+                self.echo(blocked_reason(rejected).capitalize() + ".", style="yellow")
+        self.echo(f"Decision: {decision(claim)}")
         return True
 
     async def _cmd_status(self, args: list[str]) -> bool:

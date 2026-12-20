@@ -33,6 +33,9 @@ An identifier for one claim proposal within its **originating investigation**. R
 **Equivalent claim**:
 The same assertion on exactly the same evidence. Compare hard identifiers by normalized key and relations by their endpoints and type. Attributes must match. Only a retry can identify a soft entity claim, since one message may mention two people with the same name.
 
+**Blocked claim**:
+A proposed relation **claim** with a rejected entity claim as an endpoint. It stays proposed and visible, with an explanation, and can't be confirmed. Rejection never cascades to it.
+
 **Acting investigation**:
 The **investigation** in which the analyst confirmed or rejected a project claim.
 
