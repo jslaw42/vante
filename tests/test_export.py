@@ -125,6 +125,7 @@ async def test_an_adapter_run_is_exported_with_every_field_and_its_artifact_hash
     assert evidence == {
         "id": "v2",
         "kind": "adapter_run",
+        "lead": None,
         "investigation": "acme",
         "adapter": "dns",
         "adapter_version": vante.__version__,

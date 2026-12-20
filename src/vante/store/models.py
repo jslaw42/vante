@@ -291,7 +291,8 @@ class Snapshot:
     `seeds` maps each investigation's name to its seeds' entity IDs in the
     order they were added, following redirects. `entities` holds only current
     entities; `redirects` maps each merged-away entity ID to the entity it was
-    merged into. Every list is oldest first.
+    merged into. `run_leads` maps adapter run evidence IDs to the IDs of the
+    leads that produced them. Every list is oldest first.
     """
 
     investigations: list[Investigation]
@@ -300,4 +301,5 @@ class Snapshot:
     redirects: dict[VanteId, VanteId]
     relations: list[StoredRelation]
     evidence: list[Evidence]
+    run_leads: dict[VanteId, VanteId]
     claims: list[Claim]

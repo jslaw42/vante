@@ -228,7 +228,6 @@ def test_m3_walking_skeleton(
         assert set(fact["evidence"]) <= evidence
 
 
-@pytest.mark.xfail(strict=True, reason="#123: the JSON export omits each adapter run's lead")
 def test_export_links_adapter_runs_to_l1(supervised_loop: dict[str, Any]) -> None:
     document = supervised_loop
     runs = [ev for ev in document["evidence"] if ev["kind"] == "adapter_run"]

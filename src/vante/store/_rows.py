@@ -754,5 +754,9 @@ def snapshot(conn: sqlite3.Connection) -> Snapshot:
         },
         relations=[relation(conn, n) for n in ids("SELECT id FROM relations ORDER BY id")],
         evidence=[evidence(conn, n) for n in ids("SELECT id FROM evidence ORDER BY id")],
+        run_leads={
+            VanteId(IdKind.EVIDENCE, row["evidence_id"]): VanteId(IdKind.LEAD, row["lead_id"])
+            for row in conn.execute("SELECT evidence_id, lead_id FROM lead_runs")
+        },
         claims=[claim(conn, n) for n in ids("SELECT id FROM claims ORDER BY id")],
     )
