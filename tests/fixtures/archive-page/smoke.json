@@ -1,0 +1,12 @@
+{
+  "replay": "replay.json",
+  "input": {
+    "contract_version": "1.2",
+    "inputs": [
+      {"id": "e1", "type": "url", "value": "https://example.com/"},
+      {"id": "e2", "type": "url", "value": "https://example.com/no-such-page"}
+    ],
+    "settings": {}
+  },
+  "tool": ["/opt/venv/bin/trafilatura", "--version"]
+}

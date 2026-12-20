@@ -1,0 +1,30 @@
+{
+  "exchanges": [
+    {
+      "url": "https://web.archive.org/cdx/search/cdx?url=https%3A%2F%2Fexample.com%2F&output=json&fl=timestamp%2Coriginal%2Cmimetype%2Cstatuscode%2Cdigest%2Clength&filter=statuscode%3A200&filter=mimetype%3A%28text%2Fhtml%7Capplication%2Fxhtml%5C%2Bxml%29&limit=-1",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "cdx-example.com.json"
+    },
+    {
+      "url": "https://web.archive.org/web/20261220040505id_/https://example.com/",
+      "status": 200,
+      "headers": {
+        "Content-Type": "text/html; charset=utf-8",
+        "Content-Encoding": "gzip",
+        "Memento-Datetime": "Sun, 20 Dec 2026 04:05:05 GMT"
+      },
+      "body": "capture-example.com.html.gz"
+    },
+    {
+      "url": "https://web.archive.org/cdx/search/cdx?url=https%3A%2F%2Fexample.com%2Fno-such-page&output=json&fl=timestamp%2Coriginal%2Cmimetype%2Cstatuscode%2Cdigest%2Clength&filter=statuscode%3A200&filter=mimetype%3A%28text%2Fhtml%7Capplication%2Fxhtml%5C%2Bxml%29&limit=-1",
+      "status": 200,
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": "cdx-missing.json"
+    }
+  ]
+}

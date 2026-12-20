@@ -1,0 +1,15 @@
+# archive-page: the newest Internet Archive capture of a URL and its text. Reading the archive
+# touches nothing the subject owns, so it is passive even for a subject host (ADR-0033).
+accepts = ["url"]
+produces = ["url"]
+scope = "passive"
+batch = true
+timeout = 600
+proxy = true
+required_keys = []
+
+[resources]
+memory = "512m"
+cpus = 1
+pids = 64
+tmpfs_size = "64m"

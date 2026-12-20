@@ -345,6 +345,14 @@ _Avoid_: Shim, glue script, entrypoint
 Running a wrapper over recorded tool output instead of the tool, so golden tests and an image's smoke test need no network.
 _Avoid_: Dry run, mock run
 
+**Archive capture**:
+A copy of a page as the Internet Archive recorded it at one time, named by its 14-digit timestamp and the URL captured. `archive-page` reads the newest one with status 200 and an HTML type, raw, without the Wayback Machine's rewriting, so reading it touches nothing the subject owns.
+_Avoid_: Snapshot, cached page
+
+**Extracted text**:
+A page's main text, as trafilatura takes it from a page capture, kept as a `text/plain` artifact next to the capture. It is **untrusted text**; agents read it by evidence ID.
+_Avoid_: Page content, scraped text
+
 **Native adapter**:
 An adapter that runs inside vante itself: it queries a plain HTTP API (for example RDAP or crt.sh), or, like email-domain, derives its results from its input alone without any network.
 _Avoid_: Built-in tool, API plugin

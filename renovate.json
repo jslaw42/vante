@@ -34,6 +34,11 @@
       "automerge": true
     },
     {
+      "description": "One PR moves trafilatura in archive-page's Dockerfile (ARG TOOL_VERSION) and its hashed requirements.txt, which must agree",
+      "matchPackageNames": ["trafilatura"],
+      "groupName": "trafilatura"
+    },
+    {
       "description": "One PR for the astral toolchain so ruff and ty move together",
       "matchPackageNames": ["ruff", "ty", "uv", "astral-sh/setup-uv"],
       "groupName": "astral toolchain"
