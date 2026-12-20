@@ -25,7 +25,7 @@ from langsmith import tracing_context
 
 from vante.agents.thinking import Thoughts, without_reasoning
 from vante.config import ModelRole
-from vante.llm import UNREPORTED_TOKENS
+from vante.llm import UNREPORTED_TOKENS, error_chain
 from vante.redaction import process_redactor
 from vante.schema import VanteId
 from vante.store import Store
@@ -293,7 +293,17 @@ _CONTEXT_LIMIT_WORDING = re.compile(
     r"|input tokens exceed",
     re.IGNORECASE,
 )
-_BAD_REQUEST_STATUSES = frozenset({400, 413})
+REJECTED_REQUEST_STATUSES = frozenset({400, 413, 422})
+"""What a provider answers when it won't take a request as sent, such as a conversation in a
+shape or of a length its model doesn't accept."""
+
+
+def is_rejected_request(error: BaseException) -> bool:
+    """Whether the provider refused `error`'s request as such, anywhere along its causes."""
+    return any(
+        getattr(cause, "status_code", None) in REJECTED_REQUEST_STATUSES
+        for cause in error_chain(error)
+    )
 
 
 def is_context_limit_error(error: BaseException) -> bool:
@@ -301,7 +311,7 @@ def is_context_limit_error(error: BaseException) -> bool:
     if isinstance(error, ContextOverflowError):
         return True
     status = getattr(error, "status_code", None)
-    return status in _BAD_REQUEST_STATUSES and bool(_CONTEXT_LIMIT_WORDING.search(str(error)))
+    return status in REJECTED_REQUEST_STATUSES and bool(_CONTEXT_LIMIT_WORDING.search(str(error)))
 
 
 _CONTEXT_LIMIT_ADVICE = {

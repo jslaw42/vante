@@ -50,6 +50,7 @@ from vante.agents import (
     finish_shielded,
     has_pending_reports,
     investigation_thread_id,
+    is_rejected_request,
     observe_thinking,
     observe_tokens,
     open_checkpointer,
@@ -659,7 +660,7 @@ class Session:
         except Exception as error:
             detail = str(error) or type(error).__name__
             self.echo(f"Lead agent: {detail} Check your provider with `vante setup`.", style="red")
-            if self.earlier_model is not None and _rejected_request(error):
+            if self.earlier_model is not None and is_rejected_request(error):
                 # The history may be what the new model refused; it stays, never deleted.
                 self.echo(
                     f"vante kept the conversation held with {self.earlier_model}; if "
@@ -1415,28 +1416,11 @@ class Session:
             await self.dispatcher.cancel_all()
 
 
-_REJECTED_REQUEST_STATUSES = frozenset({400, 413, 422})
-"""What a provider answers when it won't take a request as sent, such as a conversation in a
-shape or of a length its model doesn't accept."""
-
-
 def _alias(model: str) -> str | None:
     try:
         return parse_model_id(model)[0]
     except ValueError:
         return None
-
-
-def _rejected_request(error: BaseException) -> bool:
-    """Whether the provider refused `error`'s request as such, anywhere along its causes."""
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if getattr(current, "status_code", None) in _REJECTED_REQUEST_STATUSES:
-            return True
-        current = current.__cause__ or current.__context__
-    return False
 
 
 def _format_evidence_summary(evidence: Evidence) -> str:

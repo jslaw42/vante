@@ -1797,6 +1797,15 @@ class _ProviderError(Exception):
             ),
             id="local-server-wording",
         ),
+        pytest.param(
+            _ProviderError(
+                "Error code: 422 - Input validation error: `inputs` tokens + `max_new_tokens` "
+                "must be <= 8192. Given: 9000 `inputs` tokens and 512 `max_new_tokens`; "
+                "too many tokens",
+                422,
+            ),
+            id="unprocessable",
+        ),
     ],
 )
 async def test_chat_turn_turns_a_context_limit_error_into_advice(

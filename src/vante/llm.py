@@ -406,7 +406,7 @@ def _retry_wait(error: BaseException, retries: int) -> float | None:
     if retries >= len(RETRY_WAIT):
         return None
     wait = RETRY_WAIT[retries]
-    for cause in _causes(error):
+    for cause in error_chain(error):
         if isinstance(cause, openai.APIStatusError):
             if cause.status_code not in _RETRIED_STATUSES:
                 return None
@@ -419,7 +419,7 @@ def _retry_wait(error: BaseException, retries: int) -> float | None:
     return None
 
 
-def _causes(error: BaseException) -> Iterator[BaseException]:
+def error_chain(error: BaseException) -> Iterator[BaseException]:
     """`error` and the exceptions it was raised from, outermost first."""
     seen: set[int] = set()
     current: BaseException | None = error
