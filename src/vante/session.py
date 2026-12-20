@@ -665,10 +665,17 @@ class Session:
     def _scope_label(self, lead: Lead) -> str:
         """A lead's scope, marked when the investigation scope doesn't permit it (ADR-0031)."""
         waiting = lead.state in (LeadState.PROPOSED, LeadState.APPROVED, LeadState.FAILED)
-        refusal = scope_refusal(lead.scope, allow_active=self.config.allow_active)
-        if waiting and refusal is not None:
-            return f"{lead.scope.value} (not permitted)"
-        return lead.scope.value
+        if not waiting:
+            return lead.scope.value
+        current = next(
+            (c.scope for c in self.capabilities if c.specialist.name == lead.specialist),
+            lead.scope,
+        )
+        if scope_refusal(current, allow_active=self.config.allow_active) is not None:
+            return f"{current.value} (not permitted)"
+        if current is Scope.ACTIVE and lead.scope is Scope.PASSIVE:
+            return "active (widened)"
+        return current.value
 
     def _investigation_scope(self) -> str:
         if self.config.allow_active:
@@ -1002,7 +1009,7 @@ class Session:
         for a fresh approval, so no approval given for the narrower scope covers it.
         """
         if current is None:
-            return None  # An unknown specialist fails the lead without running anything.
+            return scope_refusal(lead.scope, allow_active=self.config.allow_active)
         reason = hold_reason(lead, current, allow_active=self.config.allow_active)
         if reason is not None and lead.scope is not current:
             await tx.hold_lead(lead.id, scope=current, reason=reason)

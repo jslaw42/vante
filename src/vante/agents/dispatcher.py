@@ -42,7 +42,7 @@ from vante.container_runner import ContainerCli, DockerCli, PullError
 from vante.progress import JobProgress
 from vante.project import INVESTIGATIONS_DIR
 from vante.redaction import process_redactor, sync_redactor
-from vante.schema import VanteId
+from vante.schema import Scope, VanteId
 from vante.specialists import (
     SessionPulls,
     Specialist,
@@ -340,10 +340,21 @@ class LeadDispatcher:
         if specialist is None:
             return  # An unknown specialist fails the lead without running anything.
         current = specialist_scope(specialist, self._registry)
-        reason = hold_reason(lead, current, allow_active=config.allow_active)
+        allowed = config.allow_active
+        if current is Scope.ACTIVE and allowed and self._config is not None:
+            # A session snapshot cannot outlive a revocation. Never grant new permissions
+            # or change providers as a side effect of this check.
+            allowed = load_config(
+                project_dir=self._project,
+                investigation_dir=self._project / INVESTIGATIONS_DIR / lead.investigation,
+            ).allow_active
+        reason = hold_reason(lead, current, allow_active=allowed)
         if reason is None:
             return
         async with self._store.write() as tx:
+            latest = await tx.get_lead(lead.id)
+            if latest.state is not LeadState.APPROVED:
+                raise LeadDispatchError(f"lead {lead.id} is {latest.state.value}, not approved")
             await tx.hold_lead(lead.id, scope=current, reason=reason)
         raise LeadHeldError(lead.id, process_redactor().redact_text(reason))
 

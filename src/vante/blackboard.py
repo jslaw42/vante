@@ -55,7 +55,7 @@ def hold_reason(lead: Lead, current: Scope, *, allow_active: bool) -> str | None
     """
     refusal = scope_refusal(current, allow_active=allow_active)
     if lead.scope is Scope.PASSIVE and current is Scope.ACTIVE:
-        since = "proposed" if lead.state is LeadState.PROPOSED else "approved"
+        since = "approved" if lead.state is LeadState.APPROVED else "proposed"
         widened = (
             f"specialist {lead.specialist!r} widened from passive to active scope since "
             f"{lead.id} was {since}; review it again"
@@ -125,7 +125,7 @@ class Blackboard:
     max_depth: int
     """The deepest lead the blackboard proposes; seeds are depth 0."""
     allow_active: bool = False
-    """The investigation scope: whether it includes active leads (ADR-0031)."""
+    """The investigation scope: whether it permits active collection (ADR-0031)."""
 
     @classmethod
     def from_config(

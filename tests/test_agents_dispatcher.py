@@ -1146,6 +1146,8 @@ async def test_a_lead_outside_its_scope_is_held_for_review_before_any_call(
             project=project,
             store=store,
             checkpointer=checkpointer,
+            # Simulate a session opened before permission was revoked on disk.
+            config=Config(allow_active=True) if not allowed else None,
             registry=active_subfinder_registry(tmp_path),
             containers=containers,
             transport=refusing_transport(requests),

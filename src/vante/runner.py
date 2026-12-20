@@ -48,7 +48,7 @@ from vante.adapters.registry import (
     UnknownAdapterError,
     bundled_registry,
 )
-from vante.blackboard import Blackboard
+from vante.blackboard import Blackboard, scope_refusal
 from vante.config import Config, load_config
 from vante.container_runner import ContainerCli, DockerCli, container_run
 from vante.egress import (
@@ -223,6 +223,9 @@ async def _run_adapter(
                 investigation_dir=project / INVESTIGATIONS_DIR / investigation,
             )
         )
+        refusal = scope_refusal(manifest.scope, allow_active=effective_config.allow_active)
+        if refusal is not None:
+            raise RunnerError(refusal)
         sync_redactor(effective_config)
         for name in manifest.required_keys:
             # Registers a keychain-only key before the run can echo it.

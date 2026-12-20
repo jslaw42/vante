@@ -96,6 +96,9 @@ _Avoid_: Unique key, selector, strong identifier
 A proposed next step: a specialist to run against one or more subject entities, with a rationale and a scope. Lifecycle: proposed → approved → running → done or failed, or dismissed before it runs.
 _Avoid_: Task, suggestion, next step, pivot
 
+**Held for review**:
+A **lead** that requires a fresh analyst decision because its scope widened or the investigation no longer permits it. An approved lead returns to proposed. A proposed or failed lead keeps its state. The audit log records why it was held.
+
 **Open lead**:
 A **lead** that is proposed, approved, running or failed: not yet done or dismissed. An investigation's open leads are its lead backlog.
 _Avoid_: Pending lead, active lead, queue
