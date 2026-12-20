@@ -56,7 +56,7 @@ XML 1.0 are replaced with `U+FFFD`.
 import json
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -235,7 +235,7 @@ def _document(snapshot: Snapshot) -> dict[str, object]:
         "redirects": {str(old): str(new) for old, new in snapshot.redirects.items()},
         "relations": [serialize_relation(relation) for relation in snapshot.relations],
         "evidence": [
-            _export_evidence(evidence, snapshot.run_leads.get(evidence.id))
+            serialize_evidence(evidence, run_leads=snapshot.run_leads)
             for evidence in snapshot.evidence
         ],
         "claims": [serialize_claim(claim) for claim in snapshot.claims],
@@ -268,15 +268,10 @@ def serialize_entity(entity: StoredEntity) -> dict[str, object]:
     }
 
 
-def _export_evidence(evidence: Evidence, lead: VanteId | None) -> dict[str, object]:
-    result = serialize_evidence(evidence)
-    if not isinstance(evidence.record, AnalystInput):
-        result["lead"] = str(lead) if lead is not None else None
-    return result
-
-
-def serialize_evidence(evidence: Evidence) -> dict[str, object]:
-    """Serialize an evidence record to its JSON dict representation, redacting endpoints."""
+def serialize_evidence(
+    evidence: Evidence, *, run_leads: Mapping[VanteId, VanteId] | None = None
+) -> dict[str, object]:
+    """Redact endpoints and include the run's lead when given the export snapshot's links."""
     record = evidence.record
     common = {
         "id": str(evidence.id),
@@ -285,7 +280,7 @@ def serialize_evidence(evidence: Evidence) -> dict[str, object]:
     }
     if isinstance(record, AnalystInput):
         return common | {"investigation": record.investigation, "description": record.description}
-    return common | {
+    result: dict[str, object] = common | {
         "investigation": record.investigation,
         "adapter": record.adapter,
         "adapter_version": record.adapter_version,
@@ -303,6 +298,10 @@ def serialize_evidence(evidence: Evidence) -> dict[str, object]:
             for artifact in record.artifacts
         ],
     }
+    if run_leads is not None:
+        lead = run_leads.get(evidence.id)
+        result["lead"] = str(lead) if lead is not None else None
+    return result
 
 
 def serialize_relation(relation: StoredRelation) -> dict[str, object]:
