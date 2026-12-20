@@ -120,8 +120,6 @@ class ChatTurnResult:
     """Leads the lead agent proposed while answering the analyst."""
     proposed_claims: tuple[Claim, ...] = ()
     """Claims the lead agent proposed or got back from a retry while answering, as stored."""
-    new_claims: tuple[Claim, ...] = ()
-    """The proposed claims this turn stored, without retries, equivalent claims or facts."""
 
 
 @dataclass
@@ -363,7 +361,6 @@ async def chat_turn(
         delivered_report=delivered,
         proposed_leads=tuple(proposed_leads),
         proposed_claims=tuple(claims.proposed),
-        new_claims=tuple(claims.new),
     )
 
 

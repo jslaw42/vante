@@ -192,7 +192,7 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
     (
         "/status",
         "/status",
-        "Show investigation status, models, specialists, leads, usage and outstanding claims",
+        "Show investigation status, models, specialists, leads, usage and proposed claims",
     ),
     ("/help", "/help", "Show available commands"),
     ("/quit", "/quit", "Exit the session (asks before cancelling running jobs)"),
@@ -504,7 +504,11 @@ class Session:
 
     def _announce_claim(self, claim: Claim) -> None:
         """Announce a new claim once, on one line that keeps its ID however narrow."""
-        text = f"  Proposed {claim.id} for review: {short_assertion(claim.asserts)}"
+        summary = " ".join(short_assertion(claim.asserts).splitlines())
+        prefix = f"  Proposed {claim.id} for review"
+        if self.console.width <= len(prefix):
+            prefix = str(claim.id)
+        text = f"{prefix}: {summary}"
         line = Text(_redact(text))
         line.truncate(self.console.width, overflow="ellipsis")
         self._notice_line(line)
@@ -1656,7 +1660,7 @@ class Session:
         self._show_specialists()
         self._show_lead_counts(leads)
         self.echo(_usage_line(totals(await self.store.list_usage(self.investigation))))
-        self.echo(_claims_line(len(await self.store.claims(ClaimStatus.PROPOSED))))
+        self.echo(_claims_line(await self.store.count_claims(ClaimStatus.PROPOSED)))
         active = self.dispatcher.active_leads()
         if active:
             ids = ", ".join(str(lid) for lid in active)

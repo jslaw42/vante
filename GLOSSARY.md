@@ -30,6 +30,9 @@ The **investigation** in which a **claim** was proposed. Its evidence can come f
 **Proposal key**:
 An identifier for one claim proposal within its **originating investigation**. Retrying with that key returns the original claim, including its decision.
 
+**Proposal outcome**:
+Whether a proposal stored a new claim, retried an earlier proposal or reused an equivalent claim. Only a new claim triggers a transcript notice in chat.
+
 **Equivalent claim**:
 The same assertion on exactly the same evidence. Compare hard identifiers by normalized key and relations by their endpoints and type. Attributes must match. Only a retry can identify a soft entity claim, since one message may mention two people with the same name.
 

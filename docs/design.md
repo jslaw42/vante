@@ -46,7 +46,7 @@ From top to bottom, the panel shows:
 - A shaded input between horizontal rules. Short terminals hide the rules to save space. Questions about pulling images or quitting temporarily replace it, then restore the draft.
 - A two-line footer with the lead model, investigation, auto-approve policy and session token total across all roles, then counts of running jobs, queued jobs and proposed leads and a shortcut hint. Narrow terminals truncate it.
 
-During a turn, slash commands run immediately and chat messages queue for the next turn. Each claim the lead agent stores appears once in the transcript as soon as it is stored, held back while a reply streams, as `Proposed c7 for review: person: Jane Doe` cut to one line. Retries, equivalent claims and claims already decided don't appear again. Claims get no panel rows: `/status` counts the project's proposed claims. With empty input, `?` shows shortcuts and Esc interrupts a chat turn just like Ctrl-C (ADR-0022).
+During a turn, slash commands run immediately and chat messages queue for the next turn. Each claim the lead agent stores appears once in the transcript when stored or, if streaming has begun, after the turn ends, as `Proposed c7 for review: person: Jane Doe` cut to one line. Retries, equivalent claims and claims already decided don't appear again. Claims get no panel rows: `/status` counts the project's proposed claims. With empty input, `?` shows shortcuts and Esc interrupts a chat turn just like Ctrl-C (ADR-0022).
 
 When [thinking](#thinking) is enabled, the panel shows up to three dim rows of the reasoning the provider returns, after streaming redaction. The lead agent takes priority, followed by the first active specialist’s reasoning, labelled with its lead ID. Each call has a separate buffer. Completion, failure or interruption clears it. Only a timing line such as `✻ Thought for 6s` enters the transcript. It measures elapsed time from the request to the last reasoning delta.
 
@@ -61,7 +61,7 @@ The analyst chats with the lead agent in plain text and uses slash commands:
 | `/entity <id>`, `/graph [query]` | Inspect the knowledge base |
 | `/claims [all\|confirmed\|rejected\|<id>]`, `/confirm <id>`, `/reject <id> [reason]` | Review project claims |
 | `/seed <type:value>`, `/seed <entity-id>` | Add a seed |
-| `/usage [models\|<lead-id>]`, `/status` | Investigation usage, outstanding claims and role endpoints |
+| `/usage [models\|<lead-id>]`, `/status` | Investigation usage, proposed claims and role endpoints |
 | `/report` | Write a report |
 
 [M4 — Analyst control and knowledge management](m4.md) adds evidence-backed claims from chat, review, explicit seeding, scope checks and offline usage inspection. M5 adds interactive graph exploration and reporting. The CLI already supports `vante graph` and GraphML export.

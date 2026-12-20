@@ -385,7 +385,8 @@ async def test_replaying_a_reply_from_its_checkpoint_returns_the_original_claims
             for messages in (c.checkpoint["channel_values"].get("messages", []) for c in history)
             if messages and isinstance(messages[-1], AIMessage) and messages[-1].tool_calls
         )
-        replay = ClaimProposals(store, "acme")
+        announced: list[str] = []
+        replay = ClaimProposals(store, "acme", on_new=lambda c: announced.append(str(c.id)))
         replay.follow(thread)
         tools = {tool.name: tool for tool in replay.tools()}
         answers = [
@@ -400,7 +401,7 @@ async def test_replaying_a_reply_from_its_checkpoint_returns_the_original_claims
         {"claim": str(jane.id), "status": "rejected", "asserts": "person: Jane Doe"},
     ]
     assert {c.id for c in replay.proposed} == {email.id, jane.id}
-    assert replay.new == []
+    assert announced == []
     assert len(claims) == 2
     assert evidence_after == evidence
 
@@ -437,8 +438,6 @@ async def test_only_genuinely_new_claims_are_announced_once_each(
                 on_claim=lambda claim: announced.append(str(claim.id)),
             )
 
-    assert [str(c.id) for c in first.new_claims] == ["c1"]
     # The rejected c1 comes back unchanged, and repeating the statement returns c2 again.
     assert [str(c.id) for c in second.proposed_claims] == ["c2", "c1"]
-    assert [str(c.id) for c in second.new_claims] == ["c2"]
     assert announced == ["c2"]

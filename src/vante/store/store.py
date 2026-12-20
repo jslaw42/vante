@@ -649,6 +649,10 @@ class Store:
         """
         return await self._read(lambda conn: _rows.claim_decision(conn, claim))
 
+    async def count_claims(self, status: ClaimStatus) -> int:
+        """Count project claims in one state without loading their assertions and evidence."""
+        return await self._read(lambda conn: _rows.count_claims(conn, status))
+
     async def claims(self, status: ClaimStatus | None = None) -> list[Claim]:
         """The claims with this status, or all of them, oldest first."""
         return await self._read(lambda conn: _rows.claims(conn, status))

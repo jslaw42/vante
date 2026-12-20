@@ -130,6 +130,7 @@ async def test_status_counts_outstanding_project_claims_after_decisions_elsewher
             await tx.confirm_claim(claims.jane, investigation="beta")
         async with store.write() as tx:
             await tx.reject_claim(claims.acme_corp, investigation="beta")
+        assert await store.count_claims(ClaimStatus.PROPOSED) == 1
     after = await scripted_session(project, "/status\n")
     async with await Store.open(project) as store, store.write() as tx:
         await tx.reject_claim(claims.employed_by, investigation="beta")
@@ -198,3 +199,25 @@ async def test_claims_can_be_reviewed_while_a_background_job_runs(
     assert "Active jobs: 1 (l1)" in out
     # Claims get no panel of their own: the footer keeps to jobs and leads.
     assert "claim" not in screen.lower()
+
+
+async def test_claim_after_streamed_text_keeps_its_id_in_a_tiny_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = await setup_project(tmp_path)
+    model = ScriptedChatModel(
+        script=[
+            ScriptedTurn(content="Checking", tool_calls=(entity("person", "Jane Doe"),)),
+            "Recorded",
+        ]
+    )
+    install_model(monkeypatch, lambda *_: model)
+    buf = io.StringIO()
+    out = await scripted_session(
+        project,
+        "Jane Doe\n",
+        ("Recorded", ""),
+        capture=(Console(file=buf, width=12, no_color=True), buf),
+    )
+    assert out.count("c1") == 1
+    assert out.index("Checking") < out.index("Recorded") < out.index("c1")

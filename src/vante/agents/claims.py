@@ -87,8 +87,7 @@ class ClaimProposals:
     """`propose_entity` and `propose_relation` for one chat turn in one investigation.
 
     Call `follow` with the thread's messages before running a reply's tool calls. `proposed`
-    lists the claims the tools returned this turn, in order and without repeats. `new` lists
-    only the claims they stored: a retry, an equivalent claim or an existing fact is not new.
+    lists the claims the tools returned this turn, in order and without repeats.
     `on_new` hears of each new claim once its proposal has committed.
     """
 
@@ -104,7 +103,6 @@ class ClaimProposals:
         self._on_new = on_new
         self._reply: _Reply | None = None
         self.proposed: list[Claim] = []
-        self.new: list[Claim] = []
 
     def follow(self, messages: Sequence[BaseMessage]) -> None:
         """Take the latest analyst message and model reply from the thread as checkpointed."""
@@ -221,10 +219,8 @@ class ClaimProposals:
         claim = proposal.claim
         if all(c.id != claim.id for c in self.proposed):
             self.proposed.append(claim)
-        if proposal.outcome is ProposalOutcome.NEW:
-            self.new.append(claim)
-            if self._on_new is not None:
-                self._on_new(claim)
+        if proposal.outcome is ProposalOutcome.NEW and self._on_new is not None:
+            self._on_new(claim)
         return _payload(
             {
                 "claim": str(claim.id),
