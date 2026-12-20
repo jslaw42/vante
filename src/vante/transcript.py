@@ -16,7 +16,7 @@ from textual.widgets import Static
 _ACCENT = Style(color="cyan")
 
 # Long sessions stay responsive by keeping only the newest entries as widgets.
-MOUNTED_ENTRIES = 500
+_MOUNTED_ENTRIES = 500
 
 _LOGO: tuple[tuple[str, str], ...] = (
     ("    ___     ", "bold cyan"),
@@ -139,16 +139,16 @@ class TranscriptView(VerticalScroll, can_focus=False):
     def follow(self) -> None:
         """Jump to the newest entry and follow new output again."""
         self.scroll_end(animate=False)
-        self._count_unseen(0)
+        self._set_unseen(0)
 
     @override
     def watch_scroll_y(self, old_value: float, new_value: float) -> None:
         super().watch_scroll_y(old_value, new_value)
         if self.following:
-            self._count_unseen(0)
+            self._set_unseen(0)
             self._trim()
 
-    def _count_unseen(self, count: int) -> None:
+    def _set_unseen(self, count: int) -> None:
         if count != self.unseen:
             self.unseen = count
             self.post_message(self.Unseen())
@@ -161,12 +161,12 @@ class TranscriptView(VerticalScroll, can_focus=False):
         if self.following:
             self._trim()
         else:
-            self._count_unseen(self.unseen + 1)
+            self._set_unseen(self.unseen + 1)
 
     def _trim(self) -> None:
         """Drop the oldest entries, but never from under a held reading position."""
         entries = [child for child in self.children if child is not self._trimmed]
-        excess = len(entries) - MOUNTED_ENTRIES
+        excess = len(entries) - _MOUNTED_ENTRIES
         if excess <= 0:
             return
         self.remove_children(entries[:excess])

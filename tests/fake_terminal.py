@@ -62,19 +62,21 @@ class Script:
         async def run(app: SessionApp, start: Callable[[], Awaitable[None]]) -> None:
             async with app.run_test(size=(min(console.width, output.columns), 40)) as pilot:
                 task = asyncio.ensure_future(start())
-                count = 0
+                # Trimming drops the oldest entries, so remember printed ones rather than a count.
+                printed: set[Static] = set()
                 last = ""
                 try:
                     while True:
                         finished = task.done()
-                        entries = app.transcript.query(Static)
-                        for entry in list(entries)[count:]:
+                        for entry in app.transcript.query(Static):
+                            if entry in printed:
+                                continue
                             if entry.styles.margin.top:
                                 console.line()
                             console.print(entry.content)
                             if entry.styles.margin.bottom:
                                 console.line()
-                            count += 1
+                            printed.add(entry)
                         slots = [w for w in app.screen.query(Static) if w.id and w.display]
                         screen = "\n".join(
                             w.content.plain for w in slots if isinstance(w.content, Text)

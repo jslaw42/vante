@@ -25,7 +25,7 @@ from vante.transcript import TranscriptView
 _SHORTCUTS = (
     "/ for commands · tab to complete · ↑/↓ for history · ctrl+j to toggle jobs\n"
     "ctrl+c to clear input · esc or ctrl+c to discard chat · ctrl+d to quit\n"
-    "pgup/pgdn or wheel to scroll · option-drag or shift-drag to select text"
+    "option-drag or shift-drag to select text"
 )
 
 
@@ -308,7 +308,7 @@ class SessionApp(App[None], inherit_bindings=False):
             self.redraw()
             if drop_typeahead:
                 # The provider disclosure or merge preview must accompany the question.
-                self.transcript.scroll_end(animate=False)
+                self.transcript.follow()
             await self.wait_for_refresh()
             # Key events may still be in Textual's event queue when consent becomes visible.
             since = time.monotonic() if default or drop_typeahead else 0

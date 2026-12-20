@@ -371,9 +371,12 @@ async def test_expanded_jobs_and_disclosures_are_visible() -> None:
         app.pause()
         assert await reading is None
         app.transcript.notice(Text("Provider details"))
+        await pilot.pause()
+        assert rows(app, "unseen") == "↓ 1 new"
         question = asyncio.create_task(app.ask("Approve?", default=False, drop_typeahead=True))
         await pilot.pause()
         assert app.transcript.scroll_y == app.transcript.max_scroll_y
+        assert not app.query_one("#unseen").display
         await pilot.press("n", "enter")
         assert not await question
 
