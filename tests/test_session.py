@@ -813,7 +813,8 @@ def test_session_completer_completes_commands_arguments_and_vante_ids() -> None:
     assert texts("/jobs l1 ") == []
     assert texts("/cancel l") == ["l2"]
     assert "/usage" in texts("/us")
-    assert texts("/usage ") == ["models", "l1", "l2"]
+    assert texts("/usage ") == ["models", "adapters", "l1", "l2"]
+    assert texts("/usage a") == ["adapters"]
     assert texts("/usage m") == ["models"]
     assert texts("/usage l") == ["l1", "l2"]
     assert "/claims" in texts("/cl")

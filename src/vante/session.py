@@ -115,10 +115,12 @@ from vante.specialists import (
 )
 from vante.store import (
     Actor,
+    AdapterRun,
     AnalystInput,
     Claim,
     ClaimStatus,
     Evidence,
+    EvidenceKind,
     InvalidTransitionError,
     Investigation,
     Lead,
@@ -133,7 +135,15 @@ from vante.store import (
 )
 from vante.tools import format_size
 from vante.transcript import ClaimNotice, Reply, Transcript, reply_markdown, session_header
-from vante.usage import PARTIAL_NOTE, UsageTotals, by_model, by_role, totals
+from vante.usage import (
+    PARTIAL_NOTE,
+    PARTIAL_SUBJECTS_NOTE,
+    UsageTotals,
+    by_adapter,
+    by_model,
+    by_role,
+    totals,
+)
 
 HISTORY_NAME = ".history"
 """Per-investigation REPL history filename under `<project>/investigations/<name>/`."""
@@ -195,8 +205,8 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "/usage",
-        "/usage [models|<l-id>]",
-        "Show LLM calls and tokens by role, by endpoint and model, or for one lead",
+        "/usage [models|adapters|<l-id>]",
+        "Show LLM calls and tokens by role, by endpoint and model or for one lead, or adapter runs",
     ),
     (
         "/status",
@@ -292,8 +302,9 @@ class VanteCompleter(Completer):
             return
 
         if command == "/usage" and arg_index == 0:
-            if "models".startswith(word.lower()):
-                yield Completion("models", start_position=-len(word))
+            for opt in ("models", "adapters"):
+                if opt.startswith(word.lower()):
+                    yield Completion(opt, start_position=-len(word))
             yield from self._complete_ids(word, include_entities=False, include_leads=True)
             return
 
@@ -1772,7 +1783,10 @@ class Session:
 
     async def _cmd_usage(self, args: list[str]) -> bool:
         if len(args) > 1:
-            self.echo("Usage: /usage [models|<lead-id>]", style="red")
+            self.echo("Usage: /usage [models|adapters|<lead-id>]", style="red")
+            return True
+        if args and args[0].lower() == "adapters":
+            await self._show_adapter_usage()
             return True
         if args and args[0].lower() != "models":
             lead = await self._lead_in_investigation(args[0])
@@ -1800,6 +1814,41 @@ class Session:
         rows = [([role], sums) for role, sums in by_role(records)]
         self._print_usage(["Role"], rows, totals(records))
         return True
+
+    async def _show_adapter_usage(self) -> None:
+        """Runs, subjects, failed and rate-limited subjects per adapter in this investigation."""
+        evidence = await self.store.list_evidence(
+            investigation=self.investigation, kind=EvidenceKind.ADAPTER_RUN
+        )
+        runs = [e.record for e in evidence if isinstance(e.record, AdapterRun)]
+        if not runs:
+            self.echo("No adapter runs recorded for this investigation.")
+            return
+        table = Table(show_edge=False)
+        table.add_column("Adapter")
+        for column in ("Runs", "Subjects", "Failed", "Rate limited"):
+            table.add_column(column, justify="right")
+        partial = False
+        for name, usage in by_adapter(runs):
+            subjects = f"{len(usage.subjects):,}"
+            if usage.subjects_unknown:
+                partial = True
+                subjects += " (partial)"
+            counts = (
+                f"{usage.runs:,}",
+                subjects,
+                f"{len(usage.failed):,}",
+                f"{len(usage.rate_limited):,}",
+            )
+            table.add_row(Text(_redact(name)), *(Text(count) for count in counts))
+        self.print(table)
+        self.echo(
+            "Failed and rate limited count subjects an adapter reported so at least once. "
+            "Runs that failed as a whole stored nothing and aren't counted.",
+            style="dim",
+        )
+        if partial:
+            self.echo(PARTIAL_SUBJECTS_NOTE, style="dim")
 
     def _print_usage(
         self, labels: list[str], rows: list[tuple[list[str], UsageTotals]], total: UsageTotals

@@ -444,6 +444,7 @@ class _Batch:
             endpoint=None if run.endpoint is None else redact_url(run.endpoint),
             exit_status=run.exit_status,
             outcomes=tuple(self.outcomes.values()),
+            subjects=tuple(entity.id for entity in run.inputs),
             artifacts=artifacts,
         )
 

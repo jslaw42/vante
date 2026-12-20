@@ -7,7 +7,15 @@ from pathlib import Path
 import pytest
 
 from vante.schema import EntityType, IdKind, RelationType, Scope, VanteId
-from vante.store import Actor, AnalystInput, ClaimStatus, LeadState, Store, UnknownIdError
+from vante.store import (
+    Actor,
+    AdapterRun,
+    AnalystInput,
+    ClaimStatus,
+    LeadState,
+    Store,
+    UnknownIdError,
+)
 from vante.store._db import _statements
 
 
@@ -394,3 +402,27 @@ async def test_existing_account_aliases_keep_citations_and_one_key(tmp_path: Pat
         assert account.evidence == (VanteId.parse("v1"),)
         [other] = await store.find_entities(EntityType.ACCOUNT, "X:B")
         assert other.normalized_key == "twitter:B"
+
+
+async def test_adapter_runs_recorded_before_subjects_were_kept_have_none(tmp_path: Path) -> None:
+    _build_m1_database(tmp_path)
+    with sqlite3.connect(tmp_path / "vante.db") as conn:
+        conn.execute(
+            """
+            INSERT INTO evidence (
+                id, kind, investigation_id, recorded_at, adapter, adapter_version,
+                contract_version, command, started_at, ended_at, egress, exit_status
+            )
+            VALUES (
+                2, 'adapter_run', 1, '2026-01-01T00:03:00+00:00', 'dns', '0.1.0', '1.0',
+                'dns 0.1.0 on e1 (domain:example.com)', '2026-01-01T00:02:00+00:00',
+                '2026-01-01T00:02:01+00:00', 'direct', 0
+            )
+            """
+        )
+    conn.close()
+    async with await Store.open(tmp_path) as store:
+        run = (await store.get_evidence(VanteId.parse("v2"))).record
+
+    assert isinstance(run, AdapterRun)
+    assert run.subjects == ()

@@ -7,9 +7,15 @@ and `finish(report)`. Specialists have no ``propose_lead`` tool: next steps go i
 report and the lead agent decides (ADR-0022).
 
 Refusals from `run_adapter` (an adapter outside the effective allowlist for starting, an
-entity outside the lead's subjects, or an adapter failure) are returned to the model as tool
-messages rather than raised, with secrets redacted (ADR-0014). Subjects whose type an adapter
-doesn't accept are skipped and named with the reason in the run summary.
+entity outside the lead's subjects, an adapter cut off by a rate limit, or an adapter failure)
+are returned to the model as tool messages rather than raised, with secrets redacted
+(ADR-0014). Subjects whose type an adapter doesn't accept are skipped and named with the reason
+in the run summary, and so are the subjects an adapter reported failed or rate limited.
+
+An adapter that reports a subject rate limited is cut off for the rest of the lead: the run
+summary says so, later calls to it are refused with the reason, and a one-subject adapter
+doesn't go on to the lead's other subjects. The cut-off is read back from the lead's runs, so
+it holds when an interrupted lead resumes. vante sets no budget of its own (ADR-0030).
 
 A reply with an invalid tool call (an unknown tool, or malformed or schema-violating
 arguments) runs none of its calls; the model gets the errors and one corrective turn, which
@@ -22,7 +28,7 @@ checkpoint in which every tool call has its result (no dangling tool calls).
 """
 
 import json
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -71,9 +77,9 @@ from vante.progress import track_step
 from vante.redaction import process_redactor, redacting_errors, sync_redactor
 from vante.runner import AdapterRunResult
 from vante.runner import run_adapter as runner_run_adapter
-from vante.schema import IdKind, InvalidIdentifierError, VanteId
+from vante.schema import IdKind, InvalidIdentifierError, SubjectOutcomeRecord, VanteId
 from vante.specialists import AdapterCapability, SpecialistCapabilities
-from vante.store import Lead, Store, StoredEntity, StoreError, UnknownIdError
+from vante.store import AdapterRun, Lead, Store, StoredEntity, StoreError, UnknownIdError
 
 STEP_LIMIT_ERROR = "step limit"
 """Error recorded when a specialist exhausts its `max_steps` budget without calling `finish`."""
@@ -180,6 +186,7 @@ async def run_specialist(
         store=store,
         lead=lead,
         subjects=subjects,
+        cut_off=await _rate_limited_adapters(store, lead),
         capabilities=capabilities,
         config=config,
         registry=effective_registry,
@@ -450,12 +457,38 @@ def _build_finish_tool(recorded_reports: list[str]) -> BaseTool:
     )
 
 
+async def _rate_limited_adapters(store: Store, lead: Lead) -> dict[str, str]:
+    """The adapters the lead's runs so far cut off, each with the reason the model is given."""
+    cut_off: dict[str, str] = {}
+    for evidence in lead.runs:
+        run = (await store.get_evidence(evidence)).record
+        if isinstance(run, AdapterRun) and run.adapter not in cut_off:
+            limited = _rate_limited(run.outcomes)
+            if limited:
+                cut_off[run.adapter] = _cut_off_reason(run.adapter, limited, evidence)
+    return cut_off
+
+
+def _rate_limited(outcomes: Iterable[SubjectOutcomeRecord]) -> list[VanteId]:
+    return [o.subject for o in outcomes if o.status == "rate_limited"]
+
+
+def _cut_off_reason(adapter: str, limited: Sequence[VanteId], evidence: VanteId) -> str:
+    subjects = ", ".join(str(subject) for subject in limited)
+    return (
+        f"{adapter} is rate limited for the rest of this lead: it reported {subjects} rate "
+        f"limited in {evidence}, after backing off and retrying. Don't call it again in this "
+        "lead; name the subjects it didn't cover in your report so a later lead can retry them."
+    )
+
+
 def _build_run_adapter_tool(
     *,
     project: Path,
     store: Store,
     lead: Lead,
     subjects: Sequence[StoredEntity],
+    cut_off: dict[str, str],
     capabilities: SpecialistCapabilities,
     config: Config,
     registry: Registry,
@@ -475,6 +508,8 @@ def _build_run_adapter_tool(
                     _adapter_refusal(name, declared_by_name, sorted(starting_by_name))
                 )
             )
+        if name in cut_off:
+            raise ToolException(redactor.redact_text(cut_off[name]))
         if not entity_ids:
             raise ToolException("entity_ids must contain at least one subject entity ID")
 
@@ -498,6 +533,7 @@ def _build_run_adapter_tool(
         ]
 
         results: list[AdapterRunResult] = []
+        attempted = 0
         try:
             with redacting_errors():
                 batches: list[list[VanteId]] = (
@@ -506,6 +542,7 @@ def _build_run_adapter_tool(
                     else [[e.id] for e in eligible]
                 )
                 for batch in batches:
+                    attempted += len(batch)
                     result = await runner_run_adapter(
                         project,
                         name,
@@ -520,6 +557,10 @@ def _build_run_adapter_tool(
                         config=config,
                     )
                     results.append(result)
+                    limited = _rate_limited(result.summary.outcomes)
+                    if limited:
+                        cut_off[name] = _cut_off_reason(name, limited, result.summary.evidence)
+                        break
         except (RunnerError, AdapterRunError, IngestError, StoreError) as error:
             message = redactor.redact_text(str(error))
             if not results:
@@ -537,7 +578,11 @@ def _build_run_adapter_tool(
                 "not_run": [str(e.id) for e in eligible[completed + 1 :]],
             }
         else:
-            payload = _run_summary(name, eligible, results)
+            payload = _run_summary(name, eligible[:attempted], results)
+            if name in cut_off:
+                payload["rate_limited"] = cut_off[name]
+                if attempted < len(eligible):
+                    payload["not_run"] = [str(e.id) for e in eligible[attempted:]]
 
         if skipped_entries:
             payload["skipped"] = skipped_entries
@@ -550,7 +595,9 @@ def _build_run_adapter_tool(
             "Run an allowlisted adapter on one or more of this lead's subject entity IDs. "
             "Stores the run's output through ingest, links the evidence to this lead, and "
             "returns a compact summary (counts and new entity IDs, never raw output). "
-            "Subjects of an unsupported entity type are skipped and named."
+            "Subjects of an unsupported entity type are skipped and named, as are subjects the "
+            "adapter reported failed or rate limited. An adapter that reports a rate limit "
+            "can't be called again in this lead."
         ),
         args_schema=_RunAdapterArgs,
         handle_tool_error=True,
@@ -650,6 +697,11 @@ def _run_summary(
         "merged_entities_count": len(merged_ids),
         "claims_count": claims_count,
     }
+    outcomes = [o for result in results for o in result.summary.outcomes]
+    for status in ("failed", "rate_limited"):
+        reported = [str(o.subject) for o in outcomes if o.status == status]
+        if reported:
+            payload[f"{status}_subjects"] = reported
     if len(new_ids) > MAX_CITED_IDS:
         payload["new_entities_truncated"] = len(new_ids) - MAX_CITED_IDS
     return payload

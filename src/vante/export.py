@@ -28,7 +28,7 @@ as with `vante dev run`.
     {"id", "kind": "adapter_run", "recorded_at", "investigation", "adapter",
      "adapter_version", "contract_version", "image_digest" (null for a native
      adapter), "command", "started_at", "ended_at", "egress", "endpoint",
-     "exit_status", optional "outcomes",
+     "exit_status", optional "subjects" (input entity IDs), optional "outcomes",
      "artifacts": [{"sha256", "media_type"}], "lead": lead ID or null}
   ],
   "claims": [{"id", "status": "proposed" | "confirmed" | "rejected",
@@ -304,6 +304,8 @@ def serialize_evidence(
             for artifact in record.artifacts
         ],
     }
+    if record.subjects:
+        result["subjects"] = [str(subject) for subject in record.subjects]
     if record.outcomes:
         result["outcomes"] = [o.model_dump(mode="json") for o in record.outcomes]
     if run_leads is not None:

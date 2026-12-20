@@ -181,6 +181,7 @@ def evidence(conn: sqlite3.Connection, row_number: int) -> Evidence:
             outcomes=tuple(
                 SubjectOutcomeRecord.model_validate(o) for o in json.loads(row["outcomes"])
             ),
+            subjects=tuple(VanteId.parse(s) for s in json.loads(row["subjects"])),
             artifacts=tuple(ArtifactRef(a["sha256"], a["media_type"]) for a in artifacts),
         )
     return Evidence(

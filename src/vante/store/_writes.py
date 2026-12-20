@@ -236,9 +236,10 @@ def _insert_adapter_run(
         """
         INSERT INTO evidence (
             kind, investigation_id, recorded_at, adapter, adapter_version, contract_version,
-            image_digest, command, started_at, ended_at, egress, endpoint, exit_status, outcomes
+            image_digest, command, started_at, ended_at, egress, endpoint, exit_status, outcomes,
+            subjects
         )
-        VALUES ('adapter_run', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES ('adapter_run', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             investigation,
@@ -254,6 +255,7 @@ def _insert_adapter_run(
             redactor.redact_text(run.endpoint) if run.endpoint is not None else None,
             run.exit_status,
             json.dumps([o.model_dump(mode="json") for o in run.outcomes]),
+            json.dumps([str(subject) for subject in run.subjects]),
         ),
     )
     try:

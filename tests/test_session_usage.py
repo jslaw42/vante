@@ -1,5 +1,6 @@
 """Reading recorded LLM token usage in the session: `/usage` and the usage line in `/status`."""
 
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -8,8 +9,8 @@ from fake_terminal import PanelOutput
 from test_session import environment, install_model, scripted_session, setup_project
 
 from vante.project import new_investigation
-from vante.schema import VanteId
-from vante.store import Actor, Lead, Store
+from vante.schema import SubjectOutcomeRecord, VanteId
+from vante.store import Actor, AdapterRun, Lead, Store
 
 __all__ = ["environment"]
 
@@ -109,7 +110,7 @@ async def test_usage_without_records_says_so_and_rejects_extra_arguments(tmp_pat
     out = await scripted_session(project, "/usage\n/usage models extra\n")
 
     assert "No LLM usage recorded for this investigation." in out
-    assert "Usage: /usage [models|<lead-id>]" in out
+    assert "Usage: /usage [models|adapters|<lead-id>]" in out
 
 
 async def test_usage_models_separates_endpoint_configured_and_reported_model(
@@ -200,3 +201,81 @@ async def test_usage_and_status_read_offline_without_a_lead_model(
     assert row(out, "lead")[1:] == ["1", "12", "3", "15"]
     assert [ENDPOINT, "gw:route-a", "not reported", "1", "12", "3", "15"] in table_rows(out)
     assert "LLM usage: 1 call · input 12 · output 3 · total 15 tokens" in out
+
+
+async def record_run(
+    project: Path,
+    investigation: str,
+    adapter: str,
+    subjects: list[str],
+    *,
+    failed: tuple[str, ...] = (),
+    rate_limited: tuple[str, ...] = (),
+) -> None:
+    started = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+    outcomes = tuple(
+        SubjectOutcomeRecord(subject=VanteId.parse(subject), status=status)
+        for status, ids in (("failed", failed), ("rate_limited", rate_limited))
+        for subject in ids
+    )
+    async with await Store.open(project) as store, store.write() as tx:
+        await tx.record_evidence(
+            AdapterRun(
+                investigation=investigation,
+                adapter=adapter,
+                adapter_version="1.0",
+                contract_version="1.2",
+                image_digest=None,
+                command=f"{adapter} on {', '.join(subjects)}",
+                started_at=started,
+                ended_at=started,
+                egress="direct",
+                endpoint=None,
+                exit_status=0,
+                outcomes=outcomes,
+                subjects=tuple(VanteId.parse(subject) for subject in subjects),
+            )
+        )
+
+
+async def test_usage_adapters_counts_runs_subjects_failures_and_rate_limits_per_adapter(
+    tmp_path: Path,
+) -> None:
+    project = await setup_project(tmp_path)
+    await new_investigation(project, "beta", ["domain:example.org"], purpose="Other case")
+    await record_run(project, "acme", "gleif", ["e1", "e3"], rate_limited=("e3",))
+    await record_run(project, "acme", "gleif", ["e3"], rate_limited=("e3",))
+    await record_run(project, "acme", "gleif", ["e4"], failed=("e4",))
+    await record_run(project, "acme", "dns", ["e1"])
+    await record_run(project, "beta", "dns", ["e2"], failed=("e2",))
+
+    out = await scripted_session(project, "/usage adapters\n")
+
+    cells = table_rows(out)
+    assert cells[0] == ["Adapter", "Runs", "Subjects", "Failed", "Rate limited"]
+    assert row(out, "dns")[1:] == ["1", "1", "0", "0"]
+    assert row(out, "gleif")[1:] == ["3", "3", "1", "1"]
+    assert "Runs that failed as a whole" in out
+
+
+async def test_usage_adapters_marks_subjects_of_runs_recorded_before_they_were_kept(
+    tmp_path: Path,
+) -> None:
+    project = await setup_project(tmp_path)
+    await record_run(project, "acme", "dns", ["e1"])
+    await record_run(project, "acme", "dns", [])
+
+    out = await scripted_session(project, "/usage adapters\n")
+
+    assert row(out, "dns")[1:] == ["2", "1 (partial)", "0", "0"]
+    assert "partial: some runs were recorded before vante kept their subjects" in out
+
+
+async def test_usage_adapters_without_runs_says_so_even_with_llm_usage(tmp_path: Path) -> None:
+    project = await setup_project(tmp_path)
+    await record(project, "acme", input_tokens=1, output_tokens=1)
+
+    out = await scripted_session(project, "/usage adapters\n/usage adapters extra\n")
+
+    assert "No adapter runs recorded for this investigation." in out
+    assert "Usage: /usage [models|adapters|<lead-id>]" in out

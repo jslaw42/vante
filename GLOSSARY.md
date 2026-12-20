@@ -170,6 +170,10 @@ _Avoid_: Autopilot, auto mode
 Input and output token counts reported by a **provider** for an LLM call. Missing counts remain unknown. A **partial total** adds only known counts and discloses missing data.
 _Avoid_: Spend, cost
 
+**Adapter usage**:
+An investigation's **adapter runs** per adapter: how many runs, on how many subjects, and how many subjects it reported failed or **rate limited**. It is read from the evidence; vante sets no budget (ADR-0030).
+_Avoid_: Quota, API spend
+
 **Subject host**:
 A host that equals or falls under a Domain the project holds as a fact or confirmed claim, or an IP the project holds. Fetching a page on one is active (ADR-0033).
 _Avoid_: Target host, own site
@@ -345,6 +349,10 @@ _Avoid_: Dry run, mock run
 An adapter that queries a plain HTTP API (for example RDAP or crt.sh) inside vante itself.
 _Avoid_: Built-in tool, API plugin
 
+**Retry policy**:
+How a **native adapter** retries one HTTP request: the waits before each retry, the longest `Retry-After` it honours and the statuses it retries, 429 and 5xx by default. Giving up reports the subject failed or **rate limited**.
+_Avoid_: Backoff config, retry budget
+
 **Egress**:
 The network route an adapter's traffic takes, for example direct or through a configured proxy. It is recorded with the evidence.
 _Avoid_: Network mode, exit
@@ -387,6 +395,10 @@ _Avoid_: Message, event, row
 
 **Subject outcome**:
 An adapter's report that one input entity failed or remained rate limited. Other subjects in the run can still yield facts.
+
+**Rate limited**:
+The **subject outcome** of a source that kept answering 429 after the adapter backed off and retried. It is not a failure. A specialist doesn't call that adapter again for the rest of its lead.
+_Avoid_: Throttled, quota exceeded
 
 **Adapter input**:
 What a container adapter reads on stdin: the contract version, the adapter run's input entities with their vante IDs, the adapter's non-secret settings and optionally the project's subject hosts.

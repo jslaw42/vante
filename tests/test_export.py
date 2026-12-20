@@ -135,6 +135,7 @@ async def test_an_adapter_run_is_exported_with_every_field_and_its_artifact_hash
         "egress": "direct",
         "endpoint": f"{RESOLVER}?***",
         "exit_status": 0,
+        "subjects": ["e1"],
     }
     assert artifact["media_type"] == "application/json"
     async with await Store.open(project) as store:

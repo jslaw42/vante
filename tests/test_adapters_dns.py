@@ -361,6 +361,24 @@ async def test_a_transport_failure_fails_the_whole_run(
         await run_dns(tmp_path, "a.test", handler=handler)
 
 
+async def test_a_rate_limited_query_is_retried_after_the_wait_the_resolver_asks_for(
+    tmp_path: Path, backoff_waits: list[float]
+) -> None:
+    limited: set[bytes] = set()
+
+    def limit_once(request: httpx.Request) -> httpx.Response:
+        if request.content not in limited:
+            limited.add(request.content)
+            return httpx.Response(429, headers={"Retry-After": "2"}, request=request)
+        return replay_fixtures(request)
+
+    expected = await run_dns(tmp_path / "one", "example.com")
+    retried = await run_dns(tmp_path / "two", "example.com", handler=limit_once)
+
+    assert retried == expected
+    assert backoff_waits == [2.0] * len(limited)
+
+
 async def test_queries_run_concurrently_up_to_the_cap(tmp_path: Path) -> None:
     in_flight = peak = 0
 

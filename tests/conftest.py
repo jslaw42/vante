@@ -117,3 +117,17 @@ def no_container_cli(monkeypatch: pytest.MonkeyPatch) -> None:
 def nonroot_uid(monkeypatch: pytest.MonkeyPatch) -> None:
     """Reach container lifecycle checks even when the test runner is root."""
     monkeypatch.setattr(os, "getuid", lambda: 1000)
+
+
+@pytest.fixture(autouse=True)
+def backoff_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Native adapters' HTTP retries go again at once; the list records each requested wait."""
+    from vante.adapters import http
+
+    waits: list[float] = []
+
+    async def record(seconds: float) -> None:
+        waits.append(seconds)
+
+    monkeypatch.setattr(http, "_sleep", record)
+    return waits

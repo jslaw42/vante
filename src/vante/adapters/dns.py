@@ -32,6 +32,7 @@ from vante.adapters.base import (
     Scope,
     redact_url,
 )
+from vante.adapters.http import SourceError, send
 from vante.config import DnsSettings
 from vante.schema import (
     ArtifactRecord,
@@ -157,17 +158,23 @@ async def _ask(
 ) -> dns.message.Message:
     """Send one RFC 8484 POST query and return the resolver's answer.
 
+    A rate limit or server error is retried as `send` does; one that persists fails the run.
     Errors name the resolver without its credentials, and they don't chain the
     httpx error, whose text and traceback would show the full URL.
     """
     question = query.question[0].to_text()
     shown = redact_url(resolver)
     try:
-        reply = await http.post(
+        reply = await send(
+            http,
+            "POST",
             resolver,
             content=query.to_wire(),
             headers={"content-type": _DNS_MESSAGE, "accept": _DNS_MESSAGE},
         )
+    except SourceError as error:
+        raise AdapterRunError(f"DoH query {question!r} failed: {error}") from None
+    try:
         reply.raise_for_status()
     except httpx.HTTPError as error:
         reason = str(error).replace(resolver, shown)

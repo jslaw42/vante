@@ -941,6 +941,7 @@ async def test_partial_run_keeps_distinct_subject_outcomes(
     run = (await store.get_evidence(summary.evidence)).record
     assert isinstance(run, AdapterRun)
     assert run.outcomes == summary.outcomes
+    assert run.subjects == (a.id, b.id)
     await refused(store, metadata((a,)), [header(), limited], artifact_dir)
     await refused(store, metadata((a,)), [header(), failed, failed], artifact_dir)
 

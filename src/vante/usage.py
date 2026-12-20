@@ -1,7 +1,12 @@
-"""Cumulative LLM token usage from recorded usage records, without an LLM or prices (ADR-0030).
+"""Cumulative usage from the store, without an LLM or prices (ADR-0030).
 
-A provider may leave a count out. Such a count is unknown, never zero, so every sum says
-whether some or all of the calls behind it went unreported.
+LLM token usage comes from recorded usage records. A provider may leave a count out. Such a
+count is unknown, never zero, so every sum says whether some or all of the calls behind it
+went unreported.
+
+Adapter usage comes from the adapter runs' evidence: how often each adapter ran, on which
+subjects, and which subjects it reported failed or rate limited. vante limits neither; paid
+services are limited in their own dashboards.
 """
 
 from collections.abc import Callable, Hashable, Iterable
@@ -9,7 +14,8 @@ from dataclasses import dataclass
 from typing import override
 
 from vante.config import ModelRole
-from vante.store import UsageRecord
+from vante.schema import VanteId
+from vante.store import AdapterRun, UsageRecord
 
 UNKNOWN_ENDPOINT = "unknown endpoint"
 """How `by_model` labels historical records that don't say which endpoint they went to."""
@@ -20,6 +26,8 @@ NOT_REPORTED = "not reported"
 PARTIAL_NOTE = (
     "partial: some calls didn't report this count · unknown: no call reported it (not zero)"
 )
+
+PARTIAL_SUBJECTS_NOTE = "partial: some runs were recorded before vante kept their subjects"
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,3 +146,40 @@ def _group[K: Hashable](
     for record in records:
         groups.setdefault(key(record), []).append(record)
     return {name: totals(group) for name, group in groups.items()}
+
+
+@dataclass(frozen=True, slots=True)
+class AdapterUsage:
+    """One adapter's runs in an investigation and the subjects they were about.
+
+    Each subject counts once, however many runs it was in. A subject an adapter reported
+    failed or rate limited counts as such even if a later run completed it. A run that failed
+    as a whole stored no evidence, so it isn't counted.
+    """
+
+    runs: int = 0
+    subjects: frozenset[VanteId] = frozenset()
+    failed: frozenset[VanteId] = frozenset()
+    rate_limited: frozenset[VanteId] = frozenset()
+    subjects_unknown: bool = False
+    """Whether some runs were recorded before vante kept their subjects."""
+
+    def __add__(self, run: AdapterRun) -> "AdapterUsage":
+        def reported(status: str) -> frozenset[VanteId]:
+            return frozenset(o.subject for o in run.outcomes if o.status == status)
+
+        return AdapterUsage(
+            runs=self.runs + 1,
+            subjects=self.subjects.union(run.subjects),
+            failed=self.failed | reported("failed"),
+            rate_limited=self.rate_limited | reported("rate_limited"),
+            subjects_unknown=self.subjects_unknown or not run.subjects,
+        )
+
+
+def by_adapter(runs: Iterable[AdapterRun]) -> list[tuple[str, AdapterUsage]]:
+    """Usage per adapter, sorted by the adapter's name."""
+    usage: dict[str, AdapterUsage] = {}
+    for run in runs:
+        usage[run.adapter] = usage.get(run.adapter, AdapterUsage()) + run
+    return sorted(usage.items())
