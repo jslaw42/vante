@@ -80,7 +80,7 @@ def migrate(conn: sqlite3.Connection) -> None:
         for version, sql in migrations[current:]:
             for statement in _statements(sql):
                 conn.execute(statement)
-            if version == 8:
+            if version == 9:
                 _writes.migrate_account_aliases(conn)
             conn.execute(f"PRAGMA user_version = {version:d}")
         conn.execute("COMMIT")
