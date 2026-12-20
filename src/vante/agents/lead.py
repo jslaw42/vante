@@ -45,6 +45,7 @@ from vante.agents._runtime import (
     OnText,
     ask_model,
     context_limit_advice,
+    deliver_text,
     finish_shielded,
     has_dangling_tool_calls,
     is_context_limit_error,
@@ -52,7 +53,7 @@ from vante.agents._runtime import (
     record_llm_usage,
     state_messages,
 )
-from vante.agents._tool_calls import CORRECTIVE_TURNS, check_tool_calls
+from vante.agents._tool_calls import check_tool_calls, corrective_update
 from vante.agents.langchain_tools import langchain_tools
 from vante.blackboard import propose_lead as blackboard_propose_lead
 from vante.config import AutoApprovePolicy, Config, ModelRole, model_endpoint
@@ -212,28 +213,7 @@ async def report_turn(
     run_config = await _prepare_thread_config(graph, checkpointer, tid)
     run_config["recursion_limit"] = _DEFAULT_RECURSION_LIMIT
 
-    try:
-        final_state = cast(
-            dict[str, Any],
-            await graph.ainvoke(
-                {
-                    "messages": [HumanMessage(content=delivery_prompt)],
-                    "mode": "report",
-                    "generated_brief": None,
-                    "corrections": 0,
-                    "tool_call_error": None,
-                },
-                config=run_config,
-            ),
-        )
-    except GraphRecursionError as error:
-        raise LeadAgentError(
-            f"lead agent exceeded the {_DEFAULT_RECURSION_LIMIT}-step recursion limit"
-        ) from error
-    except Exception as error:
-        if is_context_limit_error(error):
-            raise LeadAgentError(context_limit_advice(ModelRole.LEAD, model_spec)) from error
-        raise
+    final_state = await _run_turn(graph, delivery_prompt, "report", run_config, model_spec)
     _raise_on_tool_call_error(final_state)
     summary = _final_reply_text(final_state)
     generated = final_state.get("generated_brief")
@@ -357,13 +337,28 @@ async def chat_turn(
     run_config["recursion_limit"] = _DEFAULT_RECURSION_LIMIT
     safe_text = process_redactor().redact_text(text)
 
+    final_state = await _run_turn(graph, safe_text, "chat", run_config, model_spec)
+    _raise_on_tool_call_error(final_state)
+    reply = _final_reply_text(final_state)
+    return ChatTurnResult(
+        reply=reply,
+        delivered_report=delivered,
+        proposed_leads=tuple(proposed_leads),
+    )
+
+
+async def _run_turn(
+    graph: Any, text: str, mode: str, run_config: RunnableConfig, model_spec: str
+) -> dict[str, Any]:
+    """Run one turn that starts with the analyst's or vante's `text` and return the final
+    state, turning a runaway graph or a context-limit error into a `LeadAgentError`."""
     try:
-        final_state = cast(
+        return cast(
             dict[str, Any],
             await graph.ainvoke(
                 {
-                    "messages": [HumanMessage(content=safe_text)],
-                    "mode": "chat",
+                    "messages": [HumanMessage(content=text)],
+                    "mode": mode,
                     "generated_brief": None,
                     "corrections": 0,
                     "tool_call_error": None,
@@ -379,13 +374,20 @@ async def chat_turn(
         if is_context_limit_error(error):
             raise LeadAgentError(context_limit_advice(ModelRole.LEAD, model_spec)) from error
         raise
-    _raise_on_tool_call_error(final_state)
-    reply = _final_reply_text(final_state)
-    return ChatTurnResult(
-        reply=reply,
-        delivered_report=delivered,
-        proposed_leads=tuple(proposed_leads),
-    )
+
+
+async def _ask_lead_model(
+    model: Any,
+    messages: list[BaseMessage],
+    *,
+    on_text: OnText | None = None,
+    thought_source: str | None,
+) -> AIMessage:
+    """`ask_model`, failing the turn when the lead model returns nothing."""
+    response = await ask_model(model, messages, on_text=on_text, thought_source=thought_source)
+    if response is None:
+        raise LeadAgentError("lead model returned no response")
+    return response
 
 
 def _compile_graph(
@@ -418,14 +420,12 @@ def _compile_graph(
         shown: _ShownText | None = None
         if on_text is not None and state.mode == "chat":
             shown = _ShownText(on_text, separate=streamed_before and not ended_with_newline)
-        response = await ask_model(
+        response = await _ask_lead_model(
             bound_model,
             prompt_messages,
             on_text=shown.show if shown is not None else None,
             thought_source=thought_source,
         )
-        if response is None:
-            raise LeadAgentError("lead model returned no response")
         if shown is not None and shown.shown_any:
             if on_response_end is not None:
                 on_response_end()
@@ -441,12 +441,7 @@ def _compile_graph(
             message=response,
             lead=None,
         )
-        checked = check_tool_calls(response, tools)
-        if not checked.rejected:
-            return {"messages": checked.messages, "corrections": 0}
-        if state.corrections >= CORRECTIVE_TURNS:
-            return {"messages": checked.messages, "tool_call_error": checked.failure()}
-        return {"messages": checked.messages, "corrections": state.corrections + 1}
+        return corrective_update(check_tool_calls(response, tools), state.corrections)
 
     async def tools_node(state: _LeadState) -> dict[str, Any]:
         result = await tool_node.ainvoke({"messages": state.messages})
@@ -457,9 +452,7 @@ def _compile_graph(
         prompt_messages = await _build_brief_messages(
             store, investigation, delivered_leads, summary
         )
-        response = await ask_model(base_model, prompt_messages, thought_source=thought_source)
-        if response is None:
-            raise LeadAgentError("lead model returned no response")
+        response = await _ask_lead_model(base_model, prompt_messages, thought_source=thought_source)
         await record_llm_usage(
             store,
             investigation,
@@ -512,16 +505,10 @@ class _ShownText:
     async def show(self, text: str) -> None:
         if self._separate:
             self._separate = False
-            await _deliver(self._on_text, "\n")
-        await _deliver(self._on_text, text)
+            await deliver_text(self._on_text, "\n")
+        await deliver_text(self._on_text, text)
         self.shown_any = True
         self.ended_with_newline = text.endswith("\n")
-
-
-async def _deliver(on_text: OnText, text: str) -> None:
-    out = on_text(text)
-    if inspect.isawaitable(out):
-        await out
 
 
 async def _prepare_thread_config(

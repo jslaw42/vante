@@ -103,6 +103,13 @@ type OnText = Callable[[str], Awaitable[None] | None]
 """Receives a reply's text as it arrives, secrets redacted."""
 
 
+async def deliver_text(on_text: OnText, text: str) -> None:
+    """Hand `text` to `on_text`, awaiting it if it is a coroutine function."""
+    out = on_text(text)
+    if inspect.isawaitable(out):
+        await out
+
+
 async def ask_model(
     model: Runnable[LanguageModelInput, BaseMessage],
     messages: Sequence[BaseMessage],
@@ -130,9 +137,7 @@ async def ask_model(
 
     async def emit(text: str) -> None:
         if on_text is not None and text:
-            out = on_text(text)
-            if inspect.isawaitable(out):
-                await out
+            await deliver_text(on_text, text)
 
     completed = False
     try:

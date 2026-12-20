@@ -11,6 +11,7 @@ of its own: some servers omit them, and the model can't correct a protocol detai
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from langchain_core.messages import AIMessage, InvalidToolCall, ToolCall, ToolMessage
 from langchain_core.tools import BaseTool
@@ -56,6 +57,17 @@ class CheckedReply:
         return process_redactor().redact_text(
             f"{INVALID_TOOL_CALL_ERROR} after a corrective turn: {'; '.join(self.problems)}"
         )
+
+
+def corrective_update(checked: CheckedReply, corrections: int) -> dict[str, Any]:
+    """The graph update for `checked` when `corrections` invalid replies came right before it:
+    a valid reply resets the count, an invalid one earns a corrective turn, and an invalid
+    corrective turn sets ``tool_call_error``. The budget is one per run of invalid replies."""
+    if not checked.rejected:
+        return {"messages": checked.messages, "corrections": 0}
+    if corrections >= CORRECTIVE_TURNS:
+        return {"messages": checked.messages, "tool_call_error": checked.failure()}
+    return {"messages": checked.messages, "corrections": corrections + 1}
 
 
 def check_tool_calls(message: AIMessage, tools: Sequence[BaseTool]) -> CheckedReply:

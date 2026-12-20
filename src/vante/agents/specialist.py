@@ -60,7 +60,7 @@ from vante.agents._runtime import (
     record_llm_usage,
     state_messages,
 )
-from vante.agents._tool_calls import CORRECTIVE_TURNS, check_tool_calls
+from vante.agents._tool_calls import check_tool_calls, corrective_update
 from vante.agents.langchain_tools import langchain_tools
 from vante.config import Config, ModelRole, model_endpoint
 from vante.container_runner import ContainerCli
@@ -228,15 +228,11 @@ async def run_specialist(
         )
         steps = state.steps + 1
         checked = check_tool_calls(response, tools)
-        if not checked.rejected:
-            return {"messages": checked.messages, "steps": steps, "corrections": 0}
-        update: dict[str, Any] = {"messages": checked.messages, "steps": steps}
-        if state.corrections >= CORRECTIVE_TURNS:
-            update["tool_call_error"] = checked.failure()
-        elif steps >= specialist.max_steps:
+        update = {**corrective_update(checked, state.corrections), "steps": steps}
+        if checked.rejected and "tool_call_error" not in update and steps >= specialist.max_steps:
+            # No step is left for the corrective turn.
+            del update["corrections"]
             update["step_limit_exceeded"] = True
-        else:
-            update["corrections"] = state.corrections + 1
         return update
 
     async def tools_node(state: _SpecialistState) -> dict[str, Any]:
