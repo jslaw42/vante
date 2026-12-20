@@ -277,8 +277,6 @@ class AgentTools:
         if lead.investigation != self._investigation:
             raise AgentToolError(f"no lead {asked} in this investigation")
         result = _lead(lead, subjects_offset, self._max_results)
-        if lead.estimated_cost_usd is not None:
-            result["estimated_cost_usd"] = lead.estimated_cost_usd
         if lead.result_summary is not None:
             result["report"] = lead.result_summary
         if lead.error is not None:

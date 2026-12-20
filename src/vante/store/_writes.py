@@ -1,6 +1,5 @@
 """Write operations. Each runs on the writer's thread inside the caller's transaction."""
 
-import math
 import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -649,7 +648,6 @@ def create_lead(
     scope: Scope = Scope.PASSIVE,
     proposed_by: Actor,
     depth: int = 0,
-    estimated_cost_usd: float | None = None,
 ) -> Lead:
     """Create a proposed lead with its subject set and record its audit entry."""
     inv_id = _rows.investigation_number(conn, investigation)
@@ -666,16 +664,6 @@ def create_lead(
         raise ValueError(f"proposed_by must be one of {allowed}, got {proposed_by.value!r}")
     if isinstance(depth, bool) or not isinstance(depth, int) or depth < 0:
         raise ValueError(f"depth must be a non-negative integer, got {depth!r}")
-    if estimated_cost_usd is not None:
-        message = "estimated_cost_usd must be a finite non-negative number"
-        if isinstance(estimated_cost_usd, bool) or not isinstance(estimated_cost_usd, int | float):
-            raise ValueError(message)
-        try:
-            estimated_cost_usd = float(estimated_cost_usd)
-        except OverflowError as exc:
-            raise ValueError(message) from exc
-        if not math.isfinite(estimated_cost_usd) or estimated_cost_usd < 0:
-            raise ValueError(message)
     if not subjects:
         raise ValueError("a lead must have at least one subject entity (ADR-0023)")
     subject_numbers = list(
@@ -683,13 +671,15 @@ def create_lead(
     )
 
     timestamp = _rows.to_text(_rows.now())
+    # `estimated_cost_usd` stays in the schema so older projects keep their rows untouched, but
+    # vante no longer writes or reads it (ADR-0030).
     cursor = conn.execute(
         """
         INSERT INTO leads (
             investigation_id, specialist, rationale, scope, proposed_by, depth,
-            state, estimated_cost_usd, created_at, updated_at
+            state, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, 'proposed', ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, 'proposed', ?, ?)
         """,
         (
             inv_id,
@@ -698,7 +688,6 @@ def create_lead(
             scope.value,
             proposed_by.value,
             depth,
-            estimated_cost_usd,
             timestamp,
             timestamp,
         ),

@@ -37,3 +37,7 @@ One subfinder run can return hundreds of hosts. If every new Domain proposed its
 ## M4 amendment: new seeds
 
 [ADR-0027](0027-confirming-a-claim-does-not-start-work.md) changes the seed trigger from a new project entity to a new seed in the investigation. The adapter rule is unchanged.
+
+## Superseded in part (2026-12-20)
+
+Financial provisions superseded by [ADR-0030](0030-token-usage-and-external-billing.md). [ADR-0031](0031-investigation-scope-and-lead-approval.md) amends the auto-approve policy.

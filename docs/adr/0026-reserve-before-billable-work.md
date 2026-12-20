@@ -12,3 +12,7 @@ Three specialists can each see $0.05 left and each start a $0.04 call. Charging 
 
 - Reserve a lead's forecast at approval: a forecast can be wrong, approvals can sit unused, and chat and report turns have no lead.
 - Keep reservations in the running session: losing a checkpoint or restarting vante would restore spending power without undoing provider charges.
+
+## Superseded (2026-12-20)
+
+Superseded by [ADR-0030](0030-token-usage-and-external-billing.md).

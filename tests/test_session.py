@@ -722,13 +722,15 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
     for cmd, milestone in [
         ("/claims", "M4"),
         ("/seed", "M4"),
-        ("/budget", "M4"),
         ("/graph", "M5"),
         ("/report", "M5"),
     ]:
         assert any(cmd in line and milestone in line for line in out.splitlines()), (
             f"expected {cmd} to mention {milestone} in:\n{out}"
         )
+    # Billing belongs to gateways and providers, so /budget is gone, not postponed (ADR-0030).
+    assert "Unknown command '/budget'" in out
+    assert "/budget is not implemented yet" not in out
 
 
 @pytest.mark.parametrize("confirm", ["y\n", "\x04"], ids=["yes", "ctrl-d"])
@@ -834,6 +836,10 @@ def test_session_completer_completes_commands_arguments_and_vante_ids() -> None:
     assert texts("/jobs l") == ["l1", "l2"]
     assert texts("/jobs l1 ") == []
     assert texts("/cancel l") == ["l2"]
+    assert "/usage" in texts("/us")
+    assert texts("/usage ") == ["models", "l1", "l2"]
+    assert texts("/usage m") == ["models"]
+    assert texts("/usage l") == ["l1", "l2"]
     assert "e1" in texts("tell me about e")
 
 

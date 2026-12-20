@@ -21,3 +21,7 @@
 ## Superseded in part (2026-12-19)
 
 ADR-0028 replaces Anthropic with any OpenAI Chat Completions endpoint configured as a named provider, binds keychain keys to the provider's alias and endpoint, adds approval for providers that only an override selects, and lets loopback endpoints bypass `llm.egress`. The secret sources, the pinned client, the separate egress for remote endpoints, usage recording and the roles above still hold.
+
+## Superseded in part (2026-12-20)
+
+Financial provisions superseded by [ADR-0030](0030-token-usage-and-external-billing.md).

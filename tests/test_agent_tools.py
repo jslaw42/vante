@@ -1,5 +1,6 @@
 """`AgentTools`: the graph queries agents reach the knowledge base through."""
 
+import sqlite3
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -586,14 +587,56 @@ async def test_evidence_for_a_relation_follows_a_redirect_on_either_end(
     assert [r["id"] for r in result["evidence"]] == [str(run)]
 
 
+async def test_a_lead_estimated_by_an_earlier_vante_shows_no_price_and_keeps_its_usage(
+    tmp_path: Path,
+) -> None:
+    """ADR-0030: a project from before pricing was removed opens with its leads and token usage
+    intact, and nothing shows the old estimate."""
+    async with await Store.open(tmp_path) as store:
+        async with store.write() as tx:
+            await tx.add_investigation(INVESTIGATION)
+        seed = await analyst_input(store)
+        domain = await add_entity(store, EntityType.DOMAIN, "acme.example", seed)
+        async with store.write() as tx:
+            lead = await tx.create_lead(
+                INVESTIGATION,
+                specialist="infra-mapper",
+                subjects=[VanteId.parse(domain)],
+                rationale="map acme's hosts",
+                proposed_by=Actor.LEAD_AGENT,
+            )
+            await tx.record_usage(
+                INVESTIGATION,
+                role="specialist",
+                model="anthropic:claude-sonnet-5-5",
+                input_tokens=1200,
+                output_tokens=None,
+                lead=lead.id,
+            )
+    # An earlier vante stored its forecast on the lead.
+    with sqlite3.connect(tmp_path / "vante.db") as conn:
+        conn.execute("UPDATE leads SET estimated_cost_usd = 0.25")
+    conn.close()
+
+    async with await Store.open(tmp_path) as store:
+        result = await AgentTools(store, INVESTIGATION).get_lead(str(lead.id))
+        reopened = await store.get_lead(lead.id)
+        usage = await store.list_usage(INVESTIGATION, lead=lead.id)
+
+    assert result["id"] == str(lead.id)
+    assert not any("cost" in key or "price" in key for key in result)
+    assert "0.25" not in repr(reopened)
+    assert [(u.role, u.input_tokens, u.output_tokens) for u in usage] == [
+        ("specialist", 1200, None)
+    ]
+
+
 async def test_open_leads_explains_an_investigation_that_does_not_exist(store: Store) -> None:
     with pytest.raises(AgentToolError, match="no investigation named 'gone'"):
         await AgentTools(store, "gone").open_leads()
 
 
-async def test_get_lead_pages_through_the_runs_it_produced_and_gives_its_cost(
-    store: Store,
-) -> None:
+async def test_get_lead_pages_through_the_runs_it_produced(store: Store) -> None:
     seed = await analyst_input(store)
     domain = await add_entity(store, EntityType.DOMAIN, "acme.example", seed)
     async with store.write() as tx:
@@ -603,7 +646,6 @@ async def test_get_lead_pages_through_the_runs_it_produced_and_gives_its_cost(
             subjects=[VanteId.parse(domain)],
             rationale="map acme's hosts",
             proposed_by=Actor.LEAD_AGENT,
-            estimated_cost_usd=0.25,
         )
     runs = [await adapter_run(store, "subfinder") for _ in range(3)]
     async with store.write() as tx:
@@ -614,7 +656,6 @@ async def test_get_lead_pages_through_the_runs_it_produced_and_gives_its_cost(
     result = await tools.get_lead(str(lead.id))
     rest = await tools.get_lead(str(lead.id), runs_offset=2)
 
-    assert result["estimated_cost_usd"] == 0.25
     assert result["runs"] == [str(run) for run in runs[:2]]
     assert result["runs_truncated"] == (
         f'Showing runs 1-2 of 3. Call get_lead(lead_id="{lead.id}", runs_offset=2) '

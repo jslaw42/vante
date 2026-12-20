@@ -5,3 +5,7 @@ Next steps are not chat messages but stored leads (subject entity, proposed spec
 ## Amendment (2026-12-17): subject sets and a failed state
 
 A lead has one or more subject entities, and its lifecycle gains *failed* (ADR-0023). A lead always names a specialist: the lead dispatcher starts only specialists (ADR-0022), and an analyst who wants a single adapter run uses `vante dev run`.
+
+## Superseded in part (2026-12-20)
+
+Financial provisions superseded by [ADR-0030](0030-token-usage-and-external-billing.md).

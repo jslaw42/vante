@@ -59,11 +59,12 @@ The analyst chats with the lead agent in plain text and uses slash commands:
 | `/jobs`, `/cancel <id>` | Show a snapshot of jobs or cancel a job |
 | `/jobs <lead-id>` | Print steps so far, adapter runs with exit status and egress, evidence count and any failure in the transcript |
 | `/entity <id>`, `/graph [query]` | Inspect the knowledge base |
-| `/claims`, `/confirm <id>`, `/reject <id>` | Review claims |
+| `/claims [all\|confirmed\|rejected\|<id>]`, `/confirm <id>`, `/reject <id> [reason]` | Review project claims |
 | `/seed <type:value>`, `/seed <entity-id>` | Add a seed |
-| `/report`, `/budget`, `/status` | Report, spend, overview (`/status` includes each role's model and endpoint) |
+| `/usage [models\|<lead-id>]`, `/status` | Investigation usage, outstanding claims and role endpoints |
+| `/report` | Write a report |
 
-M3 brings chat and the lead backlog, `/run`, `/jobs`, `/cancel`, `/entity` and `/status`. [M4: Analyst control and budgets](m4.md) adds claim review, proposed entities from chat, `/seed`, `/budget` and cost thresholds for `/auto`. M5 brings `/graph`, `vante graph`, GraphML export and `/report`. `/auto` changes the policy for the current session only; the lasting policy is set in config (ADR-0023).
+[M4 — Analyst control and knowledge management](m4.md) adds evidence-backed claims from chat, review, explicit seeding, scope checks and offline usage inspection. M5 adds interactive graph exploration and reporting. The CLI already supports `vante graph` and GraphML export.
 
 A session resolves its providers, models and trusted providers once, when it opens; config changes take effect in the next session. Provider approvals are read before each request instead, so an approval or revocation made in another terminal applies at once. It starts by showing each role's model and where its requests go, and warns prominently when local and remote providers are mixed. On resume it says which models changed since the conversation was last used, and when the same model reference now points at another endpoint, asks for a provider approval before sending the conversation to a new endpoint, keeps the history the new model can use and reports, without deleting anything, what it can't (ADR-0028).
 
@@ -125,7 +126,7 @@ A **project** is a case workspace holding several **investigations** that share 
 
 ### Leads (ADR-0007)
 
-Leads are persistent objects in the knowledge base. Each records one or more subject entities, the specialist to run, a rationale, an estimated cost, a scope (passive or active), who proposed it and how many hops it is from a seed (ADR-0023). Lifecycle: proposed → approved → running → done or failed, or dismissed before it runs; a failed lead can be approved again. Supervised autonomy happens here: an **auto-approve policy** approves routine work, and everything else waits for the analyst. In M3 the policy is `off` or `passive`; cost thresholds (for example "passive leads under 0.10 USD") arrive with budgets. Every lead state change goes into the audit log.
+Leads are persistent objects in the knowledge base. Each records one or more subject entities, the specialist to run, a rationale, a scope (passive or active), who proposed it and how many hops it is from a seed (ADR-0023). Lifecycle: proposed → approved → running → done or failed, or dismissed before it runs; a failed lead can be approved again. Supervised autonomy happens here: an **auto-approve policy** approves routine work, and everything else waits for the analyst. The [policy table](m4.md#scope-and-approval) describes how `/auto` affects new proposals within investigation scope (ADR-0031). Every lead state change goes into the audit log.
 
 The **lead dispatcher** runs approved leads, within the concurrency caps, and nothing else starts work (ADR-0022). A specialist ends with a report stored on its lead. The lead agent then takes a **report turn**: it reads the new reports, updates the brief, may propose leads and tells the analyst what changed. If the analyst is mid-conversation, the report turn waits for the reply to finish; reports from a session that ended are delivered when the investigation is next opened.
 
@@ -133,7 +134,7 @@ The **lead dispatcher** runs approved leads, within the concurrency caps, and no
 
 Agents run on **LangGraph** behind a thin internal seam: only `vante.agents`, `vante.llm` and `vante.telemetry` import LangChain or LangGraph.
 
-- **LangGraph owns execution state:** agent loops, conversation history and checkpoints, stored in `checkpoints.db` through the SQLite checkpointer. Each investigation has one lead agent thread, and each lead run its own specialist thread. Specialists are subgraphs. Lead approvals are lead state in the store, not `interrupt()`; `interrupt()` is kept for pausing a running agent, for example when a budget runs out (ADR-0022).
+- **LangGraph owns execution state:** agent loops, conversation history and checkpoints, stored in `checkpoints.db` through the SQLite checkpointer. Each investigation has one lead agent thread, and each lead run its own specialist thread. Specialists are subgraphs. Lead approvals persist in the store independently of LangGraph checkpoints. LangGraph’s `interrupt()` remains available for pausing a running agent (ADR-0022).
 - **The vante store owns domain truth:** entities, relations, evidence, claims, leads and the brief. Agents read and write domain data only through vante tools, never through graph state.
 
 If a checkpoint is lost, conversations are lost, never findings: the next session starts a fresh conversation from the stored brief. A turn that Ctrl-C or a crash cut short leaves nothing in the conversation: the next turn continues from the last complete one (ADR-0022).
@@ -160,10 +161,10 @@ A provider with `auth` on gets a Bearer key from `VANTE_PROVIDERS__<ALIAS>__API_
 
 **Agent behaviour.** The lead agent and specialists need native tool calling. Streamed tool calls are assembled before anything runs, and arguments that aren't one complete JSON object (a reply cut off at the output limit) make the call malformed rather than being repaired. A malformed call or an unknown tool is never executed: the model gets a short validation error and one **corrective turn** within its step limit, and a second invalid reply in a row fails the turn. The budget is one per run of invalid replies: a valid reply in between earns the next mistake its own corrective turn. With `streaming = false` a provider is called for complete responses. vante retries at most twice, only on clearly transient failures: rate limiting (429), an overloaded server (503) or a connection that couldn't be established. It waits as a `Retry-After` asks, up to 30 seconds, and fails at once if asked to wait longer; it never retries after the response has started, after an ambiguous timeout or by replaying a failed stream without streaming, and the SDK's own retries are off. A context-limit error is shown with advice on what to change.
 
-### Budgets and concurrency
+### Usage and concurrency
 
-- Cost = LLM tokens + paid API calls + adapter runs.
-- Budgets are optional per investigation and per lead. From M4, vante reserves the maximum cost before billable work and pauses for the analyst if it won't fit (ADR-0026). Accounting runs even without a budget. M3 records every LLM call's configured model, the model the provider reports when it reports one, its token counts, role, investigation and lead. A count the provider doesn't report is stored as unknown, not zero.
+- Record each LLM call's configured and reported models, endpoint, input and output tokens, role, investigation and optional lead. Missing counts remain unknown. Mark partial totals in cumulative usage views.
+- Gateways, providers and external API services handle billing and financial limits ([ADR-0030](adr/0030-token-usage-and-external-billing.md)).
 - Concurrency caps: 3 parallel specialists and 4 parallel containers by default.
 
 ### Telemetry (ADR-0010)
@@ -224,14 +225,14 @@ built-in defaults < global ~/.config/vante/config.toml < project vante.toml
 ```
 
 - **Global:** providers (`[providers.<alias>] base_url`, `auth`, `streaming`, `allow_insecure`) and their keys (`api_key`, or the OS keychain; ADR-0028), adapter keys (`[keys] <name>`, or the OS keychain), models per role (`[models]`), the LLM egress (`llm.egress`, global only; ADR-0025), container CLI and extra arguments, egress profile definitions and the default egress selection.
-- **Project:** model overrides that name the analyst's own providers (never provider definitions; ADR-0028), enabled specialists (`specialists`), the egress profile and per-adapter egress pins (which win over every layer's `egress.profile` selection, ADR-0021), the auto-approve policy (`auto_approve`), the blackboard's depth cap (`[blackboard] max_depth`), concurrency caps (`[concurrency] specialists`, `containers`), budgets.
-- **Investigation:** description, seeds, model overrides, the egress profile, its own auto-approve policy.
+- **Project:** model overrides that name the analyst's own providers (never provider definitions; ADR-0028), enabled specialists (`specialists`), the egress profile and per-adapter egress pins (which win over every layer's `egress.profile` selection, ADR-0021), the auto-approve policy (`auto_approve`), the blackboard's depth cap (`[blackboard] max_depth`), concurrency caps (`[concurrency] specialists`, `containers`).
+- **Investigation:** description, seeds, model overrides, the egress profile, its own auto-approve policy and explicit investigation scope (passive by default).
 
 vante **refuses to load secrets** from project or investigation configs, so a project directory can be zipped and handed over safely. Every configured secret is also redacted from anything vante stores, logs or shows in an error, in case a tool or API echoes it back (ADR-0014). The refusal is structural: each config file has its own model listing exactly the keys allowed at that layer, secret fields exist only in the global model, and unknown keys are errors. A secret or other disallowed key in a `vante.toml` stops vante with an error that names the file and the key.
 
 To redact a key held only in the OS keychain, every command except `vante --help` and `vante --version` reads each authenticated provider's and each adapter's key from the keychain at start, so on macOS even `vante ls` can raise a keychain prompt, say after a Python upgrade. An invalid global config stops only the commands that load it; the rest run, with the secrets vante can read from it as written still redacted (ADR-0014).
 
-The global config lives at `$XDG_CONFIG_HOME/vante/config.toml`, which is `~/.config/vante/config.toml` when `XDG_CONFIG_HOME` is unset. Environment variables are spelled `VANTE_<SECTION>__<KEY>`, with `__` between nesting levels: `dns.resolver` is `VANTE_DNS__RESOLVER`. Any key except negotiated prices may come from the environment, and an unknown `VANTE_*` variable is an error. `vante.config` is the only module that reads config files or `VANTE_*` variables.
+The global config lives at `$XDG_CONFIG_HOME/vante/config.toml`, which is `~/.config/vante/config.toml` when `XDG_CONFIG_HOME` is unset. Environment variables are spelled `VANTE_<SECTION>__<KEY>`, with `__` between nesting levels: `dns.resolver` is `VANTE_DNS__RESOLVER`. Investigation scope is set only in the investigation's `vante.toml` with `allow_active = true` (default false). Other settings may come from the environment, and an unknown `VANTE_*` variable is an error. `vante.config` is the only module that reads config files or `VANTE_*` variables.
 
 ### Thinking
 
@@ -247,27 +248,6 @@ report = "off"      # reserved for the report agent (ADR-0025)
 With `off`, vante sends no reasoning setting, so the endpoint's default applies, and shows nothing even if the endpoint returns reasoning. With `low`, `medium` or `high`, the Chat Completions request carries that `reasoning_effort`, and vante shows the reasoning text the endpoint returns in a `reasoning_content` or `reasoning` field, streamed or complete. Neither the parameter nor the fields are part of every OpenAI-compatible API: whether an endpoint honours `reasoning_effort`, rejects it or ignores it, and whether it returns reasoning, depends on the endpoint and the model ([providers](providers.md#thinking)). Effort can affect cost and latency, and sets no fixed token budget.
 
 Reasoning lives only for its model call. vante never sends it back to the provider, not even within a tool loop, and checkpoints and the transcript never hold it. Tracing is off for a call with thinking enabled, since the trace would see the reasoning before redaction. Report summaries still print as one Markdown reply.
-
-### Offline pricing
-
-The 2026-12-17 price table uses [Anthropic's standard global rates](https://platform.claude.com/docs/en/about-claude/pricing) for the exact IDs `anthropic:claude-sonnet-5-5`, `anthropic:claude-haiku-5-5` and `anthropic:claude-opus-5-5`. Haiku's higher tier applies to the whole call above 100,000 input tokens, including cache reads and writes. Count each token in just one class. The built-in `dns` and `subfinder` batches are free. Missing rates mean unknown cost, not zero. Pricing never contacts a provider.
-
-Negotiated prices belong only in the global file. Each entry replaces the entire tariff for that exact ID, including any tiers. Model rates are USD per million tokens; adapter rates are USD per batch and per separately billed API unit. For example:
-
-```toml
-[pricing.models."anthropic:claude-sonnet-5-5"]
-input = 1.80
-output = 9.00
-cache_read = 0.09
-cache_write_5m = 2.25
-cache_write_1h = 3.60
-
-[pricing.adapters.example]
-batch = 0.02
-api_unit = "included"
-```
-
-Use a decimal `api_unit` for metered units or `"included"` when the batch fee covers them. Omitted cache or API rates matter only when those units are used. Each operation retains the applied rates and quantities. Round up once, after summing the operation, to the nearest billionth of a dollar. Budget limits must already be exact at that precision.
 
 ## 7. Outputs
 

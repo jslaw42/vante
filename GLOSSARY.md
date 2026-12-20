@@ -17,12 +17,18 @@ The analyst's stated reason for an investigation, recorded with it. It informs t
 _Avoid_: Justification, authorization, mandate
 
 **Seed**:
-A typed starting entity given to an investigation by the analyst, such as `email:jane@acme.com`.
+An entity the analyst selects as a starting point for an investigation by ID or typed value, such as `email:jane@acme.com`.
 _Avoid_: Target, input, query
 
 **Proposed entity**:
-An entity **claim** the **lead agent** extracted from the **analyst**'s free text. Confirming it establishes a fact, not a **seed**.
+An entity **claim** awaiting review, including one extracted from chat or inferred from existing evidence. Confirming it establishes a fact, not a **seed**.
 _Avoid_: Draft seed, suggestion
+
+**Originating investigation**:
+The **investigation** in which a **claim** was proposed. Its evidence can come from several investigations.
+
+**Acting investigation**:
+The **investigation** in which the analyst confirmed or rejected a project claim.
 
 **Analyst**:
 The human who runs vante, steers investigations and confirms claims and leads.
@@ -81,7 +87,7 @@ _Avoid_: Unique key, selector, strong identifier
 ## Work
 
 **Lead**:
-A proposed next step: a specialist to run against one or more subject entities, with a rationale, an estimated cost and a scope. Lifecycle: proposed → approved → running → done or failed, or dismissed before it runs.
+A proposed next step: a specialist to run against one or more subject entities, with a rationale and a scope. Lifecycle: proposed → approved → running → done or failed, or dismissed before it runs.
 _Avoid_: Task, suggestion, next step, pivot
 
 **Open lead**:
@@ -105,30 +111,25 @@ One model call, tool call or **adapter run** in a **job**, from the **progress e
 _Avoid_: Task, action
 
 **Auto-approve policy**:
-A rule that approves leads matching certain conditions (for example passive and below a cost threshold) without asking the analyst.
+A rule for new **leads** within the **investigation scope**. `off` requires review, `passive` approves passive leads and `on` approves every permitted lead.
 _Avoid_: Autopilot, auto mode
 
-**Budget**:
-The maximum cumulative cost of an **investigation** or **lead**, counting LLM tokens, paid API calls and **adapter runs**.
-_Avoid_: Quota, limit
+**Token usage**:
+Input and output token counts reported by a **provider** for an LLM call. Missing counts remain unknown. A **partial total** adds only known counts and discloses missing data.
+_Avoid_: Spend, cost
 
-**Estimated cost**:
-The forecast cost of a **lead** used by the **analyst** and the **auto-approve policy**. It does not set a **budget** or put money aside.
-_Avoid_: Price, spending limit
-
-**Reservation**:
-The amount of a **budget** set aside to cover one operation until its cost is known. A **lead**'s reservation also counts against its **investigation**.
-_Avoid_: Estimate, charge
-
-**Available budget**:
-The amount left after deducting recorded spend and outstanding **reservations** from a **budget**.
-_Avoid_: Balance, unspent amount
+**Investigation scope**:
+The collection an **analyst** permits in one **investigation**. It starts passive. Only the analyst can explicitly enable active collection for that investigation.
+The **auto-approve policy** operates within this boundary.
 
 **Scope**:
-Whether a lead is passive (only queries third-party sources) or active (touches systems the subject owns). Active scope must be enabled explicitly.
+Whether a lead is passive (only queries third-party sources) or active (touches systems the subject owns). A **permitted lead** falls within the **investigation scope**.
 _Avoid_: Mode, aggressiveness
 
 ## Session
+
+**Session override**:
+An analyst's temporary change to a setting that expires when the session ends.
 
 **Transcript**:
 The running record of the analyst's messages, replies from the **lead agent**, command output and notices in a session.

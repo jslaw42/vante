@@ -16,8 +16,8 @@ model forbids unknown keys. That is how secrets are refused in project and inves
 
 Environment variables are spelled ``VANTE_<SECTION>__<KEY>``: the ``VANTE_`` prefix, then the
 dotted key path upper-cased with ``__`` between levels. ``dns.resolver`` is ``VANTE_DNS__RESOLVER``
-and ``tracing.langsmith`` is ``VANTE_TRACING__LANGSMITH``. Negotiated prices belong only in the
-global file. An unknown ``VANTE_*`` variable is an error.
+and ``tracing.langsmith`` is ``VANTE_TRACING__LANGSMITH``. An unknown ``VANTE_*`` variable is an
+error, and so is a leftover ``[pricing]`` table: vante no longer prices usage (ADR-0030).
 A list is spelled as a JSON array: ``VANTE_CONTAINER__EXTRA_ARGS='["--runtime", "runsc"]'``.
 
 A table of named entries, such as ``[adapters.<name>]`` or ``[egress.profiles.<name>]``, takes
@@ -60,8 +60,6 @@ from pydantic import (
     model_validator,
 )
 from pydantic_core import ErrorDetails
-
-from vante.pricing import Pricing
 
 ENV_PREFIX = "VANTE_"
 QUAD9_DOH = "https://dns.quad9.net/dns-query"
@@ -564,7 +562,7 @@ SpecialistList = Annotated[tuple[SpecialistName, ...], BeforeValidator(_parse_js
 class AutoApprovePolicy(StrEnum):
     """Which proposed leads approve themselves without the analyst (ADR-0023).
 
-    M3 knows ``off`` and ``passive``; M4 adds cost thresholds once budgets exist.
+    It knows ``off`` and ``passive``. Leads carry no cost, so no policy weighs one (ADR-0030).
     """
 
     OFF = "off"
@@ -643,7 +641,6 @@ class Config(_Settings):
 
     providers: dict[ProviderAlias, ProviderSettings] = {}
     """The LLM providers by alias: global config and ``VANTE_*`` only (ADR-0014)."""
-    pricing: Pricing = Pricing()
     global_models: ModelsSettings = ModelsSettings()
     """The role models the global config and ``VANTE_*`` alone select, before any project,
     investigation or command-line override: their providers are the trusted ones (ADR-0028).
@@ -709,7 +706,6 @@ class _GlobalLayer(_Section):
     thinking: ThinkingSettings = ThinkingSettings()
     providers: dict[ProviderAlias, _ProviderLayer] = {}
     keys: AdapterKeys = Field(default={}, repr=False)
-    pricing: Pricing = Pricing()
 
 
 class _ProjectDnsSettings(DnsSettings):
@@ -908,7 +904,22 @@ class _Layer:
     def _describe(self, error: ErrorDetails) -> list[str]:
         if error["type"] != "extra_forbidden":
             return [f"{self.spell(error['loc'])}: {error['msg']}"]
+        if error["loc"][:1] == (_OBSOLETE_PRICING,):
+            return [self._describe_obsolete_pricing(error["loc"], error["input"])]
         return [self._describe_forbidden(loc) for loc in _leaf_keys(error["loc"], error["input"])]
+
+    def _describe_obsolete_pricing(self, loc: tuple[int | str, ...], value: object) -> str:
+        keys = ", ".join(self.spell(leaf) for leaf in _leaf_keys(loc, value))
+        if self.file_kind is not None:
+            how = "remove the [pricing] table from this file"
+        elif self.spellings:
+            how = "remove these variables from the environment"
+        else:
+            how = "remove this option"
+        return (
+            f"{keys}: vante no longer prices usage (ADR-0030); {how} and manage charges and "
+            "spending limits with your gateway, provider or API service"
+        )
 
     def _describe_forbidden(self, loc: tuple[int | str, ...]) -> str:
         key = self.spell(loc)
@@ -929,6 +940,11 @@ class _Layer:
             if parts[:end] in self.spellings:
                 return self.spellings[parts[:end]]
         return ".".join(parts)
+
+
+_OBSOLETE_PRICING = "pricing"
+"""The offline price table vante dropped (ADR-0030). It is refused like any unknown key, but with
+advice on removing it, so an upgrade doesn't leave the analyst guessing."""
 
 
 def _merged_error(error: ValidationError, layers: list[_Layer]) -> ConfigError:

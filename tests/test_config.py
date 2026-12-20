@@ -1,5 +1,4 @@
 from datetime import timedelta
-from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -62,27 +61,6 @@ def test_global_config_overrides_defaults(env: dict[str, str]) -> None:
     assert str(config.dns.resolver) == "https://global.example/dns-query"
 
 
-def test_global_model_rates_round_once_for_the_whole_call(env: dict[str, str]) -> None:
-    write(
-        global_config(env),
-        '[pricing.models."custom:small"]\ninput = 0.0004\noutput = 0.00060000000000000001\n',
-    )
-    pricing = load_config(env=env).pricing
-    charge = pricing.llm("custom:small", input_tokens=1, output_tokens=1)
-    assert charge.items[1].usd == Decimal("0.00060000000000000001")
-    assert charge.nanodollars == 2
-    assert pricing.llm("custom:small", input_tokens=2, output_tokens=0).nanodollars == 1
-    cached = pricing.llm("custom:small", input_tokens=1, output_tokens=1, cache_read=1)
-    assert cached.nanodollars is None
-
-
-@pytest.mark.parametrize("rate", ["-0.01", "inf", "nan", "true"])
-def test_invalid_negotiated_rate_names_the_key(env: dict[str, str], rate: str) -> None:
-    write(global_config(env), f'[pricing.models."custom:small"]\ninput = {rate}\noutput = 0')
-    with pytest.raises(ConfigError, match=r"pricing\.models\.custom:small\.input"):
-        load_config(env=env)
-
-
 def test_project_config_overrides_global_config(env: dict[str, str], tmp_path: Path) -> None:
     write(global_config(env), '[dns]\nresolver = "https://global.example/dns-query"\n')
     project = tmp_path / "project"
@@ -93,40 +71,35 @@ def test_project_config_overrides_global_config(env: dict[str, str], tmp_path: P
     assert str(config.dns.resolver) == "https://project.example/dns-query"
 
 
-def test_one_batch_and_metered_units_round_together(env: dict[str, str]) -> None:
-    write(
-        global_config(env),
-        "[pricing.adapters.sample]\nbatch = 0.0200000001\napi_unit = 0.0000000003",
-    )
-    pricing = load_config(env=env).pricing
-    charge = pricing.adapter("sample", api_units=3)
-    assert charge.nanodollars == 20_000_001
-    assert [item.quantity for item in charge.items] == [1, 3]
-    assert pricing.adapter("dns", api_units=1).nanodollars is None
-
-
-def test_bundled_units_are_recorded_without_double_charging(env: dict[str, str]) -> None:
-    write(global_config(env), '[pricing.adapters.sample]\nbatch = 0.02\napi_unit = "included"')
-    charge = load_config(env=env).pricing.adapter("sample", api_units=25)
-    assert charge.nanodollars == 20_000_000
-    assert charge.items[1].quantity == 25
-
-
-@pytest.mark.parametrize("layer", ["project", "investigation", "environment", "cli"])
-def test_pricing_only_comes_from_global_config(
+@pytest.mark.parametrize("layer", ["global", "project", "investigation", "environment", "cli"])
+def test_obsolete_pricing_settings_explain_how_to_remove_them(
     env: dict[str, str], tmp_path: Path, layer: str
 ) -> None:
+    """vante no longer prices usage (ADR-0030): a leftover price table names where it is and
+    says to delete it, instead of claiming to be an unknown or misplaced setting."""
     if layer == "environment":
         env["VANTE_PRICING__MODELS__CUSTOM__INPUT"] = "1"
+    if layer == "global":
+        write(global_config(env), '[pricing.models."custom:small"]\ninput = 1.8\noutput = 9\n')
     if layer in {"project", "investigation"}:
-        write(layer_file(env, tmp_path, layer), "[pricing.models.custom]\ninput = 1")
-    with pytest.raises(ConfigError, match="global config"):
+        write(layer_file(env, tmp_path, layer), "[pricing.adapters.sample]\nbatch = 0.02\n")
+
+    with pytest.raises(ConfigError) as excinfo:
         load_config(
             env=env,
             project_dir=tmp_path / "project",
             investigation_dir=tmp_path / "investigation",
             overrides={"pricing.models.custom.input": 1} if layer == "cli" else None,
         )
+
+    message = str(excinfo.value)
+    assert "no longer prices usage" in message
+    assert "remove" in message
+    assert "gateway" in message
+    assert "global config" not in message
+    assert "not a known setting" not in message
+    if layer == "environment":
+        assert "VANTE_PRICING__MODELS__CUSTOM__INPUT" in message
 
 
 def test_project_config_refuses_a_global_only_key(env: dict[str, str], tmp_path: Path) -> None:
