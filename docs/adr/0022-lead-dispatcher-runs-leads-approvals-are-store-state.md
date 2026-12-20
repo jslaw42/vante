@@ -1,7 +1,5 @@
 # A deterministic lead dispatcher runs leads; approvals are lead state in the store
 
-> Financial provisions superseded by [ADR-0030](0030-token-usage-and-external-billing.md).
-
 This records how ADR-0006 and ADR-0007 are carried out on LangGraph (ADR-0005).
 
 **The lead dispatcher** is plain code with no LLM, and it is the only thing that runs leads. It picks up *approved* leads, respects the concurrency caps (`concurrency.specialists`, default 3, and `concurrency.containers`, default 4) and starts each lead as a job: the lead's specialist runs as a LangGraph subgraph on the lead's subjects. When the job ends, the dispatcher marks the lead *done* with the specialist's report or *failed* with the error.
@@ -29,3 +27,7 @@ This records how ADR-0006 and ADR-0007 are carried out on LangGraph (ADR-0005).
 **A report turn's results land only when it completes.** The new brief, its audit entry and `reported_at` on every delivered lead are written to `vante.db` after the turn's last checkpoint, in one transaction. A turn that doesn't complete changes nothing in `vante.db`, and its reports are delivered again. A crash between the two writes delivers the reports a second time, which the thread then shows twice; that is accepted.
 
 **Specialist threads.** A lead that was interrupted (*running* back to *approved*) resumes its `lead-l<n>` thread from the newest checkpoint in which every tool call has its result, keeping the work and tokens already spent. A *failed* lead that is approved again starts a fresh thread: continuing would meet the same step limit or dead end, and what the earlier attempt found is in the store.
+
+## Superseded in part (2026-12-20)
+
+Financial provisions superseded by [ADR-0030](0030-token-usage-and-external-billing.md).

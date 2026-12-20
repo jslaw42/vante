@@ -1,7 +1,5 @@
 # Leads have subject sets; the blackboard groups and caps its proposals
 
-> Financial provisions superseded by [ADR-0030](0030-token-usage-and-external-billing.md). [ADR-0031](0031-investigation-scope-and-lead-approval.md) amends the auto-approve policy.
-
 This amends ADR-0007, whose leads had a single subject entity and could name an adapter instead of a specialist. A lead now always names a specialist, since only specialists are started by the lead dispatcher (ADR-0022).
 
 One subfinder run can return hundreds of hosts. If every new Domain proposed its own infra-mapper lead, one run would flood the backlog, and under an auto-approve policy it would start hundreds of LLM runs. So a lead has **one or more subject entities**, all of types its specialist accepts. After an ingest, the blackboard collects the **new** entities of one adapter run (or one batch of seeds) and proposes **one lead per specialist** that accepts any of them. Merging evidence into an entity that already existed proposes nothing. Adapters already take batches (ADR-0016), so a lead with 200 subjects is one batched run, not 200.
@@ -39,3 +37,7 @@ One subfinder run can return hundreds of hosts. If every new Domain proposed its
 ## M4 amendment: new seeds
 
 [ADR-0027](0027-confirming-a-claim-does-not-start-work.md) changes the seed trigger from a new project entity to a new seed in the investigation. The adapter rule is unchanged.
+
+## Superseded in part (2026-12-20)
+
+Financial provisions superseded by [ADR-0030](0030-token-usage-and-external-billing.md). [ADR-0031](0031-investigation-scope-and-lead-approval.md) amends the auto-approve policy.

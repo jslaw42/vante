@@ -1,7 +1,5 @@
 # LLM provider access: vante's own keys, a pinned client and a separate egress
 
-> Financial provisions superseded by [ADR-0030](0030-token-usage-and-external-billing.md).
-
 **Models per role.** The global config names a model per role, `[models] lead`, `specialist` and `report`, as `provider:model` strings. The project and investigation configs may override them, and a specialist definition's `model` overrides its role's default. Only `langchain-anthropic` is a dependency for now; other providers come later as optional extras. Every model is built by one factory, so no other code constructs a chat model.
 
 **Keys come only from vante's secret sources** (ADR-0014): a `VANTE_*` variable, then the global config, then the OS keychain through `keyring`. `vante setup` stores the key in the keychain. vante hands the client its key and base URL explicitly and pins anything else the provider SDK would read from the environment, so `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` and the SDK's own proxy variables have no effect. `vante setup` and `vante doctor` say so when such a variable is set, so its being ignored isn't a surprise. On a Linux machine without a Secret Service, setup tells the analyst to set the `VANTE_*` variable instead and writes the key nowhere.
@@ -23,3 +21,7 @@
 ## Superseded in part (2026-12-19)
 
 ADR-0028 replaces Anthropic with any OpenAI Chat Completions endpoint configured as a named provider, binds keychain keys to the provider's alias and endpoint, adds approval for providers that only an override selects, and lets loopback endpoints bypass `llm.egress`. The secret sources, the pinned client, the separate egress for remote endpoints, usage recording and the roles above still hold.
+
+## Superseded in part (2026-12-20)
+
+Financial provisions superseded by [ADR-0030](0030-token-usage-and-external-billing.md).
