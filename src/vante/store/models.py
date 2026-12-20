@@ -168,6 +168,7 @@ class MergePreview:
     merged: StoredEntity | None
     evidence: tuple[VanteId, ...]
     relations: tuple[StoredRelation, ...]
+    survivor_relations: tuple[StoredRelation, ...] = ()
 
     @property
     def redirect(self) -> tuple[VanteId, VanteId] | None:

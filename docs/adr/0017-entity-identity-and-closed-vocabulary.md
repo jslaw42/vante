@@ -12,3 +12,7 @@ Entities, evidence, claims and leads get per-project integer IDs, shown with a k
 
 - Merge code that searches for duplicates after inserting: duplicates can then exist in between, and the code can drift from the normalization rules.
 - ULIDs or content hashes as IDs: globally unique, but painful to type in `/approve` or to cite in a report.
+
+## Amendment (2026-12-20) — Review the merge before confirmation
+
+A `same_as` decision requires the analyst to approve a merge preview. Before any write, recompute the preview inside the decision transaction. Refuse a missing, mismatched or stale preview. A background change to either entity or its relations can change the evidence or identity links that would be combined. In that case the analyst must see the current effects before deciding again.

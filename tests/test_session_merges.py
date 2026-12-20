@@ -258,3 +258,49 @@ async def test_a_same_as_with_an_unconfirmed_endpoint_is_refused_before_asking(
     assert f"{pending.id}: the relation's endpoint {alias.id} is a proposed claim" in out
     assert QUESTION not in out
     assert dump(project) == before
+
+
+async def test_preview_explains_combined_relations_and_confirmation_evidence(
+    tmp_path: Path,
+) -> None:
+    project = await setup_project(tmp_path)
+    merge = await merge_claim(project)
+    async with await Store.open(project) as store, store.write() as tx:
+        await tx.upsert_relation(
+            Relation(RelationType.EMPLOYED_BY, merge.jane, merge.acme), evidence=merge.page
+        )
+
+    out, _ = await answered(project, f"/confirm {merge.same}\n", "n\n", done="cancelled")
+
+    assert f"combines evidence with existing {merge.jane} employed_by {merge.acme}" in out
+    assert "your confirmation" in out
+
+
+async def test_preview_flags_self_loops_and_attribute_conflicts(tmp_path: Path) -> None:
+    project = await setup_project(tmp_path)
+    async with await Store.open(project) as store, store.write() as tx:
+        said = await tx.record_evidence(AnalystInput("acme", "Two company names"))
+        first = await tx.upsert_entity(
+            Entity(type=EntityType.ORGANIZATION, value="Acme", attributes={"city": "Berlin"}),
+            evidence=said,
+        )
+        other = await tx.upsert_entity(
+            Entity(
+                type=EntityType.ORGANIZATION,
+                value="Acme Inc",
+                attributes={"city": "London", "year": 2001},
+            ),
+            evidence=said,
+        )
+        await tx.upsert_relation(Relation(RelationType.OWNS, first.id, other.id), evidence=said)
+        claim = await tx.propose_claim(
+            Relation(RelationType.SAME_AS, first.id, other.id),
+            investigation="acme",
+            confidence=0.5,
+            rationale="similar names",
+            evidence=[said],
+        )
+    out, _ = await answered(project, f"/confirm {claim.id}\n", "n\n", done="cancelled")
+    assert f"becomes {first.id} owns {first.id} (self-loop)" in out
+    assert "Copies attributes: year" in out
+    assert "Keeps existing values for: city" in out

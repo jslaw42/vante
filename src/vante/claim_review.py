@@ -145,7 +145,12 @@ def merge_preview_lines(claim: Claim, preview: MergePreview) -> list[str]:
         raise TypeError(f"{claim.id} claims an entity; only a same_as claim has a merge preview")
     survivor = preview.survivor
     lines = [f"{claim.id} asserts {asserts.source} same_as {asserts.target}. Confirming it:"]
+    lines.append(f"  Adds your confirmation as evidence for {survivor.id}")
     if preview.merged is None:
+        if preview.evidence:
+            lines.append(
+                f"  Evidence {survivor.id} gains: " + ", ".join(map(str, preview.evidence))
+            )
         lines.append(f"  Nothing to merge: both are already {_entity_label(survivor)}")
         return lines
     merged = preview.merged
@@ -154,12 +159,24 @@ def merge_preview_lines(claim: Claim, preview: MergePreview) -> list[str]:
         f"  Merges {_entity_label(merged)}; {merged.id} will redirect to {survivor.id}",
         f"  Evidence {survivor.id} gains: " + (", ".join(map(str, preview.evidence)) or "none"),
     ]
+    if merged.attributes:
+        added = sorted(merged.attributes.keys() - survivor.attributes.keys())
+        kept = sorted(merged.attributes.keys() & survivor.attributes.keys())
+        if added:
+            lines.append("  Copies attributes: " + ", ".join(added))
+        if kept:
+            lines.append("  Keeps existing values for: " + ", ".join(kept))
+    existing = {(r.type, r.source, r.target) for r in preview.survivor_relations}
     for relation in preview.relations:
         source = survivor.id if relation.source == merged.id else relation.source
         target = survivor.id if relation.target == merged.id else relation.target
         kind = relation.type.value
         before = f"{relation.source} {kind} {relation.target}"
-        lines.append(f"  Relation {before} becomes {source} {kind} {target}")
+        key = (relation.type, source, target)
+        change = "combines evidence with existing" if key in existing else "becomes"
+        loop = " (self-loop)" if source == target else ""
+        lines.append(f"  Relation {before} {change} {source} {kind} {target}{loop}")
+        existing.add(key)
     if not preview.relations:
         lines.append(f"  No relations of {merged.id} move")
     return lines

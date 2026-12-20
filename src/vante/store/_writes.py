@@ -642,6 +642,7 @@ def merge_preview(conn: sqlite3.Connection, claim_id: VanteId) -> MergePreview:
         merged=merged,
         evidence=tuple(e for e in dict.fromkeys(gained) if e not in survivor.evidence),
         relations=() if merged is None else tuple(_rows.relations_of(conn, ends[1])),
+        survivor_relations=() if merged is None else tuple(_rows.relations_of(conn, ends[0])),
     )
 
 
