@@ -13,7 +13,7 @@ from vante.panel import SessionApp, format_tokens
 from vante.progress import JobProgress
 from vante.schema import VanteId
 from vante.session import VanteCompleter
-from vante.transcript import Reply
+from vante.transcript import Reply, reply_markdown
 
 
 def panel(progress: JobProgress | None = None) -> SessionApp:
@@ -54,6 +54,106 @@ async def test_transcript_reflows_and_follows_only_at_bottom() -> None:
         assert view.scroll_y == view.max_scroll_y
 
 
+async def test_new_entries_below_a_held_view_are_counted_until_the_analyst_returns() -> None:
+    app = panel()
+    async with app.run_test(size=(40, 12)) as pilot:
+        view = app.transcript
+        view.notice(Text("line\n" * 30))
+        await pilot.pause()
+        assert not app.query_one("#unseen").display
+        await pilot.press("pageup")
+        position = view.scroll_y
+        view.notice(Text("one"))
+        view.reply_block(reply_markdown("two"), first=True)
+        await pilot.pause()
+        assert view.scroll_y == position
+        assert rows(app, "unseen") == "↓ 2 new"
+        await pilot.press("pagedown", "pagedown", "pagedown")
+        await pilot.pause()
+        assert view.scroll_y == view.max_scroll_y
+        assert not app.query_one("#unseen").display
+        view.notice(Text("three"))
+        await pilot.pause()
+        assert view.scroll_y == view.max_scroll_y
+        assert not app.query_one("#unseen").display
+
+
+async def test_sending_a_message_jumps_to_the_newest_entry() -> None:
+    app = panel()
+    async with app.run_test(size=(40, 12)) as pilot, asyncio.timeout(3):
+        view = app.transcript
+        view.notice(Text("line\n" * 30))
+        reading = asyncio.create_task(app.read())
+        await pilot.press("pageup", "pageup")
+        view.notice(Text("unread"))
+        await pilot.pause()
+        assert rows(app, "unseen") == "↓ 1 new"
+        await pilot.press("enter")
+        assert await reading == ""
+        await pilot.pause()
+        assert view.scroll_y < view.max_scroll_y
+        reading = asyncio.create_task(app.read())
+        await pilot.press("h", "i", "enter")
+        assert await reading == "hi"
+        await pilot.pause()
+        assert view.scroll_y == view.max_scroll_y
+        assert not app.query_one("#unseen").display
+
+
+async def test_scrolling_up_while_everything_fits_keeps_following() -> None:
+    app = panel()
+    async with app.run_test(size=(40, 12)) as pilot:
+        view = app.transcript
+        view.notice(Text("short"))
+        await pilot.press("pageup")
+        view.notice(Text("line\n" * 30))
+        await pilot.pause()
+        assert view.scroll_y == view.max_scroll_y > 0
+        assert not app.query_one("#unseen").display
+
+
+def mounted(app: SessionApp) -> list[str]:
+    return [str(entry.content) for entry in app.transcript.query(Static)]
+
+
+async def test_only_the_most_recent_entries_stay_mounted() -> None:
+    app = panel()
+    async with app.run_test(size=(40, 12)) as pilot:
+        view = app.transcript
+        for number in range(501):
+            view.notice(Text(f"entry {number}"))
+        await pilot.pause()
+        entries = mounted(app)
+        assert entries[:2] == ["earlier messages trimmed", "entry 1"]
+        assert entries[-1] == "entry 500"
+        assert len(entries) == 501
+        view.notice(Text("entry 501"))
+        await pilot.pause()
+        assert mounted(app)[:2] == ["earlier messages trimmed", "entry 2"]
+        assert view.scroll_y == view.max_scroll_y
+
+
+async def test_entries_above_a_held_view_are_trimmed_once_the_analyst_returns() -> None:
+    app = panel()
+    async with app.run_test(size=(40, 12)) as pilot:
+        view = app.transcript
+        for number in range(500):
+            view.notice(Text(f"entry {number}"))
+        await pilot.pause()
+        await pilot.press("pageup")
+        position = view.scroll_y
+        for number in range(500, 510):
+            view.notice(Text(f"entry {number}"))
+        await pilot.pause()
+        assert view.scroll_y == position
+        assert mounted(app)[0] == "entry 0"
+        assert rows(app, "unseen") == "↓ 10 new"
+        view.follow()
+        await pilot.pause()
+        assert mounted(app)[:2] == ["earlier messages trimmed", "entry 10"]
+        assert view.scroll_y == view.max_scroll_y
+
+
 async def test_history_and_keys() -> None:
     app = panel()
     async with app.run_test() as pilot, asyncio.timeout(3):
@@ -89,6 +189,7 @@ async def test_filled_input_aligned_footer_jobs_and_shortcuts() -> None:
         await pilot.press("?")
         assert all(line.startswith("  ") for line in rows(app, "footer").splitlines())
         assert "ctrl+d to quit" in rows(app, "footer")
+        assert "option-drag or shift-drag to select text" in rows(app, "footer")
         await pilot.press("d")
         for number in range(1, 6):
             progress.queue(VanteId.parse(f"l{number}"))

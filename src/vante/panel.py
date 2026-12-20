@@ -24,7 +24,8 @@ from vante.transcript import TranscriptView
 
 _SHORTCUTS = (
     "/ for commands · tab to complete · ↑/↓ for history · ctrl+j to toggle jobs\n"
-    "ctrl+c to clear input · esc or ctrl+c to discard chat · ctrl+d to quit"
+    "ctrl+c to clear input · esc or ctrl+c to discard chat · ctrl+d to quit\n"
+    "pgup/pgdn or wheel to scroll · option-drag or shift-drag to select text"
 )
 
 
@@ -63,7 +64,7 @@ class SessionApp(App[None], inherit_bindings=False):
         border-top: solid ansi_default; border-bottom: solid ansi_default;
     }
     #editor.compact { padding: 0; border: none; }
-    #footer, #jobs, #queued { text-wrap: nowrap; text-overflow: clip; }
+    #footer, #jobs, #queued, #unseen { text-wrap: nowrap; text-overflow: clip; }
     #footer { padding-left: 2; }
     #footer.shortcuts { text-wrap: wrap; text-overflow: fold; }
     #job-list { height: auto; max-height: 55%; }
@@ -128,6 +129,7 @@ class SessionApp(App[None], inherit_bindings=False):
         self._slots = {
             name: Static(id=name)
             for name in (
+                "unseen",
                 "activity",
                 "thinking",
                 "queued",
@@ -156,6 +158,9 @@ class SessionApp(App[None], inherit_bindings=False):
         self._unsubscribe()
 
     def on_resize(self) -> None:
+        self.redraw()
+
+    def on_transcript_view_unseen(self) -> None:
         self.redraw()
 
     def on_key(self, event: events.Key) -> None:
@@ -195,6 +200,8 @@ class SessionApp(App[None], inherit_bindings=False):
     def redraw(self) -> None:
         if not self.transcript.is_mounted:
             return
+        unseen = self.transcript.unseen
+        self._show("unseen", Text(f"↓ {unseen} new" if unseen else "", style="dim"))
         self._show("activity", Text(self._status()))
         self._show("thinking", Text(self._thinking_rows(), style="dim"))
         visible = self._started_input or bool(self._question)
@@ -287,9 +294,12 @@ class SessionApp(App[None], inherit_bindings=False):
         self._started_input = self._reading = True
         self._editor.load_history_if_not_yet_loaded()
         try:
-            return await self._read_line(self._editor)
+            line = await self._read_line(self._editor)
         finally:
             self._reading = self._showing_shortcuts = False
+        if line is not None and line.strip():
+            self.transcript.follow()
+        return line
 
     async def ask(self, question: str, *, default: bool, drop_typeahead: bool = False) -> bool:
         self._question = question

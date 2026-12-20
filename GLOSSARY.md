@@ -200,7 +200,7 @@ _Avoid_: Fake analyst, bot
 An analyst's temporary change to a setting that expires when the session ends.
 
 **Transcript**:
-The scrollable record of the analyst's messages, replies from the **lead agent**, command output and notices. It starts at the session header on the alternate screen and rewraps on resize.
+The scrollable record of the analyst's messages, replies from the **lead agent**, command output and notices. It starts at the session header on the alternate screen, rewraps on resize and keeps the most recent 500 entries.
 _Avoid_: Prompt history, thread
 
 **Bottom panel**:

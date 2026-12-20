@@ -12,4 +12,4 @@ Run `vante open` as a Textual app on the alternate screen. The session header se
 
 ## Consequences
 
-Both stdin and stdout must be terminals. Leaving the alternate screen restores the shell. Transcript widgets live for the session, so memory use grows with the transcript. Rich renders completed Markdown blocks, and prompt_toolkit still provides the editing buffer, history and completion.
+Both stdin and stdout must be terminals. Leaving the alternate screen restores the shell. Only the most recent 500 transcript entries stay mounted, so the earliest output leaves the screen in long sessions. Rich renders completed Markdown blocks, and prompt_toolkit still provides the editing buffer, history and completion. Capturing the mouse means the analyst selects text with the terminal's modifier-drag.

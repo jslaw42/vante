@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, override
 
 from rich.console import Console, ConsoleOptions, Group, RenderableType, RenderResult
 from rich.markdown import Markdown
@@ -10,9 +10,13 @@ from rich.style import Style
 from rich.table import Table
 from rich.text import Text
 from textual.containers import VerticalScroll
+from textual.message import Message
 from textual.widgets import Static
 
 _ACCENT = Style(color="cyan")
+
+# Long sessions stay responsive by keeping only the newest entries as widgets.
+MOUNTED_ENTRIES = 500
 
 _LOGO: tuple[tuple[str, str], ...] = (
     ("    ___     ", "bold cyan"),
@@ -113,30 +117,81 @@ class ReplyBlock:
 
 
 class TranscriptView(VerticalScroll, can_focus=False):
-    """One reflowable widget per entry, anchored until the analyst scrolls up."""
+    """One reflowable widget per entry, following new output unless the analyst scrolled up."""
+
+    class Unseen(Message):
+        """The number of entries below the analyst's reading position changed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.unseen = 0
+        self._trimmed = Static(Text("earlier messages trimmed", style="dim"))
+
+    @property
+    def following(self) -> bool:
+        """Whether new output scrolls into view, which stops once the analyst scrolls up."""
+        # Textual releases the anchor on scrolling and restores it at the bottom.
+        return not self._anchor_released
 
     def on_mount(self) -> None:
         self.anchor()
 
+    def follow(self) -> None:
+        """Jump to the newest entry and follow new output again."""
+        self.scroll_end(animate=False)
+        self._count_unseen(0)
+
+    @override
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        if self.following:
+            self._count_unseen(0)
+            self._trim()
+
+    def _count_unseen(self, count: int) -> None:
+        if count != self.unseen:
+            self.unseen = count
+            self.post_message(self.Unseen())
+
+    def _append(self, entry: Static) -> None:
+        # Scrolling a transcript that still fits releases the anchor without leaving the bottom.
+        if not self.following and (self.scroll_y >= self.max_scroll_y or not self.max_scroll_y):
+            self.scroll_end(animate=False)
+        self.mount(entry)
+        if self.following:
+            self._trim()
+        else:
+            self._count_unseen(self.unseen + 1)
+
+    def _trim(self) -> None:
+        """Drop the oldest entries, but never from under a held reading position."""
+        entries = [child for child in self.children if child is not self._trimmed]
+        excess = len(entries) - MOUNTED_ENTRIES
+        if excess <= 0:
+            return
+        self.remove_children(entries[:excess])
+        if not self._trimmed.is_attached:
+            self.mount(self._trimmed, before=0)
+
     def header(self, banner: RenderableType) -> None:
-        self.mount(Static(banner, markup=False))
+        self._append(Static(banner, markup=False))
 
     def analyst_message(self, message: Text, *, command: bool) -> None:
         entry = Static(Text("› ") + message, classes="analyst")
         entry.styles.margin = (1, 0, 0 if command else 1, 0)
-        self.mount(entry)
+        self._append(entry)
 
     def reply_block(self, block: Markdown, *, first: bool) -> bool:
         if not block.parsed:
             return False
-        self.mount(Static(ReplyBlock(block, first)))
+        self._append(Static(ReplyBlock(block, first)))
         return True
 
     def notice(self, line: RenderableType) -> None:
-        self.mount(Static(line, markup=False))
+        self._append(Static(line, markup=False))
 
     def command_output(self, renderable: RenderableType) -> None:
-        self.mount(Static(renderable, markup=False))
+        self._append(Static(renderable, markup=False))
 
 
 def session_header(
