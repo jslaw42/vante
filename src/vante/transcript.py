@@ -10,11 +10,14 @@ _ACCENT = Style(color="cyan")
 
 def analyst_message(console: Console, text: str) -> None:
     """Shade the full width of each wrapped row on colour terminals."""
+    console.line()
     line = Text(f"› {text}")
     if console.color_system is not None and not console.no_color:
         console.print(line, justify="left", style="on bright_black")
     else:
         console.print(line)
+    if not text.startswith("/"):
+        console.line()
 
 
 def reply_block(console: Console, text: str, *, first: bool = True) -> bool:

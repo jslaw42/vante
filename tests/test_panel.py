@@ -179,6 +179,24 @@ async def test_accent_colour_respects_no_color(
         pipe.send_text("\n")
         await reading
     assert ("ansicyan" in output.colours) is coloured
+    assert ("243040" in output.backgrounds) is coloured
+
+
+async def test_transcript_starts_at_top_with_framed_input_at_bottom(pipe: PipeInput) -> None:
+    output = PanelOutput()
+    panel = bottom_panel(pipe, output)
+    panel.open()
+    output.write("Header\r\nMessage\r\n")
+    assert output.last_content_row() == 1
+    async with asyncio.timeout(4):
+        reading = asyncio.create_task(panel.read())
+        await output.showing("? for shortcuts")
+        rows = output.screen().splitlines()
+        assert rows[:2] == ["Header", "Message"]
+        assert rows[-5:-2] == ["─" * output.columns, "❯", "─" * output.columns]
+        assert output.last_content_row() == output.get_size().rows - 1
+        pipe.send_text("\n")
+        await reading
 
 
 async def test_footer_stays_at_bottom_after_completions_close(pipe: PipeInput) -> None:

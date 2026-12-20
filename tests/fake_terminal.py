@@ -25,6 +25,7 @@ class PanelOutput(DummyOutput):
         self.text = ""
         self.columns = columns
         self.colours: set[str] = set()
+        self.backgrounds: set[str] = set()
         self._cells: dict[int, dict[int, str]] = {}
         self._row = 0
         self._column = 0
@@ -91,10 +92,16 @@ class PanelOutput(DummyOutput):
     def set_attributes(self, attrs: Attrs, color_depth: ColorDepth) -> None:
         if bool(attrs.color) and color_depth is not ColorDepth.DEPTH_1_BIT:
             self.colours.add(attrs.color)
+        if bool(attrs.bgcolor) and color_depth is not ColorDepth.DEPTH_1_BIT:
+            self.backgrounds.add(attrs.bgcolor)
 
     @override
     def get_default_color_depth(self) -> ColorDepth:
         return ColorDepth.DEPTH_8_BIT
+
+    @override
+    def get_rows_below_cursor_position(self) -> int:
+        return max(1, self.get_size().rows - self._row)
 
     @override
     def get_size(self) -> Size:
