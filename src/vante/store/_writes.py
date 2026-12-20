@@ -3,6 +3,7 @@
 import math
 import sqlite3
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 
 from pydantic import JsonValue, ValidationError
@@ -283,9 +284,30 @@ def propose_claim(
     proposal_key: str | None,
     redactor: Redactor,
 ) -> Claim:
-    """Store a proposed claim. A claimed entity gets no entity row until it is confirmed."""
+    """Store a proposed claim. A claimed entity gets no entity row until it is confirmed.
+
+    Proposing again under the same `proposal_key` in the same investigation returns
+    the original claim, whatever has been decided since; the key can't stand for
+    a different assertion or different evidence.
+    """
     origin = _rows.investigation_number(conn, investigation)
     evidence_numbers = _require_evidence(conn, evidence)
+    proposal = _Proposal(_assertion(conn, asserts, redactor), frozenset(evidence_numbers))
+    if proposal_key is not None:
+        if not proposal_key.strip():
+            raise ValueError("a proposal key must not be blank")
+        row = conn.execute(
+            "SELECT claim_id FROM claim_proposals WHERE investigation_id = ? AND key = ?",
+            (origin, proposal_key),
+        ).fetchone()
+        if row is not None:
+            original = _rows.claim(conn, row["claim_id"])
+            if _proposal_of(conn, original, redactor) != proposal:
+                raise StoreError(
+                    f"proposal key {proposal_key!r} already proposed {original.id} "
+                    "with a different assertion or evidence"
+                )
+            return original
     if not 0 <= confidence <= 1:  # also refuses NaN
         raise ValueError(f"a claim's confidence must be from 0 to 1, got {confidence}")
     if not rationale.strip():
@@ -316,7 +338,44 @@ def propose_claim(
         "INSERT INTO claim_evidence (claim_id, evidence_id) VALUES (?, ?)",
         [(claim_number, e) for e in evidence_numbers],
     )
+    if proposal_key is not None:
+        conn.execute(
+            "INSERT INTO claim_proposals (investigation_id, key, claim_id) VALUES (?, ?, ?)",
+            (origin, proposal_key, claim_number),
+        )
     return _rows.claim(conn, claim_number)
+
+
+@dataclass(frozen=True, slots=True)
+class _Proposal:
+    """What makes two proposals the same: an equal assertion on the same evidence."""
+
+    assertion: tuple[object, ...]
+    evidence: frozenset[int]
+
+
+def _assertion(
+    conn: sqlite3.Connection, asserts: Entity | Relation, redactor: Redactor
+) -> tuple[object, ...]:
+    """An assertion as stored, with entity endpoints followed through redirects."""
+    attributes = _rows.to_json(redactor.redact_attributes(asserts.attributes))
+    if isinstance(asserts, Entity):
+        value, _ = _redacted_identifier(asserts, redactor)
+        return ("entity", asserts.type.value, value, attributes)
+    endpoints = tuple(
+        (endpoint.kind, endpoint.number)
+        if endpoint.kind is IdKind.CLAIM
+        else (IdKind.ENTITY, _rows.resolve(conn, _rows.number(endpoint, IdKind.ENTITY)))
+        for endpoint in (asserts.source, asserts.target)
+    )
+    return ("relation", asserts.type.value, endpoints, attributes)
+
+
+def _proposal_of(conn: sqlite3.Connection, claim: Claim, redactor: Redactor) -> _Proposal:
+    return _Proposal(
+        _assertion(conn, claim.asserts, redactor),
+        frozenset(e.number for e in claim.evidence),
+    )
 
 
 def _claimed_relation_columns(conn: sqlite3.Connection, relation: Relation) -> dict[str, object]:
