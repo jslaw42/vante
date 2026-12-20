@@ -31,6 +31,7 @@ from vante.store.models import (
     Lead,
     LeadState,
     Relation,
+    SeedAddition,
     Snapshot,
     StoredEntity,
     StoredRelation,
@@ -87,6 +88,22 @@ class Transaction:
         The entity should rest on the analyst input that gave it as a seed.
         """
         return await self._run(lambda conn: _writes.add_seed(conn, investigation, entity))
+
+    async def seed(
+        self, investigation: str, seed: Entity | VanteId, *, description: str
+    ) -> SeedAddition:
+        """Add a seed resting on new analyst input described by `description`.
+
+        `seed` is a typed entity or an existing entity's ID. If the entity already is a
+        seed of `investigation`, even under an ID merged away since, nothing is written
+        and `added` is False. A hard identifier names its existing entity; a soft type
+        always names a new one (ADR-0017). An unknown entity ID raises `UnknownIdError`.
+        """
+        return await self._run(
+            lambda conn: _writes.seed(
+                conn, self._artifacts, investigation, seed, description, self._redactor
+            )
+        )
 
     async def record_evidence(self, record: EvidenceRecord) -> VanteId:
         """Store an evidence record and return its ID, e.g. `v103`.
@@ -303,6 +320,11 @@ class Transaction:
         """The entity with this ID as this transaction sees it. Raises `UnknownIdError`."""
         row_number = _rows.number(entity, IdKind.ENTITY)
         return await self._run(lambda conn: _rows.entity(conn, row_number))
+
+    async def get_claim(self, claim: VanteId) -> Claim:
+        """The claim with this ID as this transaction sees it. Raises `UnknownIdError`."""
+        row_number = _rows.number(claim, IdKind.CLAIM)
+        return await self._run(lambda conn: _rows.claim(conn, row_number))
 
     async def get_lead(self, lead: VanteId) -> Lead:
         """The lead with this ID as this transaction sees it. Raises `UnknownIdError`."""

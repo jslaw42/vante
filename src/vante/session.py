@@ -23,7 +23,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, override
 
@@ -67,7 +67,7 @@ from vante.approvals import (
     provider_use,
     trusted_providers,
 )
-from vante.blackboard import FinishedLead
+from vante.blackboard import Blackboard, FinishedLead
 from vante.config import (
     AutoApprovePolicy,
     Config,
@@ -82,8 +82,11 @@ from vante.panel import BottomPanel
 from vante.progress import job_detail
 from vante.project import (
     INVESTIGATIONS_DIR,
+    ProjectError,
     ProjectLock,
+    add_seeds,
     choose_investigation,
+    parse_seed,
     project_lock,
 )
 from vante.providers import ModelInUse, model_route, models_in_use, remote_when_mixed
@@ -151,6 +154,11 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
     ("/cancel", "/cancel <l-id>", "Cancel a running job and return its lead to approved"),
     ("/entity", "/entity <e-id>", "Show an entity's details, relations and evidence"),
     (
+        "/seed",
+        "/seed <type:value|e-id>",
+        "Add a seed to this investigation, typed or by a confirmed entity's ID",
+    ),
+    (
         "/usage",
         "/usage [models|<l-id>]",
         "Show LLM calls and tokens by role, by endpoint and model, or for one lead",
@@ -168,7 +176,6 @@ _FUTURE_MILESTONE_COMMANDS: Mapping[str, str] = {
     "/claims": "M4 (Analyst control and knowledge management)",
     "/confirm": "M4 (Analyst control and knowledge management)",
     "/reject": "M4 (Analyst control and knowledge management)",
-    "/seed": "M4 (Analyst control and knowledge management)",
     "/graph": "M5 (Graph view and reports)",
     "/report": "M5 (Graph view and reports)",
 }
@@ -270,7 +277,7 @@ class VanteCompleter(Completer):
                 yield from self._complete_ids(word, include_entities=True, include_leads=False)
             return
 
-        if command == "/entity" and arg_index == 0:
+        if command in ("/entity", "/seed") and arg_index == 0:
             yield from self._complete_ids(word, include_entities=True, include_leads=False)
 
     def _complete_ids(
@@ -428,6 +435,7 @@ class Session:
             "/jobs": self._cmd_jobs,
             "/cancel": self._cmd_cancel,
             "/entity": self._cmd_entity,
+            "/seed": self._cmd_seed,
             "/status": self._cmd_status,
             "/usage": self._cmd_usage,
             "/help": self._cmd_help,
@@ -1274,6 +1282,41 @@ class Session:
             self.print(ev_table)
         else:
             self.echo("Evidence: none")
+        return True
+
+    async def _cmd_seed(self, args: list[str]) -> bool:
+        if not args:
+            self.echo("Usage: /seed <type:value> or /seed <entity-id>", style="red")
+            return True
+        # One seed per command, so a soft value such as `person:Jane Doe` needs no quotes.
+        text = " ".join(args)
+        try:
+            target = parse_seed(text)
+            # New seeds propose under the session's policy, like every other proposal now
+            # (ADR-0027); the blackboard's config keeps the investigation scope (ADR-0031).
+            board = replace(
+                Blackboard.from_config(
+                    self.config, await self.dispatcher.current_capabilities(self.investigation)
+                ),
+                policy=self.policy,
+            )
+            async with self.store.write() as tx:
+                result = await add_seeds(tx, self.investigation, [(text, target)], board)
+        except ProjectError as error:
+            self.echo(str(error), style="red")
+            return True
+        for entity in result.repeated:
+            self.echo(
+                f"{entity.id} ({entity.type.value}: {entity.value}) is already a seed of "
+                f"{self.investigation}; nothing added.",
+                style="yellow",
+            )
+        for entity in result.added:
+            self.echo(f"Seeded {entity.id} ({entity.type.value}: {entity.value}).", style="green")
+        self._show_proposals(result.proposals)
+        for lead in result.proposals:
+            if lead.state is LeadState.APPROVED:
+                self.dispatcher.start(lead.id)
         return True
 
     async def _cmd_status(self, args: list[str]) -> bool:

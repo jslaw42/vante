@@ -715,13 +715,14 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
     assert "/leads" in out
     assert "/approve" in out
     assert "Did you mean '/approve'" in out
+    assert "/seed <type:value|e-id>" in out
+    assert "/seed is not implemented yet" not in out
     assert "Unknown command '/zzz'" in out
     # Milestone notices
     assert "M4" in out
     assert "M5" in out
     for cmd, milestone in [
         ("/claims", "M4"),
-        ("/seed", "M4"),
         ("/graph", "M5"),
         ("/report", "M5"),
     ]:
@@ -2352,3 +2353,80 @@ async def test_thinking_lives_only_in_panel(
             await asyncio.wait_for(task, 5)
     assert "temporary notes" not in buf.getvalue()
     assert buf.getvalue().count("✻ Thought for") == 1
+
+
+async def test_seed_adds_a_fact_once_per_investigation_under_the_session_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = await setup_project(tmp_path)
+    await new_investigation(project, "beta", [])
+    specialist = ScriptedChatModel(
+        script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Nothing new."}),))]
+    )
+    agent = ScriptedChatModel(script=["Noted.", "Brief."])
+    install_model(monkeypatch, lambda role, *_: agent if role is ModelRole.LEAD else specialist)
+    finished = asyncio.Event()
+
+    async def on_finish(_session: Any, _finished: Any) -> None:
+        finished.set()
+
+    console, buf = capture_console()
+    with create_pipe_input() as pipe:
+        task = asyncio.create_task(
+            run_session(
+                project,
+                "beta",
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+                prompt_input=pipe,
+                prompt_output=DummyOutput(),
+                console=console,
+                on_lead_finished=on_finish,
+            )
+        )
+        pipe.send_text(
+            "/seed e1\n/seed e1\n/seed domain:EXAMPLE.com\n/seed c1\n/seed v1\n/seed\n"
+            "/seed person:Jane Doe\n/auto passive\n/seed domain:example.org\n"
+        )
+        await asyncio.wait_for(finished.wait(), timeout=5.0)
+        pipe.send_text("/quit\n")
+        await asyncio.wait_for(task, timeout=5.0)
+
+    out = buf.getvalue()
+    assert "Seeded e1 (domain: example.com)." in out
+    assert "Proposed l2 (infra-mapper)" in out
+    assert out.count("e1 (domain: example.com) is already a seed of beta; nothing added.") == 2
+    assert "no claim c1" in out
+    assert "v1 is not an entity ID" in out
+    assert "Usage: /seed <type:value> or /seed <entity-id>" in out
+    assert "Seeded e2 (person: Jane Doe)." in out
+    assert "Auto-approved l3 (infra-mapper)" in out
+
+    async with await Store.open(project) as store:
+        assert [s.value for s in await store.seeds("beta")] == [
+            "example.com",
+            "Jane Doe",
+            "example.org",
+        ]
+        assert [s.value for s in await store.seeds("acme")] == ["example.com"]
+        (example,) = await store.find_entities(EntityType.DOMAIN, "example.com")
+        assert len(example.evidence) == 2  # acme's seed and beta's, never the repeats
+        beta = await store.list_leads("beta")
+        assert [(lead.id, lead.depth) for lead in beta] == [
+            (VanteId.parse("l2"), 0),
+            (VanteId.parse("l3"), 0),
+        ]
+        assert beta[0].state is LeadState.PROPOSED
+        audit = await store.audit_log("beta")
+        assert [e.subject for e in audit if e.action == "seed_added"] == [
+            VanteId.parse("e1"),
+            VanteId.parse("e2"),
+            VanteId.parse("e3"),
+        ]
+        assert any(
+            e.subject == VanteId.parse("l3")
+            and e.actor is Actor.AUTO_APPROVE
+            and e.details.get("policy") == "passive"
+            for e in audit
+        )
