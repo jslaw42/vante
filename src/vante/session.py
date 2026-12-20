@@ -50,6 +50,7 @@ from vante.agents import (
     finish_shielded,
     has_pending_reports,
     investigation_thread_id,
+    observe_thinking,
     observe_tokens,
     open_checkpointer,
     report_turn,
@@ -607,6 +608,12 @@ class Session:
                 self._notice(
                     f"  Proposed {proposal.id} ({proposal.specialist}): {proposal.rationale}"
                 )
+
+    def thinking(self, source: str, delta: str | None, seconds: int) -> None:
+        self._panel.thinking(source, delta)
+        if delta is None:
+            prefix = "" if source == "lead" else f"{source} · "
+            self._notice(f"{prefix}✻ Thought for {seconds}s", style="dim")
 
     def _reporting(self, ids: tuple[VanteId, ...]) -> None:
         self._begin("Reporting on " + ", ".join(map(str, ids)))
@@ -1576,5 +1583,6 @@ async def run_session(
                     on_lead_finished=on_lead_finished,
                 )
                 session_ref.append(session)
-                await session.show_start_summary(lock)
-                await session.run()
+                with observe_thinking(session.thinking):
+                    await session.show_start_summary(lock)
+                    await session.run()

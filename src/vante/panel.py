@@ -29,6 +29,7 @@ from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.layout.processors import BeforeInput
 from prompt_toolkit.output import ColorDepth, Output
 from prompt_toolkit.styles import Style
+from rich.cells import chop_cells
 
 from vante.progress import JobProgress
 
@@ -91,6 +92,7 @@ class BottomPanel:
         self._interrupt = interrupt
         self._tokens = 0
         self._progress = progress
+        self._thoughts: dict[str, str] = {}
         self._expanded = False
         self._proposed = 0
         self._reading = False
@@ -117,6 +119,7 @@ class BottomPanel:
         layout = HSplit(
             [
                 _slot(status),
+                _slot(self._thinking_rows, style="dim"),
                 ConditionalContainer(
                     Window(FormattedTextControl(queued), style="dim", height=1),
                     Condition(lambda: bool(queued())),
@@ -220,13 +223,35 @@ class BottomPanel:
         """Show startup report progress without consuming the analyst's typeahead."""
         with create_pipe_input() as idle:
             app = Application[None](
-                layout=Layout(Window(FormattedTextControl(status), height=1)),
+                layout=Layout(HSplit([_slot(status), _slot(self._thinking_rows, style="dim")])),
                 input=idle,
                 output=self._app.output,
                 erase_when_done=True,
                 refresh_interval=0.25,
             )
             await app.run_async(handle_sigint=False)
+
+    def thinking(self, source: str, delta: str | None) -> None:
+        """Keep a bounded, independent tail per active model call."""
+        if delta is None:
+            self._thoughts.pop(source, None)
+        else:
+            clean = "".join(c if c.isprintable() or c == "\n" else " " for c in delta)
+            self._thoughts[source] = (self._thoughts.get(source, "") + clean)[-4096:]
+        self.redraw()
+
+    def _thinking_rows(self) -> str:
+        if not self._thoughts:
+            return ""
+        source = "lead" if "lead" in self._thoughts else next(iter(self._thoughts))
+        prefix = "" if source == "lead" else f"{source} · "
+        width = max(1, self._app.output.get_size().columns - len(prefix))
+        rows = [
+            prefix + row
+            for line in self._thoughts[source].splitlines()[-3:]
+            for row in chop_cells(line, width)
+        ]
+        return "\n".join(rows[-3:])
 
     def redraw(self) -> None:
         if self._refresh is not None:
@@ -327,8 +352,8 @@ class BottomPanel:
         return answer in ("y", "yes") if answer else default
 
 
-def _slot(content: Callable[[], str]) -> Container:
-    window = Window(FormattedTextControl(content), dont_extend_height=True)
+def _slot(content: Callable[[], str], *, style: str = "") -> Container:
+    window = Window(FormattedTextControl(content), dont_extend_height=True, style=style)
     return ConditionalContainer(window, Condition(lambda: bool(content())))
 
 

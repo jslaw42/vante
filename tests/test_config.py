@@ -1478,3 +1478,9 @@ def test_invalid_concurrency_cap_is_refused_naming_the_key(
         load_config(project_dir=project_toml.parent, env=env)
 
     assert f"concurrency.{key}" in str(excinfo.value)
+
+
+def test_thinking_rejects_unknown_effort(env: dict[str, str]) -> None:
+    env["VANTE_THINKING__LEAD"] = "max"
+    with pytest.raises(ConfigError, match="VANTE_THINKING__LEAD"):
+        load_config(env=env)
