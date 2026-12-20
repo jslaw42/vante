@@ -51,8 +51,8 @@ class Transcript(Protocol):
         """Open the transcript with the session banner."""
         ...
 
-    def analyst_message(self, message: Text) -> None:
-        """Keep a chat message or slash command the analyst sent."""
+    def analyst_message(self, message: Text, *, command: bool) -> None:
+        """Keep a chat message, or with `command` a slash command, the analyst sent."""
         ...
 
     def reply_block(self, block: Markdown, *, first: bool) -> bool:
@@ -67,13 +67,13 @@ class Transcript(Protocol):
         """Tell the analyst about something the session or its jobs did."""
         ...
 
-    def output(self, renderable: RenderableType) -> None:
+    def command_output(self, renderable: RenderableType) -> None:
         """Show what a slash command printed."""
         ...
 
 
 class ConsoleTranscript:
-    """Prints the transcript to a Rich `Console`, entry by entry, as the session always has."""
+    """Prints the transcript to a Rich `Console`, which shows it above the bottom panel."""
 
     def __init__(self, console: Console) -> None:
         self.console = console
@@ -85,7 +85,7 @@ class ConsoleTranscript:
     def header(self, banner: RenderableType) -> None:
         self.console.print(banner)
 
-    def analyst_message(self, message: Text) -> None:
+    def analyst_message(self, message: Text, *, command: bool) -> None:
         """Shade the full width of each wrapped row on colour terminals."""
         console = self.console
         console.line()
@@ -94,7 +94,7 @@ class ConsoleTranscript:
             console.print(line, justify="left", style="on bright_black")
         else:
             console.print(line)
-        if not message.plain.startswith("/"):
+        if not command:
             console.line()
 
     def reply_block(self, block: Markdown, *, first: bool) -> bool:
@@ -126,7 +126,7 @@ class ConsoleTranscript:
     def notice(self, line: RenderableType) -> None:
         self.console.print(line)
 
-    def output(self, renderable: RenderableType) -> None:
+    def command_output(self, renderable: RenderableType) -> None:
         self.console.print(renderable)
 
 

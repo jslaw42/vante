@@ -420,6 +420,11 @@ def _redact(text: str) -> str:
     return process_redactor().redact_text(text)
 
 
+def _line(text: str, style: str | None) -> Text:
+    """One redacted transcript line."""
+    return Text(_redact(text), style=style or "")
+
+
 class Session:
     """An open investigation session driving a `LeadDispatcher` and a REPL command loop."""
 
@@ -498,20 +503,21 @@ class Session:
 
     def echo(self, text: str, *, style: str | None = None) -> None:
         """Show one redacted line of command output."""
-        self.print(Text(_redact(text), style=style or ""))
+        self.print(_line(text, style))
 
     def print(self, renderable: RenderableType) -> None:
         """Show command output on its own line, even mid-stream; plain strings are redacted."""
-        self.transcript.output(
+        self.transcript.command_output(
             Text(_redact(renderable)) if isinstance(renderable, str) else renderable
         )
 
     def _notice_now(self, text: str, *, style: str | None = None) -> None:
         """Show one redacted notice line at once, even mid-stream."""
-        self.transcript.notice(Text(_redact(text), style=style or ""))
+        self.transcript.notice(_line(text, style))
 
     def _notice(self, text: str, *, style: str | None = None) -> None:
-        self._notice_line(Text(_redact(text), style=style or ""))
+        """Show one redacted notice line, held back while a reply streams."""
+        self._notice_line(_line(text, style))
 
     def _notice_line(self, line: Text) -> None:
         """Show a notice now, or after the reply that is streaming, so input stays live."""
@@ -887,7 +893,7 @@ class Session:
                     self._notice_now(f"error: {error}", style="red")
 
     async def _run_chat(self, text: str) -> None:
-        self.transcript.analyst_message(Text(_redact(text)))
+        self.transcript.analyst_message(Text(_redact(text)), command=False)
         self._begin("Thinking", interruptible=True)
         self._chat = asyncio.create_task(self.handle_chat(text))
         try:
@@ -1886,7 +1892,7 @@ class Session:
                     continue
                 if line.strip().startswith("/"):
                     # The panel erases the input, so keep the analyst's line in the transcript.
-                    self.transcript.analyst_message(Text(_redact(line.strip())))
+                    self.transcript.analyst_message(Text(_redact(line.strip())), command=True)
                 try:
                     should_continue = await self.handle_line(line)
                 except Exception as error:

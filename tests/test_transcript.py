@@ -1,4 +1,5 @@
-"""Rendering the same reply with different provider chunk boundaries."""
+"""The transcript's entries: streamed replies, whatever the provider's chunk boundaries, and the
+session header."""
 
 import io
 from dataclasses import dataclass, field
@@ -56,8 +57,8 @@ class RecordingTranscript:
     def header(self, banner: RenderableType) -> None:
         self.entries.append(("header", banner))
 
-    def analyst_message(self, message: Text) -> None:
-        self.entries.append(("analyst message", message.plain))
+    def analyst_message(self, message: Text, *, command: bool) -> None:
+        self.entries.append(("command" if command else "analyst message", message.plain))
 
     def reply_block(self, block: Markdown, *, first: bool) -> bool:
         self.entries.append(("reply", (block.markup, first)))
@@ -66,7 +67,7 @@ class RecordingTranscript:
     def notice(self, line: RenderableType) -> None:
         self.entries.append(("notice", line))
 
-    def output(self, renderable: RenderableType) -> None:
+    def command_output(self, renderable: RenderableType) -> None:
         self.entries.append(("command output", renderable))
 
 
