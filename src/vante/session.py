@@ -72,9 +72,9 @@ from vante.blackboard import Blackboard, FinishedLead, hold_reason, scope_refusa
 from vante.claim_review import (
     UNKNOWN_ORIGIN,
     assertion,
+    blocked_claims,
     blocked_reason,
     decision,
-    dependents,
     endpoint_label,
     endpoint_state,
     endpoints,
@@ -918,7 +918,11 @@ class Session:
     async def dispatch_command(self, line: str) -> bool:
         """Dispatch a slash command. Returns `False` when the session should exit."""
         try:
-            parts = shlex.split(line)
+            # Rejection reasons are free text. Preserve punctuation and internal
+            # whitespace so the audit log can redact the original input.
+            parts = line.split(maxsplit=2)
+            if not parts or parts[0].lower() != "/reject":
+                parts = shlex.split(line)
         except ValueError as error:
             self.echo(f"Invalid command syntax: {error}", style="red")
             return True
@@ -1503,7 +1507,7 @@ class Session:
         if found is None:
             return True
         claim, every_claim = found
-        reason = " ".join(args[1:]).strip() or None
+        reason = args[1] if len(args) > 1 else None
         try:
             async with self.store.write() as tx:
                 rejected = await tx.reject_claim(
@@ -1514,7 +1518,7 @@ class Session:
             return True
         summary = await self._assertion(rejected, every_claim)
         self.echo(f"Rejected {rejected.id} ({summary}).")
-        for dependent in dependents(rejected.id, every_claim):
+        for dependent in blocked_claims(rejected.id, every_claim):
             self.echo(f"{dependent} is now {blocked_reason([rejected.id])}.", style="yellow")
         return True
 

@@ -186,7 +186,8 @@ class Transaction:
         claimed hard identifier that is already known merges into the known
         entity. A claimed relation needs any claimed endpoints confirmed first.
         Confirming `same_as` merges the two entities; the older one survives
-        and the other's ID redirects to it.
+        and the other's ID redirects to it. Callers must obtain explicit analyst
+        confirmation of the merge preview before confirming a same_as claim.
         """
         return await self._run(
             lambda conn: _writes.confirm_claim(
@@ -199,7 +200,7 @@ class Transaction:
     ) -> Claim:
         """Reject a proposed claim as the analyst acting in `investigation`.
 
-        The claim keeps its evidence, and claims that depend on it stay
+        The claim keeps its evidence, and blocked claims stay
         proposed: a decision never cascades. The audit entry records the acting
         investigation, the claim's origin and the optional `reason`, redacted.
         """

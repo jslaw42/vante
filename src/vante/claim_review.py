@@ -13,7 +13,7 @@ from vante.store import AuditEntry, Claim, ClaimStatus, Relation, StoredEntity
 UNKNOWN_ORIGIN = "unknown"
 """Shown for a claim stored before vante recorded its originating investigation."""
 
-UNKNOWN_DECISION = "unknown (decided before vante audited decisions)"
+UNKNOWN_ACTING_INVESTIGATION = "unknown (decided before vante audited decisions)"
 """Shown as the acting investigation of a claim decided before vante audited decisions."""
 
 
@@ -110,7 +110,7 @@ def decision(claim: Claim, audit: AuditEntry | None) -> str:
     if audit is not None and audit.investigation is not None:
         text += f" in {audit.investigation}"
     else:
-        text += f" · acting investigation {UNKNOWN_DECISION}"
+        text += f" · acting investigation {UNKNOWN_ACTING_INVESTIGATION}"
     if claim.fact is not None:
         text += f" · {fact_label(claim)}"
     reason = audit.details.get("reason") if audit is not None else None
@@ -129,7 +129,7 @@ def fact_label(claim: Claim) -> str:
     return "no fact"
 
 
-def dependents(claim: VanteId, claims: Mapping[VanteId, Claim]) -> list[VanteId]:
+def blocked_claims(claim: VanteId, claims: Mapping[VanteId, Claim]) -> list[VanteId]:
     """The proposed relation claims that name `claim` as an endpoint, oldest first."""
     return [
         other.id

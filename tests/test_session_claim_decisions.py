@@ -53,7 +53,7 @@ async def test_reject_with_a_reason_survives_reopening_without_checkpoints(
     project = await setup_project(tmp_path)
     claims = await proposed_claims(project)
 
-    out = await review(project, f"/reject {claims.acme_corp} not the right Acme\n")
+    out = await review(project, f"/reject {claims.acme_corp} isn't the right  Acme\n")
     (project / CHECKPOINTS_NAME).unlink(missing_ok=True)
     reopened = await review(project, f"/claims {claims.acme_corp}\n")
 
@@ -61,7 +61,7 @@ async def test_reject_with_a_reason_survives_reopening_without_checkpoints(
     assert f"{claims.employed_by} is now blocked: endpoint {claims.acme_corp} was rejected" in out
     assert "Origin: beta" in reopened
     assert "Decision: rejected at " in reopened
-    assert "in acme · reason: not the right Acme" in reopened
+    assert "in acme · reason: isn't the right  Acme" in reopened
     async with await Store.open(project) as store:
         rejected = await store.get_claim(claims.acme_corp)
         assert rejected.status is ClaimStatus.REJECTED
