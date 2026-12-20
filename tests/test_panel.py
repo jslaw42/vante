@@ -107,7 +107,7 @@ async def test_draft_completion_and_consent() -> None:
     async with app.run_test() as pilot, asyncio.timeout(5):
         reading = asyncio.create_task(app.read())
         await pilot.press("/", "a", "p")
-        assert "/approve" in rows(app, "footer")
+        assert rows(app, "footer").startswith("  /approve")
         app.pause()
         assert await reading is None
         await pilot.press("y", "enter")
@@ -167,10 +167,11 @@ async def test_narrow_terminal_and_thinking() -> None:
             await asking
 
 
-def background(widget: Widget) -> set[str]:
+def backgrounds(widget: Widget) -> set[str]:
+    """Collect the background colours of every cell, gutter included."""
     colours: set[str] = set()
     for strip in widget.render_lines(widget.region.reset_offset):
-        assert strip.cell_length == 80
+        assert strip.cell_length == widget.region.width
         for segment in strip:
             assert segment.style is not None
             assert segment.style.bgcolor is not None
@@ -189,15 +190,17 @@ async def test_shading_and_palette(monkeypatch: pytest.MonkeyPatch, no_color: st
         assert app.native_ansi_color
         assert app.no_color == bool(no_color)
         shade = {"default" if no_color else "#243040"}
-        assert background(app.query_one(".analyst")) == shade
-        assert background(app.query_one("#editor")) == shade
-        # Without colour, rules mark the input instead of the fill.
-        assert "─" * 80 in rows(app, "editor") if no_color else "─" not in rows(app, "editor")
+        assert backgrounds(app.query_one(".analyst")) == shade
+        assert backgrounds(app.query_one("#editor")) == shade
+        if no_color:
+            assert "─" * 80 in rows(app, "editor")
+        else:
+            assert "─" not in rows(app, "editor")
         await pilot.press("ctrl+c")
         assert await reading is None
         asking = asyncio.create_task(app.ask("Pull? [Y/n] ", default=True))
         await pilot.pause()
-        assert background(app.query_one("#editor")) == shade
+        assert backgrounds(app.query_one("#editor")) == shade
         edge = "─" * 80 if no_color else ""
         assert rows(app, "editor").split("\n") == [edge, "Pull? [Y/n]", edge]
         await pilot.press("n", "enter")

@@ -58,7 +58,10 @@ class SessionApp(App[None], inherit_bindings=False):
         max-height: 50%; overflow-y: auto;
         padding: 1 0;
     }
-    #editor.plain { padding: 0; border-top: solid ansi_default; border-bottom: solid ansi_default; }
+    #editor.no-color {
+        padding: 0;
+        border-top: solid ansi_default; border-bottom: solid ansi_default;
+    }
     #editor.compact { padding: 0; border: none; }
     #footer, #jobs, #queued { text-wrap: nowrap; text-overflow: clip; }
     #footer { padding-left: 2; }
@@ -199,8 +202,7 @@ class SessionApp(App[None], inherit_bindings=False):
         self._show("jobs", Text(self._jobs() if visible else "", no_wrap=True))
         editor = self._slots["editor"]
         editor.set_class(bool(self._question), "question")
-        # Without colour, rules mark the input instead of its fill.
-        editor.set_class(self.no_color, "plain")
+        editor.set_class(self.no_color, "no-color")
         editor.set_class(self._compact, "compact")
         self._show("editor", self._input_line() if visible else Text())
         self._slots["footer"].set_class(self._showing_shortcuts, "shortcuts")
