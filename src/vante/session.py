@@ -10,6 +10,7 @@ reports before queued messages while the panel continues to accept input.
 
 import asyncio
 import difflib
+import re
 import shlex
 import time
 from collections import Counter, deque
@@ -73,7 +74,6 @@ from vante.blackboard import Blackboard, FinishedLead, hold_reason, scope_refusa
 from vante.claim_review import (
     UNKNOWN_ORIGIN,
     assertion,
-    blocked_claims,
     blocked_reason,
     decision,
     endpoint_label,
@@ -183,15 +183,19 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "/claims",
-        "/claims [all|confirmed|rejected|<c-id>]",
-        "List project claims (proposed by default) or inspect one claim",
+        "/claims [all|confirmed|rejected|<c-id>|<l-id>]",
+        "List proposed claims, filter by decision or lead, or inspect a claim",
     ),
     (
         "/confirm",
         "/confirm <c-id>",
         "Confirm one proposed claim (same_as previews the merge first); it starts no work",
     ),
-    ("/reject", "/reject <c-id> [reason]", "Reject one proposed claim with an optional reason"),
+    (
+        "/reject",
+        "/reject <ids> [reason]",
+        "Reject claims or ranges (e.g. c1 c3-c7) with an optional reason",
+    ),
     (
         "/usage",
         "/usage [models|<l-id>]",
@@ -206,7 +210,7 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
     ("/quit", "/quit", "Exit the session (asks before cancelling running jobs)"),
 )
 
-_CLAIMS_USAGE = "/claims [all|confirmed|rejected|<claim-id>]"
+_CLAIMS_USAGE = "/claims [all|confirmed|rejected|<claim-id>|<lead-id>]"
 
 _FUTURE_MILESTONE_COMMANDS: Mapping[str, str] = {
     "/graph": "M6 (Graph view and reports)",
@@ -232,6 +236,7 @@ class CompletionSnapshot:
 
     entity_ids: tuple[tuple[str, str], ...] = ()
     lead_ids: tuple[tuple[str, str], ...] = ()
+    claim_ids: tuple[tuple[str, str], ...] = ()
     active_lead_ids: tuple[str, ...] = ()
     specialists: tuple[str, ...] = ()
 
@@ -299,6 +304,16 @@ class VanteCompleter(Completer):
             for opt in ("all", ClaimStatus.CONFIRMED.value, ClaimStatus.REJECTED.value):
                 if opt.startswith(word.lower()):
                     yield Completion(opt, start_position=-len(word))
+            yield from self._complete_ids(word, include_entities=False, include_leads=True)
+
+        if (command == "/claims" and arg_index == 0) or (
+            command == "/reject" and all(_is_id_token(t) for t in parts[1 : 1 + arg_index])
+        ):
+            for cid, status in self.snapshot.claim_ids:
+                if command == "/reject" and status != ClaimStatus.PROPOSED.value:
+                    continue
+                if cid.startswith(word.lower()):
+                    yield Completion(cid, start_position=-len(word), display_meta=status)
             return
 
         if command == "/cancel" and arg_index == 0:
@@ -339,6 +354,11 @@ def parse_lead_ids(tokens: Sequence[str]) -> list[VanteId]:
     Returns unique lead `VanteId`s in input order. Raises `ValueError` on malformed tokens,
     non-lead IDs, descending ranges or overly large ranges.
     """
+    return _parse_ids(tokens, IdKind.LEAD)
+
+
+def _parse_ids(tokens: Sequence[str], kind: IdKind) -> list[VanteId]:
+    name, prefix = kind.name.lower(), kind.value
     pieces: list[str] = []
     for token in tokens:
         for part in token.split(","):
@@ -346,7 +366,7 @@ def parse_lead_ids(tokens: Sequence[str]) -> list[VanteId]:
             if part:
                 pieces.append(part)
     if not pieces:
-        raise ValueError("expected at least one lead ID, e.g. l1 or l3-l7")
+        raise ValueError(f"expected at least one {name} ID, e.g. {prefix}1 or {prefix}3-{prefix}7")
 
     result: list[VanteId] = []
     seen: set[VanteId] = set()
@@ -354,33 +374,41 @@ def parse_lead_ids(tokens: Sequence[str]) -> list[VanteId]:
         if "-" in piece:
             parts = piece.split("-")
             if len(parts) != 2 or not parts[0] or not parts[1]:
-                raise ValueError(f"invalid lead range {piece!r}; write ranges like l3-l7")
-            start = _parse_single_lead_id(parts[0])
-            end = _parse_single_lead_id(parts[1])
+                raise ValueError(
+                    f"invalid {name} range {piece!r}; write ranges like {prefix}3-{prefix}7"
+                )
+            start = _parse_id(parts[0], kind)
+            end = _parse_id(parts[1], kind)
             if end.number < start.number:
-                raise ValueError(f"invalid lead range {piece!r}: {start} is greater than {end}")
+                raise ValueError(f"invalid {name} range {piece!r}: {start} is greater than {end}")
             if end.number - start.number > _MAX_ID_RANGE:
                 raise ValueError(
-                    f"lead range {piece!r} is too large (at most {_MAX_ID_RANGE + 1} IDs at once)"
+                    f"{name} range {piece!r} is too large (at most {_MAX_ID_RANGE + 1} IDs at once)"
                 )
-            ids = [VanteId(IdKind.LEAD, n) for n in range(start.number, end.number + 1)]
+            ids = [VanteId(kind, n) for n in range(start.number, end.number + 1)]
         else:
-            ids = [_parse_single_lead_id(piece)]
-        for lead_id in ids:
-            if lead_id not in seen:
-                seen.add(lead_id)
-                result.append(lead_id)
+            ids = [_parse_id(piece, kind)]
+        for item in ids:
+            if item not in seen:
+                seen.add(item)
+                result.append(item)
     return result
 
 
-def _parse_single_lead_id(text: str) -> VanteId:
+def _parse_id(text: str, kind: IdKind) -> VanteId:
+    name, prefix = kind.name.lower(), kind.value
     try:
         parsed = VanteId.parse(text)
     except ValueError:
         parsed = None
-    if parsed is None or parsed.kind is not IdKind.LEAD:
-        raise ValueError(f"{text!r} is not a lead ID; lead IDs look like l1")
+    if parsed is None or parsed.kind is not kind:
+        raise ValueError(f"{text!r} is not a {name} ID; {name} IDs look like {prefix}1")
     return parsed
+
+
+def _is_id_token(token: str) -> bool:
+    """An ID or range candidate, including malformed ranges for the parser to reject."""
+    return re.match(r"[cevl]\d+($|[-,])|,", token) is not None
 
 
 def _looks_like_id(text: str) -> bool:
@@ -973,7 +1001,7 @@ class Session:
         try:
             # Rejection reasons are free text. Preserve punctuation and internal
             # whitespace so the audit log can redact the original input.
-            parts = line.split(maxsplit=2)
+            parts = line.split(maxsplit=1)
             if not parts or parts[0].lower() != "/reject":
                 parts = shlex.split(line)
         except ValueError as error:
@@ -1280,7 +1308,7 @@ class Session:
     async def _lead_in_investigation(self, text: str) -> Lead | None:
         """The lead `text` names in this investigation, or `None` after echoing why not."""
         try:
-            lead_id = _parse_single_lead_id(text)
+            lead_id = _parse_id(text, IdKind.LEAD)
         except ValueError as error:
             self.echo(str(error), style="red")
             return None
@@ -1479,12 +1507,20 @@ class Session:
             self.echo(f"Usage: {_CLAIMS_USAGE}", style="red")
             return True
         raw = args[0].lower() if args else ClaimStatus.PROPOSED.value
+        lead = None
         if _looks_like_id(raw):
-            return await self._show_claim(raw)
+            if not raw.startswith("l"):
+                return await self._show_claim(raw)
+            try:
+                lead = _parse_id(raw, IdKind.LEAD)
+            except ValueError as error:
+                self.echo(str(error), style="red")
+                return True
+            raw = "all"
         if raw != "all" and raw not in ClaimStatus:
             self.echo(
                 f"Unknown claim filter {args[0]!r}; use all, confirmed, rejected or a claim ID "
-                "such as c7",
+                "such as c7, or a lead ID such as l12",
                 style="red",
             )
             return True
@@ -1492,6 +1528,11 @@ class Session:
         # Load every piece of store data before printing so background output can't interleave.
         every_claim = {claim.id: claim for claim in await self.store.claims()}
         shown = [claim for claim in every_claim.values() if status in (None, claim.status)]
+        if lead is not None:
+            shown = [claim for claim in shown if claim.originating_lead == lead]
+            if not shown:
+                self.echo(f"No claims from lead {lead}.")
+                return True
         if not shown:
             label = "" if status is None else f"{status.value} "
             self.echo(f"No {label}claims in this project.")
@@ -1523,10 +1564,13 @@ class Session:
         if len(args) != 1:
             self.echo("Usage: /confirm <claim-id> (one claim at a time)", style="red")
             return True
-        found = await self._proposed_claim(args[0])
-        if found is None:
+        parsed = self._claim_id(args[0])
+        if parsed is None:
             return True
-        claim, every_claim = found
+        every_claim = {claim.id: claim for claim in await self.store.claims()}
+        claim = self._proposed_claim(parsed, every_claim)
+        if claim is None:
+            return True
         rejected = rejected_endpoints(claim, every_claim)
         if rejected:
             self.echo(f"{claim.id} is {blocked_reason(rejected)}.", style="red")
@@ -1582,33 +1626,49 @@ class Session:
 
     async def _cmd_reject(self, args: list[str]) -> bool:
         if not args:
-            self.echo("Usage: /reject <claim-id> [reason]", style="red")
+            self.echo("Usage: /reject <ids> [reason]", style="red")
             return True
-        found = await self._proposed_claim(args[0])
-        if found is None:
+        tokens = []
+        reason = None
+        for match in re.finditer(r"\S+", args[0]):
+            token = match.group()
+            if tokens and not _is_id_token(token):
+                reason = args[0][match.start() :]
+                break
+            tokens.append(token)
+        try:
+            ids = _parse_ids(tokens, IdKind.CLAIM)
+        except ValueError as error:
+            self.echo(str(error), style="red")
             return True
-        claim, every_claim = found
-        reason = args[1] if len(args) > 1 else None
+
+        every_claim = {claim.id: claim for claim in await self.store.claims()}
+        proposed = [cid for cid in ids if self._proposed_claim(cid, every_claim) is not None]
+        if not proposed:
+            return True
         try:
             async with self.store.write() as tx:
-                rejected = await tx.reject_claim(
-                    claim.id, investigation=self.investigation, reason=reason
-                )
+                for claim_id in proposed:
+                    every_claim[claim_id] = await tx.reject_claim(
+                        claim_id, investigation=self.investigation, reason=reason
+                    )
         except StoreError as error:
-            self.echo(f"{claim.id}: {error}", style="red")
+            self.echo(f"Could not reject claims: {error}", style="red")
             return True
-        summary = await self._assertion(rejected, every_claim)
-        self.echo(f"Rejected {rejected.id} ({summary}).")
-        for dependent in blocked_claims(rejected.id, every_claim):
-            self.echo(f"{dependent} is now {blocked_reason([rejected.id])}.", style="yellow")
+        rejected = set(proposed)
+        for claim_id in proposed:
+            claim = every_claim[claim_id]
+            summary = await self._assertion(claim, every_claim)
+            self.echo(f"Rejected {claim.id} ({summary}).")
+        for dependent in every_claim.values():
+            blocked = rejected_endpoints(dependent, every_claim)
+            if rejected.intersection(blocked):
+                self.echo(f"{dependent.id} is now {blocked_reason(blocked)}.", style="yellow")
         return True
 
-    async def _proposed_claim(self, text: str) -> tuple[Claim, dict[VanteId, Claim]] | None:
-        """The proposed claim `text` names, with every claim, or `None` after saying why not."""
-        parsed = self._claim_id(text)
-        if parsed is None:
-            return None
-        every_claim = {claim.id: claim for claim in await self.store.claims()}
+    def _proposed_claim(
+        self, parsed: VanteId, every_claim: Mapping[VanteId, Claim]
+    ) -> Claim | None:
         claim = every_claim.get(parsed)
         if claim is None:
             self.echo(f"No claim {parsed}. Use /claims to list proposed claims.", style="red")
@@ -1619,7 +1679,7 @@ class Session:
                 style="red",
             )
             return None
-        return claim, every_claim
+        return claim
 
     async def _assertion(self, claim: Claim, every_claim: Mapping[VanteId, Claim]) -> str:
         entities = await self._load_entities(
@@ -1870,6 +1930,7 @@ class Session:
             lead_ids=tuple(
                 (str(lead.id), _redact(f"{lead.state.value} · {lead.specialist}")) for lead in leads
             ),
+            claim_ids=tuple((str(c.id), c.status.value) for c in await self.store.claims()),
             active_lead_ids=active,
             specialists=specialists,
         )

@@ -129,15 +129,6 @@ def fact_label(claim: Claim) -> str:
     return "no fact"
 
 
-def blocked_claims(claim: VanteId, claims: Mapping[VanteId, Claim]) -> list[VanteId]:
-    """The proposed relation claims that name `claim` as an endpoint, oldest first."""
-    return [
-        other.id
-        for other in claims.values()
-        if other.status is ClaimStatus.PROPOSED and claim in endpoints(other)
-    ]
-
-
 def merge_preview_lines(claim: Claim, preview: MergePreview) -> list[str]:
     """What confirming a same_as claim would merge, one line per effect (ADR-0017)."""
     asserts = claim.asserts

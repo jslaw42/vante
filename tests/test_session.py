@@ -729,7 +729,7 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
     assert "/confirm is not implemented yet" not in out
     assert "/reject is not implemented yet" not in out
     assert "/confirm <c-id>" in out
-    assert "/reject <c-id> [reason]" in out
+    assert "/reject <ids> [reason]" in out
     # Billing belongs to gateways and providers, so /budget is gone, not postponed (ADR-0030).
     assert "Unknown command '/budget'" in out
     assert "/budget is not implemented yet" not in out
@@ -818,6 +818,7 @@ def test_session_completer_completes_commands_arguments_and_vante_ids() -> None:
         CompletionSnapshot(
             entity_ids=(("e1", "domain: example.com"), ("e2", "ip: 93.184.216.34")),
             lead_ids=(("l1", "proposed · infra-mapper"), ("l2", "running · infra-mapper")),
+            claim_ids=(("c1", "proposed"), ("c2", "rejected"), ("c3", "proposed")),
             active_lead_ids=("l2",),
             specialists=("infra-mapper",),
         )
@@ -843,7 +844,10 @@ def test_session_completer_completes_commands_arguments_and_vante_ids() -> None:
     assert texts("/usage m") == ["models"]
     assert texts("/usage l") == ["l1", "l2"]
     assert "/claims" in texts("/cl")
-    assert texts("/claims ") == ["all", "confirmed", "rejected"]
+    assert texts("/claims l") == ["l1", "l2"]
+    assert texts("/claims c") == ["confirmed", "c1", "c2", "c3"]
+    assert texts("/reject c1 c") == ["c1", "c3"]
+    assert texts("/reject c1 wrong ") == []
     assert texts("/claims r") == ["rejected"]
     assert "e1" in texts("tell me about e")
 

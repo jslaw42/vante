@@ -186,7 +186,7 @@ async def test_claims_handles_unknown_ids_and_works_without_a_lead_model(
     assert "No claim c99. Use /claims all to list claims." in out
     assert "'e1' is not a claim ID; claim IDs look like c7" in out
     assert "Unknown claim filter 'maybe'; use all, confirmed, rejected or a claim ID" in out
-    assert "Usage: /claims [all|confirmed|rejected|<claim-id>]" in out
+    assert "Usage: /claims [all|confirmed|rejected|<claim-id>|<lead-id>]" in out
     assert "c3 (relation, proposed): c1 (Jane Doe) employed_by c2 (Acme Corp)" in out
     assert "Blocked: endpoint c2 was rejected" in out
 
@@ -214,3 +214,21 @@ async def test_claims_shows_an_entity_endpoint_and_the_relation_a_confirmation_m
 
     assert ["target", f"{seed} (example.com)", "entity"] in table_rows(out)
     assert f"· fact {jane} owns {seed}" in out
+
+
+async def test_claims_by_lead_includes_decisions_and_excludes_other_origins(tmp_path: Path) -> None:
+    project = await setup_project(tmp_path)
+    async with await Store.open(project) as store, store.write() as tx:
+        said = await tx.record_evidence(AnalystInput("acme", "Jane and John work at Acme"))
+        for entity, lead in [(JANE, "l1"), (ACME_CORP, None), (HISTORICAL, "l1")]:
+            await tx.propose_claim_with_outcome(
+                entity,
+                investigation="acme",
+                confidence=0.8,
+                rationale="named",
+                evidence=[said],
+                originating_lead=VanteId.parse(lead) if lead is not None else None,
+            )
+    out = await review(project, "/reject c1\n/claims l1\n/claims l99\n")
+    assert listed(out) == ["c1", "c3"]
+    assert "No claims from lead l99." in out

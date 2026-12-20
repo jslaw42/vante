@@ -139,7 +139,7 @@ async def test_decisions_need_exactly_one_known_claim_id(tmp_path: Path) -> None
 
     assert "Usage: /confirm <claim-id> (one claim at a time)" in out
     assert "'e1' is not a claim ID; claim IDs look like c7" in out
-    assert "Usage: /reject <claim-id> [reason]" in out
+    assert "Usage: /reject <ids> [reason]" in out
     assert "No claim c99. Use /claims to list proposed claims." in out
     assert "'l1' is not a claim ID" in out
     async with await Store.open(project) as store:
@@ -166,3 +166,22 @@ async def test_a_decision_from_before_audited_decisions_has_an_unknown_acting_in
         "Decision: rejected at 2026-01-02T03:04:05Z · acting investigation unknown "
         "(decided before vante audited decisions)" in out
     )
+
+
+async def test_bulk_reject_audits_each_claim_once_with_the_same_reason(tmp_path: Path) -> None:
+    project = await setup_project(tmp_path)
+    await proposed_claims(project)
+    out = await review(project, "/reject c3,c1 c1-c2 isn't  supported\n")
+    assert out.count("Rejected c") == 3
+    assert "is now blocked" not in out
+    reopened = await review(project, "/claims c1\n/claims c2\n/claims c3\n")
+    assert reopened.count("in acme · reason: isn't  supported") == 3
+
+
+async def test_invalid_rejection_range_leaves_all_claims_proposed(tmp_path: Path) -> None:
+    project = await setup_project(tmp_path)
+    await proposed_claims(project)
+    out = await review(project, "/reject c1 c3-c2 wrong order\n")
+    assert "invalid claim range" in out
+    async with await Store.open(project) as store:
+        assert all(c.status is ClaimStatus.PROPOSED for c in await store.claims())
