@@ -37,13 +37,13 @@ The scenario crosses all three domains on purpose. The point of the harness is c
 
 `vante open` clears the visible screen and pins the **bottom panel** below the transcript ([ADR-0029](adr/0029-session-tui-layout.md)). Earlier scrollback stays accessible. The transcript remains in the terminal after quit.
 
-The transcript opens with the vante version, investigation, lead model and purpose, then each model the session may call with the roles that use it and how its requests travel, a prominent warning when local and remote providers are mixed and, on resume, a notice when the conversation continues with another lead model (ADR-0028). If any specialists are disabled, the header shows how many and points to `/status` for the reasons. The analyst's messages appear on shaded rows. Replies and reports use Markdown. Streaming replies append completed blocks without redrawing earlier text.
+The transcript starts at the top of the terminal with the vante version, investigation, lead model and purpose, then each model the session may call with the roles that use it and how its requests travel, a prominent warning when local and remote providers are mixed and, on resume, a notice when the conversation continues with another lead model or at another endpoint (ADR-0028). If any specialists are disabled, the header shows how many and points to `/status` for the reasons. Chat messages appear on shaded rows with a blank line above and below. Replies and reports use Markdown. Streaming replies append completed blocks without redrawing earlier text.
 
 From top to bottom, the panel shows:
 
 - A busy indicator with elapsed time for every model call. Report turns name the leads being reported on.
 - Up to three running or queued jobs, updated by in-memory progress events. Ctrl-J expands or collapses the list.
-- The input. Questions about pulling images or quitting temporarily replace it, then restore the draft.
+- A shaded input between horizontal rules. Short terminals hide the rules to save space. Questions about pulling images or quitting temporarily replace it, then restore the draft.
 - A two-line footer with the lead model, investigation, auto-approve policy and session token total across all roles, then counts of running jobs, queued jobs and proposed leads and a shortcut hint. Narrow terminals truncate it.
 
 During a turn, slash commands run immediately and chat messages queue for the next turn. With empty input, `?` shows shortcuts and Esc interrupts a chat turn just like Ctrl-C (ADR-0022).

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from prompt_toolkit import Application
+from prompt_toolkit.application import get_app
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.completion import Completer
 from prompt_toolkit.filters import Condition, Filter, has_completions
@@ -112,7 +113,9 @@ class BottomPanel:
                 " · ? for shortcuts"
             )
 
-        self._editor = self._line([("class:accent", "❯ ")], history=history, completer=completer)
+        self._editor = self._line(
+            [("class:accent bold", "❯ ")], history=history, completer=completer
+        )
         self._answer = self._line(lambda: self._question)
         asking = Condition(lambda: bool(self._question))
         showing_shortcuts = Condition(lambda: self._showing_shortcuts)
@@ -125,8 +128,10 @@ class BottomPanel:
                     Condition(lambda: bool(queued())),
                 ),
                 _slot(self._jobs),
+                _input_rule(),
                 ConditionalContainer(self._editor.window, ~asking),
                 ConditionalContainer(self._answer.window, asking),
+                _input_rule(),
                 CompletionsMenu(max_height=8, scroll_offset=1),
                 ConditionalContainer(
                     Window(
@@ -147,7 +152,7 @@ class BottomPanel:
             output=output,
             key_bindings=self._key_bindings(asking),
             erase_when_done=True,
-            style=Style.from_dict({"accent": "ansicyan"}),
+            style=Style.from_dict({"accent": "ansicyan", "editor": "bg:#243040 #eef4fa"}),
             # no-color.org: a non-empty NO_COLOR turns colour off, whatever the output.
             color_depth=lambda: (
                 ColorDepth.DEPTH_1_BIT if bool(os.environ.get("NO_COLOR")) else None
@@ -174,7 +179,9 @@ class BottomPanel:
             accept_handler=accept,
         )
         control = BufferControl(buffer, input_processors=[BeforeInput(prompt)])
-        return _Line(buffer, Window(control, wrap_lines=True, dont_extend_height=True))
+        return _Line(
+            buffer, Window(control, wrap_lines=True, dont_extend_height=True, style="class:editor")
+        )
 
     def _key_bindings(self, asking: Filter) -> KeyBindings:
         keys = KeyBindings()
@@ -212,11 +219,12 @@ class BottomPanel:
         self._shortcuts_before_key, self._showing_shortcuts = self._showing_shortcuts, False
 
     def open(self) -> None:
-        """Scroll the visible screen into scrollback so the panel starts at the bottom rows."""
+        """Preserve scrollback, then start the transcript in the top left corner."""
         output = self._app.output
         rows = output.get_size().rows
         output.cursor_goto(rows, 1)
         output.write("\n" * rows)
+        output.cursor_goto(1, 1)
         output.flush()
 
     async def startup_status(self, status: Callable[[], str]) -> None:
@@ -350,6 +358,13 @@ class BottomPanel:
             self._question = ""
             self._app.layout.focus(self._editor.window)
         return answer in ("y", "yes") if answer else default
+
+
+def _input_rule() -> Container:
+    return ConditionalContainer(
+        Window(height=1, char="─", style="class:accent dim"),
+        Condition(lambda: get_app().output.get_size().rows >= 8),
+    )
 
 
 def _slot(content: Callable[[], str], *, style: str = "") -> Container:
