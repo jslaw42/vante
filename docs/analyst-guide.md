@@ -46,7 +46,7 @@ Type plain text to talk to the lead agent. You can keep typing while jobs run. D
 | `/claims [all\|confirmed\|rejected\|<c-id>]` | List or inspect project claims |
 | `/confirm <c-id>`, `/reject <c-id> [reason]` | Decide a claim |
 | `/seed <type:value\|e-id>` | Add a seed to this investigation |
-| `/usage [models\|<lead-id>]`, `/status` | Token usage and the investigation's state |
+| `/usage [models\|adapters\|<lead-id>]`, `/status` | Token and adapter usage and the investigation's state |
 | `/quit` | Exit after confirming cancellation of any running jobs |
 
 `/graph` and `/report` are planned for M6 and say so if you type them. `vante graph` and `vante export --format graphml` already show the confirmed graph from the command line.
@@ -150,7 +150,10 @@ vante records the tokens each LLM call reports. Configure billing, spending limi
 | `/usage` | Calls and input, output and total tokens by role, across sessions |
 | `/usage models` | The same by endpoint, configured model and reported model |
 | `/usage l1` | One lead's usage |
+| `/usage adapters` | Adapter runs, their subjects, and the subjects each adapter reported failed or rate limited |
 | `/status` | Cumulative usage and the project's proposed claim count |
+
+**Adapter rate limits.** An adapter backs off and retries when a service answers that it is rate limited or briefly failing, and honours the wait the service asks for. When the limit persists it reports the subject as rate limited, and the specialist stops calling that adapter for the rest of its lead and names what it didn't cover. vante counts adapter usage but sets no budget of its own, so set a request or spending limit in each paid service's dashboard.
 
 Usage is per investigation. When a provider reports no counts, vante shows `unknown` rather than zero and marks totals that leave them out as `(partial)`. Older records without an endpoint appear under `unknown endpoint`. The footer shows only this session's total.
 

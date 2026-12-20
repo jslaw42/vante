@@ -77,7 +77,13 @@ from vante.progress import track_step
 from vante.redaction import process_redactor, redacting_errors, sync_redactor
 from vante.runner import AdapterRunResult
 from vante.runner import run_adapter as runner_run_adapter
-from vante.schema import IdKind, InvalidIdentifierError, SubjectOutcomeRecord, VanteId
+from vante.schema import (
+    IdKind,
+    InvalidIdentifierError,
+    SubjectOutcomeRecord,
+    SubjectStatus,
+    VanteId,
+)
 from vante.specialists import AdapterCapability, SpecialistCapabilities
 from vante.store import AdapterRun, Lead, Store, StoredEntity, StoreError, UnknownIdError
 
@@ -463,14 +469,15 @@ async def _rate_limited_adapters(store: Store, lead: Lead) -> dict[str, str]:
     for evidence in lead.runs:
         run = (await store.get_evidence(evidence)).record
         if isinstance(run, AdapterRun) and run.adapter not in cut_off:
-            limited = _rate_limited(run.outcomes)
+            limited = _reported(run.outcomes, "rate_limited")
             if limited:
                 cut_off[run.adapter] = _cut_off_reason(run.adapter, limited, evidence)
     return cut_off
 
 
-def _rate_limited(outcomes: Iterable[SubjectOutcomeRecord]) -> list[VanteId]:
-    return [o.subject for o in outcomes if o.status == "rate_limited"]
+def _reported(outcomes: Iterable[SubjectOutcomeRecord], status: SubjectStatus) -> list[VanteId]:
+    """The subjects `outcomes` report with `status`, in order."""
+    return [o.subject for o in outcomes if o.status == status]
 
 
 def _cut_off_reason(adapter: str, limited: Sequence[VanteId], evidence: VanteId) -> str:
@@ -557,7 +564,7 @@ def _build_run_adapter_tool(
                         config=config,
                     )
                     results.append(result)
-                    limited = _rate_limited(result.summary.outcomes)
+                    limited = _reported(result.summary.outcomes, "rate_limited")
                     if limited:
                         cut_off[name] = _cut_off_reason(name, limited, result.summary.evidence)
                         break
@@ -698,10 +705,11 @@ def _run_summary(
         "claims_count": claims_count,
     }
     outcomes = [o for result in results for o in result.summary.outcomes]
-    for status in ("failed", "rate_limited"):
-        reported = [str(o.subject) for o in outcomes if o.status == status]
+    statuses: tuple[SubjectStatus, ...] = ("failed", "rate_limited")
+    for status in statuses:
+        reported = _reported(outcomes, status)
         if reported:
-            payload[f"{status}_subjects"] = reported
+            payload[f"{status}_subjects"] = [str(subject) for subject in reported]
     if len(new_ids) > MAX_CITED_IDS:
         payload["new_entities_truncated"] = len(new_ids) - MAX_CITED_IDS
     return payload

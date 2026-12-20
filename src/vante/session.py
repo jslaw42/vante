@@ -1828,15 +1828,11 @@ class Session:
         table.add_column("Adapter")
         for column in ("Runs", "Subjects", "Failed", "Rate limited"):
             table.add_column(column, justify="right")
-        partial = False
-        for name, usage in by_adapter(runs):
-            subjects = f"{len(usage.subjects):,}"
-            if usage.subjects_unknown:
-                partial = True
-                subjects += " (partial)"
+        usage_by_adapter = by_adapter(runs)
+        for name, usage in usage_by_adapter:
             counts = (
                 f"{usage.runs:,}",
-                subjects,
+                usage.subjects_label,
                 f"{len(usage.failed):,}",
                 f"{len(usage.rate_limited):,}",
             )
@@ -1847,7 +1843,7 @@ class Session:
             "Runs that failed as a whole stored nothing and aren't counted.",
             style="dim",
         )
-        if partial:
+        if any(usage.subjects_unknown for _, usage in usage_by_adapter):
             self.echo(PARTIAL_SUBJECTS_NOTE, style="dim")
 
     def _print_usage(

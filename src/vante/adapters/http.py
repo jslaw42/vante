@@ -1,28 +1,42 @@
 """HTTP for native adapters: bounded retries on rate limits and server errors.
 
-Every native adapter that calls an HTTP API sends its requests through `send`, so they all
-back off the same way (M5, "Rate limits"). A 429 or 5xx answer is retried after each wait in
-`RetryPolicy.waits`, or after the time a `Retry-After` header asks for instead. When the
-retries run out, or `Retry-After` asks for longer than `RetryPolicy.max_retry_after`, `send`
-gives up with a `SourceError`. A persistent 429 is a `RateLimitedError`, every other give-up
-a plain `SourceError`; either one turns into the subject's outcome record:
+Every native adapter that calls an HTTP API sends its requests through one `SourceClient` per
+run, so they all back off the same way (M5, "Rate limits"). A 429 or 5xx answer is retried
+after each wait in `RetryPolicy.waits`, or after the time a `Retry-After` header asks for
+instead. When the retries run out, or `Retry-After` asks for longer than
+`RetryPolicy.max_retry_after`, `send` gives up with a `SourceError`. A persistent 429 is a
+`RateLimitedError`, every other give-up a plain `SourceError`; either one turns into the
+subject's outcome record:
 
+    source = SourceClient(context.http)
     for subject in context.inputs:
         try:
-            response = await send(context.http, "GET", url, params={"q": subject.value})
+            response = await source.send("GET", url, params={"q": subject.value}, timeout=30)
         except SourceError as error:
-            yield error.outcome(subject.id)  # failed or rate_limited, other subjects go on
+            yield error.outcome(subject.id)  # failed or rate_limited; other subjects go on
             continue
         if response.status_code == 404:  # any status `send` doesn't retry is the adapter's
             continue
         response.raise_for_status()
         ...
 
-An adapter that can't go on without the source raises `AdapterRunError` from the
-`SourceError` instead. Either way the run reports the limit rather than waiting it out:
-vante adds no budget or quota of its own (ADR-0030). The worst case of the waits adds up to
-`sum(waits) + max_retry_after` per request at most, so keep the manifest's timeout above
-what an adapter's requests can wait.
+A source's rate limit covers every request of the run, so once the client has given up on a
+429, each later `send` raises `RateLimitedError` at once without sending: the remaining
+subjects are reported rate limited without waiting out the limit again. An adapter that
+can't go on without the source raises `AdapterRunError` from the `SourceError` instead.
+Either way the run reports the limit rather than waiting it out: vante adds no budget or
+quota of its own (ADR-0030).
+
+**Timing.** Each retry waits `waits[i]`, or the `Retry-After` in its place, so the waits for
+one request add up to at most `len(waits) * max(max(waits), max_retry_after)`, 90 s by
+default, on top of the attempts themselves. The run's client times a request out only at the
+manifest's timeout, which also ends the run and discards everything it found, so pass a
+shorter `timeout=` to `send` for a slow source, and keep the manifest's timeout above what
+all of a run's requests can take.
+
+**Methods.** The retried statuses are retried whatever the method. A request that isn't safe
+to send twice, such as a POST that creates something, should use a policy that retries only
+429, and leave `timeouts` off.
 
 Errors name the URL without credentials (`redact_url`) and don't chain the httpx error,
 whose text would show it in full.
@@ -30,29 +44,30 @@ whose text would show it in full.
 
 import asyncio
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any, Literal
+from typing import Any
 
 import httpx
 
 from vante.adapters.base import redact_url
-from vante.schema import SubjectOutcomeRecord, VanteId
+from vante.schema import SubjectOutcomeRecord, SubjectStatus, VanteId
 
 RETRIED_STATUSES = frozenset({429, 500, 502, 503, 504})
-"""Rate limited, or a server error that may go away: the statuses `send` retries by default."""
+"""Rate limited, or a server error that may go away: the statuses retried by default."""
 
 
 @dataclass(frozen=True, kw_only=True)
 class RetryPolicy:
-    """How `send` retries one request. The default suits most APIs; crt.sh, for one, retries
-    404 and timeouts too."""
+    """How a `SourceClient` retries one request. The default suits most APIs; crt.sh, for one,
+    retries 404 and timeouts too."""
 
     waits: tuple[float, ...] = (1.0, 4.0, 10.0)
     """Seconds to wait before each retry, one entry per retry: at most three by default."""
     max_retry_after: float = 30.0
-    """The longest a `Retry-After` may ask `send` to wait; a longer one gives up at once."""
+    """The longest a `Retry-After` may ask the client to wait; a longer one gives up at once."""
     statuses: frozenset[int] = field(default=RETRIED_STATUSES)
     """The response statuses that are retried."""
     timeouts: bool = False
@@ -69,7 +84,7 @@ DEFAULT_RETRY = RetryPolicy()
 class SourceError(Exception):
     """A request the source didn't answer usefully, even after retries."""
 
-    status: Literal["failed", "rate_limited"] = "failed"
+    status: SubjectStatus = "failed"
     """The subject outcome this give-up stands for."""
 
     def outcome(self, subject: VanteId) -> SubjectOutcomeRecord:
@@ -84,76 +99,109 @@ class RateLimitedError(SourceError):
 
 
 async def _sleep(seconds: float) -> None:
-    # The one place `send` waits; tests replace it so retries go at once.
+    # The one place a client waits; tests replace it so retries go at once.
     await asyncio.sleep(seconds)
 
 
-async def send(
-    http: httpx.AsyncClient,
-    method: str,
-    url: str,
-    *,
-    policy: RetryPolicy = DEFAULT_RETRY,
-    **request: Any,
-) -> httpx.Response:
-    """Send one request through `http`, retrying as `policy` says, and return the response.
+class SourceClient:
+    """One adapter run's requests to its source, over the run's client, retried by `policy`.
 
-    `request` takes `httpx.AsyncClient.request`'s keyword arguments, such as `params`,
-    `headers` or `json`. The response returned has a status `policy` doesn't retry, which
-    may still be an error such as 404: the adapter decides what it means. Raises
-    `RateLimitedError` for a persistent 429 and `SourceError` for any other give-up: a
-    persistent retried status, a timeout or a transport error.
+    Create one per run. It remembers when the source rate-limited the run, and then refuses
+    every later request.
     """
-    shown = redact_url(url)
-    retries = 0
-    while True:
+
+    def __init__(self, http: httpx.AsyncClient, *, policy: RetryPolicy = DEFAULT_RETRY) -> None:
+        self._http = http
+        self._policy = policy
+        self._limited: RateLimitedError | None = None
+
+    @property
+    def rate_limited(self) -> bool:
+        """Whether the source rate-limited this run, so `send` no longer sends."""
+        return self._limited is not None
+
+    async def send(self, method: str, url: str, **request: Any) -> httpx.Response:
+        """Send one request, retrying as the policy says, and return the response.
+
+        `request` takes `httpx.AsyncClient.request`'s keyword arguments, such as `params`,
+        `headers`, `json` or `timeout`. The response returned has a status the policy doesn't
+        retry, which may still be an error such as 404: the adapter decides what it means.
+        Raises `RateLimitedError` for a persistent 429, or at once after an earlier one, and
+        `SourceError` for any other give-up: a persistent retried status, a timeout or a
+        transport error.
+        """
+        if self._limited is not None:
+            raise RateLimitedError(f"not sent, the source is still rate limited: {self._limited}")
         try:
-            response = await http.request(method, url, **request)
-        except httpx.TimeoutException:
-            if policy.timeouts and retries < len(policy.waits):
-                await _sleep(policy.waits[retries])
-                retries += 1
-                continue
-            raise SourceError(f"{method} {shown} timed out after {_attempts(retries)}") from None
-        except httpx.HTTPError as error:
-            reason = str(error).replace(url, shown)
-            raise SourceError(f"{method} {shown} failed: {reason}") from None
-        if response.status_code not in policy.statuses:
-            return response
-        code = response.status_code
-        error_type = RateLimitedError if code == 429 else SourceError
-        if retries >= len(policy.waits):
-            raise error_type(f"{method} {shown} answered {code} after {_attempts(retries)}")
-        asked = _retry_after(response.headers)
-        if asked is not None and asked > policy.max_retry_after:
-            raise error_type(
-                f"{method} {shown} answered {code} with a Retry-After of {asked:g} s, "
-                f"longer than the {policy.max_retry_after:g} s vante waits"
-            )
-        await _sleep(policy.waits[retries] if asked is None else asked)
-        retries += 1
+            return await self._send(method, url, request)
+        except RateLimitedError as error:
+            self._limited = error
+            raise
+
+    async def _send(self, method: str, url: str, request: dict[str, Any]) -> httpx.Response:
+        policy = self._policy
+        shown = redact_url(url)
+        retries = 0
+        while True:
+            if self._limited is not None:  # a concurrent request gave up on the limit
+                raise RateLimitedError(
+                    f"not sent again, the source is rate limited: {self._limited}"
+                )
+            try:
+                response = await self._http.request(method, url, **request)
+            except httpx.TimeoutException:
+                if policy.timeouts and retries < len(policy.waits):
+                    await _sleep(policy.waits[retries])
+                    retries += 1
+                    continue
+                raise SourceError(
+                    f"{method} {shown} timed out after {_attempts(retries)}"
+                ) from None
+            except httpx.HTTPError as error:
+                raise SourceError(f"{method} {shown} failed: {_redacted(error, url)}") from None
+            code = response.status_code
+            if code not in policy.statuses:
+                return response
+            error_type = RateLimitedError if code == 429 else SourceError
+            if retries >= len(policy.waits):
+                raise error_type(f"{method} {shown} answered {code} after {_attempts(retries)}")
+            asked = _retry_after(response.headers)
+            if asked is not None and asked > policy.max_retry_after:
+                raise error_type(
+                    f"{method} {shown} answered {code} with a Retry-After of {asked:g} s, "
+                    f"longer than the {policy.max_retry_after:g} s vante waits"
+                )
+            await _sleep(policy.waits[retries] if asked is None else asked)
+            retries += 1
 
 
 def _attempts(retries: int) -> str:
     return "1 attempt" if retries == 0 else f"{retries + 1} attempts"
 
 
+def _redacted(error: httpx.HTTPError, url: str) -> str:
+    """The error's text with the URL asked for, and the URL sent with its query, redacted."""
+    urls = [url]
+    with suppress(RuntimeError):  # an error raised without a request has no URL to add
+        urls.append(str(error.request.url))
+    text = str(error)
+    for candidate in sorted(set(urls), key=len, reverse=True):
+        text = text.replace(candidate, redact_url(candidate))
+    return text
+
+
 def _retry_after(headers: Mapping[str, str]) -> float | None:
     """The seconds a Retry-After header asks for, or `None` without a readable one.
 
-    It is either a number of seconds or an HTTP date (RFC 9110, section 10.2.3); a date in
-    the past asks for no wait.
+    It is either a whole number of seconds or an HTTP date (RFC 9110, section 10.2.3); a date
+    in the past asks for no wait.
     """
-    value = headers.get("retry-after")
-    if value is None:
-        return None
-    try:
-        return max(float(value), 0.0)
-    except ValueError:
-        pass
+    value = headers.get("retry-after", "").strip()
+    if value.isascii() and value.isdigit():
+        return float(value)
     try:
         when = parsedate_to_datetime(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, IndexError):
         return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)

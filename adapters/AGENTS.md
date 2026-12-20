@@ -2,7 +2,9 @@
 
 ## Native adapters
 
-A native adapter lives in `src/vante/adapters/<name>.py`; `dns.py` is the reference. It sends every HTTP request through `vante.adapters.http.send` on the run context's client, never through `context.http` directly, so it backs off on 429 and 5xx, honours `Retry-After` and gives up after a bounded number of retries (M5, "Rate limits"). Catch `SourceError` per subject and yield `error.outcome(subject.id)`, which reports the subject `rate_limited` for a persistent 429 and `failed` otherwise; the run goes on with the other subjects. Pass a `RetryPolicy` only when the source needs one, such as crt.sh retrying 404 and timeouts, and keep the manifest's timeout above the longest the retries can wait. Tests never sleep: the autouse `backoff_waits` fixture records the waits instead. Recorded responses go through `httpx.MockTransport`, rate limits and partial failures included.
+A native adapter lives in `src/vante/adapters/<name>.py`; `dns.py` is the reference. It sends every HTTP request through one `vante.adapters.http.SourceClient` per run, built on the run context's client, so it backs off on 429 and 5xx, honours `Retry-After` and gives up after a bounded number of retries (M5, "Rate limits"). Catch `SourceError` per subject and yield `error.outcome(subject.id)`: a persistent 429 reports the subject `rate_limited`, any other give-up `failed`, and the run goes on with the other subjects. After a rate limit the client sends nothing more in that run, so the remaining subjects come back `rate_limited` at once.
+
+Pass a `RetryPolicy` only when the source needs one, such as crt.sh retrying 404 and timeouts. A request timeout shorter than the manifest's goes in `send(..., timeout=...)`, and the manifest's timeout must cover what the run's requests and their waits can add up to; the `vante.adapters.http` docstring gives the bound. Tests never sleep: the autouse `backoff_waits` fixture records the waits instead. Replay recorded responses through `httpx.MockTransport`, rate limits and partial failures included.
 
 ## Adapter images
 

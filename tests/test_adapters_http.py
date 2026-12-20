@@ -11,8 +11,8 @@ from vante.adapters.http import (
     DEFAULT_RETRY,
     RateLimitedError,
     RetryPolicy,
+    SourceClient,
     SourceError,
-    send,
 )
 from vante.schema import SubjectOutcomeRecord, VanteId
 
@@ -44,7 +44,7 @@ def status(code: int, **headers: str) -> httpx.Response:
 async def test_a_success_is_returned_without_retrying(backoff_waits: list[float]) -> None:
     client, seen = replies(status(200))
     async with client:
-        response = await send(client, "GET", URL, params={"q": "acme"})
+        response = await SourceClient(client).send("GET", URL, params={"q": "acme"})
 
     assert response.status_code == 200
     assert response.json() == {"status": 200}
@@ -57,7 +57,7 @@ async def test_a_status_that_isnt_retried_is_returned_for_the_adapter_to_judge(
 ) -> None:
     client, seen = replies(status(404))
     async with client:
-        response = await send(client, "GET", URL)
+        response = await SourceClient(client).send("GET", URL)
 
     assert response.status_code == 404
     assert len(seen) == 1
@@ -70,7 +70,7 @@ async def test_rate_limits_and_server_errors_are_retried_with_backoff(
 ) -> None:
     client, seen = replies(status(code), status(code), status(200))
     async with client:
-        response = await send(client, "GET", URL)
+        response = await SourceClient(client).send("GET", URL)
 
     assert response.status_code == 200
     assert len(seen) == 3
@@ -80,7 +80,7 @@ async def test_rate_limits_and_server_errors_are_retried_with_backoff(
 async def test_retry_after_in_seconds_replaces_the_backoff(backoff_waits: list[float]) -> None:
     client, _ = replies(status(429, **{"Retry-After": "7"}), status(200))
     async with client:
-        response = await send(client, "GET", URL)
+        response = await SourceClient(client).send("GET", URL)
 
     assert response.status_code == 200
     assert backoff_waits == [7.0]
@@ -93,19 +93,20 @@ async def test_retry_after_as_an_http_date_is_honoured(backoff_waits: list[float
         status(503, **{"Retry-After": later}), status(503, **{"Retry-After": past}), status(200)
     )
     async with client:
-        await send(client, "GET", URL)
+        await SourceClient(client).send("GET", URL)
 
     first, second = backoff_waits
     assert 15 <= first <= 20
     assert second == 0
 
 
+@pytest.mark.parametrize("asked", ["soon", "nan", "inf", "-5", "1e3", "2.5", ""])
 async def test_an_unreadable_retry_after_falls_back_to_the_backoff(
-    backoff_waits: list[float],
+    asked: str, backoff_waits: list[float]
 ) -> None:
-    client, _ = replies(status(429, **{"Retry-After": "soon"}), status(200))
+    client, _ = replies(status(429, **{"Retry-After": asked}), status(200))
     async with client:
-        await send(client, "GET", URL)
+        await SourceClient(client).send("GET", URL)
 
     assert backoff_waits == [DEFAULT_RETRY.waits[0]]
 
@@ -117,7 +118,7 @@ async def test_a_persistent_rate_limit_gives_up_as_rate_limited(
     client, seen = replies(*[status(429)] * attempts)
     async with client:
         with pytest.raises(RateLimitedError) as raised:
-            await send(client, "GET", URL)
+            await SourceClient(client).send("GET", URL)
 
     assert len(seen) == attempts
     assert backoff_waits == list(DEFAULT_RETRY.waits)
@@ -132,17 +133,46 @@ async def test_a_retry_after_longer_than_allowed_gives_up_at_once(
     client, seen = replies(status(429, **{"Retry-After": f"{asked:g}"}))
     async with client:
         with pytest.raises(RateLimitedError, match="Retry-After"):
-            await send(client, "GET", URL)
+            await SourceClient(client).send("GET", URL)
 
     assert len(seen) == 1
     assert backoff_waits == []
+
+
+async def test_after_a_rate_limit_the_client_sends_nothing_more_in_the_run(
+    backoff_waits: list[float],
+) -> None:
+    client, seen = replies(*[status(429)] * (len(DEFAULT_RETRY.waits) + 1))
+    source = SourceClient(client)
+    async with client:
+        with pytest.raises(RateLimitedError):
+            await source.send("GET", URL)
+        sent, waited = len(seen), len(backoff_waits)
+        with pytest.raises(RateLimitedError, match="still rate limited") as raised:
+            await source.send("GET", f"{URL}/other")
+
+    assert source.rate_limited
+    assert (len(seen), len(backoff_waits)) == (sent, waited)
+    assert raised.value.outcome(E1).status == "rate_limited"
+
+
+async def test_a_server_error_doesnt_stop_later_requests() -> None:
+    client, _ = replies(*[status(500)] * (len(DEFAULT_RETRY.waits) + 1), status(200))
+    source = SourceClient(client)
+    async with client:
+        with pytest.raises(SourceError):
+            await source.send("GET", URL)
+        response = await source.send("GET", URL)
+
+    assert not source.rate_limited
+    assert response.status_code == 200
 
 
 async def test_a_persistent_server_error_gives_up_as_failed(backoff_waits: list[float]) -> None:
     client, _ = replies(*[status(502)] * (len(DEFAULT_RETRY.waits) + 1))
     async with client:
         with pytest.raises(SourceError) as raised:
-            await send(client, "GET", URL)
+            await SourceClient(client).send("GET", URL)
 
     assert not isinstance(raised.value, RateLimitedError)
     assert raised.value.outcome(E1) == SubjectOutcomeRecord(subject=E1, status="failed")
@@ -155,7 +185,7 @@ async def test_a_policy_sets_the_waits_and_the_statuses_retried(
     client, seen = replies(status(404), status(404))
     async with client:
         with pytest.raises(SourceError):
-            await send(client, "GET", URL, policy=policy)
+            await SourceClient(client, policy=policy).send("GET", URL)
 
     assert len(seen) == 2
     assert backoff_waits == [0.5]
@@ -171,7 +201,7 @@ async def test_timeouts_are_retried_only_when_the_policy_says_so(
     client, seen = replies(*[httpx.ReadTimeout("slow")] * attempts)
     async with client:
         with pytest.raises(SourceError, match="timed out") as raised:
-            await send(client, "GET", URL, policy=policy)
+            await SourceClient(client, policy=policy).send("GET", URL)
 
     assert len(seen) == attempts
     assert raised.value.outcome(E1).status == "failed"
@@ -180,7 +210,7 @@ async def test_timeouts_are_retried_only_when_the_policy_says_so(
 async def test_a_timeout_then_success_returns_the_response() -> None:
     client, _ = replies(httpx.ConnectTimeout("slow"), status(200))
     async with client:
-        response = await send(client, "GET", URL, policy=RetryPolicy(timeouts=True))
+        response = await SourceClient(client, policy=RetryPolicy(timeouts=True)).send("GET", URL)
 
     assert response.status_code == 200
 
@@ -189,7 +219,7 @@ async def test_a_transport_error_fails_without_retrying() -> None:
     client, seen = replies(httpx.ConnectError("refused"))
     async with client:
         with pytest.raises(SourceError, match="refused"):
-            await send(client, "GET", URL)
+            await SourceClient(client).send("GET", URL)
 
     assert len(seen) == 1
 
@@ -208,7 +238,7 @@ async def test_errors_name_the_url_without_credentials(
     client, _ = replies(*[make() for _ in range(len(DEFAULT_RETRY.waits) + 1)])
     async with client:
         with pytest.raises(SourceError) as raised:
-            await send(client, "GET", url)
+            await SourceClient(client).send("GET", url)
 
     message = str(raised.value)
     assert "api.example.org/x" in message
@@ -216,6 +246,18 @@ async def test_errors_name_the_url_without_credentials(
     assert "s3cret" not in message
     assert raised.value.__cause__ is None
     assert raised.value.__context__ is None or raised.value.__suppress_context__
+
+
+async def test_a_transport_error_hides_the_query_string_sent_as_params() -> None:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError(f"refused for {request.url}", request=request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as client:
+        with pytest.raises(SourceError) as raised:
+            await SourceClient(client).send("GET", URL, params={"key": "s3cret"})
+
+    assert "s3cret" not in str(raised.value)
+    assert f"{URL}?***" in str(raised.value)
 
 
 def test_a_policy_must_allow_at_least_the_first_attempt() -> None:

@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import override
 
 from vante.config import ModelRole
-from vante.schema import VanteId
+from vante.schema import SubjectStatus, VanteId
 from vante.store import AdapterRun, UsageRecord
 
 UNKNOWN_ENDPOINT = "unknown endpoint"
@@ -164,8 +164,16 @@ class AdapterUsage:
     subjects_unknown: bool = False
     """Whether some runs were recorded before vante kept their subjects."""
 
-    def __add__(self, run: AdapterRun) -> "AdapterUsage":
-        def reported(status: str) -> frozenset[VanteId]:
+    @property
+    def subjects_label(self) -> str:
+        """The subject count, marked `(partial)` when some runs' subjects are unknown."""
+        count = f"{len(self.subjects):,}"
+        return f"{count} (partial)" if self.subjects_unknown else count
+
+    def with_run(self, run: AdapterRun) -> "AdapterUsage":
+        """This usage with one more of the adapter's runs counted."""
+
+        def reported(status: SubjectStatus) -> frozenset[VanteId]:
             return frozenset(o.subject for o in run.outcomes if o.status == status)
 
         return AdapterUsage(
@@ -181,5 +189,5 @@ def by_adapter(runs: Iterable[AdapterRun]) -> list[tuple[str, AdapterUsage]]:
     """Usage per adapter, sorted by the adapter's name."""
     usage: dict[str, AdapterUsage] = {}
     for run in runs:
-        usage[run.adapter] = usage.get(run.adapter, AdapterUsage()) + run
+        usage[run.adapter] = usage.get(run.adapter, AdapterUsage()).with_run(run)
     return sorted(usage.items())

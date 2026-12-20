@@ -169,12 +169,16 @@ EntityId = Annotated[
 ]
 
 
+SubjectStatus = Literal["failed", "rate_limited"]
+"""Why an input subject could not be completed: it failed, or its source stayed rate limited."""
+
+
 class SubjectOutcomeRecord(_Model):
     """One input subject that could not be completed. Other subjects may succeed."""
 
     kind: Literal["outcome"] = "outcome"
     subject: EntityId
-    status: Literal["failed", "rate_limited"]
+    status: SubjectStatus
 
 
 class RefEndpoint(_Model):
