@@ -437,6 +437,17 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/3a/99/f09b0debe5548a1c72bda118309d664b281d463670d7afc54094e21784ab/httpcore2-2.18.1-py3-none-any.whl", hash = "sha256:7efa2a2bb6ee1c499859276252e65083b7ac434f9781a96c9a6d7178b9eec252", size = 87299, upload-time = "2026-12-07T12:51:52.188Z" },
 ]
 
+[package.optional-dependencies]
+asyncio = [
+    { name = "anyio" },
+]
+http2 = [
+    { name = "h2" },
+]
+socks = [
+    { name = "socksio" },
+]
+
 [[package]]
 name = "httpx"
 version = "0.29.0"
@@ -475,6 +486,14 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/07/34/15ac43ec1628a2528169ae86189ebdfa59bf7987e75fe3060a858f3c0902/httpx2-2.18.1.tar.gz", hash = "sha256:f88c9d269efd0b6ee4a8e646a58d2729e91deca8573c99b735de5c9623cb58d6", size = 106142, upload-time = "2026-12-07T12:51:56.39Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/ec/bc/be583006efe6a5bd50d64d3bbbea90d2bd42a5541868eda4d13359e17d18/httpx2-2.18.1-py3-none-any.whl", hash = "sha256:72412b3d2491b60287ed0d261b197e3b1b884212a2054925cc486a8f3d878372", size = 99428, upload-time = "2026-12-07T12:51:53.786Z" },
+]
+
+[package.optional-dependencies]
+http2 = [
+    { name = "h2" },
+]
+socks = [
+    { name = "socksio" },
 ]
 
 [[package]]
@@ -1932,7 +1951,9 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "dnspython" },
+    { name = "httpcore2", extra = ["asyncio", "http2", "socks"] },
     { name = "httpx", extra = ["http2", "socks"] },
+    { name = "httpx2", extra = ["http2", "socks"] },
     { name = "idna" },
     { name = "keyring" },
     { name = "langchain-core" },
@@ -1962,7 +1983,9 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "dnspython", specifier = ">=2.9.2" },
+    { name = "httpcore2", extras = ["asyncio", "http2", "socks"], specifier = ">=2.18.1,<3" },
     { name = "httpx", extras = ["http2", "socks"], specifier = ">=0.29.0,<0.30" },
+    { name = "httpx2", extras = ["http2", "socks"], specifier = ">=2.18.1,<3" },
     { name = "idna", specifier = ">=3.22" },
     { name = "keyring", specifier = ">=25.7.0" },
     { name = "langchain-core", specifier = ">=1.9.5" },
