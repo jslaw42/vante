@@ -6,6 +6,7 @@ import pytest
 from prompt_toolkit.history import InMemoryHistory
 from rich.text import Text
 from textual import events
+from textual.widget import Widget
 from textual.widgets import Static
 
 from vante.panel import SessionApp, format_tokens
@@ -66,10 +67,11 @@ async def test_history_and_keys() -> None:
 
 def rows(app: SessionApp, name: str) -> str:
     widget = app.query_one("#" + name, Static)
-    return "\n".join(widget.render_line(y).text.rstrip() for y in range(widget.size.height))
+    strips = widget.render_lines(widget.region.reset_offset)
+    return "\n".join(strip.text.rstrip() for strip in strips)
 
 
-async def test_footer_rules_jobs_and_shortcuts() -> None:
+async def test_filled_input_aligned_footer_jobs_and_shortcuts() -> None:
     progress = JobProgress()
     app = panel(progress)
     app.add_tokens(12400)
@@ -77,13 +79,15 @@ async def test_footer_rules_jobs_and_shortcuts() -> None:
     async with app.run_test(size=(80, 40)) as pilot, asyncio.timeout(5):
         reading = asyncio.create_task(app.read())
         await pilot.pause()
+        assert rows(app, "editor").split("\n") == ["", "❯", ""]
         assert rows(app, "footer").splitlines() == [
-            "sonnet · acme · auto: off · 12.4k tokens",
-            "0 running · 0 queued · 3 proposed leads · ? for shortcuts",
+            "  sonnet · acme · auto: off · 12.4k tokens",
+            "  0 running · 0 queued · 3 proposed leads · ? for shortcuts",
         ]
         assert app.query_one("#footer").region.bottom == 40
-        assert rows(app, "top") == rows(app, "bottom") == "─" * 80
+        assert all("─" not in rows(app, slot.id) for slot in app.query(Static) if slot.id)
         await pilot.press("?")
+        assert all(line.startswith("  ") for line in rows(app, "footer").splitlines())
         assert "ctrl+d to quit" in rows(app, "footer")
         await pilot.press("d")
         for number in range(1, 6):
@@ -150,7 +154,7 @@ async def test_narrow_terminal_and_thinking() -> None:
         app.thinking("l1", None)
         app.post_message(events.Paste("a" * 30))
         await pilot.pause()
-        assert rows(app, "editor") == "❯ " + "a" * 18 + "\n" + "a" * 12
+        assert rows(app, "editor") == "\n❯ " + "a" * 18 + "\n" + "a" * 12 + "\n"
         assert "tokens" not in rows(app, "footer")
         assert len(rows(app, "footer").splitlines()) == 2
         app.pause()
@@ -163,6 +167,17 @@ async def test_narrow_terminal_and_thinking() -> None:
             await asking
 
 
+def background(widget: Widget) -> set[str]:
+    colours: set[str] = set()
+    for strip in widget.render_lines(widget.region.reset_offset):
+        assert strip.cell_length == 80
+        for segment in strip:
+            assert segment.style is not None
+            assert segment.style.bgcolor is not None
+            colours.add(segment.style.bgcolor.name)
+    return colours
+
+
 @pytest.mark.parametrize("no_color", ["", "1"])
 async def test_shading_and_palette(monkeypatch: pytest.MonkeyPatch, no_color: str) -> None:
     monkeypatch.setenv("NO_COLOR", no_color)
@@ -173,14 +188,29 @@ async def test_shading_and_palette(monkeypatch: pytest.MonkeyPatch, no_color: st
         await pilot.pause()
         assert app.native_ansi_color
         assert app.no_color == bool(no_color)
-        for widget in [app.query_one(".analyst"), app.query_one("#editor")]:
-            strip = widget.render_lines(widget.size.region)[0]
-            assert strip.cell_length == 80
-            for segment in strip:
-                assert segment.style is not None
-                assert segment.style.bgcolor is not None
-                assert segment.style.bgcolor.name == ("default" if no_color else "#243040")
+        shade = {"default" if no_color else "#243040"}
+        assert background(app.query_one(".analyst")) == shade
+        assert background(app.query_one("#editor")) == shade
+        # Without colour, rules mark the input instead of the fill.
+        assert "─" * 80 in rows(app, "editor") if no_color else "─" not in rows(app, "editor")
         await pilot.press("ctrl+c")
+        assert await reading is None
+        asking = asyncio.create_task(app.ask("Pull? [Y/n] ", default=True))
+        await pilot.pause()
+        assert background(app.query_one("#editor")) == shade
+        edge = "─" * 80 if no_color else ""
+        assert rows(app, "editor").split("\n") == [edge, "Pull? [Y/n]", edge]
+        await pilot.press("n", "enter")
+        assert not await asking
+
+
+async def test_short_terminal_drops_padding() -> None:
+    app = panel()
+    async with app.run_test(size=(40, 7)) as pilot, asyncio.timeout(3):
+        reading = asyncio.create_task(app.read())
+        await pilot.pause()
+        assert rows(app, "editor") == "❯"
+        app.pause()
         assert await reading is None
 
 

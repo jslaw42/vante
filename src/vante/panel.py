@@ -56,8 +56,12 @@ class SessionApp(App[None], inherit_bindings=False):
         text-wrap: nowrap; text-overflow: fold;
         background: #243040; color: #eef4fa;
         max-height: 50%; overflow-y: auto;
+        padding: 1 0;
     }
+    #editor.plain { padding: 0; border-top: solid ansi_default; border-bottom: solid ansi_default; }
+    #editor.compact { padding: 0; border: none; }
     #footer, #jobs, #queued { text-wrap: nowrap; text-overflow: clip; }
+    #footer { padding-left: 2; }
     #footer.shortcuts { text-wrap: wrap; text-overflow: fold; }
     #job-list { height: auto; max-height: 55%; }
     #editor.question { text-wrap: wrap; }
@@ -125,9 +129,7 @@ class SessionApp(App[None], inherit_bindings=False):
                 "thinking",
                 "queued",
                 "jobs",
-                "top",
                 "editor",
-                "bottom",
                 "footer",
             )
         }
@@ -195,12 +197,11 @@ class SessionApp(App[None], inherit_bindings=False):
         visible = self._started_input or bool(self._question)
         self._show("queued", Text(self._queued() if visible else "", style="dim", no_wrap=True))
         self._show("jobs", Text(self._jobs() if visible else "", no_wrap=True))
-        rule = Text(
-            "─" * self.size.width if visible and self.size.height >= 8 else "", style="dim cyan"
-        )
-        self._show("top", rule)
-        self._show("bottom", rule)
-        self._slots["editor"].set_class(bool(self._question), "question")
+        editor = self._slots["editor"]
+        editor.set_class(bool(self._question), "question")
+        # Without colour, rules mark the input instead of its fill.
+        editor.set_class(self.no_color, "plain")
+        editor.set_class(self._compact, "compact")
         self._show("editor", self._input_line() if visible else Text())
         self._slots["footer"].set_class(self._showing_shortcuts, "shortcuts")
         self._show("footer", self._hints() if visible else Text())
@@ -211,6 +212,11 @@ class SessionApp(App[None], inherit_bindings=False):
             slot.display = bool(text)
             slot.update(text)
 
+    @property
+    def _compact(self) -> bool:
+        """Short terminals drop the input's padding or rules to save rows."""
+        return self.size.height < 8
+
     def _input_line(self) -> Text:
         buf = self._answer if self._question else self._editor
         line = Text(self._question) if self._question else Text("❯ ", "bold cyan")
@@ -219,7 +225,7 @@ class SessionApp(App[None], inherit_bindings=False):
         line.stylize("reverse", cursor, cursor + 1)
         # Keep the cursor in view even when a paste exceeds half the screen.
         width = max(1, self.size.width)
-        height = max(1, self.size.height // 2)
+        height = max(1, self.size.height // 2 - (0 if self._compact else 2))
         if not self._question and line.cell_len > width * height:
             rows = chop_cells(line.plain, width)
             cursor_row = len(chop_cells(line.plain[: cursor + 1], width)) - 1
