@@ -48,7 +48,7 @@ From top to bottom, the panel shows:
 
 During a turn, slash commands run immediately and chat messages queue for the next turn. With empty input, `?` shows shortcuts and Esc interrupts a chat turn just like Ctrl-C (ADR-0022).
 
-When [thinking](#thinking) is enabled, the panel shows up to three dim rows of the provider’s summary after streaming redaction. The lead agent takes priority, followed by the first active specialist summary, labelled with its lead ID. Each call has a separate buffer. Completion, failure or interruption clears it. Only a timing line such as `✻ Thought for 6s` enters the transcript. It measures elapsed time from the request to the last summary delta.
+When [thinking](#thinking) is enabled, the panel shows up to three dim rows of the reasoning the provider returns, after streaming redaction. The lead agent takes priority, followed by the first active specialist’s reasoning, labelled with its lead ID. Each call has a separate buffer. Completion, failure or interruption clears it. Only a timing line such as `✻ Thought for 6s` enters the transcript. It measures elapsed time from the request to the last reasoning delta.
 
 The analyst chats with the lead agent in plain text and uses slash commands:
 
@@ -244,9 +244,9 @@ specialist = "low"  # also applies to a specialist’s model override
 report = "off"      # reserved for the report agent (ADR-0025)
 ```
 
-With `off`, vante leaves the provider defaults unchanged and shows no summary. On Anthropic models supporting [adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/thinking), `low`, `medium` and `high` request summarized display and the corresponding [effort](https://platform.claude.com/docs/en/build-with-claude/effort). Effort can affect cost and latency. It sets no fixed token budget. The provider may return no summary.
+With `off`, vante sends no reasoning setting, so the endpoint's default applies, and shows nothing even if the endpoint returns reasoning. With `low`, `medium` or `high`, the Chat Completions request carries that `reasoning_effort`, and vante shows the reasoning text the endpoint returns in a `reasoning_content` or `reasoning` field, streamed or complete. Neither the parameter nor the fields are part of every OpenAI-compatible API: whether an endpoint honours `reasoning_effort`, rejects it or ignores it, and whether it returns reasoning, depends on the endpoint and the model ([providers](providers.md#thinking)). Effort can affect cost and latency, and sets no fixed token budget.
 
-Signed tool-use blocks are replayed in memory during the turn. Checkpoints omit the thinking blocks, including their signatures. Report summaries still print as one Markdown reply.
+Reasoning lives only for its model call. vante never sends it back to the provider, not even within a tool loop, and checkpoints and the transcript never hold it. Tracing is off for a call with thinking enabled, since the trace would see the reasoning before redaction. Report summaries still print as one Markdown reply.
 
 ### Offline pricing
 

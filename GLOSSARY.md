@@ -198,6 +198,10 @@ _Avoid_: Default provider, allowed provider
 The **analyst**'s consent, remembered outside the **project**, that one project may send its evidence and conversations to one **provider** at one endpoint. Moving the project or changing the endpoint needs a new one.
 _Avoid_: Allowlist, permission, grant
 
+**Thinking**:
+A **model role**'s requested reasoning effort, `off` by default. Reasoning text a **provider** returns is shown in the **bottom panel** for the length of one model call and never stored or sent back.
+_Avoid_: Reasoning mode, chain of thought, thinking budget
+
 **Provider key**:
 The API key vante sends to a **provider** that requires authentication. It comes only from `VANTE_PROVIDERS__<ALIAS>__API_KEY`, `[providers.<alias>] api_key` in the global config or the OS keychain, where it is bound to the provider's endpoint. The provider SDK's own variables, such as `OPENAI_API_KEY`, are ignored.
 _Avoid_: API token, LLM credential
