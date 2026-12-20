@@ -5,7 +5,7 @@ import inspect
 import json
 import re
 from collections.abc import Awaitable, Callable, Coroutine, Generator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any
 
@@ -20,8 +20,10 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.messages.ai import add_ai_message_chunks
-from langchain_core.runnables import Runnable
+from langchain_core.runnables import Runnable, RunnableConfig
+from langsmith import tracing_context
 
+from vante.agents.thinking import Thoughts, without_reasoning
 from vante.config import ModelRole
 from vante.llm import UNREPORTED_TOKENS
 from vante.redaction import process_redactor
@@ -106,6 +108,7 @@ async def ask_model(
     messages: Sequence[BaseMessage],
     *,
     on_text: OnText | None = None,
+    thinking: str | None = None,
 ) -> AIMessage | None:
     """One reply from `model` to `messages`, or `None` if nothing arrived.
 
@@ -114,8 +117,13 @@ async def ask_model(
     are assembled before the reply is returned, and their arguments must be one complete JSON
     object: arguments cut off part-way, for example at the output limit, make an invalid tool
     call rather than a repaired guess at what the model meant.
+
+    `thinking` names the call (``lead`` or a lead ID) for the thinking observer when the
+    role's thinking is on (`vante.agents.thinking`). Reasoning the endpoint returns reaches
+    the observer, redacted the same way, and never the reply.
     """
     redactor = process_redactor().text_stream()
+    thoughts = Thoughts(thinking)
     chunks: list[AIMessageChunk] = []
     complete: AIMessage | None = None
 
@@ -125,19 +133,28 @@ async def ask_model(
             if inspect.isawaitable(out):
                 await out
 
-    async for chunk in model.astream(list(messages)):
-        if not isinstance(chunk, (AIMessageChunk, AIMessage)):
-            continue
-        await emit(redactor.feed(chunk_text(chunk)))
-        if isinstance(chunk, AIMessageChunk):
-            chunks.append(chunk)
-        else:  # a provider that doesn't stream answers with the complete reply
-            complete = chunk
+    completed = False
+    try:
+        # Tracing callbacks would see the reasoning before redaction.
+        with tracing_context(enabled=False) if thinking is not None else nullcontext():
+            config: RunnableConfig | None = {"callbacks": []} if thinking is not None else None
+            async for chunk in model.astream(list(messages), config=config):
+                if not isinstance(chunk, (AIMessageChunk, AIMessage)):
+                    continue
+                thoughts.feed(chunk)
+                await emit(redactor.feed(chunk_text(chunk)))
+                if isinstance(chunk, AIMessageChunk):
+                    chunks.append(chunk)
+                else:  # a provider that doesn't stream answers with the complete reply
+                    complete = chunk
+        completed = True
+    finally:
+        thoughts.close(completed=completed)
     await emit(redactor.flush())
 
     if chunks:
-        return _assembled(add_ai_message_chunks(chunks[0], *chunks[1:]))
-    return complete
+        complete = _assembled(add_ai_message_chunks(chunks[0], *chunks[1:]))
+    return None if complete is None else without_reasoning(complete)
 
 
 def _assembled(full: AIMessageChunk) -> AIMessage:

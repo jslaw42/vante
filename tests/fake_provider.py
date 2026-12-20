@@ -46,6 +46,12 @@ class Reply:
     tool_calls: Sequence[ToolCall] = ()
     chunks: Sequence[str] | None = None
     """How a streamed answer splits `text`; one chunk per character when `None`."""
+    reasoning: Sequence[str] = ()
+    """Reasoning text the model shows before its answer, one streamed delta per item and
+    joined in a complete answer; none when empty."""
+    reasoning_field: str = "reasoning_content"
+    """Where the endpoint puts reasoning: ``reasoning_content`` (DeepSeek, older vLLM) or
+    ``reasoning`` (OpenRouter, newer vLLM, Ollama). Neither is part of the OpenAI API."""
     model: str | None = None
     """The model the endpoint says answered; the requested one when `None`, none at all when
     empty."""
@@ -199,6 +205,8 @@ def _finish_reason(reply: Reply) -> str:
 
 def _completion(model: str, reply: Reply) -> dict[str, Any]:
     message: dict[str, Any] = {"role": "assistant", "content": reply.text or None}
+    if reply.reasoning:
+        message[reply.reasoning_field] = "".join(reply.reasoning)
     if reply.tool_calls:
         message["tool_calls"] = [
             {
@@ -249,6 +257,8 @@ def _sse(model: str, reply: Reply, *, include_usage: bool) -> Iterator[str]:
         return f"data: {json.dumps(data)}\n\n"
 
     yield chunk({"role": "assistant", "content": ""})
+    for thought in reply.reasoning:
+        yield chunk({reply.reasoning_field: thought})
     pieces = list(reply.chunks) if reply.chunks is not None else list(reply.text)
     for piece in pieces:
         yield chunk({"content": piece})

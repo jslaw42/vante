@@ -21,10 +21,11 @@ from test_adapters_dns import RESOLVER, replay_fixtures
 
 from vante import llm
 from vante.adapters.registry import Registry, load_registry
+from vante.agents import observe_thinking
 from vante.agents.checkpoints import open_checkpointer
 from vante.agents.specialist import run_specialist, thread_id
 from vante.config import Config, ModelRole, load_config
-from vante.project import init_project, new_investigation
+from vante.project import CHECKPOINTS_NAME, init_project, new_investigation
 from vante.redaction import sync_redactor
 from vante.schema import (
     AdapterInfo,
@@ -1031,3 +1032,21 @@ async def test_usage_records_what_the_provider_reported_and_nothing_else(
     [row] = rows
     assert row.model == "gateway:big-model"
     assert (row.returned_model, row.input_tokens, row.output_tokens) == expected
+
+
+async def test_specialist_reasoning_is_shown_under_its_lead_and_left_out_of_checkpoints(
+    project: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("VANTE_THINKING__SPECIALIST", "low")
+    endpoint = FakeEndpoint(replies=[Reply(text="", reasoning=["checking"], tool_calls=[FINISH])])
+    events: list[tuple[str, str | None]] = []
+
+    with observe_thinking(lambda source, text, seconds: events.append((source, text))):
+        outcome, lead, _ = await _run_against(
+            project, monkeypatch, tmp_path, endpoint, streaming=True
+        )
+
+    assert outcome.report == "Done."
+    assert events == [(str(lead.id), "checking"), (str(lead.id), None)]
+    assert endpoint.bodies()[0]["reasoning_effort"] == "low"
+    assert b"checking" not in (project / CHECKPOINTS_NAME).read_bytes()

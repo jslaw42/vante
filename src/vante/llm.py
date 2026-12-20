@@ -15,6 +15,10 @@ own.
 vante retries instead (`RETRY_WAIT`): at most twice per request, and only for failures that
 clearly happened before the provider began a response, such as a rate limit or a connection
 that could not be established. A response that broke off is never replayed, streamed or not.
+
+A role's ``thinking`` other than ``off`` asks for that ``reasoning_effort``, and the reasoning
+text an endpoint returns (``reasoning_content`` or ``reasoning``, neither part of the OpenAI
+API) is kept under `REASONING` for `vante.agents.ask_model`, which shows it and drops it.
 """
 
 import asyncio
@@ -33,7 +37,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
 from vante import llm_transport
-from vante.config import Config, ConfigError, ModelRole, resolve_model
+from vante.config import Config, ConfigError, ModelRole, ThinkingLevel, resolve_model
 from vante.llm_transport import (
     ProbeResult,
     ProbeStatus,
@@ -44,6 +48,7 @@ from vante.llm_transport import (
 from vante.telemetry import configure_tracing
 
 __all__ = [
+    "REASONING",
     "UNREPORTED_TOKENS",
     "LlmError",
     "ProbeResult",
@@ -65,6 +70,15 @@ MAX_RETRY_WAIT = 30.0
 UNREPORTED_TOKENS = "unreported_tokens"
 """The response metadata key listing the token counts (``input_tokens``, ``output_tokens``) a
 provider's usage left out, which LangChain would otherwise report as 0."""
+
+REASONING = "reasoning_content"
+"""The ``additional_kwargs`` key holding the reasoning text an endpoint returned, when the
+role's thinking is on. It never leaves the model call: `vante.agents.ask_model` shows it and
+takes it out of the reply."""
+
+_REASONING_FIELDS = ("reasoning_content", "reasoning")
+"""Where OpenAI-compatible endpoints put reasoning text; neither is part of the OpenAI API, and
+an endpoint sending both sends the same text twice."""
 
 _TOKEN_FIELDS = (("input_tokens", "prompt_tokens"), ("output_tokens", "completion_tokens"))
 
@@ -116,7 +130,7 @@ def chat_model(
     try:
         choice = resolve_model(config, resolved_role, spec)
         path = llm_transport.route(choice.alias, config, network=network)
-        return _build(choice.model, path)
+        return _build(choice.model, path, config.thinking.for_role(resolved_role))
     except (ConfigError, TransportError) as error:
         raise LlmError(str(error)) from None
 
@@ -131,7 +145,7 @@ def _parse_role(role: ModelRole | str) -> ModelRole:
         raise LlmError(f"unknown model role {role!r}; expected one of: {allowed}") from None
 
 
-def _build(model_name: str, path: Route) -> ChatOpenAI:
+def _build(model_name: str, path: Route, thinking: ThinkingLevel) -> ChatOpenAI:
     # Explicit values for everything the SDK would otherwise read from the environment:
     # OPENAI_API_KEY and OPENAI_ADMIN_KEY (an explicit key, "" without auth), OPENAI_BASE_URL,
     # OPENAI_ORG_ID, OPENAI_PROJECT_ID and OPENAI_WEBHOOK_SECRET. OPENAI_CUSTOM_HEADERS is
@@ -171,6 +185,9 @@ def _build(model_name: str, path: Route) -> ChatOpenAI:
         root_client=root,
         root_async_client=root_async,
         use_responses_api=False,
+        # `off` leaves the endpoint's default; `reasoning` would select the Responses API.
+        reasoning_effort=None if thinking == "off" else thinking,
+        show_reasoning=thinking != "off",
         streaming=path.provider.streaming,
         stream_usage=True,
         stream_chunk_timeout=STREAM_CHUNK_TIMEOUT,
@@ -217,8 +234,11 @@ class _ProviderChatModel(ChatOpenAI):
     as unreported (`UNREPORTED_TOKENS`).
 
     A failed request is sent again only while `_retry_wait` allows it, and a response that
-    has begun is never sent again.
+    has begun is never sent again. With `show_reasoning`, reasoning text the endpoint returns
+    is kept under `REASONING`; otherwise it is dropped, as `ChatOpenAI` does.
     """
+
+    show_reasoning: bool = False
 
     @override
     def _create_chat_result(
@@ -230,6 +250,18 @@ class _ProviderChatModel(ChatOpenAI):
         usage = (result.llm_output or {}).get("token_usage")
         for generation in result.generations:
             _mark_unreported(generation.message.response_metadata, usage)
+        if self.show_reasoning:
+            raw = (
+                response
+                if isinstance(response, dict)
+                else response.model_dump(
+                    exclude={"choices": {"__all__": {"message": {"parsed"}}}}, warnings=False
+                )
+            )
+            for generation, choice in zip(
+                result.generations, raw.get("choices") or (), strict=False
+            ):
+                _keep_reasoning(generation.message.additional_kwargs, choice.get("message"))
         return result
 
     @override
@@ -244,6 +276,8 @@ class _ProviderChatModel(ChatOpenAI):
         )
         if generation is not None:
             _mark_unreported(generation.message.response_metadata, chunk.get("usage"))
+            if self.show_reasoning and (choices := chunk.get("choices")):
+                _keep_reasoning(generation.message.additional_kwargs, choices[0].get("delta"))
         return generation
 
     @override
@@ -329,6 +363,18 @@ class _ProviderChatModel(ChatOpenAI):
                     raise
             retries += 1
             await asyncio.sleep(wait)
+
+
+def _keep_reasoning(kwargs: dict[str, Any], message: object) -> None:
+    """Keep under `REASONING` in `kwargs` the reasoning text in `message`, a returned message
+    or a streamed delta."""
+    if not isinstance(message, Mapping):
+        return
+    for field in _REASONING_FIELDS:
+        text = message.get(field)
+        if isinstance(text, str) and text:
+            kwargs[REASONING] = text
+            return
 
 
 def _mark_unreported(metadata: dict[str, Any], usage: object) -> None:

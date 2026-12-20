@@ -55,8 +55,10 @@ MAX_NAME_LENGTH = 64
 _SLUG = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
 
 _THINKING_EXAMPLE = """\
-# Anthropic thinking summaries by role. Choose "off", "low", "medium" or "high".
-# The lead agent handles chat and report turns. The report role is reserved.
+# Reasoning effort by role: "off", "low", "medium" or "high". Other than "off", vante
+# asks the provider for that reasoning_effort and shows any reasoning it returns. Not
+# every endpoint honours it. The lead agent handles chat and report turns. The report
+# role is reserved.
 # [thinking]
 # lead = "off"
 # specialist = "off"

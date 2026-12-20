@@ -868,3 +868,33 @@ def test_the_probe_never_shows_the_key(tmp_path: Path) -> None:
 
     assert result.status is ProbeStatus.AUTH_REJECTED
     assert key not in result.detail
+
+
+# Thinking
+
+
+def test_thinking_asks_each_role_for_its_reasoning_effort(tmp_path: Path) -> None:
+    config = _config(
+        tmp_path,
+        GATEWAY + LEAD + '[thinking]\nlead = "high"\n',
+        project_toml='[thinking]\nspecialist = "low"\n',
+        investigation_toml='[thinking]\nreport = "medium"\n',
+    )
+    endpoint = FakeEndpoint()
+
+    for role in ("lead", "specialist", "report"):
+        chat_model(role, config, network=endpoint.network).invoke("ping")
+
+    assert [body["reasoning_effort"] for body in endpoint.bodies()] == ["high", "low", "medium"]
+
+
+def test_thinking_off_sends_no_reasoning_settings(tmp_path: Path) -> None:
+    config = _config(tmp_path, GATEWAY + LEAD + '[thinking]\nlead = "off"\n')
+    endpoint = FakeEndpoint()
+
+    chat_model("lead", config, network=endpoint.network).invoke("ping")
+    chat_model("specialist", config, network=endpoint.network).invoke("ping")
+
+    for body in endpoint.bodies():
+        assert "reasoning_effort" not in body
+        assert "reasoning" not in body

@@ -199,6 +199,7 @@ async def report_turn(
         base_model=base_model,
         bound_model=bound_model,
         model_spec=model_spec,
+        thinking="lead" if config.thinking.lead != "off" else None,
         tools=tools,
         checkpointer=checkpointer,
         max_messages=max_messages,
@@ -340,6 +341,7 @@ async def chat_turn(
         base_model=base_model,
         bound_model=bound_model,
         model_spec=model_spec,
+        thinking="lead" if config.thinking.lead != "off" else None,
         tools=tools,
         checkpointer=checkpointer,
         max_messages=max_messages,
@@ -392,6 +394,7 @@ def _compile_graph(
     base_model: Any,
     bound_model: Any,
     model_spec: str,
+    thinking: str | None,
     tools: Sequence[BaseTool],
     checkpointer: BaseCheckpointSaver[Any],
     max_messages: int,
@@ -413,7 +416,10 @@ def _compile_graph(
         if on_text is not None and state.mode == "chat":
             shown = _ShownText(on_text, separate=streamed_before and not ended_with_newline)
         response = await ask_model(
-            bound_model, prompt_messages, on_text=shown.show if shown is not None else None
+            bound_model,
+            prompt_messages,
+            on_text=shown.show if shown is not None else None,
+            thinking=thinking,
         )
         if response is None:
             raise LeadAgentError("lead model returned no response")
@@ -447,7 +453,7 @@ def _compile_graph(
         prompt_messages = await _build_brief_messages(
             store, investigation, delivered_leads, summary
         )
-        response = await ask_model(base_model, prompt_messages)
+        response = await ask_model(base_model, prompt_messages, thinking=thinking)
         if response is None:
             raise LeadAgentError("lead model returned no response")
         await record_llm_usage(

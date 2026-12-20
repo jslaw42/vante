@@ -191,6 +191,7 @@ async def run_specialist(
     tools: list[BaseTool] = [run_adapter_tool, *graph_tools, finish_tool]
 
     system_prompt = _build_system_prompt(lead, subjects, capabilities)
+    thinking = str(lead.id) if config.thinking.specialist != "off" else None
     model = chat_model(
         ModelRole.SPECIALIST, config, model=specialist.model, network=llm_network
     ).bind_tools(tools)
@@ -212,7 +213,7 @@ async def run_specialist(
             *state.messages,
         ]
         with track_step("model_call"):
-            response = await ask_model(model, prompt_messages)
+            response = await ask_model(model, prompt_messages, thinking=thinking)
         if response is None:
             raise RuntimeError("the specialist's model returned no response")
         # The provider has charged for the call, so a cancellation must not lose its row.

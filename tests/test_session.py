@@ -2284,3 +2284,64 @@ async def test_reply_appends_complete_markdown_blocks_once_after_redaction(
     assert "[REDACTED:" in out
     assert "Done" in out
     assert "**Done**" not in out
+
+
+@pytest.mark.parametrize("end", ["answer", "error", "interrupt"])
+async def test_thinking_lives_only_in_panel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, end: str
+) -> None:
+    monkeypatch.setenv("VANTE_THINKING__LEAD", "medium")
+    project = await setup_project(tmp_path)
+    output = PanelOutput(columns=32)
+    console, buf = capture_console()
+    release = asyncio.Event()
+
+    class ThinkingModel(ScriptedChatModel):
+        """Streams reasoning the way vante's provider model keeps it (`llm.REASONING`)."""
+
+        @override
+        async def _astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[ChatGenerationChunk]:
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(
+                    content="", additional_kwargs={llm.REASONING: "temporary notes"}
+                )
+            )
+            await release.wait()
+            if end == "error":
+                raise RuntimeError("model failed")
+            yield ChatGenerationChunk(message=AIMessageChunk(content="**Answer**"))
+
+    install_model(monkeypatch, lambda *_: ThinkingModel(script=[]))
+    with create_pipe_input() as pipe:
+        task = asyncio.create_task(
+            run_session(
+                project,
+                "acme",
+                registry=fixture_registry(),
+                containers=FakeContainerCli(),
+                prompt_input=pipe,
+                prompt_output=output,
+                console=console,
+            )
+        )
+        try:
+            async with asyncio.timeout(5):
+                pipe.send_text("Question\n")
+                await output.showing("temporary notes")
+                if end == "interrupt":
+                    pipe.send_text("\x03")
+                else:
+                    release.set()
+                marker = {
+                    "answer": "● Answer",
+                    "error": "model failed",
+                    "interrupt": "Chat turn discarded",
+                }[end]
+                while marker not in buf.getvalue() or "temporary notes" in output.screen():
+                    await asyncio.sleep(0.01)
+        finally:
+            release.set()
+            pipe.send_text("/quit\n")
+            await asyncio.wait_for(task, 5)
+    assert "temporary notes" not in buf.getvalue()
+    assert buf.getvalue().count("✻ Thought for") == 1
