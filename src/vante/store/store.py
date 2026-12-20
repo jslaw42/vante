@@ -21,6 +21,7 @@ from vante.store.models import (
     Actor,
     AuditEntry,
     Claim,
+    ClaimProposal,
     ClaimStatus,
     Direction,
     Evidence,
@@ -162,6 +163,31 @@ class Transaction:
         A claimed relation's endpoints are entity IDs or IDs of entity claims,
         and its types must be allowed in a claim: `same_as` is, between two
         soft entities of the same type.
+        """
+        proposal = await self.propose_claim_with_outcome(
+            asserts,
+            investigation=investigation,
+            confidence=confidence,
+            rationale=rationale,
+            evidence=evidence,
+            proposal_key=proposal_key,
+        )
+        return proposal.claim
+
+    async def propose_claim_with_outcome(
+        self,
+        asserts: Entity | Relation,
+        *,
+        investigation: str,
+        confidence: float,
+        rationale: str,
+        evidence: Sequence[VanteId],
+        proposal_key: str | None = None,
+    ) -> ClaimProposal:
+        """`propose_claim`, also saying whether it stored a new claim.
+
+        A retry under the same `proposal_key` and an equivalent claim, proposed or
+        decided, return the stored claim without storing another.
         """
         return await self._run(
             lambda conn: _writes.propose_claim(
