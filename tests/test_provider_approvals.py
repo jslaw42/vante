@@ -15,8 +15,7 @@ from typing import override
 import pytest
 from fake_containers import FakeContainerCli
 from fake_provider import FakeEndpoint, Reply
-from fake_terminal import create_pipe_input
-from prompt_toolkit.output import DummyOutput
+from fake_terminal import PanelOutput, scripted_input
 from rich.console import Console
 from test_container_runner import REGISTRY_FIXTURES
 from typer.testing import CliRunner
@@ -277,7 +276,7 @@ def test_an_auto_approved_lead_still_needs_the_provider_approved(
     assert "vante providers approve other" in error
 
 
-class Answer(DummyOutput):
+class Answer(PanelOutput):
     """Answers the first provider question once it has been drawn, as the analyst would, then
     types `after`. `typeahead` arrives while the question is still being drawn."""
 
@@ -298,7 +297,7 @@ class Answer(DummyOutput):
             self.answered = True
             if self.typeahead:
                 self.send(self.typeahead)
-            asyncio.get_running_loop().call_soon(self.send, f"{self.answer}\n{self.after}")
+            self.after_paint = lambda: self.send(f"{self.answer}\n{self.after}")
 
 
 def questions(out: str) -> int:
@@ -321,7 +320,7 @@ async def session(
     the console output."""
     buf = io.StringIO()
     console = Console(file=buf, width=200, no_color=True)
-    with create_pipe_input() as pipe:
+    with scripted_input() as pipe:
         output = Answer(pipe.send_text, answer, after if after_reply is None else "", typeahead)
         pipe.send_text(lines)
 
@@ -346,9 +345,7 @@ async def session(
                     lock=REGISTRY_FIXTURES / "images.lock",
                 ),
                 containers=FakeContainerCli(),
-                prompt_input=pipe,
-                prompt_output=output,
-                console=console,
+                driver=pipe.drive(output, console),
                 on_lead_finished=quit_on_finish if quit_after_lead else None,
             ),
             timeout=10,

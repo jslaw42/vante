@@ -185,11 +185,11 @@ _Avoid_: Fake analyst, bot
 An analyst's temporary change to a setting that expires when the session ends.
 
 **Transcript**:
-The running record of the analyst's messages, replies from the **lead agent**, command output and notices in a session.
+The scrollable record of the analyst's messages, replies from the **lead agent**, command output and notices. It starts at the session header on the alternate screen and rewraps on resize.
 _Avoid_: Prompt history, thread
 
 **Bottom panel**:
-The area below the **transcript** where the analyst types, answers questions and follows **jobs** and the current turn.
+The area pinned below the **transcript** on the alternate screen where the analyst types, answers questions and follows **jobs** and the current turn.
 _Avoid_: Status bar, dashboard
 
 ## Agents

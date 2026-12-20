@@ -8,16 +8,23 @@ import pytest
 from rich.console import Console, RenderableType
 from rich.markdown import Markdown
 from rich.text import Text
+from test_panel import panel
+from textual.widgets import Static
 
-from vante.transcript import ConsoleTranscript, Reply, session_header
+from vante.transcript import Reply, session_header
 
 
-def render(*chunks: str) -> str:
+async def render(*chunks: str) -> str:
     output = io.StringIO()
-    reply = Reply(ConsoleTranscript(Console(file=output, width=80)))
-    for chunk in chunks:
-        reply.feed(chunk)
-    reply.flush()
+    console = Console(file=output, width=80)
+    app = panel()
+    async with app.run_test():
+        reply = Reply(app.transcript)
+        for chunk in chunks:
+            reply.feed(chunk)
+        reply.flush()
+        for entry in app.transcript.query(Static):
+            console.print(entry.content)
     return output.getvalue()
 
 
@@ -43,7 +50,7 @@ def render_header(
         models=models,
         disabled_specialists=disabled_specialists,
     )
-    ConsoleTranscript(console).header(banner)
+    console.print(banner)
     return output.getvalue()
 
 
@@ -86,26 +93,30 @@ def test_streamed_reply_reaches_the_transcript_as_finished_markdown_blocks() -> 
 
 
 @pytest.mark.parametrize("definition_first", [False, True])
-def test_reference_links_can_cross_blocks(definition_first: bool) -> None:
+async def test_reference_links_can_cross_blocks(definition_first: bool) -> None:
     parts = ["[source][1]\n\n", "[1]: https://example.org\n\n"]
     if definition_first:
         parts.reverse()
-    assert render(*parts) == "● source (https://example.org)\n"
+    assert await render(*parts) == "● source (https://example.org)\n"
 
 
-def test_paragraph_spacing_is_independent_of_chunk_boundaries() -> None:
+async def test_paragraph_spacing_is_independent_of_chunk_boundaries() -> None:
     text = "first\n\nsecond\n\nthird"
-    assert render(text) == render(*text) == "● first\n  \n  second\n  \n  third\n"
+    assert await render(text) == await render(*text) == "● first\n  \n  second\n  \n  third\n"
 
 
-def test_invisible_response_does_not_consume_the_marker() -> None:
-    output = io.StringIO()
-    reply = Reply(ConsoleTranscript(Console(file=output)))
-    reply.feed("[1]: https://example.org\n")
-    reply.flush()
-    reply.feed("Visible")
-    reply.flush()
-    assert output.getvalue() == "● Visible\n"
+async def test_invisible_response_does_not_consume_the_marker() -> None:
+    app = panel()
+    async with app.run_test():
+        reply = Reply(app.transcript)
+        reply.feed("[1]: https://example.org\n")
+        reply.flush()
+        reply.feed("Visible")
+        reply.flush()
+        entry = app.transcript.query_one(Static)
+        output = io.StringIO()
+        Console(file=output).print(entry.content)
+        assert output.getvalue() == "● Visible\n"
 
 
 def test_session_header_places_logo_left_of_version_and_project_model() -> None:

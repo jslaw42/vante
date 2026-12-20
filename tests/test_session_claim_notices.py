@@ -8,7 +8,7 @@ from typing import Any, override
 import pytest
 from fake_containers import FakeContainerCli
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
-from fake_terminal import PanelOutput, create_pipe_input
+from fake_terminal import PanelOutput, scripted_input
 from rich.console import Console
 from test_session import (
     capture_console,
@@ -165,16 +165,14 @@ async def test_claims_can_be_reviewed_while_a_background_job_runs(
     console, buf = capture_console()
     output = PanelOutput()
 
-    with create_pipe_input() as pipe:
+    with scripted_input() as pipe:
         task = asyncio.create_task(
             run_session(
                 project,
                 "acme",
                 registry=fixture_registry(),
                 containers=FakeContainerCli(),
-                prompt_input=pipe,
-                prompt_output=output,
-                console=console,
+                driver=pipe.drive(output, console),
             )
         )
         try:

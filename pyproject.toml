@@ -37,6 +37,7 @@ dependencies = [
     "rich>=13.8",
     "tomlkit>=0.15.3",
     "typer>=0.29",
+    "textual>=8.2.8",
 ]
 
 [project.urls]

@@ -15,7 +15,7 @@ from typing import Any, override
 import pytest
 from fake_containers import FakeContainerCli
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
-from fake_terminal import PanelOutput, create_pipe_input
+from fake_terminal import PanelOutput, scripted_input
 from langchain_core.messages import ToolMessage
 from rich.console import Console
 from test_session import (
@@ -97,7 +97,7 @@ async def session(
             all_done.set()
 
     waited: dict[str, int] = {}
-    with create_pipe_input() as pipe:
+    with scripted_input() as pipe:
         task = asyncio.create_task(
             run_session(
                 project,
@@ -105,9 +105,7 @@ async def session(
                 registry=fakes.registry or fixture_registry(),
                 containers=fakes.containers,
                 transport=dns_transport(),
-                prompt_input=pipe,
-                prompt_output=panel,
-                console=console,
+                driver=pipe.drive(panel, console),
                 on_lead_finished=on_finish,
             )
         )

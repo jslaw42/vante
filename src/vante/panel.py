@@ -1,55 +1,29 @@
-"""The bottom panel of an investigation session (ADR-0029).
-
-A non-full-screen prompt_toolkit `Application` stacks, from top to bottom: a status line, the
-jobs list, the input (or a question that temporarily replaces it) and a two-line footer. Empty
-slots take no rows. The transcript prints above the panel into the terminal's own scrollback.
-"""
+"""The Textual session and its pinned bottom panel (ADR-0036)."""
 
 import asyncio
 import os
-import select
-from collections.abc import Callable
-from dataclasses import dataclass
+import time
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from typing import override
 
-from prompt_toolkit import Application
-from prompt_toolkit.application import get_app
 from prompt_toolkit.buffer import Buffer
-from prompt_toolkit.completion import Completer
-from prompt_toolkit.filters import Condition, Filter, has_completions
-from prompt_toolkit.formatted_text import AnyFormattedText
+from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.history import History
-from prompt_toolkit.input import Input, create_pipe_input
-from prompt_toolkit.input.typeahead import clear_typeahead
-from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
-from prompt_toolkit.key_binding.key_processor import KeyProcessor
-from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, VerticalAlign, Window
-from prompt_toolkit.layout.containers import Container
-from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
-from prompt_toolkit.layout.menus import CompletionsMenu
-from prompt_toolkit.layout.processors import BeforeInput
-from prompt_toolkit.output import ColorDepth, Output
-from prompt_toolkit.styles import Style
 from rich.cells import chop_cells
+from rich.text import Text
+from textual import events
+from textual.app import App, ComposeResult
+from textual.filter import NoColor
+from textual.widgets import Static
 
 from vante.progress import JobProgress
+from vante.transcript import TranscriptView
 
 _SHORTCUTS = (
     "/ for commands · tab to complete · ↑/↓ for history · ctrl+j to toggle jobs\n"
     "ctrl+c to clear input · esc or ctrl+c to discard chat · ctrl+d to quit"
 )
-
-
-class _Paused(Exception):
-    """A question needs the panel while the analyst is typing."""
-
-
-@dataclass(frozen=True)
-class _Line:
-    """A one-line input that wraps instead of scrolling sideways."""
-
-    buffer: Buffer
-    window: Window
 
 
 def _empty_slot() -> str:
@@ -65,20 +39,29 @@ def format_tokens(count: int) -> str:
     return f"{count / 1_000_000:.1f}M"
 
 
-class BottomPanel:
-    """The bottom panel: owns the terminal between transcript writes, including the draft.
+class BottomPanel(App[None], inherit_bindings=False):
+    """Keep the editor alive across questions and the transcript across turns."""
 
-    Job progress drives both the list and the footer. Only one of `read` and `ask`
-    runs at a time.
+    CSS = """
+    Screen { background: ansi_default; color: ansi_default; }
+    TranscriptView { height: 1fr; scrollbar-size: 1 1; }
+    .analyst { background: #243040; color: #eef4fa; }
+    #editor {
+        text-wrap: nowrap; text-overflow: fold;
+        background: #243040; color: #eef4fa;
+        max-height: 50%; overflow-y: auto;
+    }
+    #footer, #jobs, #queued { text-wrap: nowrap; text-overflow: clip; }
+    #footer.shortcuts { text-wrap: wrap; text-overflow: fold; }
+    #jobs { max-height: 30%; overflow-y: auto; }
     """
+    AUTO_FOCUS = None
 
     def __init__(
         self,
         *,
         history: History,
         completer: Completer,
-        input: Input | None,
-        output: Output | None,
         model: str,
         investigation: str,
         policy: Callable[[], str],
@@ -87,8 +70,14 @@ class BottomPanel:
         queued: Callable[[], str] = _empty_slot,
         progress: JobProgress,
     ) -> None:
+        super().__init__(ansi_color=True)
+        # Textual treats even an empty NO_COLOR as set.
+        if self.no_color and os.getenv("NO_COLOR") == "":
+            self.no_color = False
+            for line_filter in self.get_line_filters():
+                if isinstance(line_filter, NoColor):
+                    line_filter.enabled = False
         self._question = ""
-        self._refresh: Callable[[], None] | None = None
         self._status = status
         self._interrupt = interrupt
         self._tokens = 0
@@ -98,7 +87,6 @@ class BottomPanel:
         self._proposed = 0
         self._reading = False
         self._showing_shortcuts = False
-        self._shortcuts_before_key = False
 
         def footer() -> str:
             jobs = progress.jobs()
@@ -113,131 +101,54 @@ class BottomPanel:
                 " · ? for shortcuts"
             )
 
-        self._editor = self._line(
-            [("class:accent bold", "❯ ")], history=history, completer=completer
-        )
-        self._answer = self._line(lambda: self._question)
-        asking = Condition(lambda: bool(self._question))
-        showing_shortcuts = Condition(lambda: self._showing_shortcuts)
-        layout = HSplit(
-            [
-                _slot(status),
-                _slot(self._thinking_rows, style="dim"),
-                ConditionalContainer(
-                    Window(FormattedTextControl(queued), style="dim", height=1),
-                    Condition(lambda: bool(queued())),
-                ),
-                _slot(self._jobs),
-                _input_rule(),
-                ConditionalContainer(self._editor.window, ~asking),
-                ConditionalContainer(self._answer.window, asking),
-                _input_rule(),
-                CompletionsMenu(max_height=8, scroll_offset=1),
-                ConditionalContainer(
-                    Window(
-                        FormattedTextControl(_SHORTCUTS),
-                        wrap_lines=True,
-                        dont_extend_height=True,
-                        style="dim",
-                    ),
-                    showing_shortcuts & ~has_completions,
-                ),
-                _footer(footer, ~showing_shortcuts & ~has_completions),
-            ],
-            align=VerticalAlign.BOTTOM,
-        )
-        self._app = Application[str](
-            layout=Layout(layout, focused_element=self._editor.window),
-            input=input,
-            output=output,
-            key_bindings=self._key_bindings(asking),
-            erase_when_done=True,
-            style=Style.from_dict({"accent": "ansicyan", "editor": "bg:#243040 #eef4fa"}),
-            # no-color.org: a non-empty NO_COLOR turns colour off, whatever the output.
-            color_depth=lambda: (
-                ColorDepth.DEPTH_1_BIT if bool(os.environ.get("NO_COLOR")) else None
-            ),
-        )
-        self._app.key_processor.before_key_press += self._dismiss_shortcuts
-
-    def _line(
-        self,
-        prompt: AnyFormattedText,
-        *,
-        history: History | None = None,
-        completer: Completer | None = None,
-    ) -> _Line:
-        def accept(buffer: Buffer) -> bool:
-            self._app.exit(result=buffer.text)
-            return False
-
-        buffer = Buffer(
-            multiline=False,
-            history=history,
-            completer=completer,
-            complete_while_typing=completer is not None,
-            accept_handler=accept,
-        )
-        control = BufferControl(buffer, input_processors=[BeforeInput(prompt)])
-        return _Line(
-            buffer, Window(control, wrap_lines=True, dont_extend_height=True, style="class:editor")
-        )
-
-    def _key_bindings(self, asking: Filter) -> KeyBindings:
-        keys = KeyBindings()
-        empty_input = Condition(lambda: not self._editor.buffer.text)
-
-        @keys.add("escape", filter=~asking & empty_input)
-        def interrupt_chat(event: KeyPressEvent) -> None:
-            if self._interrupt:
-                self._interrupt()
-
-        @keys.add("c-j")
-        def toggle_jobs(event: KeyPressEvent) -> None:
-            if len(self._progress.jobs()) > 3:
-                self._expanded = not self._expanded
-
-        @keys.add("c-c")
-        @keys.add("<sigint>")
-        def cancel(event: KeyPressEvent) -> None:
-            if not asking() and self._interrupt and self._interrupt():
-                return
-            event.app.exit(exception=KeyboardInterrupt())
-
-        @keys.add("c-d", filter=asking | empty_input)
-        def eof(event: KeyPressEvent) -> None:
-            event.app.exit(exception=EOFError())
-
-        @keys.add("?", filter=~asking & empty_input)
-        def toggle_shortcuts(event: KeyPressEvent) -> None:
-            self._showing_shortcuts = not self._shortcuts_before_key
-
-        return keys
-
-    def _dismiss_shortcuts(self, _: KeyProcessor) -> None:
-        # Any key hides the shortcuts and then does what it normally does; `?` toggles them.
-        self._shortcuts_before_key, self._showing_shortcuts = self._showing_shortcuts, False
-
-    def open(self) -> None:
-        """Preserve scrollback, then start the transcript in the top left corner."""
-        output = self._app.output
-        rows = output.get_size().rows
-        output.cursor_goto(rows, 1)
-        output.write("\n" * rows)
-        output.cursor_goto(1, 1)
-        output.flush()
-
-    async def startup_status(self, status: Callable[[], str]) -> None:
-        """Show startup report progress without consuming the analyst's typeahead."""
-        with create_pipe_input() as idle:
-            app = Application[None](
-                layout=Layout(HSplit([_slot(status), _slot(self._thinking_rows, style="dim")])),
-                input=idle,
-                output=self._app.output,
-                erase_when_done=True,
-                refresh_interval=0.25,
+        self._footer = footer
+        self._queued = queued
+        self._editor = Buffer(history=history, completer=completer, multiline=False)
+        self._answer = Buffer(multiline=False)
+        self.transcript = TranscriptView()
+        self._keys: asyncio.Queue[events.Key | events.Paste | None] = asyncio.Queue()
+        self._slots = {
+            name: Static(id=name)
+            for name in (
+                "activity",
+                "thinking",
+                "queued",
+                "jobs",
+                "top",
+                "editor",
+                "bottom",
+                "footer",
             )
-            await app.run_async(handle_sigint=False)
+        }
+        self._started_input = False
+
+    @override
+    def compose(self) -> ComposeResult:
+        yield self.transcript
+        yield from self._slots.values()
+
+    def on_mount(self) -> None:
+        self._unsubscribe = self._progress.subscribe(self.redraw)
+        self.set_interval(0.5, self.redraw)
+        self.redraw()
+
+    def on_unmount(self) -> None:
+        self._unsubscribe()
+
+    def on_resize(self) -> None:
+        self.redraw()
+
+    def on_key(self, event: events.Key) -> None:
+        if event.key == "pageup":
+            self.transcript.scroll_page_up(animate=False)
+        elif event.key == "pagedown":
+            if self.transcript.scroll_y < self.transcript.max_scroll_y:
+                self.transcript.scroll_page_down(animate=False)
+        else:
+            self._keys.put_nowait(event)
+
+    def on_paste(self, event: events.Paste) -> None:
+        self._keys.put_nowait(event)
 
     def thinking(self, source: str, delta: str | None) -> None:
         """Keep a bounded, independent tail per active model call."""
@@ -253,7 +164,7 @@ class BottomPanel:
             return ""
         source = "lead" if "lead" in self._thoughts else next(iter(self._thoughts))
         prefix = "" if source == "lead" else f"{source} · "
-        width = max(1, self._app.output.get_size().columns - len(prefix))
+        width = max(1, self.size.width - len(prefix))
         rows = [
             prefix + row
             for line in self._thoughts[source].splitlines()[-3:]
@@ -262,18 +173,58 @@ class BottomPanel:
         return "\n".join(rows[-3:])
 
     def redraw(self) -> None:
-        if self._refresh is not None:
-            self._refresh()
+        if not self.transcript.is_mounted:
+            return
+        self._show("activity", Text(self._status()))
+        self._show("thinking", Text(self._thinking_rows(), style="dim"))
+        visible = self._started_input or bool(self._question)
+        self._show("queued", Text(self._queued() if visible else "", style="dim", no_wrap=True))
+        self._show("jobs", Text(self._jobs() if visible else "", no_wrap=True))
+        rule = Text(
+            "─" * self.size.width if visible and self.size.height >= 8 else "", style="dim cyan"
+        )
+        self._show("top", rule)
+        self._show("bottom", rule)
+        self._show("editor", self._input_line() if visible else Text())
+        self._slots["footer"].set_class(self._showing_shortcuts, "shortcuts")
+        self._show("footer", self._hints() if visible else Text())
+
+    def _show(self, name: str, text: Text) -> None:
+        slot = self._slots[name]
+        if slot.content != text:
+            slot.display = bool(text)
+            slot.update(text)
+
+    def _input_line(self) -> Text:
+        buf = self._answer if self._question else self._editor
+        line = Text(self._question) if self._question else Text("❯ ", "bold cyan")
+        cursor = len(line) + buf.cursor_position
+        line.append(buf.text + " ")
+        line.stylize("reverse", cursor, cursor + 1)
+        return line
+
+    def _hints(self) -> Text:
+        if self._showing_shortcuts:
+            return Text(_SHORTCUTS, style="dim")
+        if not self._question and self._editor.text:
+            matches = self._matches()
+            if matches:
+                return Text(
+                    "\n".join(f"{m.text}  {m.display_meta_text}" for m in matches[:8]),
+                    no_wrap=True,
+                    overflow="crop",
+                )
+        return Text(self._footer(), no_wrap=True, overflow="crop", style="dim")
 
     def add_tokens(self, count: int) -> None:
         """Add LLM tokens used in this session to the footer total."""
         self._tokens += count
-        self._app.invalidate()
+        self.redraw()
 
     def update_proposed(self, count: int) -> None:
         """Show the investigation's proposed lead count in the footer."""
         self._proposed = count
-        self._app.invalidate()
+        self.redraw()
 
     def _jobs(self) -> str:
         rows = self._progress.rows(datetime.now(UTC))
@@ -287,101 +238,122 @@ class BottomPanel:
             )
         return "\n".join(lines)
 
-    async def _run_panel(self) -> str:
-        # Only elapsed time needs a clock. Job changes invalidate the panel immediately.
-        timer: asyncio.TimerHandle | None = None
-
-        def refresh() -> None:
-            nonlocal timer
-            if timer is not None:
-                timer.cancel()
-                timer = None
-            if self._status() or any(job.started_at is not None for job in self._progress.jobs()):
-                timer = asyncio.get_running_loop().call_later(1, refresh)
-            self._app.invalidate()
-
-        unsubscribe = self._progress.subscribe(refresh)
-        self._refresh = refresh
-        try:
-            refresh()
-            return await self._app.run_async()
-        finally:
-            self._refresh = None
-            unsubscribe()
-            if timer is not None:
-                timer.cancel()
+    def _matches(self) -> list[Completion]:
+        return list(self._editor.completer.get_completions(self._editor.document, CompleteEvent()))
 
     def pause(self) -> None:
-        """Make a pending `read` return `None`, keeping the draft, so a question can ask."""
-        if self._reading and self._app.is_running and not self._app.is_done:
-            self._app.exit(exception=_Paused())
+        if self._reading:
+            self._keys.put_nowait(None)
 
     async def read(self) -> str | None:
-        """Read one line of analyst input.
-
-        Returns `None` when Ctrl-C clears the input or `pause` yields to a question; the caller
-        reads again. Raises `EOFError` on Ctrl-D with an empty input.
-        """
-        self._reading = True
-        # Completions computed while the last line was submitted would list every command.
-        self._editor.buffer.complete_state = None
+        self._started_input = self._reading = True
+        self._editor.load_history_if_not_yet_loaded()
         try:
-            return await self._run_panel()
-        except _Paused:
-            return None
-        except KeyboardInterrupt:
-            self._editor.buffer.reset()
-            return None
+            return await self._read_line(self._editor)
         finally:
-            self._reading = False
-            self._showing_shortcuts = False
+            self._reading = self._showing_shortcuts = False
 
     async def ask(self, question: str, *, default: bool, drop_typeahead: bool = False) -> bool:
-        """Ask a yes/no question in place of the input, then restore the draft.
-
-        Enter gives `default` and Ctrl-C answers no. Raises `EOFError` on Ctrl-D, which each
-        caller interprets. When Enter would consent, or `drop_typeahead` is set because the
-        answer grants consent, keys typed before the question was visible are dropped.
-        """
         self._question = question
-        self._answer.buffer.reset()
-        self._app.layout.focus(self._answer.window)
-        if default or drop_typeahead:
-            clear_typeahead(self._app.input)
-            self._app.after_render += _discard_pending_keys
+        self._answer.reset()
         try:
-            answer = (await self._run_panel()).strip().lower()
-        except KeyboardInterrupt:
-            return False
+            self.redraw()
+            await self.wait_for_refresh()
+            # Key events may still be in Textual's event queue when consent becomes visible.
+            since = time.monotonic() if default or drop_typeahead else 0
+            result = await self._read_line(self._answer, since=since)
+            if result is None:
+                return False
+            answer = result.strip().lower()
+            return answer in ("y", "yes") if answer else default
         finally:
-            self._app.after_render -= _discard_pending_keys
             self._question = ""
-            self._app.layout.focus(self._editor.window)
-        return answer in ("y", "yes") if answer else default
+            self.redraw()
+
+    async def _read_line(self, buf: Buffer, *, since: float = 0) -> str | None:
+        while True:
+            self.redraw()
+            event = await self._keys.get()
+            if event is None:
+                return None
+            if event.time < since:
+                continue
+            if isinstance(event, events.Paste):
+                self._showing_shortcuts = False
+                buf.insert_text(event.text.replace("\r", "").replace("\n", " "))
+                continue
+            key = event.key
+            shortcuts = self._showing_shortcuts
+            self._showing_shortcuts = False
+            if key == "enter":
+                result = buf.text
+                buf.reset(append_to_history=not self._question)
+                return result
+            if key == "ctrl+c":
+                if not self._question and self._interrupt and self._interrupt():
+                    continue
+                buf.reset()
+                return None
+            if key == "ctrl+d" and (self._question or not buf.text):
+                raise EOFError
+            if key == "ctrl+j":
+                if len(self._progress.jobs()) > 3:
+                    self._expanded = not self._expanded
+            elif key == "escape":
+                if not self._question and not buf.text and self._interrupt:
+                    self._interrupt()
+            elif event.character == "?" and not self._question and not buf.text:
+                self._showing_shortcuts = not shortcuts
+            elif key == "tab" and not self._question:
+                if matches := self._matches():
+                    buf.apply_completion(matches[0])
+            elif key == "up":
+                buf.history_backward()
+            elif key == "down":
+                buf.history_forward()
+            elif key in ("home", "ctrl+a"):
+                buf.cursor_position = 0
+            elif key in ("end", "ctrl+e"):
+                buf.cursor_position = len(buf.text)
+            elif key in ("left", "ctrl+b"):
+                buf.cursor_left()
+            elif key in ("right", "ctrl+f"):
+                buf.cursor_right()
+            elif key in ("delete", "ctrl+d"):
+                buf.delete()
+            elif key == "backspace":
+                buf.delete_before_cursor()
+            elif key == "ctrl+u":
+                buf.delete_before_cursor(buf.cursor_position)
+            elif key == "ctrl+k":
+                buf.delete(len(buf.text))
+            elif event.is_printable and event.character is not None:
+                buf.insert_text(event.character)
 
 
-def _input_rule() -> Container:
-    return ConditionalContainer(
-        Window(height=1, char="─", style="class:accent dim"),
-        Condition(lambda: get_app().output.get_size().rows >= 8),
-    )
+type SessionDriver = Callable[[BottomPanel, Callable[[], Awaitable[None]]], Awaitable[None]]
 
 
-def _slot(content: Callable[[], str], *, style: str = "") -> Container:
-    window = Window(FormattedTextControl(content), dont_extend_height=True, style=style)
-    return ConditionalContainer(window, Condition(lambda: bool(content())))
+async def run_app(panel: BottomPanel, start: Callable[[], Awaitable[None]]) -> None:
+    """Run the session in Textual's context and propagate failures after terminal cleanup."""
 
+    async def session() -> None:
+        try:
+            await start()
+        finally:
+            panel.exit()
 
-def _footer(content: str | Callable[[], str], visible: Filter) -> Container:
-    # Truncated rather than wrapped on narrow terminals.
-    window = Window(FormattedTextControl(content), height=2, wrap_lines=False, style="dim")
-    return ConditionalContainer(window, visible)
+    task: asyncio.Task[None] | None = None
 
+    def launch() -> None:
+        nonlocal task
+        task = asyncio.create_task(session())
 
-def _discard_pending_keys(app: Application[str]) -> None:
-    """Drop input that arrived while the question was being drawn."""
-    app.after_render -= _discard_pending_keys
-    terminal = app.input
-    while not terminal.closed and select.select([terminal], [], [], 0)[0]:
-        terminal.read_keys()
-    terminal.flush_keys()
+    panel.call_after_refresh(launch)
+    try:
+        await panel.run_async()
+    finally:
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            await task

@@ -35,7 +35,9 @@ The scenario crosses all three domains on purpose. The point of the harness is c
 
 ### The session (REPL)
 
-`vante open` clears the visible screen and pins the **bottom panel** below the transcript ([ADR-0029](adr/0029-session-tui-layout.md)). Earlier scrollback stays accessible. The transcript remains in the terminal after quit.
+`vante open` requires a terminal on stdin and stdout. Textual runs on the alternate screen and pins the **bottom panel** below the **transcript** ([ADR-0036](adr/0036-textual-session.md)). Quitting restores the shell.
+
+The mouse wheel and PgUp/PgDn scroll as far up as the session header. At the bottom, the transcript follows new output. Each entry rewraps on resize. ↑/↓ browse input history and Home/End move within the input. The session uses the terminal's palette and background except for the shaded input and analyst messages. A non-empty `NO_COLOR` disables colour.
 
 The transcript starts at the top of the terminal with an ASCII banner beside the vante version, project, investigation, lead model, purpose, each model the session may call with the roles that use it and how its requests travel, and any disabled-specialist count pointing to `/status`. Below the header appear a prominent warning when local and remote providers are mixed and, on resume, a notice when the conversation continues with another lead model or at another endpoint (ADR-0028). Chat messages appear on shaded rows with a blank line above and below. Replies and reports use Markdown. Streaming replies append completed blocks without redrawing earlier text.
 
@@ -70,7 +72,7 @@ A session resolves its providers, models and trusted providers once, when it ope
 
 There is no daemon. If the analyst exits while jobs are running, vante asks first. Running containers are then killed and their leads go back to *approved*, so they re-run in the next session.
 
-Stack: Typer (subcommands), prompt_toolkit (bottom panel, input, history, completion of commands and entity IDs), Rich (tables and Markdown in the transcript).
+Stack: Typer (subcommands), Textual (session screen and scrolling), prompt_toolkit (input buffer, history, completion of commands and entity IDs), Rich (tables and Markdown in the transcript).
 
 ### Starting data
 

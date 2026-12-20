@@ -350,12 +350,8 @@ def inv_new(
     _echo_proposals(created.proposals)
 
 
-def session_io() -> tuple[Any | None, Any | None, Console | None]:
-    """Prompt input, prompt output and Rich console for `vante open`: `None` uses the terminal.
-
-    The seam for tests, which replace it with prompt_toolkit's pipe input and `DummyOutput`.
-    """
-    return None, None, None
+def interactive_terminal() -> bool:
+    return bool(sys.stdin.isatty() and sys.stdout.isatty())
 
 
 @app.command("open")
@@ -369,6 +365,10 @@ def open_session(
     ] = None,
 ) -> None:
     """Open an interactive investigation session."""
+    if not interactive_terminal():
+        _fail(
+            "vante open requires an interactive terminal. stdin and stdout must both be terminals"
+        )
     # Lazy imports keep non-session CLI commands free of LangChain and LangGraph (ADR-0005).
     from vante.agents import LeadDispatchError
     from vante.session import run_session
@@ -377,7 +377,6 @@ def open_session(
         project = find_project(Path.cwd())
         registry = adapter_registry()
         specialists = load_specialists(specialists_dir(), registry)
-        prompt_input, prompt_output, console = session_io()
         asyncio.run(
             run_session(
                 project,
@@ -388,9 +387,6 @@ def open_session(
                 specialists=specialists,
                 transport=dev_run_transport(),
                 network=egress_network(),
-                prompt_input=prompt_input,
-                prompt_output=prompt_output,
-                console=console,
             )
         )
     except KeyboardInterrupt:

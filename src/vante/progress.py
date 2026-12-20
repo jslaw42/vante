@@ -1,4 +1,4 @@
-"""In-memory progress of the lead dispatcher's jobs (ADR-0029).
+"""In-memory progress of the lead dispatcher's jobs (ADR-0036).
 
 Each lead dispatcher owns one `JobProgress`: the jobs it has queued or is running, and
 the job steps of each running job. Nothing here is persisted. A finished lead's adapter

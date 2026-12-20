@@ -10,3 +10,7 @@
 ## Consequences
 
 Input stays live during turns. Questions temporarily replace the input in the panel. In-memory progress events keep the jobs list current. Each role can opt into displaying reasoning in the panel for the duration of a turn.
+
+## Superseded (2026-12-20)
+
+Superseded by [ADR-0036](0036-textual-session.md).

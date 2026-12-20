@@ -2,7 +2,7 @@
 
 `vante open <investigation>` runs `run_session`, which holds the project lock, recovers any
 interrupted leads, shows the investigation header, starts the `LeadDispatcher`, and reads input
-in the bottom panel (`vante.panel`, ADR-0029) while the transcript prints above it (`patch_stdout`).
+in the bottom panel (`vante.panel`, ADR-0036) below the scrolling transcript.
 
 One worker serializes chat and report turns on the investigation thread. It drains pending
 reports before queued messages while the panel continues to accept input.
@@ -33,10 +33,7 @@ import httpx
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.document import Document
 from prompt_toolkit.history import FileHistory
-from prompt_toolkit.input import Input
-from prompt_toolkit.output import Output
-from prompt_toolkit.patch_stdout import patch_stdout
-from rich.console import Console, RenderableType
+from rich.console import RenderableType
 from rich.table import Table
 from rich.text import Text
 
@@ -96,7 +93,7 @@ from vante.config import (
 )
 from vante.container_runner import ContainerCli, DockerCli
 from vante.export import format_timestamp
-from vante.panel import BottomPanel
+from vante.panel import BottomPanel, SessionDriver, run_app
 from vante.progress import job_detail
 from vante.project import (
     INVESTIGATIONS_DIR,
@@ -135,7 +132,7 @@ from vante.store import (
     UsageRecord,
 )
 from vante.tools import format_size
-from vante.transcript import ConsoleTranscript, Reply, Transcript, reply_markdown, session_header
+from vante.transcript import Reply, Transcript, reply_markdown, session_header
 from vante.usage import PARTIAL_NOTE, UsageTotals, by_model, by_role, totals
 
 HISTORY_NAME = ".history"
@@ -480,7 +477,6 @@ class Session:
         self._stream_done = asyncio.Event()
         self._stream_done.set()
         self._notices: list[Text] = []
-        self._startup_progress: asyncio.Task[None] | None = None
         self._running = False
         self._commands: dict[str, CommandHandler] = {
             "/leads": self._cmd_leads,
@@ -565,13 +561,7 @@ class Session:
                     style="yellow",
                 )
 
-        try:
-            await self._deliver_reports()
-        finally:
-            if self._startup_progress is not None:
-                self._startup_progress.cancel()
-                await asyncio.gather(self._startup_progress, return_exceptions=True)
-                self._startup_progress = None
+        await self._deliver_reports()
 
     def _model_lines(self) -> list[str]:
         """One redacted line per model: who calls it, how its requests travel, and whether its
@@ -782,8 +772,6 @@ class Session:
 
     def _reporting(self, ids: tuple[VanteId, ...]) -> None:
         self._begin("Reporting on " + ", ".join(map(str, ids)))
-        if not self._running:
-            self._startup_progress = asyncio.create_task(self._panel.startup_status(self.status))
 
     def _show_report(self, report: ReportTurnResult) -> None:
         self.transcript.reply_block(reply_markdown(_redact(report.summary)), first=True)
@@ -1956,9 +1944,7 @@ async def run_session(
     transport: httpx.AsyncBaseTransport | None = None,
     network: httpcore.AsyncNetworkBackend | None = None,
     llm_network: httpcore2.NetworkBackend | None = None,
-    prompt_input: Input | None = None,
-    prompt_output: Output | None = None,
-    console: Console | None = None,
+    driver: SessionDriver | None = None,
     on_chat: ChatHandler | None = None,
     on_lead_finished: LeadFinishedHandler | None = None,
 ) -> None:
@@ -2054,8 +2040,6 @@ async def run_session(
                 progress=dispatcher.progress,
                 history=history,
                 completer=completer,
-                input=prompt_input,
-                output=prompt_output,
                 model=_redact(config.models.lead or "no lead model"),
                 investigation=_redact(resolved_inv),
                 policy=current_policy,
@@ -2063,35 +2047,36 @@ async def run_session(
                 status=lambda: session_ref[0].status(),
                 queued=lambda: session_ref[0].queued(),
             )
-            panel.open()
-            with patch_stdout(raw=True), observe_tokens(panel.add_tokens):
-                out_console = Console() if console is None else console
-                session = Session(
-                    project=project,
-                    investigation=resolved_inv,
-                    config=config,
-                    store=store,
-                    checkpointer=checkpointer,
-                    dispatcher=dispatcher,
-                    provider_gate=gate,
-                    lead_use=lead_use,
-                    llm_network=llm_network,
-                    capabilities=caps,
-                    models=models_in_use(
-                        config,
-                        {
-                            cap.specialist.name: cap.specialist.model
-                            for cap in caps
-                            if cap.enabled and cap.specialist.model is not None
-                        },
-                    ),
-                    transcript=ConsoleTranscript(out_console),
-                    panel=panel,
-                    completer=completer,
-                    on_chat=on_chat,
-                    on_lead_finished=on_lead_finished,
-                )
-                session_ref.append(session)
-                with observe_thinking(session.thinking):
+            session = Session(
+                project=project,
+                investigation=resolved_inv,
+                config=config,
+                store=store,
+                checkpointer=checkpointer,
+                dispatcher=dispatcher,
+                provider_gate=gate,
+                lead_use=lead_use,
+                llm_network=llm_network,
+                capabilities=caps,
+                models=models_in_use(
+                    config,
+                    {
+                        cap.specialist.name: cap.specialist.model
+                        for cap in caps
+                        if cap.enabled and cap.specialist.model is not None
+                    },
+                ),
+                transcript=panel.transcript,
+                panel=panel,
+                completer=completer,
+                on_chat=on_chat,
+                on_lead_finished=on_lead_finished,
+            )
+            session_ref.append(session)
+
+            async def start() -> None:
+                with observe_tokens(panel.add_tokens), observe_thinking(session.thinking):
                     await session.show_start_summary(lock)
                     await session.run()
+
+            await (driver or run_app)(panel, start)

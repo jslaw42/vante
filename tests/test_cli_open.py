@@ -9,8 +9,7 @@ import httpx
 import pytest
 from fake_containers import FakeContainerCli
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
-from fake_terminal import create_pipe_input
-from prompt_toolkit.output import DummyOutput
+from fake_terminal import PanelOutput, scripted_input
 from rich.console import Console
 from test_adapters_dns import RESOLVER, replay_fixtures
 from test_container_runner import FOUND_WWW, REGISTRY_FIXTURES
@@ -47,6 +46,7 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(cli, "interactive_terminal", lambda: True)
     directory = tmp_path / "case"
     directory.mkdir()
     monkeypatch.chdir(directory)
@@ -93,8 +93,8 @@ def test_vante_open_runs_scripted_session_and_defaults_to_only_investigation(
 
     buf = io.StringIO()
     console = Console(file=buf, width=120, no_color=True, highlight=False)
-    with create_pipe_input() as pipe:
-        monkeypatch.setattr(cli, "session_io", lambda: (pipe, DummyOutput(), console))
+    with scripted_input() as pipe:
+        monkeypatch.setattr("vante.session.run_app", pipe.drive(PanelOutput(), console))
         pipe.send_text("/leads\n/status\n/quit\n")
         # Omit investigation name: defaults to the project's only investigation.
         result = runner.invoke(app, ["open"])
@@ -109,8 +109,8 @@ def test_vante_open_runs_scripted_session_and_defaults_to_only_investigation(
     # Also verify explicit investigation name works and approves/runs a lead.
     buf2 = io.StringIO()
     console2 = Console(file=buf2, width=120, no_color=True, highlight=False)
-    with create_pipe_input() as pipe2:
-        monkeypatch.setattr(cli, "session_io", lambda: (pipe2, DummyOutput(), console2))
+    with scripted_input() as pipe2:
+        monkeypatch.setattr("vante.session.run_app", pipe2.drive(PanelOutput(), console2))
         pipe2.send_text("/run infra-mapper e1\n/quit\ny\n")
         result2 = runner.invoke(app, ["open", "acme"])
 
@@ -142,6 +142,7 @@ async def test_vante_open_fails_when_project_is_locked_by_another_session(
 def test_vante_open_fails_for_unknown_investigation_and_outside_project(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(cli, "interactive_terminal", lambda: True)
     outside = tmp_path / "empty"
     outside.mkdir()
     monkeypatch.chdir(outside)
@@ -191,3 +192,9 @@ def test_vante_open_handles_keyboard_interrupt_without_traceback(
 
     assert result.exit_code == 0
     assert "Traceback" not in result.output
+
+
+def test_open_requires_a_terminal() -> None:
+    result = runner.invoke(app, ["open"])
+    assert result.exit_code != 0
+    assert "stdin and stdout must both be terminals" in result.output

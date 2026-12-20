@@ -14,7 +14,7 @@ import pytest
 from fake_containers import FakeContainerCli
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
 from fake_provider import FakeEndpoint
-from fake_terminal import create_pipe_input
+from fake_terminal import scripted_input
 from rich.console import Console
 from test_adapters_dns import RESOLVER, replay_fixtures
 from test_cli_setup import ACCOUNT, GLOBAL, KEY
@@ -39,7 +39,7 @@ def invoke(*args: str, stdin: str | None = None) -> str:
 
 
 def session(monkeypatch: pytest.MonkeyPatch, commands: str) -> str:
-    with create_pipe_input() as pipe:
+    with scripted_input() as pipe:
         # The dispatcher runs in the background. Wait for the report before asking about it.
         class Transcript(io.StringIO):
             @override
@@ -57,7 +57,8 @@ def session(monkeypatch: pytest.MonkeyPatch, commands: str) -> str:
         transcript = Transcript()
         console = Console(file=transcript, width=140, no_color=True, highlight=False)
         output = PullAnswer(pipe.send_text, "yes")
-        monkeypatch.setattr(cli, "session_io", lambda: (pipe, output, console))
+        monkeypatch.setattr(cli, "interactive_terminal", lambda: True)
+        monkeypatch.setattr("vante.session.run_app", pipe.drive(output, console))
         pipe.send_text(commands)
         # A missing prompt or report must fail the test instead of hanging CI.
         timeout = Timer(20, pipe.send_text, args=("\x04\x04",))
