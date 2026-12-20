@@ -332,6 +332,21 @@ ModelId = Annotated[str, AfterValidator(_validate_model_id)]
 """A ``provider:model`` string: a provider alias, a colon, then an opaque model ID."""
 
 
+def define_provider_advice(alias: str) -> str:
+    """How the analyst defines the provider `alias`, wherever a setting names it and no
+    provider has it."""
+    return (
+        f"define [providers.{alias}] in the global config or set "
+        f"VANTE_PROVIDERS__{alias.upper()}__BASE_URL"
+    )
+
+
+def lead_model_advice(where: str = "the global config or VANTE_MODELS__LEAD") -> str:
+    """How the analyst configures a lead model, wherever one is missing; `where` names the
+    place to set it."""
+    return f'run `vante setup`, or set [models] lead = "<provider>:<model>" in {where}'
+
+
 class NoModelError(ConfigError):
     """No model is configured for a role that needs one."""
 
@@ -394,10 +409,7 @@ class ModelsSettings(_Section):
         explicit = self.explicit(role)
         model = explicit if explicit is not None else self.lead
         if model is None:
-            raise NoModelError(
-                "no model is configured: set models.lead to a 'provider:model' in the global "
-                "config or VANTE_MODELS__LEAD, or run `vante setup`"
-            )
+            raise NoModelError(f"no lead model is configured (models.lead); {lead_model_advice()}")
         return model
 
 
@@ -658,9 +670,8 @@ def resolve_model(config: Config, role: ModelRole, model: str | None = None) -> 
     provider = config.providers.get(alias)
     if provider is None:
         raise ConfigError(
-            f"the model {spec!r} names the provider {alias!r}, which isn't defined; define "
-            f"[providers.{alias}] in the global config or set "
-            f"VANTE_PROVIDERS__{alias.upper()}__BASE_URL"
+            f"the model {spec!r} names the provider {alias!r}, which isn't defined; "
+            + define_provider_advice(alias)
         )
     return ModelChoice(spec=spec, alias=alias, model=model_id, provider=provider)
 

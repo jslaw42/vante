@@ -45,7 +45,9 @@ from vante.config import (
     ConfigError,
     ModelRole,
     check_project_config,
+    define_provider_advice,
     global_config_path,
+    lead_model_advice,
     load_config,
     setting_source,
 )
@@ -259,8 +261,8 @@ def _offer_setup() -> None:
         if not interactive():
             if no_lead:
                 typer.echo(
-                    "No lead model is configured, so sessions can't start; run `vante setup`, "
-                    f'or set [models] lead = "<provider>:<model>" in {global_config_path()}'
+                    "No lead model is configured, so sessions can't start; "
+                    + lead_model_advice(str(global_config_path()))
                 )
             for alias in missing:
                 typer.echo(
@@ -1111,10 +1113,7 @@ def providers_approve(
         config = load_config(project_dir=project)
         provider = config.providers.get(name)
         if provider is None:
-            _fail(
-                f"no provider named {name!r} is defined; define [providers.{name}] in the "
-                f"global config or set VANTE_PROVIDERS__{name.upper()}__BASE_URL"
-            )
+            _fail(f"no provider named {name!r} is defined; {define_provider_advice(name)}")
         if (name, provider.base_url) in trusted_providers(config):
             _echo(
                 f"{name} ({provider.base_url}) is a trusted provider: your global role "

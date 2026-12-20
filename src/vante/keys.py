@@ -130,18 +130,8 @@ def provider_key(alias: str, config: Config) -> str | None:
     ``VANTE_PROVIDERS__<ALIAS>__API_KEY`` over the global config into `config`. Any resolved key
     is registered with the process redactor (ADR-0014).
     """
-    provider = config.providers.get(alias)
-    if provider is None or not provider.auth:
-        return None
-    configured = None if provider.api_key is None else provider.api_key.get_secret_value()
-    value = (
-        configured
-        if configured is not None
-        else _from_keychain(provider_account(alias, provider.base_url))
-    )
-    if value is not None:
-        register_secret(provider_key_path(alias), value)
-    return value
+    found = _find_provider_key(alias, config)
+    return None if found is None else found[0]
 
 
 def provider_key_source(
@@ -152,15 +142,31 @@ def provider_key_source(
 
     `env` is the process environment `config` was loaded from; the real one when `None`.
     """
+    found = _find_provider_key(alias, config)
+    if found is None:
+        return None
+    _, account = found
+    if account is None:
+        return setting_source(provider_key_path(alias), env=env) or "the global config"
+    return keychain_entry(account)
+
+
+def _find_provider_key(alias: str, config: Config) -> tuple[str, str | None] | None:
+    """`alias`'s key, registered with the redactor, and the keychain account it came from
+    (`None` when ``VANTE_*`` or the global config set it); `None` when `alias` isn't defined,
+    needs no key or has none."""
     provider = config.providers.get(alias)
     if provider is None or not provider.auth:
         return None
     if provider.api_key is not None:
-        return setting_source(provider_key_path(alias), env=env) or "the global config"
-    account = provider_account(alias, provider.base_url)
-    if _from_keychain(account) is None:
-        return None
-    return keychain_entry(account)
+        value, account = provider.api_key.get_secret_value(), None
+    else:
+        account = provider_account(alias, provider.base_url)
+        value = _from_keychain(account)
+        if value is None:
+            return None
+    register_secret(provider_key_path(alias), value)
+    return value, account
 
 
 def providers_without_key(config: Config) -> list[str]:
@@ -170,7 +176,7 @@ def providers_without_key(config: Config) -> list[str]:
         for alias in configured_providers(config)
         if (provider := config.providers.get(alias)) is not None
         and provider.auth
-        and provider_key(alias, config) is None
+        and _find_provider_key(alias, config) is None
     ]
 
 

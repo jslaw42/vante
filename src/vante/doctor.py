@@ -26,7 +26,7 @@ from vante.adapters.registry import (
     Registry,
 )
 from vante.approvals import ApprovalError, Clearance, ProviderGate, trusted_providers
-from vante.config import DIRECT, Config, ModelRole
+from vante.config import DIRECT, Config, ModelRole, define_provider_advice, lead_model_advice
 from vante.container_runner import (
     Completed,
     ContainerCli,
@@ -59,7 +59,7 @@ from vante.keys import (
     provider_key_source,
 )
 from vante.llm_transport import ProbeResult, ProbeStatus, probe_provider
-from vante.providers import key_description, transport_description
+from vante.providers import transport_description
 from vante.specialists import (
     AdapterState,
     Specialist,
@@ -763,10 +763,7 @@ def model_checks(config: Config, source: SettingSource | None = None) -> tuple[C
     """
     lead = config.models.lead
     if lead is None:
-        detail = (
-            "no lead model is configured, so sessions can't start; run `vante setup`, or set "
-            '[models] lead = "<provider>:<model>" in the global config or VANTE_MODELS__LEAD'
-        )
+        detail = "no lead model is configured, so sessions can't start; " + lead_model_advice()
         return (Check(name="models.lead", status=Status.WARNING, detail=detail),)
     checks = []
     for role in ModelRole:
@@ -836,20 +833,20 @@ def provider_check(alias: str, config: Config, env: Mapping[str, str] | None = N
         return Check(
             name=alias,
             status=Status.WARNING,
-            detail=f"no provider is named {alias}, so sessions can't start; define "
-            f"[providers.{alias}] in the global config",
+            detail=f"no provider is named {alias}, so sessions can't start; "
+            + define_provider_advice(alias),
         )
-    if provider.auth and provider_key_source(alias, config, env=env) is None:
-        return Check(
-            name=alias,
-            status=Status.WARNING,
-            detail="no key is configured, so sessions can't start; " + provider_key_advice(alias),
-        )
-    auth = (
-        f"key {key_description(alias, config, env=env)}"
-        if provider.auth
-        else "without authentication"
-    )
+    auth = "without authentication"
+    if provider.auth:
+        source = provider_key_source(alias, config, env=env)
+        if source is None:
+            return Check(
+                name=alias,
+                status=Status.WARNING,
+                detail="no key is configured, so sessions can't start; "
+                + provider_key_advice(alias),
+            )
+        auth = f"key from {source}"
     streaming = "" if provider.streaming else "; streaming off"
     detail = f"{provider.base_url}, {transport_description(provider, config)}; {auth}{streaming}"
     return Check(name=alias, status=Status.OK, detail=detail)

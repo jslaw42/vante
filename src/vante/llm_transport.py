@@ -27,7 +27,7 @@ import httpcore
 import httpcore2
 import httpx2
 
-from vante.config import DIRECT, Config, ProviderSettings
+from vante.config import DIRECT, Config, ProviderSettings, define_provider_advice
 from vante.egress import (
     Egress,
     EgressError,
@@ -138,9 +138,7 @@ def route(
     install_log_scrubbing()
     provider = config.providers.get(alias)
     if provider is None:
-        raise TransportError(
-            f"no provider is named {alias!r}; define [providers.{alias}] in the global config"
-        )
+        raise TransportError(f"no provider is named {alias!r}; {define_provider_advice(alias)}")
     if network is None:
         network = test_network()
     if provider.auth:
