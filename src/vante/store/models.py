@@ -119,6 +119,15 @@ class StoredEntity:
 
 
 @dataclass(frozen=True, slots=True)
+class SeedAddition:
+    """What `Transaction.seed` did: the seed's current entity and whether it is new."""
+
+    entity: StoredEntity
+    added: bool
+    """False when the entity already was a seed of the investigation, so nothing was written."""
+
+
+@dataclass(frozen=True, slots=True)
 class Relation:
     """A relation to store or to claim: `source -[type]-> target`.
 

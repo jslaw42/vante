@@ -2,17 +2,20 @@ import asyncio
 import re
 import shutil
 import sqlite3
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
+from typing import override
 
 import pytest
 from fake_containers import FakeContainerCli
 from typer.testing import CliRunner
 
 from vante import cli
+from vante.blackboard import Blackboard
 from vante.cli import app
 from vante.config import Config, load_config
-from vante.schema import EntityType, IdKind, Scope, VanteId
+from vante.project import new_investigation
+from vante.schema import Entity, EntityType, IdKind, Scope, VanteId
 from vante.store import (
     Actor,
     AnalystInput,
@@ -22,6 +25,7 @@ from vante.store import (
     LeadState,
     Store,
     StoredEntity,
+    Transaction,
 )
 
 runner = CliRunner()
@@ -284,10 +288,98 @@ def test_the_same_seed_given_twice_is_listed_once(project: Path) -> None:
 
     assert result.exit_code == 0, result.output
     (seed,) = seeds(project, "acme")
-    assert len(seed.evidence) == 2
+    assert len(seed.evidence) == 1  # a repeat adds no evidence
     entries = read_store(project, lambda s: s.audit_log("acme"))
     assert [entry.subject for entry in entries if entry.action == "seed_added"] == [seed.id]
     assert result.output.count("example.com\n") == 1
+
+
+def test_a_confirmed_entity_id_seeds_a_second_investigation_independently(
+    project: Path,
+) -> None:
+    runner.invoke(app, ["inv", "new", "first", "--seed", "domain:example.com"])
+    (known,) = seeds(project, "first")
+
+    result = runner.invoke(
+        app, ["inv", "new", "second", "--seed", "e1", "--seed", "domain:EXAMPLE.com"]
+    )
+
+    assert result.exit_code == 0, result.output
+    (seed,) = seeds(project, "second")
+    assert seed.id == known.id
+    assert len(seed.evidence) == 2
+    newest = read_store(project, lambda s: s.get_evidence(seed.evidence[-1]))
+    assert isinstance(newest.record, AnalystInput)
+    assert newest.record.investigation == "second"
+    assert "e1" in newest.record.description
+    entries = read_store(project, lambda s: s.audit_log("second"))
+    assert [e.details["seed"] for e in entries if e.action == "seed_added"] == ["e1"]
+    assert [lead.subjects for lead in leads(project, "second")] == [(known.id,)]
+    assert len(leads(project, "first")) == 1
+
+
+@pytest.mark.parametrize(
+    ("seed", "message"),
+    [
+        ("e9", "no entity e9"),
+        ("v1", "v1 is not an entity ID"),
+        ("l1", "l1 is not an entity ID"),
+        ("c9", "no claim c9"),
+    ],
+)
+def test_a_seed_id_that_names_no_entity_is_refused_and_nothing_is_created(
+    project: Path, seed: str, message: str
+) -> None:
+    result = runner.invoke(
+        app, ["inv", "new", "acme", "--seed", "domain:example.com", "--seed", seed]
+    )
+
+    assert result.exit_code == 1
+    assert message in result.stderr
+    assert_nothing_created(project)
+
+
+def _claim(project: Path, *, decide: str | None) -> VanteId:
+    async def run(store: Store) -> VanteId:
+        async with store.write() as tx:
+            await tx.add_investigation("chat")
+            evidence = await tx.record_evidence(AnalystInput("chat", "Jane Doe works at Acme"))
+            claim = await tx.propose_claim(
+                Entity(type=EntityType.PERSON, value="Jane Doe"),
+                investigation="chat",
+                confidence=0.8,
+                rationale="the analyst said so",
+                evidence=[evidence],
+            )
+            if decide == "reject":
+                await tx.reject_claim(claim.id, investigation="chat")
+            elif decide == "confirm":
+                await tx.confirm_claim(claim.id, investigation="chat")
+        return claim.id
+
+    return read_store(project, run)
+
+
+@pytest.mark.parametrize(
+    ("decide", "message"),
+    [
+        (None, "c1 is still proposed"),
+        ("reject", "c1 was rejected"),
+        ("confirm", "c1 was confirmed as e1; seed e1"),
+    ],
+)
+def test_a_claim_id_is_refused_as_a_seed_with_what_to_do_instead(
+    project: Path, decide: str | None, message: str
+) -> None:
+    claim = _claim(project, decide=decide)
+    evidence_before = read_store(project, Store.list_evidence)
+
+    result = runner.invoke(app, ["inv", "new", "acme", "--seed", str(claim)])
+
+    assert result.exit_code == 1
+    assert message in result.stderr
+    assert read_store(project, Store.list_evidence) == evidence_before
+    assert not (project / "investigations" / "acme").exists()
 
 
 def test_a_store_from_a_newer_vante_is_reported_and_nothing_is_created(project: Path) -> None:
@@ -500,3 +592,21 @@ def test_inv_new_with_seeds_checks_the_name_before_asking_the_container_cli(
 
     assert result.exit_code != 0
     assert containers.log == []
+
+
+def test_a_failing_proposal_rolls_back_the_seed_its_evidence_and_audit(project: Path) -> None:
+    class Failing(Blackboard):
+        @override
+        async def propose_for_seeds(
+            self, tx: Transaction, investigation: str, seeds: Sequence[StoredEntity]
+        ) -> list[Lead]:
+            raise RuntimeError("the blackboard broke")
+
+    async def board() -> Blackboard:
+        return Failing(specialists=(), policy=Config().auto_approve, max_depth=2)
+
+    with pytest.raises(RuntimeError, match="the blackboard broke"):
+        asyncio.run(new_investigation(project, "acme", ["domain:example.com"], blackboard=board))
+
+    assert_nothing_created(project)
+    assert read_store(project, lambda s: s.audit_log()) == []

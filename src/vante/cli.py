@@ -295,8 +295,11 @@ def inv_new(
         list[str] | None,
         typer.Option(
             "--seed",
-            metavar="TYPE:VALUE",
-            help="A typed starting entity, e.g. domain:acme.com. Repeat it for more.",
+            metavar="TYPE:VALUE|ID",
+            help=(
+                "A typed starting entity, e.g. domain:acme.com, or a confirmed entity's ID, "
+                "e.g. e42. Repeat it for more."
+            ),
         ),
     ] = None,
     purpose: Annotated[

@@ -123,3 +123,128 @@ async def test_the_snapshot_holds_each_investigations_seeds(store: Store) -> Non
     snapshot = await store.snapshot()
 
     assert snapshot.seeds == {INVESTIGATION: [domain.id, email.id], "other": []}
+
+
+async def seeded(
+    store: Store, seed: Entity | VanteId, investigation: str = INVESTIGATION
+) -> tuple[StoredEntity, bool]:
+    async with store.write() as tx:
+        added = await tx.seed(investigation, seed, description=f"the analyst gave {seed} as a seed")
+    return added.entity, added.added
+
+
+async def test_a_typed_seed_rests_on_new_analyst_input(store: Store) -> None:
+    entity, added = await seeded(store, Entity(type=EntityType.DOMAIN, value="Example.com"))
+
+    assert added
+    assert await store.seeds(INVESTIGATION) == [entity]
+    (evidence,) = entity.evidence
+    record = (await store.get_evidence(evidence)).record
+    assert isinstance(record, AnalystInput)
+    assert record.investigation == INVESTIGATION
+
+
+async def test_repeating_a_typed_hard_seed_writes_nothing(store: Store) -> None:
+    first, _ = await seeded(store, Entity(type=EntityType.DOMAIN, value="example.com"))
+
+    again, added = await seeded(store, Entity(type=EntityType.DOMAIN, value="EXAMPLE.com."))
+
+    assert not added
+    assert again == first
+    assert await store.list_evidence() == [await store.get_evidence(first.evidence[0])]
+
+
+async def test_an_entity_id_seed_gets_evidence_once_and_never_again(store: Store) -> None:
+    async with store.write() as tx:
+        await tx.add_investigation("other")
+    known, _ = await seeded(store, Entity(type=EntityType.PERSON, value="Jane Doe"), "other")
+
+    entity, added = await seeded(store, known.id)
+    again, added_again = await seeded(store, known.id)
+
+    assert added
+    assert not added_again
+    assert entity.id == known.id
+    assert len(entity.evidence) == 2
+    assert again == entity
+    assert await store.seeds(INVESTIGATION) == [entity]
+    assert [s.id for s in await store.seeds("other")] == [known.id]
+
+
+async def test_a_typed_soft_seed_always_names_a_new_entity(store: Store) -> None:
+    first, _ = await seeded(store, Entity(type=EntityType.PERSON, value="Jane Doe"))
+
+    second, added = await seeded(store, Entity(type=EntityType.PERSON, value="Jane Doe"))
+
+    assert added
+    assert second.id != first.id
+
+
+async def test_seeding_through_a_redirect_adds_nothing_to_the_survivor(store: Store) -> None:
+    older, _ = await seeded(store, Entity(type=EntityType.PERSON, value="Jane Doe"))
+    async with store.write() as tx:
+        newer = await tx.upsert_entity(
+            Entity(type=EntityType.PERSON, value="J. Doe"),
+            evidence=await tx.record_evidence(AnalystInput(INVESTIGATION, "a namesake")),
+        )
+    await seeded(store, newer.id)
+    async with store.write() as tx:
+        evidence = await tx.record_evidence(AnalystInput(INVESTIGATION, "same face"))
+        claim = await tx.propose_claim(
+            Relation(type=RelationType.SAME_AS, source=older.id, target=newer.id),
+            investigation=INVESTIGATION,
+            confidence=0.9,
+            rationale="same photo",
+            evidence=[evidence],
+        )
+        await tx.confirm_claim(claim.id, investigation=INVESTIGATION)
+    evidence_before = await store.list_evidence()
+
+    for seed in (newer.id, older.id):
+        entity, added = await seeded(store, seed)
+        assert not added
+        assert entity.id == older.id
+    assert await store.list_evidence() == evidence_before
+
+
+async def test_seeding_an_old_id_when_only_the_survivor_is_a_seed_adds_nothing(
+    store: Store,
+) -> None:
+    async with store.write() as tx:
+        await tx.add_investigation("other")
+    older, _ = await seeded(store, Entity(type=EntityType.PERSON, value="Jane Doe"))
+    newer, _ = await seeded(store, Entity(type=EntityType.PERSON, value="J. Doe"), "other")
+    async with store.write() as tx:
+        evidence = await tx.record_evidence(AnalystInput(INVESTIGATION, "same face"))
+        claim = await tx.propose_claim(
+            Relation(type=RelationType.SAME_AS, source=older.id, target=newer.id),
+            investigation=INVESTIGATION,
+            confidence=0.9,
+            rationale="same photo",
+            evidence=[evidence],
+        )
+        await tx.confirm_claim(claim.id, investigation=INVESTIGATION)
+
+    _, added = await seeded(store, newer.id)
+    assert not added
+    assert [s.id for s in await store.seeds(INVESTIGATION)] == [older.id]
+
+
+async def test_seeding_an_unknown_entity_id_writes_nothing(store: Store) -> None:
+    with pytest.raises(UnknownIdError, match="no entity e9"):
+        await seeded(store, VanteId(IdKind.ENTITY, 9))
+
+    assert await store.list_evidence() == []
+
+
+async def test_seeding_one_namesake_by_id_does_not_seed_the_other(store: Store) -> None:
+    async with store.write() as tx:
+        await tx.add_investigation("other")
+    person = Entity(type=EntityType.PERSON, value="Jane Doe")
+    first, _ = await seeded(store, person, "other")
+    second, _ = await seeded(store, person, "other")
+
+    await seeded(store, second.id)
+
+    assert first.id != second.id
+    assert [s.id for s in await store.seeds(INVESTIGATION)] == [second.id]

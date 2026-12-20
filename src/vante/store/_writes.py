@@ -34,6 +34,7 @@ from vante.store.models import (
     Lead,
     LeadState,
     Relation,
+    SeedAddition,
     StoredEntity,
     StoredRelation,
     StoreError,
@@ -74,11 +75,81 @@ def add_seed(conn: sqlite3.Connection, investigation: str, entity: VanteId) -> b
     """Return whether a new seed association was inserted."""
     investigation_number = _rows.investigation_number(conn, investigation)
     entity_number = _rows.resolve(conn, _rows.number(entity, IdKind.ENTITY))
-    cursor = conn.execute(
-        "INSERT OR IGNORE INTO seeds (investigation_id, entity_id) VALUES (?, ?)",
+    if _is_seed(conn, investigation_number, entity_number):
+        return False
+    conn.execute(
+        "INSERT INTO seeds (investigation_id, entity_id) VALUES (?, ?)",
         (investigation_number, entity_number),
     )
-    return cursor.rowcount == 1
+    return True
+
+
+def seed(
+    conn: sqlite3.Connection,
+    artifacts: ArtifactDirectory,
+    investigation: str,
+    seed: Entity | VanteId,
+    description: str,
+    redactor: Redactor,
+) -> SeedAddition:
+    """Make `seed` a seed of `investigation` resting on new analyst input, unless it is one.
+
+    Membership is checked through redirects before anything is written, so a repeat,
+    even through a merged-away ID, writes nothing. A hard identifier names its existing
+    entity; a soft type always names a new one (ADR-0017).
+    """
+    investigation_number = _rows.investigation_number(conn, investigation)
+    if isinstance(seed, VanteId):
+        entity_number = _rows.resolve(conn, _rows.number(seed, IdKind.ENTITY))
+    else:
+        known = _known_entity(conn, seed, redactor)
+        if known is None:  # a new entity can't be a seed yet
+            evidence = record_evidence(
+                conn, artifacts, AnalystInput(investigation, description), redactor
+            )
+            stored = upsert_entity(conn, seed, [evidence], redactor)
+            return _insert_seed(conn, investigation_number, stored.id.number)
+        entity_number = known
+    if _is_seed(conn, investigation_number, entity_number):
+        return SeedAddition(_rows.entity(conn, entity_number), added=False)
+    evidence = record_evidence(conn, artifacts, AnalystInput(investigation, description), redactor)
+    conn.execute(
+        "INSERT OR IGNORE INTO entity_evidence (entity_id, evidence_id) VALUES (?, ?)",
+        (entity_number, evidence.number),
+    )
+    return _insert_seed(conn, investigation_number, entity_number)
+
+
+def _known_entity(conn: sqlite3.Connection, entity: Entity, redactor: Redactor) -> int | None:
+    """The current row of the stored hard identifier `entity` names; a soft type names none."""
+    _, normalized = _redacted_identifier(entity, redactor)
+    if normalized is None:
+        return None
+    row = conn.execute(
+        "SELECT id FROM entities WHERE type = ? AND normalized_key = ?",
+        (entity.type.value, normalized),
+    ).fetchone()
+    return None if row is None else _rows.resolve(conn, _rows.row_id(row))
+
+
+def _insert_seed(conn: sqlite3.Connection, investigation: int, entity: int) -> SeedAddition:
+    conn.execute(
+        "INSERT INTO seeds (investigation_id, entity_id) VALUES (?, ?)", (investigation, entity)
+    )
+    return SeedAddition(_rows.entity(conn, entity), added=True)
+
+
+def _is_seed(conn: sqlite3.Connection, investigation: int, entity: int) -> bool:
+    """Whether `entity`, a current entity row, is already a seed, perhaps under an old ID."""
+    # A merge points every row merged into the merged-away one at the survivor too.
+    row = conn.execute(
+        """
+        SELECT 1 FROM seeds JOIN entities ON entities.id = seeds.entity_id
+        WHERE seeds.investigation_id = ? AND coalesce(entities.merged_into, entities.id) = ?
+        """,
+        (investigation, entity),
+    ).fetchone()
+    return row is not None
 
 
 def record_evidence(

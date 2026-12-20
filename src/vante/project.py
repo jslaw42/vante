@@ -38,8 +38,24 @@ from vante.config import (
     QUAD9_DOH,
 )
 from vante.container_runner import remove_leftover_run_directories
-from vante.schema import Entity, EntityType, InvalidIdentifierError, normalized_key
-from vante.store import Actor, AnalystInput, Lead, LeadState, Store, StoredEntity, StoreError
+from vante.schema import (
+    Entity,
+    EntityType,
+    IdKind,
+    InvalidIdentifierError,
+    VanteId,
+    normalized_key,
+)
+from vante.store import (
+    Actor,
+    ClaimStatus,
+    Lead,
+    LeadState,
+    Store,
+    StoredEntity,
+    StoreError,
+    Transaction,
+)
 from vante.store._db import checkpoint_wal
 from vante.store.artifacts import DIRECTORY_NAME as ARTIFACTS_DIR
 from vante.store.store import DATABASE_NAME
@@ -420,17 +436,12 @@ async def new_investigation(
     purpose: str = "",
     blackboard: Callable[[], Awaitable[Blackboard]] | None = None,
 ) -> NewInvestigation:
-    """Create an investigation in `project` with seeds written as `type:value`.
+    """Create an investigation in `project` with seeds written as `type:value` or entity IDs.
 
-    The name and every seed are checked before anything is created, so a bad
-    one leaves no directory or store rows behind. Each seed is stored as an
-    entity resting on an analyst input, linked to the investigation, and
-    recorded in the audit log alongside the investigation's creation and purpose.
-    `blackboard`, if given, loads the blackboard that proposes leads for the seeds
-    in the same transaction, even for seeds the project already knew (ADR-0027). It
-    is called only once the name and seeds are valid and the investigation doesn't
-    exist yet, since loading it may ask the container runtime, and only if there are
-    seeds.
+    Check syntax before loading the blackboard, which may query the container runtime.
+    Resolve IDs inside the transaction that creates the investigation, records seed
+    evidence and proposes leads. Invalid IDs leave no directory or store rows behind.
+    Each new seed is eligible for proposals even if the project knows it (ADR-0027).
     """
     check_investigation_name(name)
     entities = parse_seeds(seeds)
@@ -440,7 +451,6 @@ async def new_investigation(
     board = await blackboard() if blackboard is not None and entities else None
     async with await Store.open(project) as store:
         created = False
-        added: list[StoredEntity] = []
         proposals: list[Lead] = []
         try:
             async with store.write() as tx:
@@ -454,27 +464,7 @@ async def new_investigation(
                     action="investigation_created",
                     details={"purpose": investigation.purpose},
                 )
-                for text, entity in entities:
-                    evidence = await tx.record_evidence(
-                        AnalystInput(name, f"the analyst gave {text} as a seed")
-                    )
-                    stored = await tx.upsert_entity(entity, evidence=evidence)
-                    if not await tx.add_seed(name, stored.id):
-                        continue
-                    added.append(stored)
-                    await tx.append_audit(
-                        name,
-                        actor=Actor.ANALYST,
-                        action="seed_added",
-                        subject=stored.id,
-                        details={
-                            "seed": text,
-                            "type": stored.type.value,
-                            "value": stored.value,
-                        },
-                    )
-                if board is not None:
-                    proposals = await board.propose_for_seeds(tx, name, added)
+                proposals = (await add_seeds(tx, name, entities, board)).proposals
                 path.mkdir(parents=True)
                 created = True
                 _write_investigation_files(path, name)
@@ -496,12 +486,16 @@ def check_investigation_name(name: str) -> None:
         )
 
 
-def parse_seeds(seeds: Sequence[str]) -> list[tuple[str, Entity]]:
-    """Parse seeds written as `type:value`, each with the text it came from.
+type SeedTarget = Entity | VanteId
+"""What a seed names: a typed entity, or an existing entity by its ID."""
+
+
+def parse_seeds(seeds: Sequence[str]) -> list[tuple[str, SeedTarget]]:
+    """Parse seeds written as `type:value` or as an entity ID, each with the text it came from.
 
     Raises `ProjectError` listing every seed that isn't valid.
     """
-    parsed: list[tuple[str, Entity]] = []
+    parsed: list[tuple[str, SeedTarget]] = []
     problems: list[str] = []
     for text in seeds:
         try:
@@ -513,15 +507,29 @@ def parse_seeds(seeds: Sequence[str]) -> list[tuple[str, Entity]]:
     return parsed
 
 
-def parse_seed(text: str) -> Entity:
-    """Parse one seed, `type:value`, split at the first colon: `account:github:12345` works.
+def parse_seed(text: str) -> SeedTarget:
+    """Parse one seed: an entity ID such as `e42`, or `type:value` split at the first colon,
+    so `account:github:12345` works.
 
-    A hard identifier must be valid for its type. Raises `ProjectError` if the seed isn't valid.
+    A hard identifier must be valid for its type. A claim ID parses, so that `add_seeds`
+    can say what to seed instead. Raises `ProjectError` if the seed isn't valid.
     """
     type_name, colon, value = text.partition(":")
     type_name, value = type_name.strip(), value.strip()
+    if not colon:
+        try:
+            seed_id = VanteId.parse(type_name)
+        except ValueError:
+            pass
+        else:
+            if seed_id.kind not in (IdKind.ENTITY, IdKind.CLAIM):
+                raise ProjectError(f"invalid seed {text!r}: {seed_id} is not an entity ID")
+            return seed_id
     if not colon or not type_name or not value:
-        raise ProjectError(f"invalid seed {text!r}: write it as type:value, e.g. domain:acme.com")
+        raise ProjectError(
+            f"invalid seed {text!r}: write it as type:value, e.g. domain:acme.com, "
+            "or as an entity ID, e.g. e42"
+        )
     try:
         entity_type = EntityType(type_name)
     except ValueError:
@@ -534,6 +542,79 @@ def parse_seed(text: str) -> Entity:
     except InvalidIdentifierError as error:
         raise ProjectError(f"invalid seed {text!r}: {error}") from None
     return Entity(type=entity_type, value=value)
+
+
+@dataclass(frozen=True, slots=True)
+class SeedsAdded:
+    """What `add_seeds` did."""
+
+    added: list[StoredEntity]
+    """The seeds new to the investigation, in the order given."""
+    repeated: list[StoredEntity]
+    """The seeds the investigation already had, so nothing was written for them."""
+    proposals: list[Lead]
+    """The leads the blackboard proposed for the added seeds."""
+
+
+async def add_seeds(
+    tx: Transaction,
+    investigation: str,
+    seeds: Sequence[tuple[str, SeedTarget]],
+    blackboard: Blackboard | None,
+) -> SeedsAdded:
+    """Add parsed seeds to `investigation` in `tx`, as `inv new --seed` and `/seed` do.
+
+    Each new seed rests on new analyst input and gets an audit entry; `blackboard`, if
+    given, proposes depth-zero leads for the new ones, even if the project already knew
+    them (ADR-0027). A seed the investigation already has, even under an ID merged away
+    since, writes nothing. A claim ID is refused with what to seed instead, and an unknown
+    entity ID is refused; either raises `ProjectError` so the caller's transaction rolls
+    back.
+    """
+    added: list[StoredEntity] = []
+    repeated: list[StoredEntity] = []
+    for text, target in seeds:
+        if isinstance(target, VanteId) and target.kind is IdKind.CLAIM:
+            raise ProjectError(await _claim_seed_refusal(tx, target))
+        try:
+            addition = await tx.seed(
+                investigation, target, description=f"the analyst gave {text} as a seed"
+            )
+        except StoreError as error:
+            raise ProjectError(f"invalid seed {text!r}: {error}") from None
+        if not addition.added:
+            repeated.append(addition.entity)
+            continue
+        stored = addition.entity
+        added.append(stored)
+        await tx.append_audit(
+            investigation,
+            actor=Actor.ANALYST,
+            action="seed_added",
+            subject=stored.id,
+            details={"seed": text, "type": stored.type.value, "value": stored.value},
+        )
+    proposals = (
+        await blackboard.propose_for_seeds(tx, investigation, added)
+        if blackboard is not None and added
+        else []
+    )
+    return SeedsAdded(added, repeated, proposals)
+
+
+async def _claim_seed_refusal(tx: Transaction, claim_id: VanteId) -> str:
+    """Why a claim can't be a seed, and what to seed instead (ADR-0027)."""
+    try:
+        claim = await tx.get_claim(claim_id)
+    except StoreError as error:
+        return f"invalid seed {str(claim_id)!r}: {error}"
+    if claim.status is ClaimStatus.PROPOSED:
+        return f"{claim.id} is still proposed; confirm it, then seed the entity it establishes"
+    if claim.status is ClaimStatus.REJECTED:
+        return f"{claim.id} was rejected; only a confirmed entity can be a seed"
+    if isinstance(claim.fact, VanteId):
+        return f"{claim.id} was confirmed as {claim.fact}; seed {claim.fact}"
+    return f"{claim.id} confirmed a relation; only an entity can be a seed"
 
 
 def _write_investigation_files(path: Path, name: str) -> None:
