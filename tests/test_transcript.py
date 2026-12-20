@@ -1,16 +1,19 @@
 """Rendering the same reply with different provider chunk boundaries."""
 
 import io
+from dataclasses import dataclass, field
 
 import pytest
-from rich.console import Console
+from rich.console import Console, RenderableType
+from rich.markdown import Markdown
+from rich.text import Text
 
-from vante.transcript import Reply, session_header
+from vante.transcript import ConsoleTranscript, Reply, session_header
 
 
 def render(*chunks: str) -> str:
     output = io.StringIO()
-    reply = Reply(Console(file=output, width=80))
+    reply = Reply(ConsoleTranscript(Console(file=output, width=80)))
     for chunk in chunks:
         reply.feed(chunk)
     reply.flush()
@@ -30,8 +33,7 @@ def render_header(
 ) -> str:
     output = io.StringIO()
     console = Console(file=output, width=width, height=40, no_color=True)
-    session_header(
-        console,
+    banner = session_header(
         version=version,
         project=project,
         investigation=investigation,
@@ -40,7 +42,46 @@ def render_header(
         models=models,
         disabled_specialists=disabled_specialists,
     )
+    ConsoleTranscript(console).header(banner)
     return output.getvalue()
+
+
+@dataclass
+class RecordingTranscript:
+    """Keeps each transcript entry with its kind instead of rendering it."""
+
+    width: int = 80
+    entries: list[tuple[str, object]] = field(default_factory=list)
+
+    def header(self, banner: RenderableType) -> None:
+        self.entries.append(("header", banner))
+
+    def analyst_message(self, message: Text) -> None:
+        self.entries.append(("analyst message", message.plain))
+
+    def reply_block(self, block: Markdown, *, first: bool) -> bool:
+        self.entries.append(("reply", (block.markup, first)))
+        return True
+
+    def notice(self, line: RenderableType) -> None:
+        self.entries.append(("notice", line))
+
+    def output(self, renderable: RenderableType) -> None:
+        self.entries.append(("command output", renderable))
+
+
+def test_streamed_reply_reaches_the_transcript_as_finished_markdown_blocks() -> None:
+    transcript = RecordingTranscript()
+    reply = Reply(transcript)
+    for chunk in ["# Find", "ings\n\nTwo hosts ", "answer.\n\n- a\n", "- b"]:
+        reply.feed(chunk)
+    reply.flush()
+
+    assert transcript.entries == [
+        ("reply", ("# Findings\n", True)),
+        ("reply", ("\nTwo hosts answer.\n\n", False)),
+        ("reply", ("- a\n- b", False)),
+    ]
 
 
 @pytest.mark.parametrize("definition_first", [False, True])
@@ -58,7 +99,7 @@ def test_paragraph_spacing_is_independent_of_chunk_boundaries() -> None:
 
 def test_invisible_response_does_not_consume_the_marker() -> None:
     output = io.StringIO()
-    reply = Reply(Console(file=output))
+    reply = Reply(ConsoleTranscript(Console(file=output)))
     reply.feed("[1]: https://example.org\n")
     reply.flush()
     reply.feed("Visible")

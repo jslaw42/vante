@@ -1,6 +1,12 @@
-"""Append-only rendering for the session transcript."""
+"""Append-only rendering for the session transcript.
+
+The session writes every transcript entry through `Transcript`, so a front end only has to
+supply another implementation. `ConsoleTranscript` prints to a Rich `Console` above the bottom
+panel. Callers redact text before it reaches the transcript.
+"""
 
 from collections.abc import Sequence
+from typing import Protocol
 
 from rich.console import Console, Group, RenderableType
 from rich.markdown import Markdown
@@ -33,8 +39,98 @@ def _logo() -> Text:
     return text
 
 
+class Transcript(Protocol):
+    """The session's append-only transcript, one method per kind of entry."""
+
+    @property
+    def width(self) -> int:
+        """Columns available to one line of the transcript."""
+        ...
+
+    def header(self, banner: RenderableType) -> None:
+        """Open the transcript with the session banner."""
+        ...
+
+    def analyst_message(self, message: Text) -> None:
+        """Keep a chat message or slash command the analyst sent."""
+        ...
+
+    def reply_block(self, block: Markdown, *, first: bool) -> bool:
+        """Append one finished Markdown block of a reply; `first` marks a reply's opening block.
+
+        Returns whether anything visible was appended, so an empty block keeps the marker for the
+        next one.
+        """
+        ...
+
+    def notice(self, line: RenderableType) -> None:
+        """Tell the analyst about something the session or its jobs did."""
+        ...
+
+    def output(self, renderable: RenderableType) -> None:
+        """Show what a slash command printed."""
+        ...
+
+
+class ConsoleTranscript:
+    """Prints the transcript to a Rich `Console`, entry by entry, as the session always has."""
+
+    def __init__(self, console: Console) -> None:
+        self.console = console
+
+    @property
+    def width(self) -> int:
+        return self.console.width
+
+    def header(self, banner: RenderableType) -> None:
+        self.console.print(banner)
+
+    def analyst_message(self, message: Text) -> None:
+        """Shade the full width of each wrapped row on colour terminals."""
+        console = self.console
+        console.line()
+        line = Text("› ") + message
+        if console.color_system is not None and not console.no_color:
+            console.print(line, justify="left", style="on bright_black")
+        else:
+            console.print(line)
+        if not message.plain.startswith("/"):
+            console.line()
+
+    def reply_block(self, block: Markdown, *, first: bool) -> bool:
+        """Append Markdown with a hanging indent and one marker per reply."""
+        console = self.console
+        options = console.options.update(width=max(1, console.width - 2))
+        output = Text()
+        for segments in console.render_lines(block, options, pad=False):
+            line = Text()
+            for segment in segments:
+                style = segment.style
+                if style is not None and style.color is not None:
+                    style = style.without_color + _ACCENT
+                line.append(segment.text, style)
+            line.rstrip()
+            if not output and not line:
+                continue
+            if output:
+                output.append("\n")
+            output.append("● " if first and not output else "  ", style=_ACCENT)
+            output.append(line)
+        if not output:
+            return False
+        if not first:
+            console.print("  ")
+        console.print(output)
+        return True
+
+    def notice(self, line: RenderableType) -> None:
+        self.console.print(line)
+
+    def output(self, renderable: RenderableType) -> None:
+        self.console.print(renderable)
+
+
 def session_header(
-    console: Console,
     *,
     version: str,
     project: str,
@@ -43,8 +139,8 @@ def session_header(
     purpose: str = "",
     models: Sequence[str] = (),
     disabled_specialists: int = 0,
-) -> None:
-    """Print the session banner: ASCII art on the left with version, project and model beside it."""
+) -> RenderableType:
+    """The session banner: ASCII art on the left with version, project and model beside it."""
     title = Text.assemble(("vante", "bold cyan"), (f" {version}", "dim"))
     context = Text.assemble(
         (project, "bold"),
@@ -73,53 +169,19 @@ def session_header(
     grid.add_column(no_wrap=True)
     grid.add_column(vertical="middle")
     grid.add_row(_logo(), Group(*right))
-    console.print(grid)
+    return grid
 
 
-def analyst_message(console: Console, text: str) -> None:
-    """Shade the full width of each wrapped row on colour terminals."""
-    console.line()
-    line = Text(f"› {text}")
-    if console.color_system is not None and not console.no_color:
-        console.print(line, justify="left", style="on bright_black")
-    else:
-        console.print(line)
-    if not text.startswith("/"):
-        console.line()
-
-
-def reply_block(console: Console, text: str, *, first: bool = True) -> bool:
-    """Append Markdown with a hanging indent and one marker per reply."""
-    markdown = Markdown(text, hyperlinks=False)
-    options = console.options.update(width=max(1, console.width - 2))
-    output = Text()
-    for segments in console.render_lines(markdown, options, pad=False):
-        line = Text()
-        for segment in segments:
-            style = segment.style
-            if style is not None and style.color is not None:
-                style = style.without_color + _ACCENT
-            line.append(segment.text, style)
-        line.rstrip()
-        if not output and not line:
-            continue
-        if output:
-            output.append("\n")
-        output.append("● " if first and not output else "  ", style=_ACCENT)
-        output.append(line)
-    if not output:
-        return False
-    if not first:
-        console.print("  ")
-    console.print(output)
-    return True
+def reply_markdown(text: str) -> Markdown:
+    """One block of a reply, or a whole report summary, as the transcript renders it."""
+    return Markdown(text, hyperlinks=False)
 
 
 class Reply:
     """Append completed blocks from the lead agent's already-redacted text stream."""
 
-    def __init__(self, console: Console) -> None:
-        self.console = console
+    def __init__(self, transcript: Transcript) -> None:
+        self.transcript = transcript
         self._pending = ""
         self._first = True
 
@@ -139,7 +201,7 @@ class Reply:
         self._pending = ""
 
     def _append(self, text: str) -> None:
-        if text.strip() and reply_block(self.console, text, first=self._first):
+        if text.strip() and self.transcript.reply_block(reply_markdown(text), first=self._first):
             self._first = False
 
 

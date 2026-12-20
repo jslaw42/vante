@@ -135,7 +135,7 @@ from vante.store import (
     UsageRecord,
 )
 from vante.tools import format_size
-from vante.transcript import Reply, analyst_message, reply_block, session_header
+from vante.transcript import ConsoleTranscript, Reply, Transcript, reply_markdown, session_header
 from vante.usage import PARTIAL_NOTE, UsageTotals, by_model, by_role, totals
 
 HISTORY_NAME = ".history"
@@ -437,7 +437,7 @@ class Session:
         lead_use: ProviderUse | None,
         models: Sequence[ModelInUse] = (),
         capabilities: tuple[SpecialistCapabilities, ...],
-        console: Console,
+        transcript: Transcript,
         panel: BottomPanel,
         completer: VanteCompleter | None = None,
         on_chat: ChatHandler | None = None,
@@ -459,7 +459,7 @@ class Session:
         """The lead model the conversation used before this session, when it was another."""
         self.capabilities = capabilities
         self.policy: AutoApprovePolicy = config.auto_approve
-        self.console = console
+        self.transcript = transcript
         self._terminal = asyncio.Lock()
         self._panel = panel
         self._completer = completer
@@ -497,16 +497,26 @@ class Session:
         }
 
     def echo(self, text: str, *, style: str | None = None) -> None:
-        """Print one redacted line to the session console."""
+        """Show one redacted line of command output."""
         self.print(Text(_redact(text), style=style or ""))
+
+    def print(self, renderable: RenderableType) -> None:
+        """Show command output on its own line, even mid-stream; plain strings are redacted."""
+        self.transcript.output(
+            Text(_redact(renderable)) if isinstance(renderable, str) else renderable
+        )
+
+    def _notice_now(self, text: str, *, style: str | None = None) -> None:
+        """Show one redacted notice line at once, even mid-stream."""
+        self.transcript.notice(Text(_redact(text), style=style or ""))
 
     def _notice(self, text: str, *, style: str | None = None) -> None:
         self._notice_line(Text(_redact(text), style=style or ""))
 
     def _notice_line(self, line: Text) -> None:
-        """Print a notice now, or after the reply that is streaming, so input stays live."""
+        """Show a notice now, or after the reply that is streaming, so input stays live."""
         if self._stream_done.is_set():
-            self.print(line)
+            self.transcript.notice(line)
         else:
             self._notices.append(line)
 
@@ -514,23 +524,18 @@ class Session:
         """Announce a new claim once, on one line that keeps its ID however narrow."""
         summary = " ".join(short_assertion(claim.asserts).splitlines())
         prefix = f"  Proposed {claim.id} for review"
-        if self.console.width <= len(prefix):
+        if self.transcript.width <= len(prefix):
             prefix = str(claim.id)
         text = f"{prefix}: {summary}"
         line = Text(_redact(text))
-        line.truncate(self.console.width, overflow="ellipsis")
+        line.truncate(self.transcript.width, overflow="ellipsis")
         self._notice_line(line)
-
-    def print(self, renderable: RenderableType) -> None:
-        """Keep immediate command output on its own line, even mid-stream."""
-        self.console.print(Text(_redact(renderable)) if isinstance(renderable, str) else renderable)
 
     async def show_start_summary(self, lock: ProjectLock) -> None:
         """Open the transcript with the investigation and any recovery notices."""
         inv = await self.store.get_investigation(self.investigation)
         disabled = sum(not cap.enabled for cap in self.capabilities)
-        session_header(
-            self.console,
+        banner = session_header(
             version=__version__,
             project=_redact(self.project.name),
             investigation=_redact(inv.name),
@@ -539,6 +544,7 @@ class Session:
             models=self._model_lines(),
             disabled_specialists=disabled,
         )
+        self.transcript.header(banner)
         self._warn_mixed_providers()
         await self._disclose_model_change()
         if lock.recovered_leads:
@@ -548,7 +554,7 @@ class Session:
             if inv_recovered:
                 ids = ", ".join(str(lead.id) for lead in inv_recovered)
                 noun = "lead" if len(inv_recovered) == 1 else "leads"
-                self.echo(
+                self._notice_now(
                     f"Recovered {len(inv_recovered)} interrupted {noun} back to approved: {ids}",
                     style="yellow",
                 )
@@ -580,7 +586,7 @@ class Session:
             places = ", ".join(
                 dict.fromkeys(f"{m.alias} ({m.provider.base_url})" for m in remote if m.provider)
             )
-            self.echo(
+            self._notice_now(
                 "This session mixes local and remote providers: evidence and conversation history "
                 f"sent to {places} leave this machine.",
                 style="bold yellow",
@@ -625,7 +631,7 @@ class Session:
                 f" Its history goes to {use.alias} ({use.endpoint}) only once you approve that "
                 "provider."
             )
-        self.echo(notice, style="yellow")
+        self._notice_now(notice, style="yellow")
 
     async def _last_lead_call(self) -> UsageRecord | None:
         """The usage record of the lead model's last answer on this investigation's thread,
@@ -774,7 +780,7 @@ class Session:
             self._startup_progress = asyncio.create_task(self._panel.startup_status(self.status))
 
     def _show_report(self, report: ReportTurnResult) -> None:
-        reply_block(self.console, _redact(report.summary))
+        self.transcript.reply_block(reply_markdown(_redact(report.summary)), first=True)
         self._show_proposals(report.proposed_leads)
         self._completed()
         if self._chat is not None:
@@ -786,13 +792,15 @@ class Session:
             yield
         except (ProviderNotApproved, ApprovalError) as error:
             # Only this turn is blocked; the session goes on (ADR-0028).
-            self.echo(f"Lead agent: {error}", style="red")
+            self._notice_now(f"Lead agent: {error}", style="red")
         except Exception as error:
             detail = str(error) or type(error).__name__
-            self.echo(f"Lead agent: {detail} Check your provider with `vante setup`.", style="red")
+            self._notice_now(
+                f"Lead agent: {detail} Check your provider with `vante setup`.", style="red"
+            )
             if self.earlier_model is not None and is_rejected_request(error):
                 # The history may be what the new model refused; it stays, never deleted.
-                self.echo(
+                self._notice_now(
                     f"vante kept the conversation held with {self.earlier_model}; if "
                     f"{self.config.models.lead} can't continue it, set [models] lead back to "
                     f"{self.earlier_model}.",
@@ -853,7 +861,7 @@ class Session:
 
     def _completed(self) -> None:
         elapsed = int(time.monotonic() - self._started)
-        self.echo(f"Worked for {elapsed}s · {time.strftime('%H:%M')}", style="dim")
+        self._notice_now(f"Worked for {elapsed}s · {time.strftime('%H:%M')}", style="dim")
         self._clear_activity()
 
     def _clear_activity(self) -> None:
@@ -876,10 +884,10 @@ class Session:
                         await self._refresh_panel()
                 except Exception as error:
                     # A failed dispatch or panel refresh must not strand later messages.
-                    self.echo(f"error: {error}", style="red")
+                    self._notice_now(f"error: {error}", style="red")
 
     async def _run_chat(self, text: str) -> None:
-        analyst_message(self.console, _redact(text))
+        self.transcript.analyst_message(Text(_redact(text)))
         self._begin("Thinking", interruptible=True)
         self._chat = asyncio.create_task(self.handle_chat(text))
         try:
@@ -888,7 +896,7 @@ class Session:
             parent = asyncio.current_task()
             if parent is None or parent.cancelling():
                 raise
-            self.echo("Chat turn discarded.", style="yellow")
+            self._notice_now("Chat turn discarded.", style="yellow")
         finally:
             self._chat = None
             self._clear_activity()
@@ -919,7 +927,7 @@ class Session:
             self._completed()
             return
 
-        reply = Reply(self.console)
+        reply = Reply(self.transcript)
 
         def stream(chunk: str) -> None:
             self._stream_done.clear()
@@ -947,7 +955,7 @@ class Session:
                 self._stream_done.set()
                 reply.flush()
                 for notice in self._notices:
-                    self.console.print(notice)
+                    self.transcript.notice(notice)
                 self._notices.clear()
             self._show_proposals(result.proposed_leads)
             self._completed()
@@ -1791,7 +1799,7 @@ class Session:
     async def confirm_provider(self, use: ProviderUse) -> bool:
         """Show where `use` would send data and ask for the analyst's affirmative approval."""
         for line in describe_use(use):
-            self.echo(line, style="yellow")
+            self._notice_now(line, style="yellow")
         return await self._ask(
             f"Approve {use.alias} for this project? [y/N] ", default=False, drop_typeahead=True
         )
@@ -1815,7 +1823,7 @@ class Session:
             return True
         ids = ", ".join(str(lid) for lid in active)
         noun = "1 job is" if len(active) == 1 else f"{len(active)} jobs are"
-        self.echo(
+        self._notice_now(
             f"{noun} still running ({ids}). Cancel and return leads to approved?",
             style="yellow",
         )
@@ -1827,7 +1835,7 @@ class Session:
         except EOFError:
             # Ctrl-D at the question confirms, so Ctrl-D twice quits.
             return True
-        self.echo("Staying in session.")
+        self._notice_now("Staying in session.")
         return False
 
     async def _load_entities(self, entity_ids: Iterable[VanteId]) -> dict[VanteId, StoredEntity]:
@@ -1866,7 +1874,7 @@ class Session:
                 try:
                     await self._refresh_panel()
                 except Exception as error:
-                    self.echo(f"error: {error}", style="red")
+                    self._notice_now(f"error: {error}", style="red")
                 try:
                     async with self._terminal:
                         line = await self._panel.read()
@@ -1878,7 +1886,7 @@ class Session:
                     continue
                 if line.strip().startswith("/"):
                     # The panel erases the input, so keep the analyst's line in the transcript.
-                    analyst_message(self.console, _redact(line.strip()))
+                    self.transcript.analyst_message(Text(_redact(line.strip())))
                 try:
                     should_continue = await self.handle_line(line)
                 except Exception as error:
@@ -2071,7 +2079,7 @@ async def run_session(
                             if cap.enabled and cap.specialist.model is not None
                         },
                     ),
-                    console=out_console,
+                    transcript=ConsoleTranscript(out_console),
                     panel=panel,
                     completer=completer,
                     on_chat=on_chat,
