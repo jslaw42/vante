@@ -431,8 +431,9 @@ def evidence_for(
 def claim(conn: sqlite3.Connection, row_number: int) -> Claim:
     row = conn.execute(
         """
-        SELECT claims.*, investigations.name AS origin
-        FROM claims LEFT JOIN investigations ON investigations.id = claims.origin_investigation_id
+        SELECT claims.*, investigations.name AS originating_investigation
+        FROM claims LEFT JOIN investigations
+            ON investigations.id = claims.originating_investigation_id
         WHERE claims.id = ?
         """,
         (row_number,),
@@ -470,7 +471,7 @@ def claim(conn: sqlite3.Connection, row_number: int) -> Claim:
         evidence=tuple(VanteId(IdKind.EVIDENCE, r["evidence_id"]) for r in evidence),
         status=ClaimStatus(row["status"]),
         fact=fact,
-        originating_investigation=row["origin"],
+        originating_investigation=row["originating_investigation"],
     )
 
 

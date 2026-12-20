@@ -12,6 +12,7 @@ from vante.store import AnalystInput, Claim, ClaimStatus, Relation, Store, Store
 ACME = "acme"
 OTHER = "globex-review"
 
+DOMAIN = Entity(type=EntityType.DOMAIN, value="example.org")
 JANE = Entity(type=EntityType.PERSON, value="Jane Doe")
 
 
@@ -94,11 +95,11 @@ async def test_a_proposal_key_cannot_stand_for_a_changed_assertion_or_evidence(
 
 
 async def test_an_equivalent_pending_claim_on_the_same_evidence_is_reused(store: Store) -> None:
-    said = await message(store, "Jane Doe works at Acme")
-    first = await propose(store, JANE, [said], key="toolu_01")
+    said = await message(store, "Acme uses example.org")
+    first = await propose(store, DOMAIN, [said], key="toolu_01")
 
-    again = await propose(store, JANE, [said], investigation=OTHER, key="toolu_02")
-    retried = await propose(store, JANE, [said], investigation=OTHER, key="toolu_02")
+    again = await propose(store, DOMAIN, [said], investigation=OTHER, key="toolu_02")
+    retried = await propose(store, DOMAIN, [said], investigation=OTHER, key="toolu_02")
 
     assert again.id == retried.id == first.id
     assert again.originating_investigation == ACME
@@ -123,13 +124,13 @@ async def test_distinct_messages_and_changed_assertions_make_distinct_claims(
 
 
 async def test_proposing_a_rejected_assertion_again_never_reopens_it(store: Store) -> None:
-    said = await message(store, "Jane Doe works at Acme")
-    rejected = await propose(store, JANE, [said], key="toolu_01")
+    said = await message(store, "Acme uses example.org")
+    rejected = await propose(store, DOMAIN, [said], key="toolu_01")
     async with store.write() as tx:
         await tx.reject_claim(rejected.id)
 
-    same_evidence = await propose(store, JANE, [said], key="toolu_02")
-    new_evidence = await propose(store, JANE, [await message(store, "Jane Doe, CFO of Acme")])
+    same_evidence = await propose(store, DOMAIN, [said], key="toolu_02")
+    new_evidence = await propose(store, DOMAIN, [await message(store, "Acme owns example.org")])
 
     assert same_evidence.id == rejected.id
     assert same_evidence.status is ClaimStatus.REJECTED
@@ -218,3 +219,21 @@ async def test_a_retry_returns_a_relation_claim_after_its_claimed_endpoint_was_r
     assert retried.id == works.id
     with pytest.raises(StoreError, match="rejected"):
         await propose(store, Relation(RelationType.EMPLOYED_BY, jane.id, acme.id), [said])
+
+
+async def test_two_namesakes_in_one_message_have_independent_decisions(store: Store) -> None:
+    said = await message(store, "Jane Doe the CEO met Jane Doe the plumber")
+    first = await propose(store, JANE, [said], key="ceo")
+    second = await propose(store, JANE, [said], key="plumber")
+    assert first.id != second.id
+    async with store.write() as tx:
+        await tx.reject_claim(first.id)
+    assert (await propose(store, JANE, [said], key="ceo")).status is ClaimStatus.REJECTED
+    assert (await propose(store, JANE, [said], key="plumber")).status is ClaimStatus.PROPOSED
+
+
+async def test_equivalent_hard_identifiers_reuse_the_pending_claim(store: Store) -> None:
+    said = await message(store, "Acme uses EXAMPLE.org")
+    first = await propose(store, DOMAIN, [said], key="first")
+    alias = Entity(type=EntityType.DOMAIN, value="EXAMPLE.org")
+    assert (await propose(store, alias, [said], key="second")).id == first.id

@@ -297,7 +297,7 @@ def propose_claim(
     the original claim, whatever has been decided since; the key can't stand for
     a different assertion or different evidence.
     """
-    origin = _rows.investigation_number(conn, investigation)
+    originating_investigation_id = _rows.investigation_number(conn, investigation)
     evidence_numbers = _require_evidence(conn, evidence)
     if not 0 <= confidence <= 1:  # also refuses NaN
         raise ValueError(f"a claim's confidence must be from 0 to 1, got {confidence}")
@@ -309,7 +309,7 @@ def propose_claim(
             raise ValueError("a proposal key must not be blank")
         row = conn.execute(
             "SELECT claim_id FROM claim_proposals WHERE investigation_id = ? AND key = ?",
-            (origin, proposal_key),
+            (originating_investigation_id, proposal_key),
         ).fetchone()
         if row is not None:
             original = _rows.claim(conn, row["claim_id"])
@@ -325,7 +325,7 @@ def propose_claim(
         "confidence": confidence,
         "rationale": redactor.redact_text(rationale),
         "proposed_at": _rows.to_text(_rows.now()),
-        "origin_investigation_id": origin,
+        "originating_investigation_id": originating_investigation_id,
         "type": asserts.type.value,
         "attributes": _rows.to_json(redacted_attributes),
     }
@@ -336,9 +336,11 @@ def propose_claim(
         # Checked before looking for an equivalent claim: a relation that is no
         # longer valid, say onto a rejected claim, is refused, not matched.
         columns |= {"asserts": "relation"} | _claimed_relation_columns(conn, asserts)
-    equivalent = _equivalent_claim(conn, proposal, redactor)
+    # Two namesakes can appear in the same message. Only a retry identifies a soft entity.
+    soft = isinstance(asserts, Entity) and asserts.normalized_key is None
+    equivalent = None if soft else _equivalent_claim(conn, proposal, redactor)
     if equivalent is not None:
-        _remember_key(conn, origin, proposal_key, equivalent.id.number)
+        _remember_key(conn, originating_investigation_id, proposal_key, equivalent.id.number)
         return equivalent
     names = ", ".join(columns)
     placeholders = ", ".join(f":{name}" for name in columns)
@@ -351,14 +353,14 @@ def propose_claim(
         "INSERT INTO claim_evidence (claim_id, evidence_id) VALUES (?, ?)",
         [(claim_number, e) for e in evidence_numbers],
     )
-    _remember_key(conn, origin, proposal_key, claim_number)
+    _remember_key(conn, originating_investigation_id, proposal_key, claim_number)
     return _rows.claim(conn, claim_number)
 
 
 def _equivalent_claim(
     conn: sqlite3.Connection, proposal: _Proposal, redactor: Redactor
 ) -> Claim | None:
-    """The oldest claim of the same assertion on exactly the same evidence, if any.
+    """Match the assertion and evidence, preferring pending claims among legacy duplicates.
 
     A pending one is reused. A decided one stands: proposing it again on the same
     evidence must not reopen a rejection or re-ask about a fact.
@@ -367,7 +369,7 @@ def _equivalent_claim(
         """
         SELECT claims.id FROM claims JOIN claim_evidence ON claim_evidence.claim_id = claims.id
         WHERE claim_evidence.evidence_id = ?
-        ORDER BY claims.id
+        ORDER BY (claims.status = 'proposed') DESC, claims.id
         """,
         (min(proposal.evidence),),
     ).fetchall()
@@ -394,8 +396,8 @@ def _assertion(
     """An assertion as stored, with entity endpoints followed through redirects."""
     attributes = _rows.to_json(redactor.redact_attributes(asserts.attributes))
     if isinstance(asserts, Entity):
-        value, _ = _redacted_identifier(asserts, redactor)
-        return ("entity", asserts.type.value, value, attributes)
+        value, normalized = _redacted_identifier(asserts, redactor)
+        return ("entity", asserts.type.value, normalized or value, attributes)
     endpoints = tuple(
         (endpoint.kind, endpoint.number)
         if endpoint.kind is IdKind.CLAIM

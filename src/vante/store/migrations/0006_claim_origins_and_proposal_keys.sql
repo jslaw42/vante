@@ -1,7 +1,7 @@
 -- Record the investigation that proposed each claim, apart from the investigations
 -- that supplied its evidence. Claims stored before this was tracked keep a NULL
 -- origin, which reads as unknown.
-ALTER TABLE claims ADD COLUMN origin_investigation_id INTEGER REFERENCES investigations (id);
+ALTER TABLE claims ADD COLUMN originating_investigation_id INTEGER REFERENCES investigations (id);
 
 -- A key the proposer chose for one proposal, such as a tool call ID. Proposing
 -- again with the same key in the same investigation returns the original claim,
