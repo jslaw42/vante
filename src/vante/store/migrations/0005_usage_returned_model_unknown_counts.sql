@@ -1,5 +1,6 @@
--- Record the model the provider reports next to the configured one, and store a token count
--- the provider doesn't report as NULL (unknown) instead of zero.
+-- Record the model the provider reports next to the configured one and the endpoint the call
+-- went to, and store a token count the provider doesn't report as NULL (unknown) instead of
+-- zero.
 
 CREATE TABLE usage_new (
     id INTEGER PRIMARY KEY,
@@ -9,6 +10,7 @@ CREATE TABLE usage_new (
     role TEXT NOT NULL,
     model TEXT NOT NULL,
     returned_model TEXT,
+    endpoint TEXT,
     input_tokens INTEGER CHECK (input_tokens IS NULL OR input_tokens >= 0),
     output_tokens INTEGER CHECK (output_tokens IS NULL OR output_tokens >= 0)
 ) STRICT;

@@ -66,7 +66,14 @@ from vante.approvals import (
     trusted_providers,
 )
 from vante.blackboard import FinishedLead
-from vante.config import AutoApprovePolicy, Config, ModelRole, load_config, setting_source
+from vante.config import (
+    AutoApprovePolicy,
+    Config,
+    ModelRole,
+    load_config,
+    parse_model_id,
+    setting_source,
+)
 from vante.container_runner import ContainerCli, DockerCli
 from vante.export import format_timestamp
 from vante.panel import BottomPanel
@@ -97,6 +104,7 @@ from vante.store import (
     Store,
     StoredEntity,
     UnknownIdError,
+    UsageRecord,
 )
 from vante.tools import format_size
 from vante.transcript import Reply, analyst_message, reply_block
@@ -471,16 +479,35 @@ class Session:
             )
 
     async def _disclose_model_change(self) -> None:
-        """Say so before anything is sent when the conversation goes on with another model."""
+        """Say so before anything is sent when the conversation goes on with another model, or
+        with the same model reference at another endpoint."""
         current = self.config.models.lead
-        earlier = await self._conversation_model()
-        if current is None or earlier is None or earlier == current:
+        last = await self._last_lead_call()
+        if current is None or last is None:
             return
-        self.earlier_model = earlier
-        notice = (
-            f"The conversation so far used {earlier}; this session continues it with {current}."
-        )
         use = self.lead_use
+        earlier, earlier_endpoint = last.model, last.endpoint
+        endpoint = None if use is None else use.endpoint
+        # A new alias names its provider itself; the same alias may point somewhere else now.
+        moved = (
+            _alias(earlier) == _alias(current)
+            and earlier_endpoint is not None
+            and endpoint is not None
+            and earlier_endpoint != endpoint
+        )
+        if earlier == current and not moved:
+            return
+        if earlier != current:
+            self.earlier_model = earlier
+        if moved:
+            notice = (
+                f"The conversation so far used {earlier} at {earlier_endpoint}; this session "
+                f"continues it with {current} at {endpoint}."
+            )
+        else:
+            notice = (
+                f"The conversation so far used {earlier}; this session continues it with {current}."
+            )
         try:
             cleared = self.provider_gate.is_cleared(use)
         except ApprovalError:
@@ -492,14 +519,15 @@ class Session:
             )
         self.echo(notice, style="yellow")
 
-    async def _conversation_model(self) -> str | None:
-        """The lead model that last answered on this investigation's thread, if it has one."""
+    async def _last_lead_call(self) -> UsageRecord | None:
+        """The usage record of the lead model's last answer on this investigation's thread,
+        if it has one."""
         thread = {"configurable": {"thread_id": investigation_thread_id(self.investigation)}}
         if await self.checkpointer.aget_tuple(thread) is None:
             return None
         usage = await self.store.list_usage(self.investigation)
         lead_calls = [u for u in usage if u.role == ModelRole.LEAD.value and u.lead is None]
-        return lead_calls[-1].model if lead_calls else None
+        return lead_calls[-1] if lead_calls else None
 
     def _show_endpoints(self) -> None:
         """Each model's endpoint, route and approval, as the session resolved them at open."""
@@ -1390,6 +1418,13 @@ class Session:
 _REJECTED_REQUEST_STATUSES = frozenset({400, 413, 422})
 """What a provider answers when it won't take a request as sent, such as a conversation in a
 shape or of a length its model doesn't accept."""
+
+
+def _alias(model: str) -> str | None:
+    try:
+        return parse_model_id(model)[0]
+    except ValueError:
+        return None
 
 
 def _rejected_request(error: BaseException) -> bool:

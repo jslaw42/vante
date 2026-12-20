@@ -846,12 +846,14 @@ def record_usage(
     input_tokens: int | None,
     output_tokens: int | None,
     returned_model: str | None = None,
+    endpoint: str | None = None,
     lead: VanteId | None = None,
 ) -> UsageRecord:
     """Record one LLM call's token counts against an investigation and optional lead.
 
     `model` is the configured model; `returned_model` is the one the provider reported, if
-    any. A count of `None` means the provider didn't report it (unknown, not zero).
+    any, and `endpoint` the provider's normalized ``base_url``. A count of `None` means the
+    provider didn't report it (unknown, not zero).
     """
     inv_id = _rows.investigation_number(conn, investigation)
     if not role.strip():
@@ -880,10 +882,10 @@ def record_usage(
     cursor = conn.execute(
         """
         INSERT INTO usage (
-            recorded_at, investigation_id, lead_id, role, model, returned_model,
+            recorded_at, investigation_id, lead_id, role, model, returned_model, endpoint,
             input_tokens, output_tokens
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             _rows.to_text(_rows.now()),
@@ -892,6 +894,7 @@ def record_usage(
             role,
             model,
             returned_model,
+            endpoint,
             input_tokens,
             output_tokens,
         ),

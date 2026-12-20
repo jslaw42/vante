@@ -260,17 +260,21 @@ class Transaction:
         input_tokens: int | None,
         output_tokens: int | None,
         returned_model: str | None = None,
+        endpoint: str | None = None,
         lead: VanteId | None = None,
     ) -> UsageRecord:
         """Record one LLM call's token counts for `investigation` and an optional `lead`.
 
         `model` is the configured model and `returned_model` the one the provider reported,
-        if it reported one. A `None` count is unknown: the provider didn't report it.
+        if it reported one; `endpoint` is the provider's normalized ``base_url``. A `None` count
+        is unknown: the provider didn't report it.
         """
         role = self._redactor.redact_text(role)
         model = self._redactor.redact_text(model)
         if returned_model is not None:
             returned_model = self._redactor.redact_text(returned_model)
+        if endpoint is not None:
+            endpoint = self._redactor.redact_text(endpoint)
         return await self._run(
             lambda conn: _writes.record_usage(
                 conn,
@@ -280,6 +284,7 @@ class Transaction:
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 returned_model=returned_model,
+                endpoint=endpoint,
                 lead=lead,
             )
         )

@@ -234,6 +234,23 @@ async def test_a_model_that_rejects_the_conversation_is_reported_and_the_history
     ]
 
 
+async def test_resume_discloses_that_the_same_model_now_answers_at_another_endpoint(
+    tmp_path: Path, project: Path, endpoint: FakeEndpoint
+) -> None:
+    await session(project, "First?\n", after_reply=DONE)
+    moved = "http://localhost:8003/v1"
+    config = global_config(tmp_path)
+    config.write_text(config.read_text().replace(HOME, moved))
+    endpoint.replies = [Reply(text="Second answer.")]
+
+    out = await session(project, "/quit\n")
+
+    assert (
+        f"The conversation so far used home:small at {HOME}; this session continues it with "
+        f"home:small at {moved}."
+    ) in " ".join(out.split())
+
+
 ANTHROPIC_ERA = "anthropic:claude-sonnet-4-5"
 
 

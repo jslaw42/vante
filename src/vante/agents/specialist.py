@@ -62,7 +62,7 @@ from vante.agents._runtime import (
 )
 from vante.agents._tool_calls import CORRECTIVE_TURNS, check_tool_calls
 from vante.agents.langchain_tools import langchain_tools
-from vante.config import Config, ModelRole
+from vante.config import Config, ModelRole, model_endpoint
 from vante.container_runner import ContainerCli
 from vante.ingest import IngestError
 from vante.llm import chat_model
@@ -222,6 +222,7 @@ async def run_specialist(
             lead.investigation,
             role=ModelRole.SPECIALIST,
             model=model_spec,
+            endpoint=model_endpoint(config, model_spec),
             message=response,
             lead=lead.id,
         )

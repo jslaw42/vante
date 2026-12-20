@@ -112,7 +112,7 @@ vante providers revoke <name>      # withdraw an approval
 
 Approvals are stored on your machine, outside the project, in `$XDG_STATE_HOME/vante/approvals.json` (by default `~/.local/state/vante/approvals.json`), keyed by the project's resolved path, the provider alias and its endpoint. Moving the project or changing the provider's `base_url` asks again; `vante providers approvals` marks an approval whose provider now points elsewhere. A project you hand over carries no approvals. One limitation: a *different* project later created at the same path inherits the old approvals, so revoke them when you delete a project you won't recreate.
 
-Configuration changes take effect in the next session; a running session keeps the providers it opened with. When you resume with a different lead model, vante tells you before it sends anything, asks for approval before sending the conversation to a new endpoint and keeps the history. If the new model rejects the conversation, vante reports it, keeps the conversation and suggests setting `[models] lead` back to the model that held it.
+Configuration changes take effect in the next session; a running session keeps the providers it opened with. When you resume with a different lead model, or the same one whose provider now points at another `base_url`, vante tells you before it sends anything, asks for approval before sending the conversation to a new endpoint and keeps the history. If the new model rejects the conversation, vante reports it, keeps the conversation and suggests setting `[models] lead` back to the model that held it.
 
 ## Example configurations
 

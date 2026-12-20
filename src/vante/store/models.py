@@ -271,6 +271,8 @@ class UsageRecord:
     """The configured model the call was sent to."""
     returned_model: str | None
     """The model the provider reported answering with, or `None` if it reported none."""
+    endpoint: str | None
+    """The provider's normalized ``base_url`` the call went to; `None` when not recorded."""
     input_tokens: int | None
     """`None` when the provider didn't report the count (unknown, not zero)."""
     output_tokens: int | None

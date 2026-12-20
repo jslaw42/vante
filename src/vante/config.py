@@ -649,6 +649,17 @@ def resolve_model(config: Config, role: ModelRole, model: str | None = None) -> 
     return ModelChoice(spec=spec, alias=alias, model=model_id, provider=provider)
 
 
+def model_endpoint(config: Config, model: str) -> str | None:
+    """The normalized ``base_url`` of the provider the model reference `model` names, or `None`
+    when it names no defined provider."""
+    try:
+        alias, _ = parse_model_id(model)
+    except ValueError:
+        return None
+    provider = config.providers.get(alias)
+    return None if provider is None else provider.base_url
+
+
 # What each config file may hold. Secrets belong only in `_GlobalLayer`.
 
 

@@ -55,7 +55,7 @@ from vante.agents._runtime import (
 from vante.agents._tool_calls import CORRECTIVE_TURNS, check_tool_calls
 from vante.agents.langchain_tools import langchain_tools
 from vante.blackboard import propose_lead as blackboard_propose_lead
-from vante.config import AutoApprovePolicy, Config, ModelRole
+from vante.config import AutoApprovePolicy, Config, ModelRole, model_endpoint
 from vante.llm import chat_model
 from vante.redaction import process_redactor, sync_redactor
 from vante.schema import IdKind, VanteId
@@ -199,6 +199,7 @@ async def report_turn(
         base_model=base_model,
         bound_model=bound_model,
         model_spec=model_spec,
+        endpoint=model_endpoint(config, model_spec),
         thinking="lead" if config.thinking.lead != "off" else None,
         tools=tools,
         checkpointer=checkpointer,
@@ -341,6 +342,7 @@ async def chat_turn(
         base_model=base_model,
         bound_model=bound_model,
         model_spec=model_spec,
+        endpoint=model_endpoint(config, model_spec),
         thinking="lead" if config.thinking.lead != "off" else None,
         tools=tools,
         checkpointer=checkpointer,
@@ -394,6 +396,7 @@ def _compile_graph(
     base_model: Any,
     bound_model: Any,
     model_spec: str,
+    endpoint: str | None,
     thinking: str | None,
     tools: Sequence[BaseTool],
     checkpointer: BaseCheckpointSaver[Any],
@@ -434,6 +437,7 @@ def _compile_graph(
             investigation,
             role=ModelRole.LEAD,
             model=model_spec,
+            endpoint=endpoint,
             message=response,
             lead=None,
         )
@@ -461,6 +465,7 @@ def _compile_graph(
             investigation,
             role=ModelRole.LEAD,
             model=model_spec,
+            endpoint=endpoint,
             message=response,
             lead=None,
         )

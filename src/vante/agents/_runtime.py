@@ -254,11 +254,13 @@ async def record_llm_usage(
     role: ModelRole,
     model: str,
     message: AIMessage,
+    endpoint: str | None = None,
     lead: VanteId | None = None,
 ) -> None:
     """Persist token usage for one LLM call, shielded against cancellation.
 
-    `model` is the configured model; the model the provider reports is recorded next to it.
+    `model` is the configured model and `endpoint` its provider's normalized ``base_url``; the
+    model the provider reports is recorded next to them.
     """
     input_tokens, output_tokens = token_counts(message)
     reported_model = returned_model(message)
@@ -272,6 +274,7 @@ async def record_llm_usage(
                 role=role.value,
                 model=model,
                 returned_model=reported_model,
+                endpoint=endpoint,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 lead=lead,
