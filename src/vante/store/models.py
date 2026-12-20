@@ -158,6 +158,9 @@ class Claim:
     A claimed relation's endpoints are entity IDs or the IDs of entity claims.
     `fact` is what confirming the claim made: the entity's ID (for `same_as`,
     the surviving entity's), or the stored relation. It is `None` until then.
+    `originating_investigation` is the investigation that proposed the claim,
+    which need not be one that supplied its evidence; it is `None` for a claim
+    stored before vante recorded it, whose origin is unknown.
     """
 
     id: VanteId
@@ -167,6 +170,7 @@ class Claim:
     evidence: tuple[VanteId, ...]
     status: ClaimStatus
     fact: VanteId | StoredRelation | None
+    originating_investigation: str | None
 
 
 class Direction(StrEnum):

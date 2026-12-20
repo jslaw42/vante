@@ -199,6 +199,7 @@ async def test_a_confirmed_same_as_leaves_a_redirect_and_claims_carry_their_stat
     async with await Store.open(project) as store, store.write() as tx:
         same = await tx.propose_claim(
             Relation(RelationType.SAME_AS, e1, e2),
+            investigation="acme",
             confidence=0.9,
             rationale="same photo",
             evidence=[v1],
@@ -206,6 +207,7 @@ async def test_a_confirmed_same_as_leaves_a_redirect_and_claims_carry_their_stat
         await tx.confirm_claim(same.id, investigation="acme")
         employed = await tx.propose_claim(
             Relation(RelationType.EMPLOYED_BY, e2, e3, {"role": "CFO"}),
+            investigation="acme",
             confidence=0.7,
             rationale="press release",
             evidence=[v1],
@@ -213,6 +215,7 @@ async def test_a_confirmed_same_as_leaves_a_redirect_and_claims_carry_their_stat
         await tx.confirm_claim(employed.id, investigation="acme")
         await tx.propose_claim(
             Entity(type=EntityType.EMAIL, value="jane@acme.com"),
+            investigation="acme",
             confidence=0.4,
             rationale="the usual pattern",
             evidence=[v1],

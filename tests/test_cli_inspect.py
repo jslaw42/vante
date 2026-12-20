@@ -131,12 +131,14 @@ def test_ls_claims_lists_and_filters_by_status(project: Path) -> None:
             )
             c1 = await tx.propose_claim(
                 Relation(RelationType.EMPLOYED_BY, e1.id, e2.id),
+                investigation="acme",
                 confidence=0.85,
                 rationale="listed on about page",
                 evidence=[v1],
             )
             c2 = await tx.propose_claim(
                 Entity(type=EntityType.PERSON, value="Bob"),
+                investigation="acme",
                 confidence=0.4,
                 rationale="weak mention",
                 evidence=[v1],
@@ -259,6 +261,7 @@ def test_graph_whole_project_groups_relations_shows_isolated_and_excludes_claims
             # Proposed claim must NOT appear in `vante graph` (ADR-0003).
             await tx.propose_claim(
                 Relation(RelationType.OWNS, lone.id, d.id),
+                investigation="acme",
                 confidence=0.6,
                 rationale="guess",
                 evidence=[v1],
@@ -368,6 +371,7 @@ def test_graph_handles_cycles_and_merged_entity_redirects(project: Path) -> None
             await tx.upsert_relation(Relation(RelationType.OWNS, p2.id, a.id), evidence=v1)
             merge = await tx.propose_claim(
                 Relation(RelationType.SAME_AS, p1.id, p2.id),
+                investigation="acme",
                 confidence=0.95,
                 rationale="same person",
                 evidence=[v1],

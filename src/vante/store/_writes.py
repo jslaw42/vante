@@ -276,12 +276,15 @@ def _upsert_relation_row(
 def propose_claim(
     conn: sqlite3.Connection,
     asserts: Entity | Relation,
+    investigation: str,
     confidence: float,
     rationale: str,
     evidence: Sequence[VanteId],
+    proposal_key: str | None,
     redactor: Redactor,
 ) -> Claim:
     """Store a proposed claim. A claimed entity gets no entity row until it is confirmed."""
+    origin = _rows.investigation_number(conn, investigation)
     evidence_numbers = _require_evidence(conn, evidence)
     if not 0 <= confidence <= 1:  # also refuses NaN
         raise ValueError(f"a claim's confidence must be from 0 to 1, got {confidence}")
@@ -293,6 +296,7 @@ def propose_claim(
         "confidence": confidence,
         "rationale": redactor.redact_text(rationale),
         "proposed_at": _rows.to_text(_rows.now()),
+        "origin_investigation_id": origin,
         "type": asserts.type.value,
         "attributes": _rows.to_json(redacted_attributes),
     }

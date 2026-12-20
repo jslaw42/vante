@@ -51,6 +51,7 @@ async def test_list_entities_returns_current_entities_oldest_first_and_excludes_
         )
         merge = await tx.propose_claim(
             Relation(RelationType.SAME_AS, first_person.id, second_person.id),
+            investigation=INVESTIGATION,
             confidence=0.9,
             rationale="same person",
             evidence=[evidence],
@@ -252,6 +253,7 @@ async def test_neighbors_handles_cycles_and_follows_merged_entity_redirects(
         owns = await tx.upsert_relation(Relation(RelationType.OWNS, p2.id, a.id), evidence=evidence)
         merge = await tx.propose_claim(
             Relation(RelationType.SAME_AS, p1.id, p2.id),
+            investigation=INVESTIGATION,
             confidence=0.95,
             rationale="same",
             evidence=[evidence],
@@ -316,6 +318,7 @@ async def test_graph_snapshot_returns_current_entities_and_filtered_relations(
         )
         merge = await tx.propose_claim(
             Relation(RelationType.SAME_AS, p1.id, p2.id),
+            investigation=INVESTIGATION,
             confidence=0.95,
             rationale="same",
             evidence=[evidence],
@@ -324,6 +327,7 @@ async def test_graph_snapshot_returns_current_entities_and_filtered_relations(
         # Unconfirmed claim must not appear in graph_snapshot.
         await tx.propose_claim(
             Relation(RelationType.ALIAS_OF, d.id, d.id),
+            investigation=INVESTIGATION,
             confidence=0.5,
             rationale="guess",
             evidence=[evidence],

@@ -237,6 +237,7 @@ async def test_confirmed_same_as_merges_entities_relations_and_seeds_and_exclude
         )
         same = await tx.propose_claim(
             Relation(RelationType.SAME_AS, e1, e3),
+            investigation="second",
             confidence=0.95,
             rationale="same person",
             evidence=[v4],
@@ -244,12 +245,14 @@ async def test_confirmed_same_as_merges_entities_relations_and_seeds_and_exclude
         await tx.confirm_claim(same.id, investigation="second")
         await tx.propose_claim(
             Entity(type=EntityType.EMAIL, value="jane@acme.com"),
+            investigation="second",
             confidence=0.5,
             rationale="guessed email",
             evidence=[v4],
         )
         rejected = await tx.propose_claim(
             Relation(RelationType.OWNS, e1, e2),
+            investigation="second",
             confidence=0.2,
             rationale="unlikely",
             evidence=[v4],

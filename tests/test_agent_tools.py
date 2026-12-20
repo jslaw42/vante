@@ -74,6 +74,7 @@ async def merge(store: Store, survivor: str, merged: str, evidence: VanteId) -> 
     async with store.write() as tx:
         claim = await tx.propose_claim(
             Relation(RelationType.SAME_AS, VanteId.parse(survivor), VanteId.parse(merged)),
+            investigation=INVESTIGATION,
             confidence=0.9,
             rationale="same person",
             evidence=[evidence],
