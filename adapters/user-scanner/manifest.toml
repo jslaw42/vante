@@ -1,0 +1,14 @@
+# user-scanner: platforms an email is registered on, from an allowlist of its email modules.
+accepts = ["email"]
+produces = ["platform", "account"]
+scope = "passive"
+batch = true
+timeout = 600
+proxy = true
+required_keys = []
+
+[resources]
+memory = "512m"
+cpus = 1
+pids = 128
+tmpfs_size = "64m"

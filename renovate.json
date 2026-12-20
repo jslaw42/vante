@@ -39,6 +39,12 @@
       "groupName": "trafilatura"
     },
     {
+      "description": "A user-scanner release changes what its email modules send, so its module allowlist is checked again before merging (adapters/user-scanner/allowlist.toml)",
+      "matchDatasources": ["pypi"],
+      "matchPackageNames": ["user-scanner"],
+      "automerge": false
+    },
+    {
       "description": "One PR for the astral toolchain so ruff and ty move together",
       "matchPackageNames": ["ruff", "ty", "uv", "astral-sh/setup-uv"],
       "groupName": "astral toolchain"

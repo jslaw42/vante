@@ -1,0 +1,75 @@
+# The user-scanner email modules this adapter runs, and no others (docs/m5.md, People).
+#
+# A module belongs here only if its check, read in user-scanner's source, asks the platform
+# whether an address is registered and cannot send the account holder anything: no password
+# reset, login link, one-time code or verification email. user-scanner's own list of modules
+# known to notify (LOUD_MODULES in user_scanner/core/helpers.py) never belongs here, and
+# neither does any module that drives a sign-in or recovery flow.
+#
+# Every entry below was chosen by reading the source of user-scanner 1.5.2.7 and awaits the
+# inbox check of #204: running it against the test persona and confirming the persona's inbox
+# received nothing. Until then the list is provisional. Repeat both checks for every module
+# before merging any TOOL_VERSION bump, since a module's check can change between releases.
+#
+# Each table names a module by its file name in user_scanner/email_scan/<category>/:
+#   platform    vante's platform name for has_account_on (ADR-0032). Never rename one.
+#   account_id  optional: the key in the result's `extra` that holds the platform's account ID.
+#   hints       optional: keys in `extra` that hold masked recovery hints, mapped to the
+#               attribute name they get on has_account_on. Other `extra` keys stay in the
+#               artifact only.
+
+# GET api.github.com/search/users (public profile emails), then the signup form's
+# email_validity_checks. Inbox check: pending (#204).
+[github]
+platform = "github"
+account_id = "user_id"
+
+# GET gravatar.com/avatar/<hash>?d=404 and the public profile of that hash.
+# Inbox check: pending (#204).
+[gravatar]
+platform = "gravatar"
+
+# GET duolingo.com/2017-06-30/users?email=, the public user lookup. Inbox check: pending (#204).
+[duolingo]
+platform = "duolingo"
+
+# POST dropbox.com/2/account/check_user_with_email_exists. Inbox check: pending (#204).
+[dropbox]
+platform = "dropbox"
+
+# GET api.x.com/i/users/email_available.json, the signup form's check.
+# Inbox check: pending (#204).
+[x]
+platform = "twitter"
+
+# POST spclient.wg.spotify.com/signup/public/v2/account/validate, the signup form's check.
+# Inbox check: pending (#204).
+[spotify]
+platform = "spotify"
+
+# GET pinterest.com/resource/ApiResource/get/ for /v3/register/exists/, the signup form's check.
+# Inbox check: pending (#204).
+[pinterest]
+platform = "pinterest"
+
+# POST instagram.com/api/v1/users/check_email/, the signup form's check.
+# Inbox check: pending (#204).
+[instagram]
+platform = "instagram"
+
+# POST chess.com EmailValidationService/Validate, the registration form's check.
+# Inbox check: pending (#204).
+[chess_com]
+platform = "chess.com"
+
+# POST api.tatadigital.com/api/v2/sso/check-email with sendOtp false.
+# Inbox check: pending (#204).
+[tatacliq]
+platform = "tatacliq"
+hints = { phone_masked = "masked_phone" }
+
+# GET api.allen-live.in/api/v1/user/identities/<email>, the identity lookup.
+# Inbox check: pending (#204).
+[allen]
+platform = "allen"
+hints = { phone = "masked_phone" }

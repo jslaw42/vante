@@ -570,7 +570,11 @@ def test_cli_readonly_commands_keep_leftover_run_dirs_while_writing_command_remo
     # Read-only commands must not remove leftover run directories.
     for args in (["ls"], ["export"], ["doctor"]):
         result = runner.invoke(app, args)
-        assert result.exit_code == 0, f"{args!r} failed: {result.output}"
+        # doctor exits 1 while a shipped adapter has no image pinned yet, which is the case
+        # between adding an adapter and the images workflow pinning it; it must still run.
+        allowed = (0, 1) if args == ["doctor"] else (0,)
+        assert result.exit_code in allowed, f"{args!r} failed: {result.output}"
+        assert result.exception is None or isinstance(result.exception, SystemExit), args
         assert raw.is_file(), f"{args!r} removed the leftover run directory"
 
     # A writing command takes project_lock, removes the leftover, and audits it.

@@ -297,6 +297,10 @@ _Avoid_: Plugin, module, integration, connector
 An adapter that runs an external tool (for example maigret or subfinder) inside a vante-maintained container image.
 _Avoid_: Docker tool, tool image
 
+**Module allowlist**:
+The file in a container adapter's directory naming the wrapped tool's modules the adapter may run, such as `adapters/user-scanner/allowlist.toml`. A module is on it only if its check cannot notify the account holder, for example with a password-reset email. It differs from a specialist's adapter allowlist.
+_Avoid_: Module list, enabled modules
+
 **Adapter contract**:
 The versioned record format every adapter returns: entities, relations, claims, subject outcomes and artifacts in vante's schema, preceded by a header naming the contract version and the adapter.
 _Avoid_: Output format, protocol, API

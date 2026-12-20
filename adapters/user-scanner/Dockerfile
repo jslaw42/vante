@@ -1,0 +1,37 @@
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+# The user-scanner adapter: kaifcodec's user-scanner (MIT, see LICENSE in the image), the
+# allowlist of its email modules this adapter runs, and a stdlib-only wrapper that speaks
+# vante's adapter contract (adapters/AGENTS.md, ADR-0020).
+
+# A new version must pass the allowlist's checks before it merges (allowlist.toml), so
+# renovate.json never automerges this one.
+# renovate: datasource=pypi depName=user-scanner
+ARG TOOL_VERSION=1.5.2.7
+
+# user-scanner and its dependencies are installed from wheels into a virtual environment on the
+# same base as the final stage, so the environment copies over as is. brotli and zstandard let
+# httpx decode the compressed responses some modules ask for (X's, for one), which it can't
+# without them.
+FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS tool
+ARG TOOL_VERSION
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
+RUN python3 -m venv /opt/user-scanner \
+ && /opt/user-scanner/bin/pip install --only-binary=:all: \
+      "user-scanner==${TOOL_VERSION}" brotli zstandard \
+ # The read-only image can't cache bytecode at run time, so compile it now.
+ && /opt/user-scanner/bin/python -m compileall -q /opt/user-scanner \
+ && mkdir /out \
+ && find /opt/user-scanner -path "*/user_scanner-${TOOL_VERSION}.dist-info/*" -name LICENSE \
+      -exec cp {} /out/LICENSE \; \
+ && test -f /out/LICENSE
+
+# The Python base every adapter wrapper shares.
+FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
+ARG TOOL_VERSION
+# Runs as any UID with a read-only root: HOME is the writable /tmp.
+ENV ADAPTER_VERSION=$TOOL_VERSION HOME=/tmp
+COPY --from=tool /opt/user-scanner /opt/user-scanner
+COPY --from=tool /out/LICENSE /usr/share/doc/user-scanner/LICENSE
+COPY wrapper.py allowlist.toml /opt/vante/
+USER 65534:65534
+ENTRYPOINT ["python3", "-I", "-B", "/opt/vante/wrapper.py"]

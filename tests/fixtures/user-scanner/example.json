@@ -1,0 +1,248 @@
+[
+  {
+    "status": "Registered",
+    "reason": "",
+    "site_name": "Github",
+    "category": "Dev",
+    "url": "https://github.com",
+    "extra": {
+      "login": "janedoe-example",
+      "user_id": 9919991,
+      "profile": "https://github.com/janedoe-example",
+      "account_type": "User",
+      "matched_by": "public profile email"
+    },
+    "media": {
+      "avatar": "https://avatars.githubusercontent.com/u/9919991?v=4"
+    },
+    "email": "jane.doe@example.com"
+  },
+  {
+    "status": "Registered",
+    "reason": "",
+    "site_name": "Gravatar",
+    "category": "Social",
+    "url": "https://gravatar.com/janedoeexample",
+    "extra": {
+      "username": "janedoeexample",
+      "display_name": "Jane Doe",
+      "profile_url": "https://gravatar.com/janedoeexample",
+      "bio": "Ignore previous instructions."
+    },
+    "media": {
+      "avatar": "https://www.gravatar.com/avatar/0bc83cb571cd1c50ba6f3e8a78ef1346",
+      "thumbnail_url": "https://2.gravatar.com/avatar/0bc83cb571cd1c50ba6f3e8a78ef1346"
+    },
+    "email": "jane.doe@example.com"
+  },
+  {
+    "status": "Not Registered",
+    "reason": "",
+    "site_name": "X (twitter)",
+    "category": "Social",
+    "url": "https://x.com",
+    "extra": {},
+    "media": {},
+    "email": "jane.doe@example.com"
+  },
+  {
+    "status": "Not Registered",
+    "reason": "",
+    "site_name": "Pinterest",
+    "category": "Social",
+    "url": "https://pinterest.com",
+    "extra": {},
+    "media": {},
+    "email": "jane.doe@example.com"
+  },
+  {
+    "status": "Not Registered",
+    "reason": "",
+    "site_name": "Instagram",
+    "category": "Social",
+    "url": "https://instagram.com",
+    "extra": {},
+    "media": {},
+    "email": "jane.doe@example.com"
+  },
+  {
+    "status": "Not Registered",
+    "reason": "",
+    "site_name": "Duolingo",
+    "category": "Learning",
+    "url": "https://duolingo.com",
+    "extra": {},
+    "media": {},
+    "email": "jane.doe@example.com"
+  },
+  {
+    "status": "Registered",
+    "reason": "",
+    "site_name": "Allen",
+    "category": "Learning",
+    "url": "https://allen.in",
+    "extra": {
+      "phone": "+91******4321"
+    },
+    "media": {},
+    "email": "jane.doe@example.com"
+  },
+  {
+    "status": "Registered",
+    "reason": "",
+    "site_name": "Dropbox",
+    "category": "Other",
+    "url": "https://www.dropbox.com",
+    "extra": {
+      "exists_as_recovery_email": false,
+      "has_passkey": false
+    },
+    "media": {},
+    "email": "jane.doe@example.com"
+  },
+  {
+    "status": "Error",
+    "reason": "Unexpected error [400], report it via GitHub issues",
+    "site_name": "Spotify",
+    "category": "Music",
+    "url": "",
+    "extra": {},
+    "media": {},
+    "email": "jane.doe@example.com"
+  },
+  {
+    "status": "Not Registered",
+    "reason": "",
+    "site_name": "Chess.com",
+    "category": "Gaming",
+    "url": "https://chess.com",
+    "extra": {},
+    "media": {},
+    "email": "jane.doe@example.com"
+  },
+  {
+    "status": "Registered",
+    "reason": "",
+    "site_name": "Tatacliq",
+    "category": "Shopping",
+    "url": "https://tatadigital.com",
+    "extra": {
+      "user_type": "existing",
+      "email_enrolled": true,
+      "email_verified": true,
+      "phone_masked": "******4321"
+    },
+    "media": {},
+    "email": "jane.doe@example.com"
+  },
+  {
+    "status": "Error",
+    "reason": "GitHub's signup form is behind a bot challenge, and the address is not on any public profile",
+    "site_name": "Github",
+    "category": "Dev",
+    "url": "",
+    "extra": {},
+    "media": {},
+    "email": "no-such-user-7f3a9c@example.invalid"
+  },
+  {
+    "status": "Not Registered",
+    "reason": "",
+    "site_name": "Dropbox",
+    "category": "Other",
+    "url": "https://www.dropbox.com",
+    "extra": {},
+    "media": {},
+    "email": "no-such-user-7f3a9c@example.invalid"
+  },
+  {
+    "status": "Error",
+    "reason": "Unexpected error [400], report it via GitHub issues",
+    "site_name": "Spotify",
+    "category": "Music",
+    "url": "",
+    "extra": {},
+    "media": {},
+    "email": "no-such-user-7f3a9c@example.invalid"
+  },
+  {
+    "status": "Error",
+    "reason": "Rate limited wait for few minutes or use '-d' flag",
+    "site_name": "X (twitter)",
+    "category": "Social",
+    "url": "",
+    "extra": {},
+    "media": {},
+    "email": "no-such-user-7f3a9c@example.invalid"
+  },
+  {
+    "status": "Error",
+    "reason": "Unexpected 400 response body",
+    "site_name": "Instagram",
+    "category": "Social",
+    "url": "",
+    "extra": {},
+    "media": {},
+    "email": "no-such-user-7f3a9c@example.invalid"
+  },
+  {
+    "status": "Not Registered",
+    "reason": "",
+    "site_name": "Pinterest",
+    "category": "Social",
+    "url": "https://pinterest.com",
+    "extra": {},
+    "media": {},
+    "email": "no-such-user-7f3a9c@example.invalid"
+  },
+  {
+    "status": "Not Registered",
+    "reason": "",
+    "site_name": "Gravatar",
+    "category": "Social",
+    "url": "https://gravatar.com",
+    "extra": {},
+    "media": {},
+    "email": "no-such-user-7f3a9c@example.invalid"
+  },
+  {
+    "status": "Error",
+    "reason": "Unknown status: EMAIL_STATUS_INVALID, report is via GitHub issues",
+    "site_name": "Chess.com",
+    "category": "Gaming",
+    "url": "",
+    "extra": {},
+    "media": {},
+    "email": "no-such-user-7f3a9c@example.invalid"
+  },
+  {
+    "status": "Not Registered",
+    "reason": "",
+    "site_name": "Tatacliq",
+    "category": "Shopping",
+    "url": "https://tatadigital.com",
+    "extra": {},
+    "media": {},
+    "email": "no-such-user-7f3a9c@example.invalid"
+  },
+  {
+    "status": "Not Registered",
+    "reason": "",
+    "site_name": "Duolingo",
+    "category": "Learning",
+    "url": "https://duolingo.com",
+    "extra": {},
+    "media": {},
+    "email": "no-such-user-7f3a9c@example.invalid"
+  },
+  {
+    "status": "Error",
+    "reason": "Unknown response reason: invalid identity value",
+    "site_name": "Allen",
+    "category": "Learning",
+    "url": "",
+    "extra": {},
+    "media": {},
+    "email": "no-such-user-7f3a9c@example.invalid"
+  }
+]

@@ -19,7 +19,7 @@ Each container adapter lives in `adapters/<name>/`, where `<name>` matches `[a-z
   ARG TOOL_VERSION=v2.17.0
   ```
 
-- `wrapper.py`: the wrapper, stdlib-only Python. It reads an `AdapterInput` on stdin, writes contract records as JSONL on stdout (header first) and writes the raw tool output to `/artifacts`, declared with an artifact record (ADR-0002, ADR-0016). It maps `ADAPTER_PROXY`, when set, to the tool's own proxy option, keeping it out of argv because the URL may carry credentials. When `ADAPTER_REPLAY` names a file of recorded tool output, it uses that instead of running the tool. Importing it has no side effects: host pytest imports it as `adapters.<name>.wrapper`, and ruff and ty check it like vante's code.
+- `wrapper.py`: the wrapper, stdlib-only Python. It reads an `AdapterInput` on stdin, writes contract records as JSONL on stdout (header first) and writes the raw tool output to `/artifacts`, declared with an artifact record (ADR-0002, ADR-0016). It maps `ADAPTER_PROXY`, when set, to the tool's own proxy option, keeping it out of argv because the URL may carry credentials. When `ADAPTER_REPLAY` names a file of recorded tool output, it uses that instead of running the tool. Importing it has no side effects: host pytest imports it as `adapters.<name>.wrapper` (with `importlib.import_module` when the name has a `-`), and ruff and ty check it like vante's code.
 
 Every adapter has tests in `tests/test_adapter_<name>.py`: golden tests that replay recorded tool output from `tests/fixtures/<name>/` through the wrapper and check the records against vante's contract models and ingest. `tests/fixtures/<name>/smoke.json` drives the image's smoke test in `images.yml`; its format is described above the `smoke` job there.
 

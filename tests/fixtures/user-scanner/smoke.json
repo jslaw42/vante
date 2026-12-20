@@ -1,0 +1,23 @@
+{
+  "replay": "example.json",
+  "input": {
+    "contract_version": "1.2",
+    "inputs": [
+      {
+        "id": "e1",
+        "type": "email",
+        "value": "jane.doe@example.com"
+      },
+      {
+        "id": "e2",
+        "type": "email",
+        "value": "no-such-user-7f3a9c@example.invalid"
+      }
+    ],
+    "settings": {}
+  },
+  "tool": [
+    "/opt/user-scanner/bin/user-scanner",
+    "--version"
+  ]
+}
