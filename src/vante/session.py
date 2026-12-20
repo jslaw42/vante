@@ -79,6 +79,9 @@ from vante.claim_review import (
     endpoint_state,
     endpoints,
     fact_label,
+    merge_outcome,
+    merge_preview_lines,
+    merge_question,
     origin,
     rejected_endpoints,
 )
@@ -122,6 +125,7 @@ from vante.store import (
     Investigation,
     Lead,
     LeadState,
+    MergePreview,
     Store,
     StoredEntity,
     StoreError,
@@ -181,7 +185,11 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
         "/claims [all|confirmed|rejected|<c-id>]",
         "List project claims (proposed by default) or inspect one claim",
     ),
-    ("/confirm", "/confirm <c-id>", "Confirm one proposed claim; it starts no work"),
+    (
+        "/confirm",
+        "/confirm <c-id>",
+        "Confirm one proposed claim (same_as previews the merge first); it starts no work",
+    ),
     ("/reject", "/reject <c-id> [reason]", "Reject one proposed claim with an optional reason"),
     (
         "/usage",
@@ -1474,22 +1482,31 @@ class Session:
         if found is None:
             return True
         claim, every_claim = found
-        if claim.asserts.type is RelationType.SAME_AS:
-            self.echo(
-                f"{claim.id} asserts same_as. Merging needs a preview of both entities, "
-                "which vante doesn't show yet, so it stays proposed.",
-                style="yellow",
-            )
-            return True
         rejected = rejected_endpoints(claim, every_claim)
         if rejected:
             self.echo(f"{claim.id} is {blocked_reason(rejected)}.", style="red")
             return True
+        merge: MergePreview | None = None
+        if claim.asserts.type is RelationType.SAME_AS:
+            merge = await self._approved_merge(claim)
+            if merge is None:
+                return True
         try:
             async with self.store.write() as tx:
-                confirmed = await tx.confirm_claim(claim.id, investigation=self.investigation)
+                # The store refuses the merge unless the store still matches the preview.
+                confirmed = await tx.confirm_claim(
+                    claim.id, investigation=self.investigation, merge=merge
+                )
         except StoreError as error:
-            self.echo(f"{claim.id}: {error}", style="red")
+            again = f"; run /confirm {claim.id} to review it again" if merge else ""
+            self.echo(f"{claim.id}: {error}{again}", style="red")
+            return True
+        if merge is not None:
+            self.echo(
+                f"Confirmed {confirmed.id} in {self.investigation}: {merge_outcome(merge)}. "
+                "Confirming adds no seed and starts no work.",
+                style="green",
+            )
             return True
         summary = await self._assertion(confirmed, every_claim)
         self.echo(
@@ -1498,6 +1515,25 @@ class Session:
             style="green",
         )
         return True
+
+    async def _approved_merge(self, claim: Claim) -> MergePreview | None:
+        """Preview the merge a same_as claim makes and ask for a second, explicit yes.
+
+        Returns the approved preview, or `None` after saying why nothing was written.
+        """
+        try:
+            preview = await self.store.merge_preview(claim.id)
+        except StoreError as error:
+            self.echo(f"{claim.id}: {error}", style="red")
+            return None
+        for line in merge_preview_lines(claim, preview):
+            self.echo(_redact(line), style="yellow")
+        if not await self._ask(
+            _redact(merge_question(claim, preview)), default=False, drop_typeahead=True
+        ):
+            self.echo(f"Merge cancelled; {claim.id} stays proposed and nothing changed.")
+            return None
+        return preview
 
     async def _cmd_reject(self, args: list[str]) -> bool:
         if not args:

@@ -108,44 +108,23 @@ async def test_confirm_in_another_investigation_records_it_and_starts_no_work(
     assert f"in acme · fact {jane.fact}" in shown
 
 
-async def test_confirm_refuses_a_blocked_relation_and_a_same_as_merge_without_writing(
-    tmp_path: Path,
-) -> None:
+async def test_confirm_refuses_a_blocked_relation_without_writing(tmp_path: Path) -> None:
     project = await setup_project(tmp_path)
     claims = await proposed_claims(project)
-    async with await Store.open(project) as store, store.write() as tx:
-        alias = await tx.propose_claim(
-            Entity(type=EntityType.PERSON, value="J. Doe"),
-            investigation="acme",
-            confidence=0.6,
-            rationale="initial",
-            evidence=[claims.said],
-        )
-        await tx.confirm_claim(alias.id, investigation="acme")
-        same = await tx.propose_claim(
-            Relation(RelationType.SAME_AS, claims.jane, alias.id),
-            investigation="acme",
-            confidence=0.3,
-            rationale="maybe",
-            evidence=[claims.said],
-        )
 
     out = await review(
         project,
-        f"/confirm {claims.jane}\n/reject {claims.acme_corp}\n"
-        f"/confirm {claims.employed_by}\n/confirm {same.id}\n",
+        f"/confirm {claims.jane}\n/reject {claims.acme_corp}\n/confirm {claims.employed_by}\n",
     )
 
     assert (
         f"{claims.employed_by} is blocked: endpoint {claims.acme_corp} was rejected, "
         "so this relation can't be confirmed." in out
     )
-    assert f"{same.id} asserts same_as. Merging needs a preview" in out
     async with await Store.open(project) as store:
         assert (await store.get_claim(claims.employed_by)).status is ClaimStatus.PROPOSED
-        assert (await store.get_claim(same.id)).status is ClaimStatus.PROPOSED
         decided = {e.subject for e in await store.audit_log() if e.action.startswith("claim_")}
-    assert decided == {alias.id, claims.jane, claims.acme_corp}
+    assert decided == {claims.jane, claims.acme_corp}
 
 
 async def test_decisions_need_exactly_one_known_claim_id(tmp_path: Path) -> None:

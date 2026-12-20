@@ -33,6 +33,7 @@ from vante.store.models import (
     Investigation,
     Lead,
     LeadState,
+    MergePreview,
     Relation,
     SeedAddition,
     StoredEntity,
@@ -554,9 +555,15 @@ def confirm_claim(
     investigation: str,
     note: str | None,
     redactor: Redactor,
+    merge: MergePreview | None = None,
 ) -> Claim:
-    """Make a proposed claim a fact, resting on its evidence plus the analyst's confirmation."""
+    """Make a proposed claim a fact, resting on its evidence plus the analyst's confirmation.
+
+    A same_as claim merges only against `merge`, the preview the analyst approved, and
+    only while it still matches the store.
+    """
     claim = _proposed_claim(conn, claim_id)
+    _check_merge(conn, claim, merge)
     description = f"confirmed {claim.id}"
     if note is not None and note.strip():
         description += f": {note}"
@@ -605,6 +612,53 @@ def confirm_claim(
         },
     )
     return decided
+
+
+def merge_preview(conn: sqlite3.Connection, claim_id: VanteId) -> MergePreview:
+    """What confirming the proposed same_as claim would merge, without writing anything."""
+    claim = _proposed_claim(conn, claim_id)
+    asserts = claim.asserts
+    if not isinstance(asserts, Relation) or asserts.type is not RelationType.SAME_AS:
+        raise StoreError(f"{claim.id} is not a same_as claim, so it merges nothing")
+    ends = sorted(
+        _rows.resolve(conn, _rows.number(_confirmed_endpoint(conn, end), IdKind.ENTITY))
+        for end in (asserts.source, asserts.target)
+    )
+    survivor = _rows.entity(conn, ends[0])
+    merged = None if ends[0] == ends[1] else _rows.entity(conn, ends[1])
+    if merged is not None and not is_allowed_relation(
+        RelationType.SAME_AS, survivor.type, merged.type, in_claim=True
+    ):
+        raise StoreError(
+            f"same_as can't merge {survivor.id} ({survivor.type}) and {merged.id} "
+            f"({merged.type}): only two soft entities of one type merge"
+        )
+    gained = (*(merged.evidence if merged else ()), *claim.evidence)
+    return MergePreview(
+        claim=claim.id,
+        survivor=survivor,
+        merged=merged,
+        evidence=tuple(e for e in dict.fromkeys(gained) if e not in survivor.evidence),
+        relations=() if merged is None else tuple(_rows.relations_of(conn, ends[1])),
+    )
+
+
+def _check_merge(conn: sqlite3.Connection, claim: Claim, merge: MergePreview | None) -> None:
+    """Refuse a same_as confirmation unless `merge` is its current preview, before any write."""
+    if claim.asserts.type is not RelationType.SAME_AS:
+        if merge is not None:
+            raise StoreError(f"{claim.id} is not a same_as claim, so it merges nothing")
+        return
+    if merge is None:
+        raise StoreError(
+            f"confirming {claim.id} merges two entities; pass the merge preview the analyst "
+            "approved"
+        )
+    if merge != merge_preview(conn, claim.id):
+        raise StoreError(
+            f"the merge {claim.id} asserts changed since it was previewed; "
+            "preview it again before confirming"
+        )
 
 
 def _relation_text(relation: StoredRelation | None) -> str | None:

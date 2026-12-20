@@ -8,7 +8,7 @@ from collections.abc import Mapping
 
 from vante.export import format_timestamp
 from vante.schema import Entity, IdKind, VanteId
-from vante.store import AuditEntry, Claim, ClaimStatus, Relation, StoredEntity
+from vante.store import AuditEntry, Claim, ClaimStatus, MergePreview, Relation, StoredEntity
 
 UNKNOWN_ORIGIN = "unknown"
 """Shown for a claim stored before vante recorded its originating investigation."""
@@ -136,3 +136,49 @@ def blocked_claims(claim: VanteId, claims: Mapping[VanteId, Claim]) -> list[Vant
         for other in claims.values()
         if other.status is ClaimStatus.PROPOSED and claim in endpoints(other)
     ]
+
+
+def merge_preview_lines(claim: Claim, preview: MergePreview) -> list[str]:
+    """What confirming a same_as claim would merge, one line per effect (ADR-0017)."""
+    asserts = claim.asserts
+    if not isinstance(asserts, Relation):
+        raise TypeError(f"{claim.id} claims an entity; only a same_as claim has a merge preview")
+    survivor = preview.survivor
+    lines = [f"{claim.id} asserts {asserts.source} same_as {asserts.target}. Confirming it:"]
+    if preview.merged is None:
+        lines.append(f"  Nothing to merge: both are already {_entity_label(survivor)}")
+        return lines
+    merged = preview.merged
+    lines += [
+        f"  Keeps {_entity_label(survivor)}, the oldest ID",
+        f"  Merges {_entity_label(merged)}; {merged.id} will redirect to {survivor.id}",
+        f"  Evidence {survivor.id} gains: " + (", ".join(map(str, preview.evidence)) or "none"),
+    ]
+    for relation in preview.relations:
+        source = survivor.id if relation.source == merged.id else relation.source
+        target = survivor.id if relation.target == merged.id else relation.target
+        kind = relation.type.value
+        before = f"{relation.source} {kind} {relation.target}"
+        lines.append(f"  Relation {before} becomes {source} {kind} {target}")
+    if not preview.relations:
+        lines.append(f"  No relations of {merged.id} move")
+    return lines
+
+
+def merge_question(claim: Claim, preview: MergePreview) -> str:
+    """The yes/no question that confirms a previewed merge."""
+    if preview.merged is None:
+        return f"Confirm {claim.id}? [y/N] "
+    return f"Merge {preview.merged.id} into {preview.survivor.id} and confirm {claim.id}? [y/N] "
+
+
+def merge_outcome(preview: MergePreview) -> str:
+    """What a confirmed merge did to entity IDs."""
+    if preview.merged is None:
+        return f"nothing left to merge, fact {preview.survivor.id}"
+    merged, survivor = preview.merged.id, preview.survivor.id
+    return f"merged {merged} into {survivor}; {merged} now redirects to {survivor}"
+
+
+def _entity_label(entity: StoredEntity) -> str:
+    return f"{entity.id} ({entity.type.value}: {entity.value})"

@@ -80,7 +80,9 @@ async def merge(store: Store, survivor: str, merged: str, evidence: VanteId) -> 
             rationale="same person",
             evidence=[evidence],
         )
-        await tx.confirm_claim(claim.id, investigation=INVESTIGATION)
+        await tx.confirm_claim(
+            claim.id, investigation=INVESTIGATION, merge=await tx.merge_preview(claim.id)
+        )
 
 
 async def test_find_entities_matches_a_case_insensitive_substring(

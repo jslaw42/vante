@@ -583,7 +583,9 @@ async def test_confirming_same_as_merges_into_the_older_entity(store: Store) -> 
     claim = await propose(store, Relation(RelationType.SAME_AS, jd.id, jane.id), page)
 
     async with store.write() as tx:
-        confirmed = await tx.confirm_claim(claim.id, investigation=INVESTIGATION)
+        confirmed = await tx.confirm_claim(
+            claim.id, investigation=INVESTIGATION, merge=await tx.merge_preview(claim.id)
+        )
 
     assert confirmed.fact == jane.id
     survivor = await store.get_entity(jane.id)
@@ -613,9 +615,15 @@ async def test_a_merged_away_id_keeps_resolving_after_later_merges(store: Store)
     also = await propose(store, Relation(RelationType.SAME_AS, three.id, one.id), page)
 
     async with store.write() as tx:
-        await tx.confirm_claim(first.id, investigation=INVESTIGATION)
-        await tx.confirm_claim(later.id, investigation=INVESTIGATION)
-        redundant = await tx.confirm_claim(also.id, investigation=INVESTIGATION)
+        await tx.confirm_claim(
+            first.id, investigation=INVESTIGATION, merge=await tx.merge_preview(first.id)
+        )
+        await tx.confirm_claim(
+            later.id, investigation=INVESTIGATION, merge=await tx.merge_preview(later.id)
+        )
+        redundant = await tx.confirm_claim(
+            also.id, investigation=INVESTIGATION, merge=await tx.merge_preview(also.id)
+        )
 
     assert redundant.fact == one.id
     for merged in (two, three):
@@ -631,7 +639,9 @@ async def test_a_pending_claim_on_a_merged_away_entity_follows_the_redirect(stor
     employed = await propose(store, Relation(RelationType.EMPLOYED_BY, jd.id, acme.id), page)
 
     async with store.write() as tx:
-        await tx.confirm_claim(same.id, investigation=INVESTIGATION)
+        await tx.confirm_claim(
+            same.id, investigation=INVESTIGATION, merge=await tx.merge_preview(same.id)
+        )
         confirmed = await tx.confirm_claim(employed.id, investigation=INVESTIGATION)
 
     assert isinstance(confirmed.fact, StoredRelation)
@@ -659,7 +669,9 @@ async def test_a_snapshot_holds_the_whole_knowledge_base(store: Store) -> None:
             rationale="same photo",
             evidence=[run],
         )
-        same = await tx.confirm_claim(same.id, investigation=INVESTIGATION)
+        same = await tx.confirm_claim(
+            same.id, investigation=INVESTIGATION, merge=await tx.merge_preview(same.id)
+        )
         open_claim = await tx.propose_claim(
             Entity(type=EntityType.EMAIL, value="jane@acme.com"),
             investigation=INVESTIGATION,
@@ -687,7 +699,9 @@ async def test_same_as_between_ids_of_one_entity_is_refused(store: Store) -> Non
     page = await analyst_input(store, "page capture")
     same = await propose(store, Relation(RelationType.SAME_AS, jane.id, jd.id), page)
     async with store.write() as tx:
-        await tx.confirm_claim(same.id, investigation=INVESTIGATION)
+        await tx.confirm_claim(
+            same.id, investigation=INVESTIGATION, merge=await tx.merge_preview(same.id)
+        )
 
     async with store.write() as tx:
         with pytest.raises(StoreError, match="already"):

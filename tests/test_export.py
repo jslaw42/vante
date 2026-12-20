@@ -204,7 +204,7 @@ async def test_a_confirmed_same_as_leaves_a_redirect_and_claims_carry_their_stat
             rationale="same photo",
             evidence=[v1],
         )
-        await tx.confirm_claim(same.id, investigation="acme")
+        await tx.confirm_claim(same.id, investigation="acme", merge=await tx.merge_preview(same.id))
         employed = await tx.propose_claim(
             Relation(RelationType.EMPLOYED_BY, e2, e3, {"role": "CFO"}),
             investigation="acme",

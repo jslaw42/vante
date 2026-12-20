@@ -97,7 +97,9 @@ async def test_a_seed_merged_into_another_entity_is_listed_as_the_surviving_enti
             rationale="same photo",
             evidence=[evidence],
         )
-        await tx.confirm_claim(claim.id, investigation=INVESTIGATION)
+        await tx.confirm_claim(
+            claim.id, investigation=INVESTIGATION, merge=await tx.merge_preview(claim.id)
+        )
 
     seeds = await store.seeds(INVESTIGATION)
 
@@ -197,7 +199,9 @@ async def test_seeding_through_a_redirect_adds_nothing_to_the_survivor(store: St
             rationale="same photo",
             evidence=[evidence],
         )
-        await tx.confirm_claim(claim.id, investigation=INVESTIGATION)
+        await tx.confirm_claim(
+            claim.id, investigation=INVESTIGATION, merge=await tx.merge_preview(claim.id)
+        )
     evidence_before = await store.list_evidence()
 
     for seed in (newer.id, older.id):
@@ -223,7 +227,9 @@ async def test_seeding_an_old_id_when_only_the_survivor_is_a_seed_adds_nothing(
             rationale="same photo",
             evidence=[evidence],
         )
-        await tx.confirm_claim(claim.id, investigation=INVESTIGATION)
+        await tx.confirm_claim(
+            claim.id, investigation=INVESTIGATION, merge=await tx.merge_preview(claim.id)
+        )
 
     _, added = await seeded(store, newer.id)
     assert not added

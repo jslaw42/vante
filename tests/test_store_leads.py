@@ -256,7 +256,9 @@ async def test_lead_subjects_follow_entity_merge_redirects(store: Store) -> None
             rationale="same person",
             evidence=[ev],
         )
-        await tx.confirm_claim(claim.id, investigation=INVESTIGATION)
+        await tx.confirm_claim(
+            claim.id, investigation=INVESTIGATION, merge=await tx.merge_preview(claim.id)
+        )
 
     fetched = await store.get_lead(lead.id)
     assert fetched.subjects == (older, org)

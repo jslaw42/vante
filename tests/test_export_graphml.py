@@ -242,7 +242,9 @@ async def test_confirmed_same_as_merges_entities_relations_and_seeds_and_exclude
             rationale="same person",
             evidence=[v4],
         )
-        await tx.confirm_claim(same.id, investigation="second")
+        await tx.confirm_claim(
+            same.id, investigation="second", merge=await tx.merge_preview(same.id)
+        )
         await tx.propose_claim(
             Entity(type=EntityType.EMAIL, value="jane@acme.com"),
             investigation="second",

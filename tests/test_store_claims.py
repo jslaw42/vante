@@ -188,7 +188,7 @@ async def test_a_retry_names_a_merged_entity_through_its_redirect(store: Store) 
     )
     same = await propose(store, Relation(RelationType.SAME_AS, jane.id, j_doe.id), [said])
     async with store.write() as tx:
-        await tx.confirm_claim(same.id, investigation=ACME)
+        await tx.confirm_claim(same.id, investigation=ACME, merge=await tx.merge_preview(same.id))
 
     retried = await propose(
         store, Relation(RelationType.EMPLOYED_BY, jane.id, acme.id), [said], key="toolu_01"

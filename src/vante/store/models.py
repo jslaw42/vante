@@ -152,6 +152,29 @@ class StoredRelation:
     evidence: tuple[VanteId, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class MergePreview:
+    """What confirming the same_as `claim` would do (ADR-0017), for the analyst to approve.
+
+    `survivor` is the older entity, which keeps its ID. `merged` is the entity whose ID
+    becomes a redirect to it, or `None` when earlier merges already made them one.
+    `evidence` is what the survivor gains: the merged entity's evidence and the claim's.
+    `relations` are the merged entity's relations, which move to the survivor.
+    Confirming checks this preview against the store and refuses if it changed.
+    """
+
+    claim: VanteId
+    survivor: StoredEntity
+    merged: StoredEntity | None
+    evidence: tuple[VanteId, ...]
+    relations: tuple[StoredRelation, ...]
+
+    @property
+    def redirect(self) -> tuple[VanteId, VanteId] | None:
+        """The merged-away ID and the surviving ID it will resolve to, if anything merges."""
+        return None if self.merged is None else (self.merged.id, self.survivor.id)
+
+
 class ClaimStatus(StrEnum):
     """Where a claim is in its life: proposed, then confirmed or rejected by the analyst."""
 

@@ -30,6 +30,7 @@ from vante.store.models import (
     Investigation,
     Lead,
     LeadState,
+    MergePreview,
     Relation,
     SeedAddition,
     Snapshot,
@@ -177,7 +178,12 @@ class Transaction:
         )
 
     async def confirm_claim(
-        self, claim: VanteId, *, investigation: str, note: str | None = None
+        self,
+        claim: VanteId,
+        *,
+        investigation: str,
+        note: str | None = None,
+        merge: MergePreview | None = None,
     ) -> Claim:
         """Confirm a proposed claim, making what it asserts a fact. Returns the confirmed claim.
 
@@ -186,14 +192,23 @@ class Transaction:
         claimed hard identifier that is already known merges into the known
         entity. A claimed relation needs any claimed endpoints confirmed first.
         Confirming `same_as` merges the two entities; the older one survives
-        and the other's ID redirects to it. Callers must obtain explicit analyst
-        confirmation of the merge preview before confirming a same_as claim.
+        and the other's ID redirects to it. It needs `merge`, the `merge_preview`
+        the analyst explicitly approved, and fails without writing unless that
+        preview still matches the store. Any other claim takes no `merge`.
         """
         return await self._run(
             lambda conn: _writes.confirm_claim(
-                conn, self._artifacts, claim, investigation, note, self._redactor
+                conn, self._artifacts, claim, investigation, note, self._redactor, merge
             )
         )
+
+    async def merge_preview(self, claim: VanteId) -> MergePreview:
+        """What confirming the proposed same_as `claim` would merge, as this transaction sees it.
+
+        Raises `StoreError` if the claim isn't a proposed same_as or an endpoint's own
+        claim isn't confirmed.
+        """
+        return await self._run(lambda conn: _writes.merge_preview(conn, claim))
 
     async def reject_claim(
         self, claim: VanteId, *, investigation: str, reason: str | None = None
@@ -614,6 +629,16 @@ class Store:
         return await self._read(
             lambda conn: _rows.proposed_claim(conn, investigation, proposal_key)
         )
+
+    async def merge_preview(self, claim: VanteId) -> MergePreview:
+        """What confirming the proposed same_as `claim` would merge (ADR-0017).
+
+        Show it to the analyst and pass it to `Transaction.confirm_claim` once they
+        approve; confirming refuses a preview the store has since moved past. Raises
+        `StoreError` if the claim isn't a proposed same_as or an endpoint's own claim
+        isn't confirmed.
+        """
+        return await self._read(lambda conn: _writes.merge_preview(conn, claim))
 
     async def claim_decision(self, claim: VanteId) -> AuditEntry | None:
         """The audit entry of the analyst's decision on `claim`.

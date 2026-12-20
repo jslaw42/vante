@@ -376,7 +376,9 @@ def test_graph_handles_cycles_and_merged_entity_redirects(project: Path) -> None
                 rationale="same person",
                 evidence=[v1],
             )
-            await tx.confirm_claim(merge.id, investigation="acme")
+            await tx.confirm_claim(
+                merge.id, investigation="acme", merge=await tx.merge_preview(merge.id)
+            )
 
     asyncio.run(seed_cycle_and_merge())
 

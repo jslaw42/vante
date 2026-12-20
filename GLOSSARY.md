@@ -91,6 +91,10 @@ _Avoid_: Dedupe, link, resolve
 What a merge leaves behind: the merged-away entity's vante ID keeps resolving to the surviving entity, so earlier citations of it still work.
 _Avoid_: Alias, tombstone, forward
 
+**Merge preview**:
+What confirming a `same_as` claim would do, shown before the analyst answers a second yes/no question: both entities, the surviving (oldest) ID, the redirect, and the evidence and relations that move. The merge commits only while the store still matches the preview the analyst approved.
+_Avoid_: Diff, dry run
+
 **Audit log**:
 The append-only record of who did what in a project and when: an analyst, an auto-approve policy, the lead agent, the blackboard or vante itself, creating investigations, deciding claims, changing leads and changing policies.
 _Avoid_: History, event log, journal

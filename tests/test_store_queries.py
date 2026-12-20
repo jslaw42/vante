@@ -56,7 +56,9 @@ async def test_list_entities_returns_current_entities_oldest_first_and_excludes_
             rationale="same person",
             evidence=[evidence],
         )
-        await tx.confirm_claim(merge.id, investigation=INVESTIGATION)
+        await tx.confirm_claim(
+            merge.id, investigation=INVESTIGATION, merge=await tx.merge_preview(merge.id)
+        )
 
     listed = await store.list_entities()
 
@@ -258,7 +260,9 @@ async def test_neighbors_handles_cycles_and_follows_merged_entity_redirects(
             rationale="same",
             evidence=[evidence],
         )
-        await tx.confirm_claim(merge.id, investigation=INVESTIGATION)
+        await tx.confirm_claim(
+            merge.id, investigation=INVESTIGATION, merge=await tx.merge_preview(merge.id)
+        )
 
     cycle = await store.neighbors(a.id, depth=5)
     assert [e.id for e in cycle.entities] == [a.id, b.id, p1.id]
@@ -323,7 +327,9 @@ async def test_graph_snapshot_returns_current_entities_and_filtered_relations(
             rationale="same",
             evidence=[evidence],
         )
-        await tx.confirm_claim(merge.id, investigation=INVESTIGATION)
+        await tx.confirm_claim(
+            merge.id, investigation=INVESTIGATION, merge=await tx.merge_preview(merge.id)
+        )
         # Unconfirmed claim must not appear in graph_snapshot.
         await tx.propose_claim(
             Relation(RelationType.ALIAS_OF, d.id, d.id),

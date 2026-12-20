@@ -126,7 +126,9 @@ async def test_a_tool_answers_for_the_surviving_entity_after_a_merge(store: Stor
             rationale="same person",
             evidence=[evidence],
         )
-        await tx.confirm_claim(claim.id, investigation=INVESTIGATION)
+        await tx.confirm_claim(
+            claim.id, investigation=INVESTIGATION, merge=await tx.merge_preview(claim.id)
+        )
     neighbors = by_name(langchain_tools(AgentTools(store, INVESTIGATION)))["neighbors"]
 
     answer = json.loads(
