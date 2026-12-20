@@ -10,7 +10,13 @@ from fake_containers import DAEMON_DOWN, FakeContainerCli
 
 from vante.adapters.base import AdapterManifest, InputEntity
 from vante.adapters.registry import Registry, load_registry
-from vante.blackboard import Blackboard, finish_lead, load_blackboard, propose_lead
+from vante.blackboard import (
+    Blackboard,
+    finish_lead,
+    load_blackboard,
+    propose_lead,
+    scope_refusal,
+)
 from vante.config import AutoApprovePolicy, BlackboardSettings, Config
 from vante.container_runner import Completed
 from vante.ingest import AdapterRunMetadata, AdapterRunSummary, ingest
@@ -54,6 +60,7 @@ def specialist(name: str, *adapters: str) -> Specialist:
 async def blackboard(
     *,
     policy: AutoApprovePolicy = AutoApprovePolicy.OFF,
+    allow_active: bool = False,
     max_depth: int = 2,
     specialists: tuple[str, ...] | None = None,
     catalog: dict[str, Specialist] | None = None,
@@ -63,6 +70,7 @@ async def blackboard(
     """The blackboard over `catalog` (default: the built-in specialists) and `registry`."""
     config = Config(
         auto_approve=policy,
+        allow_active=allow_active,
         blackboard=BlackboardSettings(max_depth=max_depth),
         specialists=specialists,
     )
@@ -622,3 +630,83 @@ async def test_container_only_specialist_proposes_nothing_without_runtime(
     await run_in_lead(store, tmp_path, lead, "dns", domain("www.example.com"))
     finished = await finish_lead(store, lead.id, board, report="done")
     assert [proposal.specialist for proposal in finished.proposals] == ["infra-mapper"]
+
+
+@pytest.mark.parametrize(
+    ("policy", "scope", "allow_active", "approved"),
+    [
+        (AutoApprovePolicy.OFF, Scope.PASSIVE, False, False),
+        (AutoApprovePolicy.OFF, Scope.ACTIVE, True, False),
+        (AutoApprovePolicy.PASSIVE, Scope.PASSIVE, False, True),
+        (AutoApprovePolicy.PASSIVE, Scope.ACTIVE, True, False),
+        (AutoApprovePolicy.ON, Scope.PASSIVE, False, True),
+        (AutoApprovePolicy.ON, Scope.ACTIVE, False, False),
+        (AutoApprovePolicy.ON, Scope.ACTIVE, True, True),
+    ],
+)
+async def test_the_policy_approves_only_within_the_investigation_scope(
+    store: Store, policy: AutoApprovePolicy, scope: Scope, allow_active: bool, approved: bool
+) -> None:
+    subject = await add_seed(store, "example.com")
+
+    async with store.write() as tx:
+        lead = await propose_lead(
+            tx,
+            INVESTIGATION,
+            specialist="infra-mapper",
+            subjects=[subject],
+            rationale="map it",
+            scope=scope,
+            proposed_by=Actor.LEAD_AGENT,
+            depth=0,
+            policy=policy,
+            allow_active=allow_active,
+        )
+
+    assert (lead.state is LeadState.APPROVED) is approved
+
+
+def test_only_active_leads_outside_a_passive_investigation_are_refused() -> None:
+    assert scope_refusal(Scope.PASSIVE, allow_active=False) is None
+    assert scope_refusal(Scope.ACTIVE, allow_active=True) is None
+    reason = scope_refusal(Scope.ACTIVE, allow_active=False)
+    assert reason is not None
+    assert "allow_active = true" in reason
+
+
+async def test_under_on_an_unavailable_active_adapter_keeps_a_passive_investigations_lead(
+    store: Store, tmp_path: Path
+) -> None:
+    seeds = await add_seeds(store, domain("example.com"))
+    board = await blackboard(
+        policy=AutoApprovePolicy.ON,
+        catalog={"mapper": specialist("mapper", "dns", "subfinder")},
+        registry=active_subfinder_registry(tmp_path),
+        containers=FakeContainerCli(not_installed=True),
+    )
+
+    async with store.write() as tx:
+        (lead,) = await board.propose_for_seeds(tx, INVESTIGATION, seeds)
+
+    assert lead.scope is Scope.ACTIVE
+    assert lead.state is LeadState.PROPOSED
+
+
+async def test_under_on_an_investigation_allowing_active_approves_an_active_lead(
+    store: Store, tmp_path: Path
+) -> None:
+    seeds = await add_seeds(store, domain("example.com"))
+    board = await blackboard(
+        policy=AutoApprovePolicy.ON,
+        allow_active=True,
+        catalog={"mapper": specialist("mapper", "dns", "subfinder")},
+        registry=active_subfinder_registry(tmp_path),
+    )
+
+    async with store.write() as tx:
+        (lead,) = await board.propose_for_seeds(tx, INVESTIGATION, seeds)
+
+    assert lead.scope is Scope.ACTIVE
+    assert lead.state is LeadState.APPROVED
+    log = await store.audit_log(INVESTIGATION)
+    assert log[-1].details["policy"] == "on"

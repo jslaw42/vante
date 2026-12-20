@@ -36,7 +36,7 @@ from vante.agents.specialist import (
     thread_id,
 )
 from vante.approvals import ProviderGate, provider_use, trusted_providers
-from vante.blackboard import Blackboard, FinishedLead, finish_lead
+from vante.blackboard import Blackboard, FinishedLead, finish_lead, hold_reason
 from vante.config import AutoApprovePolicy, Config, ModelRole, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli, PullError
 from vante.progress import JobProgress
@@ -47,7 +47,9 @@ from vante.specialists import (
     SessionPulls,
     Specialist,
     SpecialistCapabilities,
+    bundled_specialists,
     specialist_capabilities,
+    specialist_scope,
 )
 from vante.store import Actor, Lead, LeadState, Store, UnknownIdError
 from vante.tools import SettingSource, pull_image
@@ -58,6 +60,16 @@ type OnLeadError = Callable[[VanteId, BaseException], None]
 
 class LeadDispatchError(Exception):
     """A lead cannot be dispatched (unknown lead ID or not in `approved` state)."""
+
+
+class LeadHeldError(LeadDispatchError):
+    """An approved lead went back to `proposed` before it started, because the investigation
+    scope doesn't permit it or its specialist's scope widened since approval (ADR-0031)."""
+
+    def __init__(self, lead: VanteId, reason: str) -> None:
+        super().__init__(f"held {lead} for review: {reason}")
+        self.lead = lead
+        self.reason = reason
 
 
 class LeadDispatcher:
@@ -249,6 +261,8 @@ class LeadDispatcher:
 
             effective_config, cli, source = self._context(lead.investigation)
             sync_redactor(effective_config)
+            # Before anything is pulled, asked or run: the scope as it is now (ADR-0031).
+            await self._hold_out_of_scope(lead, effective_config)
             caps_list, pull_error = await self._prepare_capabilities(
                 lead, effective_config, cli, source
             )
@@ -290,6 +304,7 @@ class LeadDispatcher:
                     specialists=caps_list,
                     policy=policy,
                     max_depth=effective_config.blackboard.max_depth,
+                    allow_active=effective_config.allow_active,
                 )
                 finished = await finish_lead(
                     self._store,
@@ -311,6 +326,26 @@ class LeadDispatcher:
                 if inspect.isawaitable(callback_result):
                     await callback_result
             return finished
+
+    async def _hold_out_of_scope(self, lead: Lead, config: Config) -> None:
+        """Hold `lead` for review and raise `LeadHeldError` if it may not start (ADR-0031).
+
+        The scope comes from the manifests of the specialist's whole allowlist, so classifying
+        it checks no container image.
+        """
+        catalog = (
+            bundled_specialists(self._registry) if self._specialists is None else self._specialists
+        )
+        specialist = catalog.get(lead.specialist)
+        if specialist is None:
+            return  # An unknown specialist fails the lead without running anything.
+        current = specialist_scope(specialist, self._registry)
+        reason = hold_reason(lead, current, allow_active=config.allow_active)
+        if reason is None:
+            return
+        async with self._store.write() as tx:
+            await tx.hold_lead(lead.id, scope=current, reason=reason)
+        raise LeadHeldError(lead.id, process_redactor().redact_text(reason))
 
     async def _prepare_capabilities(
         self, lead: Lead, config: Config, cli: ContainerCli, source: SettingSource

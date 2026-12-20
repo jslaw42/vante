@@ -17,7 +17,7 @@ would be deeper than ``blackboard.max_depth``. So a failed lead that is retried 
 what its failed attempt didn't, and a dismissed lead's subjects stay dismissed.
 
 Every lead, whoever proposes it, is created through `propose_lead`, which applies the
-auto-approve policy in the same transaction.
+auto-approve policy in the same transaction, within the investigation scope (ADR-0031).
 """
 
 from collections import Counter
@@ -32,18 +32,53 @@ from vante.specialists import Specialist, SpecialistCapabilities, specialist_cap
 from vante.store import Actor, Lead, LeadState, Store, StoredEntity, Transaction
 from vante.tools import SettingSource
 
+ALLOW_ACTIVE_HINT = "set allow_active = true in this investigation's vante.toml to permit it"
 
-def auto_approves(policy: AutoApprovePolicy, scope: Scope) -> bool:
+
+def scope_refusal(scope: Scope, *, allow_active: bool) -> str | None:
+    """Why the investigation scope doesn't permit a lead of `scope`, or `None` when it does.
+
+    The one place the investigation scope is decided (ADR-0031), for approval by the policy
+    or the analyst, manual runs and dispatch alike.
+    """
+    if scope is Scope.ACTIVE and not allow_active:
+        return f"active scope isn't permitted in this investigation ({ALLOW_ACTIVE_HINT})"
+    return None
+
+
+def hold_reason(lead: Lead, current: Scope, *, allow_active: bool) -> str | None:
+    """Why an approved `lead` must go back for review before it starts, or `None` to start it.
+
+    `current` is its specialist's scope now. A lead approved as passive whose specialist has
+    since become active is held even when the investigation permits active scope: nobody
+    approved the wider collection (ADR-0031).
+    """
+    refusal = scope_refusal(current, allow_active=allow_active)
+    if lead.scope is Scope.PASSIVE and current is Scope.ACTIVE:
+        since = "proposed" if lead.state is LeadState.PROPOSED else "approved"
+        widened = (
+            f"specialist {lead.specialist!r} widened from passive to active scope since "
+            f"{lead.id} was {since}; review it again"
+        )
+        return widened if refusal is None else f"{widened}; {refusal}"
+    return refusal
+
+
+def auto_approves(policy: AutoApprovePolicy, scope: Scope, *, allow_active: bool) -> bool:
     """Whether `policy` approves a lead of `scope` as soon as it is proposed.
 
     The one place the decision is made, for leads from the blackboard, the lead agent and
-    the analyst alike.
+    the analyst alike. No policy approves a lead outside the investigation scope.
     """
+    if scope_refusal(scope, allow_active=allow_active) is not None:
+        return False
     match policy:
         case AutoApprovePolicy.OFF:
             return False
         case AutoApprovePolicy.PASSIVE:
             return scope is Scope.PASSIVE
+        case AutoApprovePolicy.ON:
+            return True
 
 
 async def propose_lead(
@@ -57,10 +92,12 @@ async def propose_lead(
     proposed_by: Actor,
     depth: int,
     policy: AutoApprovePolicy,
+    allow_active: bool = False,
 ) -> Lead:
     """Create a proposed lead and, if `policy` approves it, approve it as `auto_approve`.
 
-    Both steps and their audit entries are written in `tx`.
+    `allow_active` is the investigation scope: a lead outside it stays proposed. Both steps
+    and their audit entries are written in `tx`.
     """
     lead = await tx.create_lead(
         investigation,
@@ -71,7 +108,7 @@ async def propose_lead(
         proposed_by=proposed_by,
         depth=depth,
     )
-    if not auto_approves(policy, lead.scope):
+    if not auto_approves(policy, lead.scope, allow_active=allow_active):
         return lead
     return await tx.transition_lead(
         lead.id, LeadState.APPROVED, actor=Actor.AUTO_APPROVE, details={"policy": policy.value}
@@ -87,6 +124,8 @@ class Blackboard:
     policy: AutoApprovePolicy
     max_depth: int
     """The deepest lead the blackboard proposes; seeds are depth 0."""
+    allow_active: bool = False
+    """The investigation scope: whether it includes active leads (ADR-0031)."""
 
     @classmethod
     def from_config(
@@ -97,6 +136,7 @@ class Blackboard:
             specialists=specialists,
             policy=config.auto_approve,
             max_depth=config.blackboard.max_depth,
+            allow_active=config.allow_active,
         )
 
     async def propose_for_seeds(
@@ -168,6 +208,7 @@ class Blackboard:
                 proposed_by=Actor.BLACKBOARD,
                 depth=depth,
                 policy=self.policy,
+                allow_active=self.allow_active,
             )
             proposed.append(lead)
         return proposed

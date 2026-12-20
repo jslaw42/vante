@@ -6,6 +6,7 @@ from vante.specialists.capabilities import (
     SessionPulls,
     SpecialistCapabilities,
     specialist_capabilities,
+    specialist_scope,
 )
 from vante.specialists.definition import (
     DEFAULT_MAX_STEPS,
@@ -32,4 +33,5 @@ __all__ = [
     "load_specialists",
     "read_specialist_file",
     "specialist_capabilities",
+    "specialist_scope",
 ]

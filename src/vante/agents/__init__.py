@@ -3,7 +3,7 @@ that may import them (ADR-0005)."""
 
 from vante.agents._runtime import is_rejected_request, observe_tokens
 from vante.agents.checkpoints import RedactingSerializer, open_checkpointer
-from vante.agents.dispatcher import LeadDispatcher, LeadDispatchError
+from vante.agents.dispatcher import LeadDispatcher, LeadDispatchError, LeadHeldError
 from vante.agents.langchain_tools import langchain_tools
 from vante.agents.lead import (
     DEFAULT_MAX_MESSAGES,
@@ -34,6 +34,7 @@ __all__ = [
     "LeadAgentError",
     "LeadDispatchError",
     "LeadDispatcher",
+    "LeadHeldError",
     "OnReport",
     "OnText",
     "RedactingSerializer",

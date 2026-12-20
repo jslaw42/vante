@@ -78,9 +78,10 @@ _PROJECT_CONFIG = f"""\
 # Specialists enabled for this project. Defaults to every built-in specialist.
 # specialists = ["infra-mapper"]
 
-# The auto-approve policy: "off" leaves every lead for you to approve;
-# "passive" approves passive leads as soon as they are proposed. An
-# investigation's vante.toml can choose another.
+# The auto-approve policy for new leads: "off" leaves every lead for you to
+# approve; "passive" approves passive leads as soon as they are proposed; "on"
+# approves every lead the investigation scope permits. An investigation's
+# vante.toml can choose another. Active scope is enabled only per investigation.
 # auto_approve = "off"
 
 {_THINKING_EXAMPLE}
@@ -128,7 +129,12 @@ _INVESTIGATION_CONFIG = f"""\
 #
 # Settings left at the project's choice are commented out.
 
-# The auto-approve policy for this investigation: "off" or "passive".
+# The investigation scope: passive unless you explicitly permit active collection,
+# which touches systems the subject owns. Only this file can permit it.
+# allow_active = false
+
+# The auto-approve policy for this investigation: "off", "passive" or "on". It
+# never approves a lead outside the investigation scope.
 # auto_approve = "off"
 
 {_THINKING_EXAMPLE}

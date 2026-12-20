@@ -45,6 +45,7 @@ from vante.adapters.images import download_size
 from vante.adapters.registry import Registry, bundled_registry
 from vante.agents import (
     LeadDispatcher,
+    LeadHeldError,
     ReportTurnResult,
     chat_turn,
     finish_shielded,
@@ -67,7 +68,7 @@ from vante.approvals import (
     provider_use,
     trusted_providers,
 )
-from vante.blackboard import FinishedLead
+from vante.blackboard import FinishedLead, hold_reason, scope_refusal
 from vante.config import (
     AutoApprovePolicy,
     Config,
@@ -88,7 +89,7 @@ from vante.project import (
 )
 from vante.providers import ModelInUse, model_route, models_in_use, remote_when_mixed
 from vante.redaction import process_redactor, sync_redactor
-from vante.schema import IdKind, VanteId
+from vante.schema import IdKind, Scope, VanteId
 from vante.specialists import (
     AdapterState,
     Specialist,
@@ -105,6 +106,7 @@ from vante.store import (
     LeadState,
     Store,
     StoredEntity,
+    Transaction,
     UnknownIdError,
     UsageRecord,
 )
@@ -143,7 +145,7 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
     ("/dismiss", "/dismiss <ids>", "Dismiss proposed or approved leads or ranges (e.g. l3-l7)"),
     (
         "/auto",
-        "/auto [off|passive]",
+        "/auto [off|passive|on]",
         "Show or change the auto-approve policy for this session only",
     ),
     ("/run", "/run <specialist> <entity…>", "Create and approve a lead manually as analyst"),
@@ -656,6 +658,22 @@ class Session:
                 self._notice(
                     f"  Proposed {proposal.id} ({proposal.specialist}): {proposal.rationale}"
                 )
+                refusal = scope_refusal(proposal.scope, allow_active=self.config.allow_active)
+                if refusal is not None:
+                    self._notice(f"    Waits for review: {refusal}", style="yellow")
+
+    def _scope_label(self, lead: Lead) -> str:
+        """A lead's scope, marked when the investigation scope doesn't permit it (ADR-0031)."""
+        waiting = lead.state in (LeadState.PROPOSED, LeadState.APPROVED, LeadState.FAILED)
+        refusal = scope_refusal(lead.scope, allow_active=self.config.allow_active)
+        if waiting and refusal is not None:
+            return f"{lead.scope.value} (not permitted)"
+        return lead.scope.value
+
+    def _investigation_scope(self) -> str:
+        if self.config.allow_active:
+            return "active (allow_active = true in this investigation's vante.toml)"
+        return "passive"
 
     def thinking(self, source: str, delta: str | None, seconds: int) -> None:
         self._panel.thinking(source, delta)
@@ -790,6 +808,9 @@ class Session:
 
     def handle_lead_error(self, lead_id: VanteId, error: BaseException) -> None:
         """Report an unexpected background task failure in the transcript, redacted."""
+        if isinstance(error, LeadHeldError):
+            self._notice(f"⎿ Lead {lead_id} held for review: {error.reason}", style="yellow")
+            return
         detail = str(error) or type(error).__name__
         self._notice(f"⎿ Lead {lead_id} failed to finish: {detail}", style="red")
 
@@ -915,7 +936,7 @@ class Session:
                 Text(lead.state.value),
                 Text(lead.specialist),
                 Text(_redact(_format_subjects(lead.subjects, entities))),
-                Text(lead.scope.value),
+                Text(self._scope_label(lead)),
                 Text(lead.proposed_by.value),
                 Text(_redact(lead.rationale)),
             )
@@ -936,6 +957,9 @@ class Session:
 
         approved: list[Lead] = []
         errors: list[str] = []
+        # Approval is checked against the specialists' scope now, not when they were proposed.
+        # Scope comes from the manifests, so the session's snapshot is current.
+        scopes = {c.specialist.name: c.scope for c in self.capabilities}
         async with self.store.write() as tx:
             for lead_id in lead_ids:
                 try:
@@ -946,6 +970,11 @@ class Session:
                 if lead.investigation != self.investigation:
                     errors.append(f"{lead_id}: belongs to investigation {lead.investigation!r}")
                     continue
+                if lead.state in (LeadState.PROPOSED, LeadState.FAILED):
+                    refusal = await self._refuse_approval(tx, lead, scopes.get(lead.specialist))
+                    if refusal is not None:
+                        errors.append(f"{lead_id}: {refusal}")
+                        continue
                 try:
                     updated = await tx.transition_lead(
                         lead_id, LeadState.APPROVED, actor=Actor.ANALYST
@@ -963,6 +992,21 @@ class Session:
         for msg in errors:
             self.echo(msg, style="red")
         return True
+
+    async def _refuse_approval(
+        self, tx: Transaction, lead: Lead, current: Scope | None
+    ) -> str | None:
+        """Why the analyst can't approve `lead` now, or `None` (ADR-0031).
+
+        A lead whose specialist widened since it was proposed records its new scope and waits
+        for a fresh approval, so no approval given for the narrower scope covers it.
+        """
+        if current is None:
+            return None  # An unknown specialist fails the lead without running anything.
+        reason = hold_reason(lead, current, allow_active=self.config.allow_active)
+        if reason is not None and lead.scope is not current:
+            await tx.hold_lead(lead.id, scope=current, reason=reason)
+        return reason
 
     async def _cmd_dismiss(self, args: list[str]) -> bool:
         if not args:
@@ -1016,14 +1060,14 @@ class Session:
             self.echo(f"Auto-approve policy: {self.policy.value} (this session)")
             return True
         if len(args) > 1:
-            self.echo("Usage: /auto [off|passive]", style="red")
+            self.echo("Usage: /auto [off|passive|on]", style="red")
             return True
         raw = args[0].lower()
         try:
             new_policy = AutoApprovePolicy(raw)
         except ValueError:
             self.echo(
-                f"Unknown auto-approve policy {args[0]!r}; use 'off' or 'passive'.",
+                f"Unknown auto-approve policy {args[0]!r}; use 'off', 'passive' or 'on'.",
                 style="red",
             )
             return True
@@ -1037,6 +1081,11 @@ class Session:
             )
         self.policy = new_policy
         self.echo(f"Auto-approve policy set to {new_policy.value} (this session only).")
+        self.echo(
+            "It applies to new proposals within the investigation scope "
+            f"({self._investigation_scope()}); existing leads are unchanged.",
+            style="dim",
+        )
         return True
 
     async def _cmd_run(self, args: list[str]) -> bool:
@@ -1059,6 +1108,12 @@ class Session:
             self.echo(
                 f"Specialist {specialist_name!r} is disabled ({reason}).",
                 style="red",
+            )
+            return True
+        refusal = scope_refusal(caps.scope, allow_active=self.config.allow_active)
+        if refusal is not None:
+            self.echo(
+                f"Specialist {specialist_name!r} is {caps.scope.value}: {refusal}.", style="red"
             )
             return True
 
@@ -1294,6 +1349,7 @@ class Session:
             else "from config"
         )
         self.echo(f"Auto-approve policy: {self.policy.value} ({policy_note})")
+        self.echo(f"Investigation scope: {self._investigation_scope()}")
         self._show_endpoints()
         self.echo(f"Entities: {len(entities)} ({len(seeds)} seeds)")
         self._show_brief(inv, seeds)

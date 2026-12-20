@@ -2043,3 +2043,61 @@ async def test_with_thinking_off_returned_reasoning_is_neither_shown_nor_saved(
     assert "".join(shown) == "Answer"
     assert "reasoning_effort" not in endpoint.bodies()[0]
     assert b"private" not in (project / CHECKPOINTS_NAME).read_bytes()
+
+
+def active_subfinder_registry(tmp_path: Path) -> Registry:
+    """The fixture registry, but with subfinder active instead of passive."""
+    adapters_dir = tmp_path / "active-adapters"
+    (adapters_dir / "subfinder").mkdir(parents=True)
+    manifest = (REGISTRY_FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
+    (adapters_dir / "subfinder" / "manifest.toml").write_text(
+        manifest.replace('scope = "passive"', 'scope = "active"')
+    )
+    return load_registry(adapters_dir=adapters_dir, lock=REGISTRY_FIXTURES / "images.lock")
+
+
+@pytest.mark.parametrize("allow_active", [False, True])
+async def test_propose_lead_under_on_approves_an_active_lead_only_when_the_scope_permits(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, allow_active: bool
+) -> None:
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall(
+                        "propose_lead",
+                        {"specialist": "infra-mapper", "subjects": ["e1"], "rationale": "Scan."},
+                    ),
+                ),
+            ),
+            "Proposed.",
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    inv_dir = project / "investigations" / "acme"
+    (inv_dir / "vante.toml").write_text(f"allow_active = {str(allow_active).lower()}\n")
+    config = load_config(project_dir=project, investigation_dir=inv_dir)
+    caps = await specialist_capabilities(
+        config, active_subfinder_registry(tmp_path), FakeContainerCli()
+    )
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        result = await chat_turn(
+            store=store,
+            investigation="acme",
+            text="Propose infra-mapper for example.com.",
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+            policy=AutoApprovePolicy.ON,
+        )
+
+    (lead,) = result.proposed_leads
+    assert lead.scope is Scope.ACTIVE
+    assert lead.state is (LeadState.APPROVED if allow_active else LeadState.PROPOSED)
+    tool_reply = next(m for m in fake.calls[1].messages if isinstance(m, ToolMessage))
+    payload = json.loads(str(tool_reply.content))
+    if allow_active:
+        assert "held" not in payload
+    else:
+        assert "allow_active = true" in payload["held"]
