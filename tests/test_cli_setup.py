@@ -274,9 +274,10 @@ def test_a_key_the_provider_refuses_is_not_stored(
     caplog.set_level(logging.DEBUG)
     provider.models_status = 401
 
-    result = runner.invoke(app, ["setup", "--minimal", "--test-llm"], input=f"{KEY}\n")
+    result = runner.invoke(app, ["setup", "--minimal", "--test-llm"], input=f"{KEY}\n\n")
 
     assert result.exit_code == 1, result.output
+    assert "Keep the key anyway? [y/N]:" in result.output
     shown = lines(result.output)
     assert (
         "✗ gateway key not stored: the endpoint refused it; run `vante setup` again to enter "
@@ -288,6 +289,22 @@ def test_a_key_the_provider_refuses_is_not_stored(
     assert keyring.get_password("vante", ACCOUNT) is None
     assert KEY not in result.output
     assert KEY not in caplog.text
+
+
+def test_a_key_the_provider_refuses_can_be_kept_anyway(
+    containers: FakeContainerCli, provider: FakeEndpoint
+) -> None:
+    provider.models_status = 401
+
+    result = runner.invoke(app, ["setup", "--minimal", "--test-llm"], input=f"{KEY}\ny\n")
+
+    assert result.exit_code == 1, result.output
+    assert (
+        "! gateway key stored in the OS keychain (service vante, account "
+        f"{ACCOUNT}) although the endpoint refused it"
+    ) in lines(result.output)
+    assert keyring.get_password("vante", ACCOUNT) == KEY
+    assert KEY not in result.output
 
 
 @pytest.fixture
@@ -603,7 +620,7 @@ def test_a_new_provider_is_saved_even_when_it_refuses_the_key(
     answers = ["gateway", "https://gateway.example/v1", "y", KEY, "big-model"]
 
     result = runner.invoke(
-        app, ["setup", "--minimal", "--test-llm"], input="\n".join(answers) + "\n"
+        app, ["setup", "--minimal", "--test-llm"], input="\n".join(answers) + "\n\n"
     )
 
     assert result.exit_code == 1, result.output

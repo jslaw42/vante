@@ -8,7 +8,7 @@ Commands that run no LLM, such as `vante ls` and `vante export`, work without an
 
 ## Quick start
 
-`vante setup` asks for one provider: an alias, the API base URL, whether it needs a key, the key if it does, and the model ID to use as `lead`. It stores the key in your OS keychain and can check the connection if you ask. You can run it before your server is up: setup saves the provider even if the check fails.
+`vante setup` asks for one provider: an alias, the API base URL, whether it needs a key, the key if it does, and the model ID to use as `lead`. It stores the key in your OS keychain and can check the connection if you ask. You can run it before your server is up: setup saves the provider even if the check fails. If the endpoint refuses the key, setup asks whether to keep it anyway (default no).
 
 To check the configuration later, run `vante doctor`. It sends nothing over the network. `vante doctor --test-llm` also sends one GET to each provider's `/models` resource to check that the endpoint is reachable and accepts your key. It never sends a prompt, and a successful check doesn't prove that a model exists or supports tool calling.
 

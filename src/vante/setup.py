@@ -13,8 +13,9 @@ Without a usable keychain, setup explains how to set the ``VANTE_*`` variable in
 writes the key nowhere. Nothing reaches a provider unless the analyst opts into the
 connection check (``--test-llm``, or a yes to the question): one
 `vante.llm_transport.probe_provider` GET of the models list, over the LLM's route, never an
-inference request. Setup saves the settings whatever the check finds, except a key the
-endpoint refuses, so a provider can be set up before its server is running.
+inference request. Setup saves the settings whatever the check finds, so a provider can be set
+up before its server is running; a key the endpoint refuses is stored only if the analyst keeps
+it anyway.
 """
 
 import asyncio
@@ -375,8 +376,12 @@ class _Llm:
         self._entered[alias] = key
 
     def _store(self, alias: str, config: Config, probe: ProbeResult | None) -> None:
-        """Store the key typed for `alias`, unless the endpoint refused it."""
-        if probe is not None and probe.status is ProbeStatus.AUTH_REJECTED:
+        """Store the key typed for `alias`; if the endpoint refused it, only when the analyst
+        keeps it anyway, for example for a server whose keys aren't set up yet."""
+        refused = probe is not None and probe.status is ProbeStatus.AUTH_REJECTED
+        if refused and not self._prompter.confirm(
+            f"{alias} refused the key. Keep the key anyway?", default=False
+        ):
             detail = (
                 "key not stored: the endpoint refused it; run `vante setup` again to enter another"
             )
@@ -389,7 +394,10 @@ class _Llm:
             self._checks.append(_no_keychain(alias))
             return
         detail = f"key stored in {keychain_entry(provider_account(alias, base_url))}"
-        self._checks.append(Check(name=alias, status=Status.OK, detail=detail))
+        if refused:
+            detail += " although the endpoint refused it"
+        status = Status.WARNING if refused else Status.OK
+        self._checks.append(Check(name=alias, status=status, detail=detail))
 
 
 def _probe_check(alias: str, result: ProbeResult) -> Check:
