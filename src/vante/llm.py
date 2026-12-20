@@ -185,6 +185,8 @@ def _build(model_name: str, path: Route, thinking: ThinkingLevel) -> ChatOpenAI:
         root_client=root,
         root_async_client=root_async,
         use_responses_api=False,
+        # Not LC_OUTPUT_VERSION: replies keep one shape in checkpoints and the transcript.
+        output_version="v0",
         # `off` leaves the endpoint's default; `reasoning` would select the Responses API.
         reasoning_effort=None if thinking == "off" else thinking,
         show_reasoning=thinking != "off",

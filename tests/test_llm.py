@@ -481,15 +481,18 @@ async def test_ambient_sdk_settings_have_no_effect_on_requests(
         "LANGSMITH_GATEWAY_API_KEY": "ls-gw-evil",
         "LANGSMITH_TRACING": "true",
         "LANGSMITH_API_KEY": "lsv2_pt_evil",
+        "LC_OUTPUT_VERSION": "v1",
     }
     for name, value in hostile.items():
         monkeypatch.setenv(name, value)
     endpoint = FakeEndpoint()
 
     model = chat_model("lead", _config(tmp_path), network=endpoint.network)
-    model.invoke("ping sync")
+    sync_reply = model.invoke("ping sync")
     await model.ainvoke("ping async")
     model.bind_tools([lookup]).invoke("ping tools")
+
+    assert sync_reply.content == "ok"  # LangChain's v0 shape, not content blocks
 
     # Tracing is forced off; provider variables stay for `vante doctor` to warn about.
     assert os.environ["LANGSMITH_TRACING"] == "false"
