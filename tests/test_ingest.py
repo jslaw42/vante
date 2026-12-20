@@ -532,6 +532,7 @@ async def test_claims_are_proposed_on_the_run_evidence_and_may_point_to_claimed_
     for claim in (person_claim, relation_claim):
         assert claim.status is ClaimStatus.PROPOSED
         assert claim.evidence == (summary.evidence,)
+        assert claim.originating_investigation == INVESTIGATION
     assert await store.find_entities(EntityType.PERSON, "Jane Doe") == []
 
 

@@ -274,6 +274,14 @@ def _upsert_relation_row(
     return _lastrowid(cursor)
 
 
+@dataclass(frozen=True, slots=True)
+class _Proposal:
+    """What makes two proposals the same: an equal assertion on the same evidence."""
+
+    assertion: tuple[object, ...]
+    evidence: frozenset[int]
+
+
 def propose_claim(
     conn: sqlite3.Connection,
     asserts: Entity | Relation,
@@ -292,6 +300,10 @@ def propose_claim(
     """
     origin = _rows.investigation_number(conn, investigation)
     evidence_numbers = _require_evidence(conn, evidence)
+    if not 0 <= confidence <= 1:  # also refuses NaN
+        raise ValueError(f"a claim's confidence must be from 0 to 1, got {confidence}")
+    if not rationale.strip():
+        raise ValueError("a claim's rationale must not be blank")
     proposal = _Proposal(_assertion(conn, asserts, redactor), frozenset(evidence_numbers))
     if proposal_key is not None:
         if not proposal_key.strip():
@@ -308,10 +320,6 @@ def propose_claim(
                     "with a different assertion or evidence"
                 )
             return original
-    if not 0 <= confidence <= 1:  # also refuses NaN
-        raise ValueError(f"a claim's confidence must be from 0 to 1, got {confidence}")
-    if not rationale.strip():
-        raise ValueError("a claim's rationale must not be blank")
     redacted_attributes = redactor.redact_attributes(asserts.attributes)
     columns: dict[str, object] = {
         "status": ClaimStatus.PROPOSED.value,
@@ -326,7 +334,13 @@ def propose_claim(
         redacted_value, _ = _redacted_identifier(asserts, redactor)
         columns |= {"asserts": "entity", "value": redacted_value}
     else:
+        # Checked before looking for an equivalent claim: a relation that is no
+        # longer valid, say onto a rejected claim, is refused, not matched.
         columns |= {"asserts": "relation"} | _claimed_relation_columns(conn, asserts)
+    equivalent = _equivalent_claim(conn, proposal, redactor)
+    if equivalent is not None:
+        _remember_key(conn, origin, proposal_key, equivalent.id.number)
+        return equivalent
     names = ", ".join(columns)
     placeholders = ", ".join(f":{name}" for name in columns)
     cursor = conn.execute(
@@ -338,20 +352,41 @@ def propose_claim(
         "INSERT INTO claim_evidence (claim_id, evidence_id) VALUES (?, ?)",
         [(claim_number, e) for e in evidence_numbers],
     )
-    if proposal_key is not None:
-        conn.execute(
-            "INSERT INTO claim_proposals (investigation_id, key, claim_id) VALUES (?, ?, ?)",
-            (origin, proposal_key, claim_number),
-        )
+    _remember_key(conn, origin, proposal_key, claim_number)
     return _rows.claim(conn, claim_number)
 
 
-@dataclass(frozen=True, slots=True)
-class _Proposal:
-    """What makes two proposals the same: an equal assertion on the same evidence."""
+def _equivalent_claim(
+    conn: sqlite3.Connection, proposal: _Proposal, redactor: Redactor
+) -> Claim | None:
+    """The oldest claim of the same assertion on exactly the same evidence, if any.
 
-    assertion: tuple[object, ...]
-    evidence: frozenset[int]
+    A pending one is reused. A decided one stands: proposing it again on the same
+    evidence must not reopen a rejection or re-ask about a fact.
+    """
+    rows = conn.execute(
+        """
+        SELECT claims.id FROM claims JOIN claim_evidence ON claim_evidence.claim_id = claims.id
+        WHERE claim_evidence.evidence_id = ?
+        ORDER BY claims.id
+        """,
+        (min(proposal.evidence),),
+    ).fetchall()
+    for row in rows:
+        candidate = _rows.claim(conn, row["id"])
+        if _proposal_of(conn, candidate, redactor) == proposal:
+            return candidate
+    return None
+
+
+def _remember_key(
+    conn: sqlite3.Connection, investigation: int, proposal_key: str | None, claim: int
+) -> None:
+    if proposal_key is not None:
+        conn.execute(
+            "INSERT INTO claim_proposals (investigation_id, key, claim_id) VALUES (?, ?, ?)",
+            (investigation, proposal_key, claim),
+        )
 
 
 def _assertion(
