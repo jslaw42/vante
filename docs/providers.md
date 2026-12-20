@@ -35,7 +35,7 @@ lead = "<alias>:<model-id>"
 - **Model reference**: vante splits `provider:model` at the first colon and passes the rest to the endpoint unchanged, so IDs with slashes or further colons work: `openrouter:anthropic/claude-sonnet-4.5`, `ollama:qwen3:32b`. Copy the exact ID from your provider's model list. The model IDs below are examples.
 - **`streaming = false`**: for servers that can only return complete responses.
 
-The lead agent and specialists need a model with native tool calling; vante doesn't emulate tool calls. A malformed tool call is never run: the model gets one chance to correct it.
+The lead agent and specialists need a model with native tool calling; vante doesn't emulate tool calls. A malformed tool call is never run: the model gets one chance to correct it, and a second invalid reply in a row fails the turn.
 
 ### Keys
 

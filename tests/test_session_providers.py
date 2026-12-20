@@ -71,7 +71,7 @@ async def test_session_start_warns_when_local_and_remote_models_are_mixed(
 
     assert f"gateway:large for {role} · remote, through the egress profile direct" in out
     assert (
-        "This session mixes local and remote models: evidence and conversation history sent "
+        "This session mixes local and remote providers: evidence and conversation history sent "
         f"to gateway ({GATEWAY}) leave this machine."
     ) in out
     assert "sk-gateway-secret" not in out

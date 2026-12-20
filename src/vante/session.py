@@ -473,7 +473,7 @@ class Session:
                 dict.fromkeys(f"{m.alias} ({m.provider.base_url})" for m in remote if m.provider)
             )
             self.echo(
-                "This session mixes local and remote models: evidence and conversation history "
+                "This session mixes local and remote providers: evidence and conversation history "
                 f"sent to {places} leave this machine.",
                 style="bold yellow",
             )

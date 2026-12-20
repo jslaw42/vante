@@ -168,6 +168,10 @@ _Avoid_: Memory, context, summary
 A turn the lead agent takes on its own when specialists have reported back: it reads their reports, updates the brief, may propose leads and tells the analyst what changed.
 _Avoid_: Callback, notification, update
 
+**Corrective turn**:
+The one extra model call an agent gets after a reply with a malformed tool call or an unknown tool, with a short validation error instead of running the call. A second invalid reply in a row fails the turn; a valid reply in between earns the next mistake its own corrective turn.
+_Avoid_: Retry, repair, re-prompt
+
 **Blackboard**:
 The project knowledge base in its role as the coordination medium. It proposes **leads** by a fixed rule for new **entities** found by adapters and for newly added **seeds** in an **investigation**, even when the project already knows those seeds.
 _Avoid_: Event bus, queue
@@ -201,6 +205,10 @@ _Avoid_: Allowlist, permission, grant
 **Thinking**:
 A **model role**'s requested reasoning effort, `off` by default. Reasoning text a **provider** returns is shown in the **bottom panel** for the length of one model call and never stored or sent back.
 _Avoid_: Reasoning mode, chain of thought, thinking budget
+
+**Connection check**:
+The one GET of a **provider**'s models list that `vante doctor --test-llm`, or setup when the analyst asks, sends to see whether the endpoint answers and accepts the **provider key**. It never sends an inference request and says nothing about whether a model exists or supports tools.
+_Avoid_: Connectivity check, probe (in user-facing text), health check, ping
 
 **Provider key**:
 The API key vante sends to a **provider** that requires authentication. It comes only from `VANTE_PROVIDERS__<ALIAS>__API_KEY`, `[providers.<alias>] api_key` in the global config or the OS keychain, where it is bound to the provider's endpoint. The provider SDK's own variables, such as `OPENAI_API_KEY`, are ignored.
