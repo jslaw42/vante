@@ -366,6 +366,7 @@ async def test_a_claimed_entity_is_not_an_entity_until_confirmed(store: Store) -
         status=ClaimStatus.PROPOSED,
         fact=None,
         originating_investigation=INVESTIGATION,
+        decided_at=None,
     )
     assert await store.get_claim(claim.id) == claim
     assert await store.claims(ClaimStatus.PROPOSED) == [claim]
@@ -460,6 +461,7 @@ async def test_rejecting_a_claim_only_changes_its_status(store: Store) -> None:
     async with store.write() as tx:
         rejected = await tx.reject_claim(claim.id)
 
+    assert rejected.decided_at is not None
     assert rejected == Claim(
         id=claim.id,
         asserts=claim.asserts,
@@ -469,6 +471,7 @@ async def test_rejecting_a_claim_only_changes_its_status(store: Store) -> None:
         status=ClaimStatus.REJECTED,
         fact=None,
         originating_investigation=INVESTIGATION,
+        decided_at=rejected.decided_at,
     )
     assert await store.find_entities(EntityType.PERSON, "Jane Doe") == []
 

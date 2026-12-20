@@ -160,7 +160,8 @@ class Claim:
     the surviving entity's), or the stored relation. It is `None` until then.
     `originating_investigation` is the investigation that proposed the claim,
     which need not be one that supplied its evidence; it is `None` for a claim
-    stored before vante recorded it, whose origin is unknown.
+    stored before vante recorded it, whose origin is unknown. `decided_at` is
+    when the analyst confirmed or rejected it, `None` while it is proposed.
     """
 
     id: VanteId
@@ -171,6 +172,7 @@ class Claim:
     status: ClaimStatus
     fact: VanteId | StoredRelation | None
     originating_investigation: str | None
+    decided_at: datetime | None
 
 
 class Direction(StrEnum):

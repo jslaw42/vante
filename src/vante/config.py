@@ -53,6 +53,7 @@ from pydantic import (
     HttpUrl,
     PositiveInt,
     SecretStr,
+    StrictBool,
     UrlConstraints,
     ValidationError,
     field_serializer,
@@ -560,15 +561,18 @@ SpecialistList = Annotated[tuple[SpecialistName, ...], BeforeValidator(_parse_js
 
 
 class AutoApprovePolicy(StrEnum):
-    """Which proposed leads approve themselves without the analyst (ADR-0023).
+    """Which new leads approve themselves within the investigation scope (ADR-0023, ADR-0031).
 
-    It knows ``off`` and ``passive``. Leads carry no cost, so no policy weighs one (ADR-0030).
+    The policy never widens the investigation scope: a lead it may not run stays proposed.
+    Leads carry no cost, so no policy weighs one (ADR-0030).
     """
 
     OFF = "off"
     """Every lead waits for the analyst."""
     PASSIVE = "passive"
     """A passive lead is approved as soon as it is proposed, whoever proposed it."""
+    ON = "on"
+    """Every lead the investigation scope permits is approved as soon as it is proposed."""
 
 
 DEFAULT_MAX_DEPTH = 2
@@ -641,6 +645,9 @@ class Config(_Settings):
 
     providers: dict[ProviderAlias, ProviderSettings] = {}
     """The LLM providers by alias: global config and ``VANTE_*`` only (ADR-0014)."""
+    allow_active: StrictBool = False
+    """Whether the investigation scope includes active collection (ADR-0031). Only the
+    investigation's own config can set it, so no default, policy or environment grants it."""
     global_models: ModelsSettings = ModelsSettings()
     """The role models the global config and ``VANTE_*`` alone select, before any project,
     investigation or command-line override: their providers are the trusted ones (ADR-0028).
@@ -735,6 +742,7 @@ class _ProjectLayer(_Section):
 
 
 class _InvestigationLayer(_Section):
+    allow_active: StrictBool = False
     adapters: dict[str, AdapterSettings] = {}
     egress: _EgressSelection = _EgressSelection()
     models: ModelsSettings = ModelsSettings()

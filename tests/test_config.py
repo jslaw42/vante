@@ -1457,3 +1457,44 @@ def test_thinking_rejects_unknown_effort(env: dict[str, str]) -> None:
     env["VANTE_THINKING__LEAD"] = "max"
     with pytest.raises(ConfigError, match="VANTE_THINKING__LEAD"):
         load_config(env=env)
+
+
+def test_investigation_scope_is_passive_unless_its_own_config_allows_active(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    assert load_config(env=env).allow_active is False
+
+    investigation = write(tmp_path / "inv" / "vante.toml", "allow_active = true\n").parent
+    config = load_config(investigation_dir=investigation, env=env)
+
+    assert config.allow_active is True
+
+
+@pytest.mark.parametrize("layer", ["global", "project", "environment", "cli"])
+def test_allow_active_is_refused_outside_the_investigation_config(
+    env: dict[str, str], tmp_path: Path, layer: str
+) -> None:
+    if layer == "environment":
+        env["VANTE_ALLOW_ACTIVE"] = "true"
+    if layer in {"global", "project"}:
+        write(layer_file(env, tmp_path, layer), "allow_active = true\n")
+
+    with pytest.raises(ConfigError, match=r"(?i)allow_active.*investigation config"):
+        load_config(
+            env=env,
+            project_dir=tmp_path / "project",
+            overrides={"allow_active": True} if layer == "cli" else None,
+        )
+
+
+def test_allow_active_must_be_an_explicit_boolean(env: dict[str, str], tmp_path: Path) -> None:
+    investigation = write(tmp_path / "inv" / "vante.toml", 'allow_active = "yes"\n').parent
+
+    with pytest.raises(ConfigError, match="allow_active"):
+        load_config(investigation_dir=investigation, env=env)
+
+
+def test_auto_approve_accepts_on(env: dict[str, str], tmp_path: Path) -> None:
+    project = write(tmp_path / "project" / "vante.toml", 'auto_approve = "on"\n').parent
+
+    assert load_config(project_dir=project, env=env).auto_approve is AutoApprovePolicy.ON

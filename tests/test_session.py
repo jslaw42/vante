@@ -42,6 +42,7 @@ from vante.schema import (
     RefEndpoint,
     RelationRecord,
     RelationType,
+    Scope,
     VanteId,
 )
 from vante.session import run_session
@@ -696,8 +697,7 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
 
     with create_pipe_input() as pipe:
         pipe.send_text(
-            "/status\n/help\n/aprove\n/zzz\n"
-            "/claims\n/seed domain:foo.com\n/budget\n/graph\n/report\n/quit\n"
+            "/status\n/help\n/aprove\n/zzz\n/seed domain:foo.com\n/budget\n/graph\n/report\n/quit\n"
         )
         await run_session(
             project,
@@ -720,7 +720,6 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
     assert "M4" in out
     assert "M5" in out
     for cmd, milestone in [
-        ("/claims", "M4"),
         ("/seed", "M4"),
         ("/graph", "M5"),
         ("/report", "M5"),
@@ -840,6 +839,9 @@ def test_session_completer_completes_commands_arguments_and_vante_ids() -> None:
     assert texts("/usage ") == ["models", "l1", "l2"]
     assert texts("/usage m") == ["models"]
     assert texts("/usage l") == ["l1", "l2"]
+    assert "/claims" in texts("/cl")
+    assert texts("/claims ") == ["all", "confirmed", "rejected"]
+    assert texts("/claims r") == ["rejected"]
     assert "e1" in texts("tell me about e")
 
 
@@ -2352,3 +2354,146 @@ async def test_thinking_lives_only_in_panel(
             await asyncio.wait_for(task, 5)
     assert "temporary notes" not in buf.getvalue()
     assert buf.getvalue().count("✻ Thought for") == 1
+
+
+def active_subfinder_registry(tmp_path: Path) -> Registry:
+    """The fixture registry, but with subfinder active instead of passive."""
+    adapters_dir = tmp_path / "active-adapters"
+    (adapters_dir / "subfinder").mkdir(parents=True)
+    manifest = (REGISTRY_FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
+    (adapters_dir / "subfinder" / "manifest.toml").write_text(
+        manifest.replace('scope = "passive"', 'scope = "active"')
+    )
+    return load_registry(adapters_dir=adapters_dir, lock=REGISTRY_FIXTURES / "images.lock")
+
+
+async def test_a_passive_investigation_refuses_active_work_and_on_leaves_the_backlog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # l1 was proposed while infra-mapper was passive; subfinder has since become active.
+    project = await setup_project(tmp_path)
+    model = ScriptedChatModel(script=[])
+    install_model(monkeypatch, lambda *_: model)
+    containers = FakeContainerCli(stdout=FOUND_WWW)
+    toml_before = (project / INVESTIGATIONS_DIR / "acme" / "vante.toml").read_text()
+    console, buf = capture_console()
+
+    with create_pipe_input() as pipe:
+        pipe.send_text("/auto on\n/approve l1\n/run infra-mapper e1\n/leads\n/status\n/quit\n")
+        await run_session(
+            project,
+            "acme",
+            registry=active_subfinder_registry(tmp_path),
+            containers=containers,
+            transport=dns_transport(),
+            prompt_input=pipe,
+            prompt_output=DummyOutput(),
+            console=console,
+        )
+
+    out = buf.getvalue()
+    assert "Auto-approve policy set to on" in out
+    assert "l1: specialist 'infra-mapper' widened from passive to active" in out
+    assert "allow_active = true" in out
+    assert "Specialist 'infra-mapper' is active" in out
+    assert "not permitted" in out  # /leads explains why l1 waits
+    assert "Investigation scope: passive" in out
+    assert model.calls == []
+    assert containers.runs == []
+    assert (project / INVESTIGATIONS_DIR / "acme" / "vante.toml").read_text() == toml_before
+
+    async with await Store.open(project) as store:
+        (lead,) = await store.list_leads("acme")
+        audit = await store.audit_log("acme")
+    assert lead.state is LeadState.PROPOSED
+    assert lead.scope is Scope.ACTIVE
+    actions = [e.action for e in audit if e.subject == lead.id]
+    assert actions == ["lead_proposed", "lead_held"]
+    changed = [e for e in audit if e.action == "auto_approve_changed"]
+    assert [(e.details["from"], e.details["to"]) for e in changed] == [("off", "on")]
+
+
+async def test_a_widened_lead_needs_a_fresh_approval_in_an_active_investigation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = await setup_project(tmp_path)
+    (project / INVESTIGATIONS_DIR / "acme" / "vante.toml").write_text("allow_active = true\n")
+    fake = ScriptedChatModel(
+        script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Scanned."}),))]
+    )
+    install_model(monkeypatch, lambda role, *_: fake)
+    finished = asyncio.Event()
+    console, buf = capture_console()
+
+    with create_pipe_input() as pipe:
+        session_task = asyncio.create_task(
+            run_session(
+                project,
+                "acme",
+                registry=active_subfinder_registry(tmp_path),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+                prompt_input=pipe,
+                prompt_output=DummyOutput(),
+                console=console,
+                on_lead_finished=lambda _s, _f: _set_event(finished),
+            )
+        )
+        pipe.send_text("/approve l1\n")
+        await asyncio.sleep(0.2)
+        assert fake.calls == []
+        pipe.send_text("/approve l1\n")
+        await asyncio.wait_for(finished.wait(), timeout=5.0)
+        pipe.send_text("/quit\n")
+        await asyncio.wait_for(session_task, timeout=5.0)
+
+    assert "l1: specialist 'infra-mapper' widened from passive to active" in buf.getvalue()
+    async with await Store.open(project) as store:
+        lead = await store.get_lead(VanteId.parse("l1"))
+        audit = await store.audit_log("acme")
+    assert lead.scope is Scope.ACTIVE
+    assert lead.state is LeadState.DONE
+    actions = [e.action for e in audit if e.subject == lead.id]
+    assert actions[:3] == ["lead_proposed", "lead_held", "lead_approved"]
+
+
+@pytest.mark.parametrize("left", [LeadState.APPROVED, LeadState.RUNNING])
+async def test_resuming_holds_an_approved_lead_whose_scope_changed_without_any_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, left: LeadState
+) -> None:
+    project = await setup_project(tmp_path)
+    async with await Store.open(project) as store, store.write() as tx:
+        await tx.transition_lead(VanteId.parse("l1"), LeadState.APPROVED, actor=Actor.ANALYST)
+        if left is LeadState.RUNNING:  # a crash left it running
+            await tx.transition_lead(VanteId.parse("l1"), left, actor=Actor.SYSTEM)
+    model = ScriptedChatModel(script=[])
+    install_model(monkeypatch, lambda *_: model)
+    containers = FakeContainerCli(stdout=FOUND_WWW)
+    console, buf = capture_console()
+
+    with create_pipe_input() as pipe:
+        session_task = asyncio.create_task(
+            run_session(
+                project,
+                "acme",
+                registry=active_subfinder_registry(tmp_path),
+                containers=containers,
+                transport=dns_transport(),
+                prompt_input=pipe,
+                prompt_output=DummyOutput(),
+                console=console,
+            )
+        )
+        for _ in range(100):
+            if "held for review" in buf.getvalue():
+                break
+            await asyncio.sleep(0.02)
+        pipe.send_text("/quit\n")
+        await asyncio.wait_for(session_task, timeout=5.0)
+
+    assert "Lead l1 held for review: specialist 'infra-mapper' widened" in buf.getvalue()
+    assert model.calls == []
+    assert containers.runs == []
+    async with await Store.open(project) as store:
+        lead = await store.get_lead(VanteId.parse("l1"))
+    assert (lead.state, lead.scope) == (LeadState.PROPOSED, Scope.ACTIVE)

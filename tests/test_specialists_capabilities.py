@@ -22,6 +22,7 @@ from vante.specialists import (
     UnknownSpecialistError,
     bundled_specialists,
     specialist_capabilities,
+    specialist_scope,
 )
 
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
@@ -478,6 +479,10 @@ async def test_a_specialists_scope_is_active_when_any_allowlisted_adapter_is_eve
     assert active.scope is Scope.ACTIVE
     assert [a.name for a in unavailable.proposing_allowlist] == ["dns"]
     assert unavailable.scope is Scope.ACTIVE
+    # Classifying needs no container CLI: the manifests decide.
+    assert specialist_scope(mapper, registry) is Scope.ACTIVE
+    passive = make_specialist("dns-only", {EntityType.DOMAIN}, ("dns",))
+    assert specialist_scope(passive, registry) is Scope.PASSIVE
 
 
 def test_capabilities_submodule_stays_importable_as_a_module() -> None:

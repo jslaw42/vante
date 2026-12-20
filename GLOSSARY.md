@@ -36,6 +36,9 @@ The same assertion on exactly the same evidence. Compare hard identifiers by nor
 **Supporting message**:
 An analyst's chat message that a proposed **claim** cites. It is stored once as analyst input evidence, however many claims cite it. A message no claim cites is not stored as evidence.
 
+**Blocked claim**:
+A proposed relation **claim** with a rejected entity claim as an endpoint. It stays proposed and visible, with an explanation, and can't be confirmed. Rejection never cascades to it.
+
 **Acting investigation**:
 The **investigation** in which the analyst confirmed or rejected a project claim.
 
@@ -98,6 +101,9 @@ _Avoid_: Unique key, selector, strong identifier
 **Lead**:
 A proposed next step: a specialist to run against one or more subject entities, with a rationale and a scope. Lifecycle: proposed → approved → running → done or failed, or dismissed before it runs.
 _Avoid_: Task, suggestion, next step, pivot
+
+**Held for review**:
+A **lead** that requires a fresh analyst decision because its scope widened or the investigation no longer permits it. An approved lead returns to proposed. A proposed or failed lead keeps its state. The audit log records why it was held.
 
 **Open lead**:
 A **lead** that is proposed, approved, running or failed: not yet done or dismissed. An investigation's open leads are its lead backlog.

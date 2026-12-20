@@ -480,6 +480,7 @@ def claim(conn: sqlite3.Connection, row_number: int) -> Claim:
         status=ClaimStatus(row["status"]),
         fact=fact,
         originating_investigation=row["originating_investigation"],
+        decided_at=None if row["decided_at"] is None else from_text(row["decided_at"]),
     )
 
 
