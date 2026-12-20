@@ -31,6 +31,7 @@ from vante.config import (
     AnthropicProviderSettings,
     Config,
     ModelRole,
+    ThinkingLevel,
     parse_model_id,
 )
 from vante.egress import (
@@ -123,7 +124,9 @@ def chat_model(
         raise LlmError(str(error)) from None
 
     if provider == "anthropic":
-        return _build_anthropic_model(model_name, api_key, egress, network)
+        return _build_anthropic_model(
+            model_name, api_key, egress, network, config.thinking.for_role(resolved_role)
+        )
     raise LlmError(f"unsupported provider {provider!r}")
 
 
@@ -217,6 +220,7 @@ def _build_anthropic_model(
     api_key: str,
     egress: Egress,
     network: httpcore2.NetworkBackend | None,
+    thinking: ThinkingLevel,
 ) -> ChatAnthropic:
     # Pin every knob `anthropic` and `langchain-anthropic` would otherwise read from the
     # environment: credentials (explicit api_key disables ANTHROPIC_API_KEY,
@@ -249,6 +253,8 @@ def _build_anthropic_model(
     _discard_env_custom_headers(async_client)
     return ChatAnthropic(
         model_name=model_name,
+        thinking=None if thinking == "off" else {"type": "adaptive", "display": "summarized"},
+        reasoning_effort=None if thinking == "off" else thinking,
         api_key=SecretStr(api_key),
         base_url=ANTHROPIC_BASE_URL,
         anthropic_proxy=None,

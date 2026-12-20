@@ -54,6 +54,15 @@ NOTES_DIR = "notes"
 MAX_NAME_LENGTH = 64
 _SLUG = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
 
+_THINKING_EXAMPLE = """\
+# Anthropic thinking summaries by role. Choose "off", "low", "medium" or "high".
+# The lead agent handles chat and report turns. The report role is reserved.
+# [thinking]
+# lead = "off"
+# specialist = "off"
+# report = "off"
+"""
+
 _PROJECT_CONFIG = f"""\
 # vante project config: settings for every investigation in this project.
 #
@@ -72,6 +81,7 @@ _PROJECT_CONFIG = f"""\
 # investigation's vante.toml can choose another.
 # auto_approve = "off"
 
+{_THINKING_EXAMPLE}
 # How many hops from a seed the blackboard proposes leads on its own. Seeds
 # are depth 0; the lead agent and you can still propose deeper leads.
 # [blackboard]
@@ -119,6 +129,7 @@ _INVESTIGATION_CONFIG = f"""\
 # The auto-approve policy for this investigation: "off" or "passive".
 # auto_approve = "off"
 
+{_THINKING_EXAMPLE}
 # The egress profile adapter runs take: "{DIRECT}", or the name of a profile
 # defined under [egress.profiles.<name>] in the global config. The project's
 # per-adapter choices under [egress.adapters] still win.

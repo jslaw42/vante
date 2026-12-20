@@ -39,7 +39,7 @@ from datetime import timedelta
 from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Any, get_args, get_origin
+from typing import Annotated, Any, Literal, get_args, get_origin
 from urllib.parse import unquote, urlsplit
 
 from pydantic import (
@@ -320,6 +320,24 @@ ModelId = Annotated[str, AfterValidator(_validate_model_id)]
 """A ``provider:model`` string naming a supported provider (ADR-0025)."""
 
 
+ThinkingLevel = Literal["off", "low", "medium", "high"]
+
+
+class ThinkingSettings(_Section):
+    lead: ThinkingLevel = "off"
+    specialist: ThinkingLevel = "off"
+    report: ThinkingLevel = "off"
+
+    def for_role(self, role: ModelRole) -> ThinkingLevel:
+        match role:
+            case ModelRole.LEAD:
+                return self.lead
+            case ModelRole.SPECIALIST:
+                return self.specialist
+            case ModelRole.REPORT:
+                return self.report
+
+
 class ModelsSettings(_Section):
     """Which chat model each agent role uses (ADR-0025). Allowed in every config layer."""
 
@@ -450,6 +468,7 @@ class _EnvironmentLayer(_Section):
     egress: EgressSettings = EgressSettings()
     llm: LlmSettings = LlmSettings()
     models: ModelsSettings = ModelsSettings()
+    thinking: ThinkingSettings = ThinkingSettings()
     providers: ProvidersSettings = ProvidersSettings()
     keys: AdapterKeys = Field(default={}, repr=False)
     specialists: SpecialistList | None = None
@@ -475,6 +494,7 @@ class _GlobalLayer(_Section):
     egress: _GlobalEgress = _GlobalEgress()
     llm: LlmSettings = LlmSettings()
     models: ModelsSettings = ModelsSettings()
+    thinking: ThinkingSettings = ThinkingSettings()
     providers: ProvidersSettings = ProvidersSettings()
     keys: AdapterKeys = Field(default={}, repr=False)
     pricing: Pricing = Pricing()
@@ -499,6 +519,7 @@ class _ProjectLayer(_Section):
     adapters: dict[str, AdapterSettings] = {}
     egress: _ProjectEgress = _ProjectEgress()
     models: ModelsSettings = ModelsSettings()
+    thinking: ThinkingSettings = ThinkingSettings()
     specialists: SpecialistList | None = None
     auto_approve: AutoApprovePolicy = AutoApprovePolicy.OFF
     blackboard: BlackboardSettings = BlackboardSettings()
@@ -509,6 +530,7 @@ class _InvestigationLayer(_Section):
     adapters: dict[str, AdapterSettings] = {}
     egress: _EgressSelection = _EgressSelection()
     models: ModelsSettings = ModelsSettings()
+    thinking: ThinkingSettings = ThinkingSettings()
     auto_approve: AutoApprovePolicy = AutoApprovePolicy.OFF
 
 
@@ -521,6 +543,7 @@ class _OverridesLayer(_Section):
     adapters: dict[str, AdapterSettings] = {}
     egress: _ProjectEgress = _ProjectEgress()
     models: ModelsSettings = ModelsSettings()
+    thinking: ThinkingSettings = ThinkingSettings()
     specialists: SpecialistList | None = None
 
 

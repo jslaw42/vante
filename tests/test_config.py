@@ -723,6 +723,12 @@ def test_egress_profile_names_are_lowercase_slugs(env: dict[str, str], name: str
         load_config(env=env)
 
 
+def test_thinking_rejects_unknown_effort(env: dict[str, str]) -> None:
+    env["VANTE_THINKING__LEAD"] = "max"
+    with pytest.raises(ConfigError, match="VANTE_THINKING__LEAD"):
+        load_config(env=env)
+
+
 def test_default_models_put_lead_on_a_stronger_model_than_specialists(env: dict[str, str]) -> None:
     config = load_config(env=env)
 

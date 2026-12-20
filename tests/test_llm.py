@@ -1,5 +1,6 @@
 """The LLM provider seam: per-role models, key precedence, pinned SDK env, egress (ADR-0025)."""
 
+import json
 import logging
 import os
 from pathlib import Path
@@ -494,3 +495,29 @@ def test_llm_test_network_seam_fails_closed_if_httpx2_moves_its_pool(
 
     with pytest.raises(LlmError, match="can't put the test network under"):
         chat_model("lead", config, network=direct_net.sync_backend())
+
+
+def test_thinking_is_opt_in_per_role(tmp_path: Path) -> None:
+    config = _config_with_key(
+        tmp_path,
+        global_key="test-key",
+        global_toml='[thinking]\nlead="high"',
+        project_toml='[thinking]\nspecialist="low"',
+        investigation_toml='[thinking]\nreport="medium"',
+    )
+    network = FakeProxy(_ok_proxy_response, protocol="direct")
+    for role, effort in (("lead", "high"), ("specialist", "low"), ("report", "medium")):
+        model = chat_model(role, config, network=network.sync_backend())
+        model.invoke("ping")
+        body = json.loads(network.requests[-1].content)
+        assert body["thinking"] == {"type": "adaptive", "display": "summarized"}
+        assert body["output_config"]["effort"] == effort
+    default = chat_model(
+        "lead",
+        config.model_copy(update={"thinking": Config().thinking}),
+        network=network.sync_backend(),
+    )
+    default.invoke("ping")
+    body = json.loads(network.requests[-1].content)
+    assert "thinking" not in body
+    assert "effort" not in body.get("output_config", {})

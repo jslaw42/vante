@@ -32,6 +32,7 @@ from vante.agents import (
     chat_turn,
     initial_brief,
     investigation_thread_id,
+    observe_thinking,
     open_checkpointer,
     report_turn,
 )
@@ -540,8 +541,9 @@ async def test_report_turn_delivers_finished_leads_once_updates_brief_and_audits
     assert "subfinder timed out" in brief_prompt
 
 
+@pytest.mark.parametrize("thinking", [False, True])
 async def test_chat_turn_delivers_pending_reports_before_answering(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    thinking: bool, project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async with await Store.open(project) as store:
         async with store.write() as tx:
@@ -561,7 +563,11 @@ async def test_chat_turn_delivers_pending_reports_before_answering(
                 result_summary="DNS returned MX mail.example.com.",
             )
 
-        fake = ScriptedChatModel(
+        if thinking:
+            monkeypatch.setenv("VANTE_THINKING__LEAD", "medium")
+        fake = _StreamingFakeModel(
+            thoughts=("report notes",),
+            chunk_size=100,
             script=[
                 # 1) Report turn summary
                 "Delivered l1: found MX mail.example.com.",
@@ -569,7 +575,7 @@ async def test_chat_turn_delivers_pending_reports_before_answering(
                 "Updated brief: example.com has MX mail.example.com.",
                 # 3) Chat turn answer
                 "The new finding is MX mail.example.com from l1.",
-            ]
+            ],
         )
         install_model(monkeypatch, lambda *_: fake)
         reg = fixture_registry()
@@ -580,21 +586,24 @@ async def test_chat_turn_delivers_pending_reports_before_answering(
         caps = await specialist_capabilities(config, reg, containers)
         events: list[str] = []
 
+        thoughts: list[str] = []
         async with open_checkpointer(project) as checkpointer:
-            result = await chat_turn(
-                store=store,
-                investigation="acme",
-                text="What changed?",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-                on_report=lambda r: events.append(f"report:{r.summary}"),
-                on_text=lambda chunk: events.append(f"text:{chunk}"),
-            )
+            with observe_thinking(lambda _, text, seconds: thoughts.append(text or "")):
+                result = await chat_turn(
+                    store=store,
+                    investigation="acme",
+                    text="What changed?",
+                    capabilities=caps,
+                    config=config,
+                    checkpointer=checkpointer,
+                    on_report=lambda r: events.append(f"report:{r.summary}"),
+                    on_text=lambda chunk: events.append(f"text:{chunk}"),
+                )
 
         l1_after = await store.get_lead(l1.id)
         inv_after = await store.get_investigation("acme")
 
+    assert "".join(thoughts) == ("report notes" if thinking else "")
     assert result.delivered_report is not None
     assert result.delivered_report.delivered_leads == (l1.id,)
     assert result.reply == "The new finding is MX mail.example.com from l1."
@@ -996,6 +1005,7 @@ class _StreamingFakeModel(ScriptedChatModel):
     """Fake model that streams each scripted reply in multiple `AIMessageChunk` deltas."""
 
     chunk_size: int = 5
+    thoughts: tuple[str, ...] = ()
 
     @override
     async def _astream(
@@ -1008,6 +1018,25 @@ class _StreamingFakeModel(ScriptedChatModel):
         result = self._next_result(messages, kwargs)
         msg = result.generations[0].message
         assert isinstance(msg, AIMessage)
+        if len(self.calls) == 1 and self.thoughts:
+            for part in self.thoughts:
+                yield ChatGenerationChunk(
+                    message=AIMessageChunk(
+                        content=[{"type": "thinking", "index": 0, "thinking": part}]
+                    )
+                )
+            yield ChatGenerationChunk(
+                message=AIMessageChunk(
+                    content=[
+                        {
+                            "type": "thinking",
+                            "index": 0,
+                            "thinking": "",
+                            "signature": "signed-block",
+                        }
+                    ]
+                )
+            )
         text = str(msg.content)
         pieces = [text[i : i + self.chunk_size] for i in range(0, len(text), self.chunk_size)] or [
             ""
@@ -1644,3 +1673,44 @@ async def test_report_of_failed_attempt_does_not_consume_successful_retry(
         assert retry.summary == "Success."
         assert "Retry succeeded." in model.calls[2].messages[-1].content
         assert await deliver() is None
+
+
+async def test_thinking_is_redacted_replayed_for_tools_and_absent_from_checkpoints(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+
+    monkeypatch.setenv("VANTE_THINKING__LEAD", "high")
+    monkeypatch.setenv("VANTE_PROVIDERS__ANTHROPIC__API_KEY", "sensitive-key")
+    config = load_config(project_dir=project)
+    caps = await specialist_capabilities(config, fixture_registry(), FakeContainerCli())
+    fake = _StreamingFakeModel(
+        script=[
+            ScriptedTurn(tool_calls=(ScriptedCall("find_entities", {"type": "domain"}),)),
+            "Answer",
+        ],
+        thoughts=("private sensitive-", "key details"),
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    events: list[tuple[str, str | None, int]] = []
+    replies: list[str] = []
+    with observe_thinking(lambda source, text, seconds: events.append((source, text, seconds))):
+        async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+            await chat_turn(
+                store=store,
+                investigation="acme",
+                text="Hi",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+                on_text=replies.append,
+            )
+
+    assert "".join(replies) == "Answer"
+    assert (
+        "".join(text or "" for _, text, _ in events)
+        == "private [REDACTED:providers.anthropic.api_key] details"
+    )
+    assert events[-1][:2] == ("lead", None)
+    assert "private sensitive-key details" in str(fake.calls[1].messages)
+    assert "signed-block" in str(fake.calls[1].messages)
+    assert b"private" not in (project / CHECKPOINTS_NAME).read_bytes()

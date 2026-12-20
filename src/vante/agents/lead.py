@@ -22,7 +22,6 @@ from typing import Annotated, Any, cast
 import httpcore2
 from langchain_core.messages import (
     AIMessage,
-    AIMessageChunk,
     BaseMessage,
     HumanMessage,
     SystemMessage,
@@ -40,7 +39,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from vante.agent_tools import OPEN_LEAD_STATES, AgentTools
 from vante.agents._runtime import (
-    chunk_text,
     finish_shielded,
     has_dangling_tool_calls,
     message_text,
@@ -48,6 +46,7 @@ from vante.agents._runtime import (
     state_messages,
 )
 from vante.agents.langchain_tools import langchain_tools
+from vante.agents.thinking import ModelTurn
 from vante.blackboard import propose_lead as blackboard_propose_lead
 from vante.config import AutoApprovePolicy, Config, ModelRole
 from vante.llm import chat_model
@@ -191,6 +190,7 @@ async def report_turn(
         capabilities=capabilities,
         base_model=base_model,
         bound_model=bound_model,
+        turn=ModelTurn("lead", config.thinking.lead != "off"),
         model_spec=model_spec,
         tools=tools,
         checkpointer=checkpointer,
@@ -314,6 +314,7 @@ async def chat_turn(
         capabilities=capabilities,
         base_model=base_model,
         bound_model=bound_model,
+        turn=ModelTurn("lead", config.thinking.lead != "off"),
         model_spec=model_spec,
         tools=tools,
         checkpointer=checkpointer,
@@ -359,6 +360,7 @@ def _compile_graph(
     capabilities: Sequence[SpecialistCapabilities],
     base_model: Any,
     bound_model: Any,
+    turn: ModelTurn,
     model_spec: str,
     tools: Sequence[BaseTool],
     checkpointer: BaseCheckpointSaver[Any],
@@ -379,6 +381,7 @@ def _compile_graph(
 
         if on_text is not None and state.mode == "chat":
             response, did_stream, ended_nl = await _invoke_streaming(
+                turn,
                 bound_model,
                 prompt_messages,
                 on_text,
@@ -390,7 +393,7 @@ def _compile_graph(
                 streamed_before = True
                 ended_with_newline = ended_nl
         else:
-            response = cast(AIMessage, await bound_model.ainvoke(prompt_messages))
+            response = await turn.invoke(bound_model, prompt_messages)
 
         await record_llm_usage(
             store,
@@ -411,7 +414,7 @@ def _compile_graph(
         prompt_messages = await _build_brief_messages(
             store, investigation, delivered_leads, summary
         )
-        response = cast(AIMessage, await base_model.ainvoke(prompt_messages))
+        response = await turn.invoke(base_model, prompt_messages)
         await record_llm_usage(
             store,
             investigation,
@@ -447,6 +450,7 @@ def _compile_graph(
 
 
 async def _invoke_streaming(
+    turn: ModelTurn,
     model: Any,
     prompt_messages: Sequence[BaseMessage],
     on_text: OnText,
@@ -454,7 +458,6 @@ async def _invoke_streaming(
     needs_separator: bool = False,
 ) -> tuple[AIMessage, bool, bool]:
     stream_redactor = process_redactor().text_stream()
-    full: AIMessageChunk | AIMessage | None = None
     emitted_any = False
     ended_with_newline = False
     pending_separator = needs_separator
@@ -474,29 +477,11 @@ async def _invoke_streaming(
         emitted_any = True
         ended_with_newline = text.endswith("\n")
 
-    async for chunk in model.astream(prompt_messages):
-        if isinstance(chunk, (AIMessageChunk, AIMessage)):
-            delta = chunk_text(chunk)
-            if delta:
-                await emit(stream_redactor.feed(delta))
-            full = chunk if full is None else cast(AIMessageChunk, full + chunk)
+    async def feed(delta: str) -> None:
+        await emit(stream_redactor.feed(delta))
 
+    message = await turn.invoke(model, prompt_messages, feed)
     await emit(stream_redactor.flush())
-
-    if full is None:
-        raise LeadAgentError("lead model returned no response")
-    if isinstance(full, AIMessageChunk):
-        message = AIMessage(
-            content=full.content,
-            tool_calls=full.tool_calls,
-            invalid_tool_calls=full.invalid_tool_calls,
-            usage_metadata=full.usage_metadata,
-            response_metadata=full.response_metadata,
-            additional_kwargs=full.additional_kwargs,
-            id=full.id,
-        )
-    else:
-        message = full
     return message, emitted_any, ended_with_newline
 
 

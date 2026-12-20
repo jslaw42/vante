@@ -48,7 +48,7 @@ From top to bottom, the panel shows:
 
 During a turn, slash commands run immediately and chat messages queue for the next turn. With empty input, `?` shows shortcuts and Esc interrupts a chat turn just like Ctrl-C (ADR-0022).
 
-For Anthropic models, each role can set `thinking` to `low`, `medium` or `high` (default `off`). The panel shows the last few lines of reasoning after streaming redaction. When the turn ends, only the time spent thinking remains in the transcript.
+When [thinking](#thinking) is enabled, the panel shows up to three dim rows of the provider’s summary after streaming redaction. The lead agent takes priority, followed by the first active specialist summary, labelled with its lead ID. Each call has a separate buffer. Completion, failure or interruption clears it. Only a timing line such as `✻ Thought for 6s` enters the transcript. It measures elapsed time from the request to the last summary delta.
 
 The analyst chats with the lead agent in plain text and uses slash commands:
 
@@ -221,6 +221,21 @@ vante **refuses to load secrets** from project or investigation configs, so a pr
 To redact a key held only in the OS keychain, every command except `vante --help` and `vante --version` reads each provider's and each adapter's key from the keychain at start, so on macOS even `vante ls` can raise a keychain prompt, say after a Python upgrade. An invalid global config stops only the commands that load it; the rest run, with the secrets vante can read from it as written still redacted (ADR-0014).
 
 The global config lives at `$XDG_CONFIG_HOME/vante/config.toml`, which is `~/.config/vante/config.toml` when `XDG_CONFIG_HOME` is unset. Environment variables are spelled `VANTE_<SECTION>__<KEY>`, with `__` between nesting levels: `dns.resolver` is `VANTE_DNS__RESOLVER`. Any key except negotiated prices may come from the environment, and an unknown `VANTE_*` variable is an error. `vante.config` is the only module that reads config files or `VANTE_*` variables.
+
+### Thinking
+
+Set `[thinking]` alongside `[models]` in any config layer, or use an environment override such as `VANTE_THINKING__LEAD=medium`. Each role defaults to `"off"`.
+
+```toml
+[thinking]
+lead = "medium"     # chat, report turns and brief regeneration
+specialist = "low"  # also applies to a specialist’s model override
+report = "off"      # reserved for the report agent (ADR-0025)
+```
+
+With `off`, vante leaves the provider defaults unchanged and shows no summary. On Anthropic models supporting [adaptive thinking](https://platform.claude.com/docs/en/build-with-claude/thinking), `low`, `medium` and `high` request summarized display and the corresponding [effort](https://platform.claude.com/docs/en/build-with-claude/effort). Effort can affect cost and latency. It sets no fixed token budget. The provider may return no summary.
+
+Signed tool-use blocks are replayed in memory during the turn. Checkpoints retain the encrypted signatures with empty summary text. Report summaries still print as one Markdown reply.
 
 ### Offline pricing
 

@@ -47,6 +47,7 @@ from vante.agents._runtime import (
     state_messages,
 )
 from vante.agents.langchain_tools import langchain_tools
+from vante.agents.thinking import ModelTurn
 from vante.config import Config, ModelRole
 from vante.container_runner import ContainerCli
 from vante.ingest import IngestError
@@ -173,6 +174,7 @@ async def run_specialist(
     tools: list[BaseTool] = [run_adapter_tool, *graph_tools, finish_tool]
 
     system_prompt = _build_system_prompt(lead, subjects, capabilities)
+    turn = ModelTurn(str(lead.id), config.thinking.specialist != "off")
     model = chat_model(
         ModelRole.SPECIALIST, config, model=specialist.model, network=llm_network
     ).bind_tools(tools)
@@ -194,7 +196,7 @@ async def run_specialist(
             *state.messages,
         ]
         with track_step("model_call"):
-            response = await model.ainvoke(prompt_messages)
+            response = await turn.invoke(model, prompt_messages)
         # The provider has charged for the call, so a cancellation must not lose its row.
         await record_llm_usage(
             store,

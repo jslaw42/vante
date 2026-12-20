@@ -24,6 +24,7 @@ from vante.agents.specialist import (
     run_specialist,
     thread_id,
 )
+from vante.agents.thinking import observe_thinking
 
 __all__ = [
     "DEFAULT_MAX_MESSAGES",
@@ -42,6 +43,7 @@ __all__ = [
     "initial_brief",
     "investigation_thread_id",
     "langchain_tools",
+    "observe_thinking",
     "observe_tokens",
     "open_checkpointer",
     "report_turn",

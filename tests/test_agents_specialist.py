@@ -16,6 +16,7 @@ from test_adapters_dns import RESOLVER, replay_fixtures
 
 from vante import llm
 from vante.adapters.registry import Registry, load_registry
+from vante.agents import observe_thinking
 from vante.agents.checkpoints import open_checkpointer
 from vante.agents.specialist import run_specialist, thread_id
 from vante.config import Config, ModelRole, load_config
@@ -606,3 +607,39 @@ async def test_interrupted_thread_resumes_from_newest_checkpoint_without_danglin
                 assert tc["id"] in tool_ids
     # Step 1's find_entities result is still present in the resumed conversation!
     assert any(isinstance(m, ToolMessage) and m.name == "find_entities" for m in resumed_messages)
+
+
+async def test_specialist_thinking_is_scoped_to_its_lead(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VANTE_THINKING__SPECIALIST", "low")
+    config = load_config(project_dir=project)
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    caps = await specialist_capabilities(config, reg, containers)
+    fake = ScriptedChatModel(
+        script=[
+            AIMessage(
+                content=[{"type": "thinking", "thinking": "checking", "signature": "hidden"}],
+                tool_calls=[{"name": "finish", "args": {"report": "Done"}, "id": "finish1"}],
+            )
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    events: list[tuple[str, str | None]] = []
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_running_lead(store)
+        with observe_thinking(lambda source, text, seconds: events.append((source, text))):
+            result = await run_specialist(
+                project=project,
+                store=store,
+                lead=lead,
+                capabilities=next(c for c in caps if c.specialist.name == lead.specialist),
+                config=config,
+                checkpointer=checkpointer,
+                registry=reg,
+                containers=containers,
+                transport=dns_transport(),
+            )
+        assert result.report == "Done"
+        assert events == [(str(lead.id), "checking"), (str(lead.id), None)]

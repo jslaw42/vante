@@ -233,3 +233,32 @@ async def test_ctrl_j_expands_and_collapses_jobs_without_submitting_the_draft(
         await output.showing("+2 more · ctrl+j to expand")
         pipe.send_text(" intact\r")
         assert await reading == "draft intact"
+
+
+async def test_thinking_keeps_three_rows_and_isolates_concurrent_jobs(
+    pipe: PipeInput, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NO_COLOR", "1")
+    output = PanelOutput(columns=20)
+    panel = bottom_panel(pipe, output)
+    panel.thinking("l1", "job one")
+    panel.thinking("lead", "old\nfirst\nsecond\nthird")
+    panel.thinking("l2", "job two")
+    async with asyncio.timeout(4):
+        reading = asyncio.create_task(panel.read())
+        await output.showing("third")
+        assert "first" in output.screen()
+        assert "old" not in output.screen()
+        assert "job" not in output.screen()
+        panel.thinking("lead", None)
+        await output.showing("l1 · job one")
+        assert "third" not in output.screen()
+        panel.thinking("l1", None)
+        await output.showing("l2 · job two")
+        panel.thinking("l2", None)
+        pipe.send_text("ready")
+        await output.showing("ready")
+        assert "job two" not in output.screen()
+        pipe.send_text("\n")
+        assert await reading == "ready"
+    assert not output.colours
