@@ -208,7 +208,7 @@ def init(
     ] = Path(),
 ) -> None:
     """Create a project: its config, knowledge base and artifact store. Offers to run
-    `vante setup` first when no LLM provider key is configured."""
+    `vante setup` first when no lead model or no LLM provider key is configured."""
     try:
         check_project_target(directory)
     except ProjectError as error:
@@ -232,26 +232,34 @@ _SETUP_ERRORS = (ManifestError, ImagesLockError, ConfigError, OSError)
 
 
 def _offer_setup() -> None:
-    """Offer to run `vante setup` when no key resolves for a configured model's provider."""
+    """Offer to run `vante setup` when no lead model is configured, or no key resolves for a
+    configured model's provider."""
     try:
         config = load_config()
     except ConfigError:
         return  # `vante setup` and `vante doctor` say what is wrong with it
-    # Nothing in the offer stops `init`: it needs neither the key nor the images.
+    # Nothing in the offer stops `init`: it needs neither the model, the key nor the images.
     try:
-        missing = providers_without_key(config)
-        if not missing:
+        no_lead = config.models.lead is None
+        missing = [] if no_lead else providers_without_key(config)
+        if not no_lead and not missing:
             return
         if not interactive():
+            if no_lead:
+                typer.echo(
+                    "No lead model is configured, so sessions can't start; run `vante setup`, "
+                    f'or set [models] lead = "<provider>:<model>" in {global_config_path()}'
+                )
             for alias in missing:
                 typer.echo(
                     f"No API key is configured for the provider {alias}, so sessions can't "
                     f"start; {provider_key_advice(alias)}"
                 )
             return
-        if typer.confirm(
-            "No LLM provider key is configured. Run `vante setup` first?", default=True
-        ):
+        question = (
+            "No lead model is configured." if no_lead else "No LLM provider key is configured."
+        )
+        if typer.confirm(f"{question} Run `vante setup` first?", default=True):
             _run_setup()
         return
     except _SETUP_ERRORS as error:
@@ -974,7 +982,8 @@ def _print_checks(console: Console, title: str | None, checks: Sequence[Check]) 
 
 
 class _TerminalPrompter:
-    """`vante setup` talking to the analyst in the terminal; `--yes` answers every question."""
+    """`vante setup` talking to the analyst in the terminal; `--yes` gives every yes-or-no
+    question its default answer."""
 
     def __init__(self, *, yes: bool) -> None:
         self._console = Console()
@@ -986,11 +995,16 @@ class _TerminalPrompter:
     def say(self, line: str) -> None:
         _echo(line)
 
-    def confirm(self, question: str) -> bool:
+    def ask(self, question: str) -> str:
+        return str(typer.prompt(question))
+
+    def confirm(self, question: str, *, default: bool = True) -> bool:
         if self._yes:
-            typer.echo(f"{question} [Y/n]: y (--yes)")
-            return True
-        return typer.confirm(question, default=True)
+            typer.echo(
+                f"{question} [{'Y/n' if default else 'y/N'}]: {'y' if default else 'n'} (--yes)"
+            )
+            return default
+        return typer.confirm(question, default=default)
 
     def secret(self, question: str) -> str:
         return str(typer.prompt(question, hide_input=True))
@@ -1001,36 +1015,38 @@ def setup(
     minimal: Annotated[
         bool, typer.Option("--minimal", help="Skip pulling the adapter images.")
     ] = False,
-    verify: Annotated[
+    test_llm: Annotated[
         bool,
         typer.Option(
-            "--verify/--no-verify",
-            help="Check a new API key with the provider before storing it.",
+            "--test-llm",
+            help="Check the connection to each LLM provider in use without asking: one GET of "
+            "its models list, never a prompt. Setup saves the settings whatever it finds.",
         ),
-    ] = True,
+    ] = False,
     yes: Annotated[
         bool,
         typer.Option(
             "--yes",
             "-y",
-            help="Answer yes to every question, for scripts. It still asks at the terminal for "
-            "a key that isn't configured; to give a script the key, set it in "
-            "VANTE_PROVIDERS__<PROVIDER>__API_KEY instead.",
+            help="Give every yes-or-no question its default answer, for scripts; that never "
+            "opts into the connection check. It still asks at the terminal for a provider, "
+            "model or key that isn't configured; to script them, set VANTE_PROVIDERS__<ALIAS>__"
+            "BASE_URL, VANTE_PROVIDERS__<ALIAS>__API_KEY and VANTE_MODELS__LEAD instead.",
         ),
     ] = False,
 ) -> None:
-    """Get this machine ready: check the container runtime, pull the adapter images, store the
-    LLM provider's API key in the OS keychain and write default models to the global config.
-    Safe to run again: it only asks about what isn't done yet."""
+    """Get this machine ready: check the container runtime, pull the adapter images, configure
+    an LLM provider and the lead model if none is configured, and store the provider's API key
+    in the OS keychain. Safe to run again: it only asks about what isn't done yet."""
     try:
-        ready = _run_setup(minimal=minimal, verify=verify, yes=yes)
+        ready = _run_setup(minimal=minimal, test_llm=test_llm, yes=yes)
     except _SETUP_ERRORS as error:
         _fail(str(error))
     if not ready:
         raise typer.Exit(1)
 
 
-def _run_setup(*, minimal: bool = False, verify: bool = True, yes: bool = False) -> bool:
+def _run_setup(*, minimal: bool = False, test_llm: bool = False, yes: bool = False) -> bool:
     """Run `vante setup` in the terminal and say whether this machine is ready; raises one of
     `_SETUP_ERRORS` when setup can't go on."""
     config = load_config()
@@ -1041,7 +1057,7 @@ def _run_setup(*, minimal: bool = False, verify: bool = True, yes: bool = False)
         config=config,
         global_config=global_config_path(),
         minimal=minimal,
-        verify=verify,
+        test_llm=test_llm,
     )
     if ready:
         Console().print(Text("vante is ready.", style="green"))
