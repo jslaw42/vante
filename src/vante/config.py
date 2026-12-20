@@ -459,6 +459,18 @@ def is_loopback_host(host: str) -> bool:
         return False
 
 
+def is_loopback_url(base_url: str) -> bool:
+    """Whether the normalized `base_url` points at ``localhost`` or a literal loopback
+    address: reached directly, never through a proxy, and allowed plain HTTP."""
+    return is_loopback_host(urlsplit(base_url).hostname or "")
+
+
+def is_plain_http_off_loopback(base_url: str) -> bool:
+    """Whether the normalized `base_url` sends plain HTTP off this machine, which a provider
+    may do only with ``allow_insecure``."""
+    return not base_url.startswith("https://") and not is_loopback_url(base_url)
+
+
 def _non_empty_key(value: SecretStr | None) -> SecretStr | None:
     if value is not None and not value.get_secret_value().strip():
         raise ValueError("must not be empty")
@@ -495,15 +507,10 @@ class ProviderSettings(_Section):
     """Whether plain ``http://`` may reach a host other than the loopback."""
 
     @property
-    def host(self) -> str:
-        """The endpoint's host, without the brackets of an IPv6 address."""
-        return urlsplit(self.base_url).hostname or ""  # `normalize_base_url` requires one
-
-    @property
     def is_loopback(self) -> bool:
         """Whether the endpoint is ``localhost`` or a literal loopback address: reached
         directly, never through a proxy, and allowed plain HTTP."""
-        return is_loopback_host(self.host)
+        return is_loopback_url(self.base_url)
 
     @property
     def is_https(self) -> bool:
@@ -513,7 +520,7 @@ class ProviderSettings(_Section):
     def _check(self) -> "ProviderSettings":
         if not self.auth and self.api_key is not None:
             raise ValueError("api_key: a provider with auth = false takes no key; remove it")
-        if not self.is_https and not self.is_loopback and not self.allow_insecure:
+        if is_plain_http_off_loopback(self.base_url) and not self.allow_insecure:
             raise ValueError(
                 "base_url: plain http:// is allowed only to localhost or a loopback address; "
                 "use https://, or set allow_insecure = true to send this provider's traffic "

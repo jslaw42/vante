@@ -27,7 +27,13 @@ import httpcore
 import httpcore2
 import httpx2
 
-from vante.config import DIRECT, Config, ProviderSettings, define_provider_advice
+from vante.config import (
+    DIRECT,
+    Config,
+    ProviderSettings,
+    define_provider_advice,
+    is_plain_http_off_loopback,
+)
 from vante.egress import (
     Egress,
     EgressError,
@@ -152,7 +158,7 @@ def route(
         key = None
     if provider.is_loopback:
         return Route(alias=alias, provider=provider, key=key, network=network)
-    if not provider.is_https and not provider.allow_insecure:
+    if is_plain_http_off_loopback(provider.base_url) and not provider.allow_insecure:
         raise TransportError(
             f"provider {alias!r} uses plain http:// off the loopback; use https:// or set "
             "allow_insecure = true"

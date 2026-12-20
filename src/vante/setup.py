@@ -27,7 +27,6 @@ from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol
-from urllib.parse import urlsplit
 
 import keyring.errors
 import tomlkit
@@ -41,7 +40,8 @@ from vante.config import (
     Config,
     ConfigError,
     ModelRole,
-    is_loopback_host,
+    is_loopback_url,
+    is_plain_http_off_loopback,
     load_config,
     normalize_base_url,
     parse_model_id,
@@ -298,7 +298,7 @@ class _LlmStep:
             base_url = self._ask_base_url()
             auth = prompter.confirm(
                 f"Does {base_url} need an API key?",
-                default=not is_loopback_host(urlsplit(base_url).hostname or ""),
+                default=not is_loopback_url(base_url),
             )
             if auth:
                 self._ask_key(alias, base_url)
@@ -340,8 +340,7 @@ class _LlmStep:
             except ValueError as error:
                 self._prompter.say(f"The base URL {error}.")
                 continue
-            host = urlsplit(base_url).hostname or ""
-            if base_url.startswith("https://") or is_loopback_host(host):
+            if not is_plain_http_off_loopback(base_url):
                 return base_url
             self._prompter.say(
                 "Plain http:// is allowed only to localhost or a loopback address; use "
