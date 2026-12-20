@@ -29,7 +29,7 @@ from vante.config import AutoApprovePolicy, Config
 from vante.container_runner import ContainerCli
 from vante.schema import EntityType, Scope, VanteId
 from vante.specialists import Specialist, SpecialistCapabilities, specialist_capabilities
-from vante.store import Actor, Lead, LeadState, Store, StoredEntity, Transaction
+from vante.store import Actor, Claim, Lead, LeadState, Store, StoredEntity, Transaction
 from vante.tools import SettingSource
 
 ALLOW_ACTIVE_HINT = "set allow_active = true in this investigation's vante.toml to permit it"
@@ -241,6 +241,7 @@ class FinishedLead:
 
     lead: Lead
     proposals: tuple[Lead, ...]
+    claims: tuple[Claim, ...] = ()
 
 
 async def finish_lead(
@@ -267,7 +268,8 @@ async def finish_lead(
             lead, state, actor=Actor.SYSTEM, result_summary=report, error=error
         )
         proposals = await blackboard.propose_for_lead(tx, lead)
-    return FinishedLead(lead=finished, proposals=tuple(proposals))
+        claims = await tx.take_claim_notices(lead)
+    return FinishedLead(lead=finished, proposals=tuple(proposals), claims=tuple(claims))
 
 
 _DISPLAY_NAMES: Mapping[EntityType, str] = {

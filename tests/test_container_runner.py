@@ -22,6 +22,7 @@ from fake_containers import FakeContainerCli, FakeRun, jsonl
 from vante import container_runner
 from vante.adapters.base import AdapterRunError, RunnerError
 from vante.adapters.registry import Registry, load_registry
+from vante.agent_tools import AgentToolError, AgentTools
 from vante.container_runner import Completed, DaemonAnswer, remove_stale
 from vante.ingest import IngestError
 from vante.project import init_project, new_investigation
@@ -345,9 +346,11 @@ async def test_stderr_is_kept_as_an_artifact_on_the_evidence(project: Path) -> N
 
     evidence = await evidence_of(project, result.summary.evidence)
     sha256 = hashlib.sha256(stderr).hexdigest()
-    assert evidence.artifacts == (ArtifactRef(sha256, "text/plain"),)
+    assert evidence.artifacts == (ArtifactRef(sha256, "text/x-stderr"),)
     async with await Store.open(project) as store:
         assert store.artifact_path(sha256).read_bytes() == stderr
+        with pytest.raises(AgentToolError, match="no extracted text"):
+            await AgentTools(store, "acme").read_artifact(str(result.summary.evidence))
 
 
 async def test_the_artifacts_the_run_declares_are_stored_with_its_stderr(project: Path) -> None:
@@ -368,7 +371,7 @@ async def test_the_artifacts_the_run_declares_are_stored_with_its_stderr(project
     evidence = await evidence_of(project, result.summary.evidence)
     assert evidence.artifacts == (
         ArtifactRef(capture.sha256, "application/x-ndjson"),
-        ArtifactRef(hashlib.sha256(b"done\n").hexdigest(), "text/plain"),
+        ArtifactRef(hashlib.sha256(b"done\n").hexdigest(), "text/x-stderr"),
     )
 
 
@@ -1661,7 +1664,7 @@ async def test_a_direct_runs_stderr_artifact_is_kept_byte_for_byte(project: Path
     )
 
     evidence = await evidence_of(project, result.summary.evidence)
-    assert evidence.artifacts == (ArtifactRef(hashlib.sha256(stderr).hexdigest(), "text/plain"),)
+    assert evidence.artifacts == (ArtifactRef(hashlib.sha256(stderr).hexdigest(), "text/x-stderr"),)
 
 
 async def test_an_https_proxy_profile_is_refused_for_a_container_adapter_before_any_setup(

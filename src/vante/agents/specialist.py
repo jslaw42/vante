@@ -2,7 +2,7 @@
 
 Each lead runs on its own checkpoint thread ``lead-l<n>`` inside ``checkpoints.db``. The
 specialist gets its Markdown prompt, its configured model (``[models] specialist`` or the
-specialist's front-matter ``model`` override), `run_adapter`, the `AgentTools` graph queries
+specialist's front-matter ``model`` override), `run_adapter`, the `AgentTools` queries, claim tools
 and `finish(report)`. Specialists have no ``propose_lead`` tool: next steps go into the
 report and the lead agent decides (ADR-0022).
 

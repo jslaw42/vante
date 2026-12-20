@@ -729,9 +729,7 @@ class Session:
             self._notice(
                 f"  Worked for {elapsed}s · {lead.finished_at.astimezone():%H:%M}", style="dim"
             )
-        async with self.store.write() as tx:
-            claims = await tx.take_claim_notices(lead.id)
-        for claim in claims:
+        for claim in finished.claims:
             self._announce_claim(claim)
         self._show_proposals(finished.proposals)
         if self._running:
