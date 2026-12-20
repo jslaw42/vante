@@ -1405,7 +1405,7 @@ class Session:
             table.add_row(
                 Text(str(claim.id)),
                 Text(claim.status.value),
-                Text(origin(claim)),
+                Text(_redact(origin(claim))),
                 Text(f"{claim.confidence:.2f}"),
                 Text(_redact(assertion(claim, every_claim, entities))),
                 Text(blocked_reason(rejected) if rejected else "", style="yellow"),
@@ -1448,7 +1448,7 @@ class Session:
         for ev in evidence_list:
             ev_table.add_row(
                 Text(str(ev.id)),
-                Text(ev.record.investigation),
+                Text(_redact(ev.record.investigation)),
                 Text(ev.kind.value),
                 Text(_redact(_format_evidence_summary(ev))),
             )
@@ -1456,7 +1456,7 @@ class Session:
 
         if endpoints(claim):
             ends = Table(title="Endpoints", show_edge=False)
-            for col in ("End", "Entity", "State"):
+            for col in ("End", "Refers to", "State"):
                 ends.add_column(col)
             for end, endpoint in zip(("source", "target"), endpoints(claim), strict=True):
                 ends.add_row(

@@ -157,6 +157,7 @@ async def test_claims_inspects_one_claim_with_evidence_endpoints_and_decision(
     assert [str(claims.said), "acme", "analyst_input", "Jane Doe works at Acme Corp"] in (
         table_rows(relation)
     )
+    assert ["End", "Refers to", "State"] in table_rows(relation)
     assert ["source", "c1 (Jane Doe)", f"confirmed as {jane.fact}"] in table_rows(relation)
     assert ["target", "c2 (Acme Corp)", "rejected"] in table_rows(relation)
     assert "Blocked: endpoint c2 was rejected, so this relation can't be confirmed." in relation
