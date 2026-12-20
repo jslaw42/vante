@@ -2,6 +2,8 @@
 
 import asyncio
 import os
+import sqlite3
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +40,7 @@ from vante.schema import (
 )
 from vante.specialists import Specialist
 from vante.store import Actor, AnalystInput, Lead, LeadState, Store
+from vante.store import store as store_module
 
 E1 = VanteId.parse("e1")
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
@@ -694,6 +697,68 @@ async def test_cancelling_a_lead_while_it_finishes_returns_it_to_approved(
         assert await dispatcher.cancel(lead.id) is True
 
         assert (await store.get_lead(lead.id)).state is LeadState.APPROVED
+
+
+async def test_cancelling_while_the_move_to_running_commits_returns_the_lead_to_approved(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A cancellation can arrive while the shielded commit of `running` is still on the writer
+    # thread. The reset must see that commit, not a read made before it lands (#161).
+    install_model(monkeypatch, lambda *_: ScriptedChatModel(script=[]))
+    loop = asyncio.get_running_loop()
+    committing_running = asyncio.Event()
+    land_commit = threading.Event()
+    real_commit = store_module._commit
+
+    def commit_held_while_running(conn: sqlite3.Connection) -> None:
+        if conn.execute("SELECT 1 FROM leads WHERE state = 'running'").fetchone():
+            loop.call_soon_threadsafe(committing_running.set)
+            land_commit.wait(timeout=5.0)
+        real_commit(conn)
+
+    monkeypatch.setattr(store_module, "_commit", commit_held_while_running)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=FakeContainerCli(stdout=FOUND_WWW),
+            transport=dns_transport(),
+        )
+        dispatcher.start(lead.id)
+        await asyncio.wait_for(committing_running.wait(), timeout=2.0)
+
+        # The commit lands once the reset has looked: after a read on the reader connection,
+        # or as soon as a write is queued behind it on the writer.
+        real_get_lead, real_write = store.get_lead, store.write
+
+        async def get_lead_then_land(lead_id: VanteId) -> Lead:
+            try:
+                return await real_get_lead(lead_id)
+            finally:
+                land_commit.set()
+
+        def land_then_write() -> Any:
+            land_commit.set()
+            return real_write()
+
+        monkeypatch.setattr(store, "get_lead", get_lead_then_land)
+        monkeypatch.setattr(store, "write", land_then_write)
+
+        assert await dispatcher.cancel(lead.id) is True
+
+        async with store.write():
+            pass  # Anything still queued on the writer has landed.
+        assert (await real_get_lead(lead.id)).state is LeadState.APPROVED
+        resets = [
+            e
+            for e in await store.audit_log("acme")
+            if e.subject == lead.id and e.details.get("reason") == "cancelled"
+        ]
+        assert len(resets) == 1
 
 
 async def test_a_failing_finish_returns_the_lead_to_approved_and_propagates(

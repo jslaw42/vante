@@ -447,13 +447,17 @@ class LeadDispatcher:
             return SpecialistOutcome(error=process_redactor().redact_text(message))
 
     async def _reset_to_approved(self, lead_id: VanteId, *, reason: str) -> None:
-        """Reset a lead this task left `running` to `approved` with a `system` audit entry."""
+        """Reset a lead this task left `running` to `approved` with a `system` audit entry.
+
+        The state is read in the reset's own transaction: a cancelled write's shielded commit
+        can still be queued on the writer, and a read on the reader connection would miss it.
+        """
 
         async def _write_reset() -> None:
-            current = await self._store.get_lead(lead_id)
-            if current.state is not LeadState.RUNNING:
-                return
             async with self._store.write() as tx:
+                current = await tx.get_lead(lead_id)
+                if current.state is not LeadState.RUNNING:
+                    return
                 await tx.transition_lead(
                     lead_id,
                     LeadState.APPROVED,
