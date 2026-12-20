@@ -63,9 +63,9 @@ from vante.keys import (
     keychain_entry,
     keychain_usable,
     provider_account,
+    provider_key_path,
     provider_key_source,
     provider_key_variable,
-    provider_label,
     store_provider_key,
 )
 from vante.llm_transport import ProbeResult, ProbeStatus, probe_provider
@@ -126,7 +126,7 @@ def run_setup(
     prompter.report("Container runtime", runtime.checks)
     images = _images(prompter, registry, containers, config, runtime, minimal=minimal)
     prompter.report("LLM provider", ignored_variables(env))
-    llm = _Llm(prompter, global_config, env).run(config, test_llm=test_llm)
+    llm = _LlmStep(prompter, global_config, env).run(config, test_llm=test_llm)
     return runtime.usable and images and llm
 
 
@@ -224,7 +224,7 @@ def _count(number: int, noun: str) -> str:
     return f"{number} {noun}{'' if number == 1 else 's'}"
 
 
-class _Llm:
+class _LlmStep:
     """Setup's LLM step: one provider and the lead model when none is configured, a key for
     each provider in use that has none, and the connection check if asked for (ADR-0028)."""
 
@@ -372,7 +372,7 @@ class _Llm:
             detail = "no key entered; run `vante setup` again to enter one"
             self._checks.append(Check(name=alias, status=Status.FAILED, detail=detail))
             return
-        register_secret(provider_label(alias), key)  # checking it may echo it (ADR-0014)
+        register_secret(provider_key_path(alias), key)  # checking it may echo it (ADR-0014)
         self._entered[alias] = key
 
     def _store(self, alias: str, config: Config, probe: ProbeResult | None) -> None:
@@ -482,11 +482,11 @@ def _replace(path: Path, text: str) -> None:
         raise
 
 
-def _no_keychain(provider: str) -> Check:
-    variable = provider_key_variable(provider)
+def _no_keychain(alias: str) -> Check:
+    variable = provider_key_variable(alias)
     if keychain_chains_a_file_keyring():
         return Check(
-            name=provider,
+            name=alias,
             status=Status.FAILED,
             detail="your keyring chains a file keyring, such as one from keyrings.alt, that "
             "could write the key to disk, so setup stored the key nowhere; set "
@@ -494,7 +494,7 @@ def _no_keychain(provider: str) -> Check:
             "environment instead",
         )
     return Check(
-        name=provider,
+        name=alias,
         status=Status.FAILED,
         detail=f"no usable OS keychain here, so setup stored the key nowhere; set {variable} "
         "in your environment instead, for example in your shell profile",

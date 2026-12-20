@@ -108,7 +108,7 @@ async def ask_model(
     messages: Sequence[BaseMessage],
     *,
     on_text: OnText | None = None,
-    thinking: str | None = None,
+    thought_source: str | None = None,
 ) -> AIMessage | None:
     """One reply from `model` to `messages`, or `None` if nothing arrived.
 
@@ -118,12 +118,13 @@ async def ask_model(
     object: arguments cut off part-way, for example at the output limit, make an invalid tool
     call rather than a repaired guess at what the model meant.
 
-    `thinking` names the call (``lead`` or a lead ID) for the thinking observer when the
-    role's thinking is on (`vante.agents.thinking`). Reasoning the endpoint returns reaches
-    the observer, redacted the same way, and never the reply.
+    `thought_source` names the call (``lead`` or a lead ID) for the thinking observer when
+    the role's thinking is on, and is `None` when it is off (`vante.agents.thinking`).
+    Reasoning the endpoint returns reaches the observer, redacted the same way, and never the
+    reply.
     """
     redactor = process_redactor().text_stream()
-    thoughts = Thoughts(thinking)
+    thoughts = Thoughts(thought_source)
     chunks: list[AIMessageChunk] = []
     complete: AIMessage | None = None
 
@@ -136,8 +137,10 @@ async def ask_model(
     completed = False
     try:
         # Tracing callbacks would see the reasoning before redaction.
-        with tracing_context(enabled=False) if thinking is not None else nullcontext():
-            config: RunnableConfig | None = {"callbacks": []} if thinking is not None else None
+        with tracing_context(enabled=False) if thought_source is not None else nullcontext():
+            config: RunnableConfig | None = (
+                {"callbacks": []} if thought_source is not None else None
+            )
             async for chunk in model.astream(list(messages), config=config):
                 if not isinstance(chunk, (AIMessageChunk, AIMessage)):
                     continue

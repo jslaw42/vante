@@ -1,4 +1,4 @@
-"""API keys: the LLM providers' and the adapters' (ADR-0014, ADR-0025).
+"""API keys: the LLM providers' and the adapters' (ADR-0014, ADR-0028).
 
 A key comes only from vante's secret sources: a ``VANTE_*`` variable or the global config
 (both already merged into `Config`), then the OS keychain under service ``vante``. An adapter
@@ -88,7 +88,7 @@ def adapter_key(name: str, config: Config) -> str | None:
     return _registered(keyring_account(name), value)
 
 
-def provider_label(alias: str) -> str:
+def provider_key_path(alias: str) -> str:
     """The config path of `alias`'s key, which the redactor names it by."""
     return f"providers.{alias}.api_key"
 
@@ -96,7 +96,7 @@ def provider_label(alias: str) -> str:
 def provider_account(alias: str, base_url: str) -> str:
     """The keychain account `alias`'s key is stored under: its config path bound to the
     normalized `base_url`, so a changed endpoint never finds the old endpoint's key."""
-    return f"{provider_label(alias)}@{normalize_base_url(base_url)}"
+    return f"{provider_key_path(alias)}@{normalize_base_url(base_url)}"
 
 
 def provider_key_variable(alias: str) -> str:
@@ -149,7 +149,7 @@ def provider_key(alias: str, config: Config) -> str | None:
         else _from_keychain(provider_account(alias, provider.base_url))
     )
     if value is not None:
-        register_secret(provider_label(alias), value)
+        register_secret(provider_key_path(alias), value)
     return value
 
 
@@ -165,7 +165,7 @@ def provider_key_source(
     if provider is None or not provider.auth:
         return None
     if provider.api_key is not None:
-        return setting_source(f"{provider_label(alias)}", env=env) or "the global config"
+        return setting_source(provider_key_path(alias), env=env) or "the global config"
     account = provider_account(alias, provider.base_url)
     if _from_keychain(account) is None:
         return None
@@ -218,7 +218,7 @@ def register_process_secrets(
         with contextlib.suppress(Exception):
             if config is None:
                 if (key := _from_keychain(provider_account(alias, base_url))) is not None:
-                    register_secret(provider_label(alias), key)
+                    register_secret(provider_key_path(alias), key)
             else:
                 provider_key(alias, config)
     for name in key_names:

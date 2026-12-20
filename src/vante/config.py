@@ -353,6 +353,10 @@ class ThinkingSettings(_Section):
             case ModelRole.REPORT:
                 return self.report
 
+    def is_on(self, role: ModelRole) -> bool:
+        """Whether `role` asks its provider for reasoning."""
+        return self.for_role(role) != "off"
+
 
 class ModelsSettings(_Section):
     """Which chat model each agent role uses. Allowed in every config layer.

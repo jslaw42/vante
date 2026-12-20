@@ -1,4 +1,4 @@
-"""LLM transport: where a provider's requests go and how, and the HTTP probe (ADR-0025).
+"""LLM transport: where a provider's requests go and how, and the HTTP probe (ADR-0028).
 
 A provider is one OpenAI-compatible endpoint. `route` decides, before any request, how its
 traffic travels, and every LLM request takes that route: the chat model's sync and async
@@ -42,7 +42,7 @@ from vante.keys import (
     ignored_variables_in,
     provider_key,
     provider_key_advice,
-    provider_label,
+    provider_key_path,
 )
 from vante.redaction import process_redactor, register_secret
 
@@ -145,7 +145,7 @@ def route(
         network = test_network()
     if provider.auth:
         if key is not None:
-            register_secret(provider_label(alias), key)
+            register_secret(provider_key_path(alias), key)
         else:
             key = provider_key(alias, config)
         if key is None:
@@ -223,31 +223,35 @@ def probe_provider(
     yet.
     """
     try:
-        path = route(alias, config, key=key, network=network)
+        provider_route = route(alias, config, key=key, network=network)
     except TransportError as error:
         return ProbeResult(ProbeStatus.REFUSED, process_redactor().redact_text(str(error)))
-    url = f"{path.base_url}/models"
+    url = f"{provider_route.base_url}/models"
     try:
         with (
-            path.sync_client() as client,
+            provider_route.sync_client() as client,
             client.stream(
                 "GET",
                 url,
-                headers={**path.headers(), "Accept": "application/json"},
+                headers={**provider_route.headers(), "Accept": "application/json"},
                 timeout=PROBE_TIMEOUT,
             ) as response,
         ):
             status = response.status_code
             location = response.headers.get("location")
     except httpx2.TimeoutException:
-        return ProbeResult(ProbeStatus.UNREACHABLE, f"{url} didn't answer in time{path.via}")
+        return ProbeResult(
+            ProbeStatus.UNREACHABLE, f"{url} didn't answer in time{provider_route.via}"
+        )
     except httpx2.HTTPError as error:
-        detail = path.redact(f"couldn't reach {url}{path.via}: {error}")
+        detail = provider_route.redact(f"couldn't reach {url}{provider_route.via}: {error}")
         return ProbeResult(ProbeStatus.UNREACHABLE, detail)
-    return _probe_result(url, status, location, path)
+    return _probe_result(url, status, location, provider_route)
 
 
-def _probe_result(url: str, status: int, location: str | None, path: Route) -> ProbeResult:
+def _probe_result(
+    url: str, status: int, location: str | None, provider_route: Route
+) -> ProbeResult:
     if 200 <= status < 300:
         detail = f"{url} answered HTTP {status}"
         return ProbeResult(ProbeStatus.CONNECTED, detail, status)
@@ -255,7 +259,7 @@ def _probe_result(url: str, status: int, location: str | None, path: Route) -> P
         detail = f"{url} refused the credentials with HTTP {status}"
         return ProbeResult(ProbeStatus.AUTH_REJECTED, detail, status)
     if 300 <= status < 400:
-        where = f" to {path.redact(location)}" if location is not None else ""
+        where = f" to {provider_route.redact(location)}" if location is not None else ""
         detail = (
             f"{url} answered HTTP {status}, a redirect{where}; vante never follows redirects, "
             "so check base_url"

@@ -1,4 +1,4 @@
-"""LLM seam: the one factory that builds chat models (ADR-0005, ADR-0025).
+"""LLM seam: the one factory that builds chat models (ADR-0005, ADR-0028).
 
 Every agent gets its chat model through `chat_model`: a `ChatOpenAI` that speaks the OpenAI
 Chat Completions protocol to the provider the role's ``provider:model`` names. vante has no
@@ -129,8 +129,8 @@ def chat_model(
 
     try:
         choice = resolve_model(config, resolved_role, spec)
-        path = llm_transport.route(choice.alias, config, network=network)
-        return _build(choice.model, path, config.thinking.for_role(resolved_role))
+        route = llm_transport.route(choice.alias, config, network=network)
+        return _build(choice.model, route, config.thinking.for_role(resolved_role))
     except (ConfigError, TransportError) as error:
         raise LlmError(str(error)) from None
 
@@ -145,18 +145,18 @@ def _parse_role(role: ModelRole | str) -> ModelRole:
         raise LlmError(f"unknown model role {role!r}; expected one of: {allowed}") from None
 
 
-def _build(model_name: str, path: Route, thinking: ThinkingLevel) -> ChatOpenAI:
+def _build(model_name: str, route: Route, thinking: ThinkingLevel) -> ChatOpenAI:
     # Explicit values for everything the SDK would otherwise read from the environment:
     # OPENAI_API_KEY and OPENAI_ADMIN_KEY (an explicit key, "" without auth), OPENAI_BASE_URL,
     # OPENAI_ORG_ID, OPENAI_PROJECT_ID and OPENAI_WEBHOOK_SECRET. OPENAI_CUSTOM_HEADERS is
     # always read, so the headers it set are cleared afterwards.
     options: dict[str, Any] = {
-        "api_key": path.key or "",
+        "api_key": route.key or "",
         "admin_api_key": "",
         "organization": "",
         "project": "",
         "webhook_secret": "",
-        "base_url": path.base_url,
+        "base_url": route.base_url,
         "timeout": llm_transport.REQUEST_TIMEOUT,
         "max_retries": 0,
         "default_headers": {},
@@ -164,19 +164,19 @@ def _build(model_name: str, path: Route, thinking: ThinkingLevel) -> ChatOpenAI:
     }
     sync_type, async_type = (
         (openai.OpenAI, openai.AsyncOpenAI)
-        if path.key is not None
+        if route.key is not None
         else (_KeylessOpenAI, _KeylessAsyncOpenAI)
     )
-    root = sync_type(http_client=path.sync_client(), **options)
-    root_async = async_type(http_client=path.async_client(), **options)
+    root = sync_type(http_client=route.sync_client(), **options)
+    root_async = async_type(http_client=route.async_client(), **options)
     for client in (root, root_async):
-        _pin(client, path)
+        _pin(client)
     # With its clients given, ChatOpenAI builds none, so OPENAI_API_BASE, OPENAI_PROXY, the
     # LangSmith gateway variables and the TCP keepalive variables never reach a request.
     return _ProviderChatModel(
         model=model_name,
-        api_key=SecretStr(path.key or "unused"),
-        base_url=path.base_url,
+        api_key=SecretStr(route.key or "unused"),
+        base_url=route.base_url,
         organization=None,
         openai_proxy=None,
         http_socket_options=(),
@@ -190,7 +190,7 @@ def _build(model_name: str, path: Route, thinking: ThinkingLevel) -> ChatOpenAI:
         # `off` leaves the endpoint's default; `reasoning` would select the Responses API.
         reasoning_effort=None if thinking == "off" else thinking,
         show_reasoning=thinking != "off",
-        streaming=path.provider.streaming,
+        streaming=route.provider.streaming,
         stream_usage=True,
         stream_chunk_timeout=STREAM_CHUNK_TIMEOUT,
         max_retries=0,
@@ -199,7 +199,7 @@ def _build(model_name: str, path: Route, thinking: ThinkingLevel) -> ChatOpenAI:
     )
 
 
-def _pin(client: openai.OpenAI | openai.AsyncOpenAI, path: Route) -> None:
+def _pin(client: openai.OpenAI | openai.AsyncOpenAI) -> None:
     # `OPENAI_CUSTOM_HEADERS` is merged into `_custom_headers` by the SDK's constructor, and
     # an Authorization among them is remembered as ambient. An organization or project of ""
     # would still be sent as an empty header, while `None` given to the constructor would read

@@ -200,7 +200,7 @@ async def report_turn(
         bound_model=bound_model,
         model_spec=model_spec,
         endpoint=model_endpoint(config, model_spec),
-        thinking="lead" if config.thinking.lead != "off" else None,
+        thought_source="lead" if config.thinking.is_on(ModelRole.LEAD) else None,
         tools=tools,
         checkpointer=checkpointer,
         max_messages=max_messages,
@@ -343,7 +343,7 @@ async def chat_turn(
         bound_model=bound_model,
         model_spec=model_spec,
         endpoint=model_endpoint(config, model_spec),
-        thinking="lead" if config.thinking.lead != "off" else None,
+        thought_source="lead" if config.thinking.is_on(ModelRole.LEAD) else None,
         tools=tools,
         checkpointer=checkpointer,
         max_messages=max_messages,
@@ -397,7 +397,7 @@ def _compile_graph(
     bound_model: Any,
     model_spec: str,
     endpoint: str | None,
-    thinking: str | None,
+    thought_source: str | None,
     tools: Sequence[BaseTool],
     checkpointer: BaseCheckpointSaver[Any],
     max_messages: int,
@@ -422,7 +422,7 @@ def _compile_graph(
             bound_model,
             prompt_messages,
             on_text=shown.show if shown is not None else None,
-            thinking=thinking,
+            thought_source=thought_source,
         )
         if response is None:
             raise LeadAgentError("lead model returned no response")
@@ -457,7 +457,7 @@ def _compile_graph(
         prompt_messages = await _build_brief_messages(
             store, investigation, delivered_leads, summary
         )
-        response = await ask_model(base_model, prompt_messages, thinking=thinking)
+        response = await ask_model(base_model, prompt_messages, thought_source=thought_source)
         if response is None:
             raise LeadAgentError("lead model returned no response")
         await record_llm_usage(
