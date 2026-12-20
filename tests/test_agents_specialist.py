@@ -11,6 +11,8 @@ import httpx
 import pytest
 from fake_containers import FakeContainerCli, jsonl
 from fake_llm import FAKE_LEAD, RecordedCall, ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_provider import FakeEndpoint, Reply
+from fake_provider import ToolCall as ProviderToolCall
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
 from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import AIMessage, BaseMessage, InvalidToolCall, ToolMessage
@@ -925,3 +927,107 @@ async def test_tool_calls_without_unique_ids_get_their_own_ids_and_run(
     assert None not in ids
     assert sorted(r.tool_call_id for r in replies) == sorted(i for i in ids if i is not None)
     assert all(r.status == "success" for r in replies)
+
+
+# Through a real provider: streamed or complete answers from an OpenAI-compatible endpoint
+
+PROVIDER = '[providers.gateway]\nbase_url = "https://gateway.example/v1"\nstreaming = {streaming}\n'
+
+
+async def _run_against(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    endpoint: FakeEndpoint,
+    *,
+    streaming: bool,
+) -> tuple[Any, Lead, list[Any]]:
+    global_config = tmp_path / "xdg" / "vante" / "config.toml"
+    global_config.parent.mkdir(parents=True, exist_ok=True)
+    global_config.write_text(PROVIDER.format(streaming=str(streaming).lower()))
+    monkeypatch.setenv("VANTE_MODELS__LEAD", "gateway:big-model")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", "sk-gw-test")
+    reg = fixture_registry()
+    containers = FakeContainerCli(stdout=FOUND_WWW)
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    [caps] = await specialist_capabilities(config, reg, containers)
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_running_lead(store)
+        outcome = await run_specialist(
+            project=project,
+            store=store,
+            lead=lead,
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+            registry=reg,
+            containers=containers,
+            transport=dns_transport(),
+            llm_network=endpoint.network,
+        )
+        lead = await store.get_lead(lead.id)
+        usage = await store.list_usage("acme")
+    return outcome, lead, usage
+
+
+FINISH = ProviderToolCall("finish", json.dumps({"report": "Done."}), id="call_finish")
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["streamed", "complete"])
+async def test_a_tool_call_cut_off_at_the_output_limit_is_rejected_not_repaired(
+    project: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, streaming: bool
+) -> None:
+    cut_off = ProviderToolCall("run_adapter", '{"name": "dns", "entity_ids": ["e1"', id="call_cut")
+    endpoint = FakeEndpoint(
+        replies=[
+            Reply(text="", tool_calls=[cut_off], finish_reason="length"),
+            Reply(text="", tool_calls=[FINISH]),
+        ]
+    )
+
+    outcome, lead, usage = await _run_against(
+        project, monkeypatch, tmp_path, endpoint, streaming=streaming
+    )
+
+    assert outcome.report == "Done."
+    assert lead.runs == ()  # the truncated call never ran
+    [rejection] = [m for m in endpoint.bodies()[1]["messages"] if m["role"] == "tool"]
+    assert rejection["tool_call_id"] == "call_cut"
+    assert "not valid JSON" in rejection["content"]
+    assert [bool(body.get("stream")) for body in endpoint.bodies()] == [streaming] * 2
+    assert len(usage) == 2
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["streamed", "complete"])
+@pytest.mark.parametrize(
+    ("model", "usage", "expected"),
+    [
+        pytest.param(
+            "big-model-2026-01",
+            {"prompt_tokens": 7, "completion_tokens": 0, "total_tokens": 7},
+            ("big-model-2026-01", 7, 0),
+            id="reported",
+        ),
+        pytest.param("", {"prompt_tokens": 7}, (None, 7, None), id="partly-reported"),
+        pytest.param("", None, (None, None, None), id="unreported"),
+    ],
+)
+async def test_usage_records_what_the_provider_reported_and_nothing_else(
+    project: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    streaming: bool,
+    model: str,
+    usage: dict[str, int] | None,
+    expected: tuple[str | None, int | None, int | None],
+) -> None:
+    endpoint = FakeEndpoint(replies=[Reply(text="", tool_calls=[FINISH], model=model, usage=usage)])
+
+    outcome, _lead, rows = await _run_against(
+        project, monkeypatch, tmp_path, endpoint, streaming=streaming
+    )
+
+    assert outcome.report == "Done."
+    [row] = rows
+    assert row.model == "gateway:big-model"
+    assert (row.returned_model, row.input_tokens, row.output_tokens) == expected

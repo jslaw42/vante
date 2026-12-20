@@ -35,13 +35,29 @@ The scenario crosses all three domains on purpose. The point of the harness is c
 
 ### The session (REPL)
 
-The main way of working is an interactive, line-based session. The analyst chats with the lead agent in plain text and uses slash commands:
+`vante open` clears the visible screen and pins the **bottom panel** below the transcript ([ADR-0029](adr/0029-session-tui-layout.md)). Earlier scrollback stays accessible. The transcript remains in the terminal after quit.
+
+The transcript opens with the vante version, investigation, lead model and purpose. If any specialists are disabled, the header shows how many and points to `/status` for the reasons. The analyst's messages appear on shaded rows. Replies and reports use Markdown. Streaming replies append completed blocks without redrawing earlier text.
+
+From top to bottom, the panel shows:
+
+- A busy indicator with elapsed time for every model call. Report turns name the leads being reported on.
+- Up to three running or queued jobs, updated by in-memory progress events. Ctrl-J expands or collapses the list.
+- The input. Questions about pulling images or quitting temporarily replace it, then restore the draft.
+- A two-line footer with the lead model, investigation, auto-approve policy and session token total across all roles, then counts of running jobs, queued jobs and proposed leads and a shortcut hint. Narrow terminals truncate it.
+
+During a turn, slash commands run immediately and chat messages queue for the next turn. With empty input, `?` shows shortcuts and Esc interrupts a chat turn just like Ctrl-C (ADR-0022).
+
+For Anthropic models, each role can set `thinking` to `low`, `medium` or `high` (default `off`). The panel shows the last few lines of reasoning after streaming redaction. When the turn ends, only the time spent thinking remains in the transcript.
+
+The analyst chats with the lead agent in plain text and uses slash commands:
 
 | Command | Purpose |
 |---|---|
 | `/leads`, `/approve <ids>`, `/dismiss <ids>`, `/auto <policy>` | Work the lead backlog and set the auto-approve policy |
 | `/run <specialist> <entities>` | Manual dispatch that skips the lead agent: an approved lead proposed by the analyst |
-| `/jobs`, `/cancel <id>` | Running specialist and adapter work |
+| `/jobs`, `/cancel <id>` | Show a snapshot of jobs or cancel a job |
+| `/jobs <lead-id>` | Print steps so far, adapter runs with exit status and egress, evidence count and any failure in the transcript |
 | `/entity <id>`, `/graph [query]` | Inspect the knowledge base |
 | `/claims`, `/confirm <id>`, `/reject <id>` | Review claims |
 | `/seed <type:value>`, `/seed <entity-id>` | Add a seed |
@@ -53,7 +69,7 @@ A session resolves its providers, models and provider approvals once, when it op
 
 There is no daemon. If the analyst exits while jobs are running, vante asks first. Running containers are then killed and their leads go back to *approved*, so they re-run in the next session.
 
-Stack: Typer (subcommands), prompt_toolkit (REPL input, history, completion of commands and entity IDs), Rich (tables, live job progress). A full-screen TUI or GUI can come later.
+Stack: Typer (subcommands), prompt_toolkit (bottom panel, input, history, completion of commands and entity IDs), Rich (tables and Markdown in the transcript).
 
 ### Starting data
 
@@ -142,7 +158,7 @@ A provider with `auth` on gets a Bearer key from `VANTE_PROVIDERS__<ALIAS>__API_
 
 **The trust boundary.** The providers that the global role defaults select are **trusted providers**. Before a project or investigation override, or a specialist definition, first sends anything to another provider, vante shows the setting's source, the alias, the endpoint, the model and a warning about what will be shared, and needs the analyst's yes. Denying blocks only that operation. Unattended work without an approval fails closed, and neither the auto-approve policy nor setup flags approve a provider. A **provider approval** is stored outside the project, keyed by the project's resolved path, the alias and the normalized endpoint: moving the project or changing the endpoint asks again, a model change on the same endpoint doesn't, and a different project later created at the same path inherits it. `vante providers approve <name>` approves ahead of time for unattended work, and `vante providers revoke <name>` withdraws an approval.
 
-**Agent behaviour.** The lead agent and specialists need native tool calling. Streamed tool calls are assembled before anything runs. A malformed call or an unknown tool is never executed: the model gets a short validation error and one corrective turn within its step limit, and a second failure fails the turn. With `streaming = false` a provider is called for complete responses. vante retries at most twice, only on clearly transient failures such as rate limiting or a failed connection; it never retries after the response has started, after an ambiguous timeout or by replaying a failed stream without streaming, and the SDK's own retries are off. A context-limit error is shown with advice on what to change.
+**Agent behaviour.** The lead agent and specialists need native tool calling. Streamed tool calls are assembled before anything runs, and arguments that aren't one complete JSON object (a reply cut off at the output limit) make the call malformed rather than being repaired. A malformed call or an unknown tool is never executed: the model gets a short validation error and one corrective turn within its step limit, and a second failure fails the turn. With `streaming = false` a provider is called for complete responses. vante retries at most twice, only on clearly transient failures: rate limiting (429), an overloaded server (503) or a connection that couldn't be established. It waits as a `Retry-After` asks, up to 30 seconds, and fails at once if asked to wait longer; it never retries after the response has started, after an ambiguous timeout or by replaying a failed stream without streaming, and the SDK's own retries are off. A context-limit error is shown with advice on what to change.
 
 ### Budgets and concurrency
 
@@ -265,5 +281,5 @@ Python 3.12+, packaged with `uv`.
 - Semantic search over evidence with local embeddings
 - File import of starting data
 - STIX/Maltego/PDF export
-- Full-screen TUI or GUI
+- GUI
 - Frozen single-binary distribution

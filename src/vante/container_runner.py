@@ -65,6 +65,7 @@ from vante.adapters.base import (
 from vante.adapters.images import PinnedImage
 from vante.config import Config
 from vante.egress import Egress, is_loopback, proxy_address, proxy_via, shown_proxy
+from vante.progress import StepOutcome, track_step
 from vante.schema import AdapterInput, ContractRecord, parse_record
 from vante.store.artifacts import DIRECTORY_NAME as ARTIFACTS_DIR
 
@@ -386,7 +387,8 @@ async def container_run(
                 inputs=tuple(inputs),
                 settings={"timeout_seconds": _timeout_budget(limits.timeout)},
             )
-            run = await _run(cli, flags, manifest, stdin.model_dump_json().encode())
+            with track_step(manifest.name, inputs, egress.label) as outcome:
+                run = await _run(cli, flags, manifest, stdin.model_dump_json().encode(), outcome)
         yield run
     finally:
         await asyncio.to_thread(_remove, run_dir)
@@ -993,7 +995,7 @@ def _csv(fields: list[str]) -> str:
 
 
 async def _run(
-    cli: ContainerCli, flags: _Flags, manifest: AdapterManifest, stdin: bytes
+    cli: ContainerCli, flags: _Flags, manifest: AdapterManifest, stdin: bytes, outcome: StepOutcome
 ) -> ContainerRun:
     seconds = flags.limits.timeout.total_seconds()
     started_at = datetime.now(UTC)
@@ -1007,6 +1009,7 @@ async def _run(
             unterminated = await _records(process.stdout, manifest, records)
             await asyncio.shield(reading_stderr)
             exit_status = await process.wait()
+            outcome.exit_status = exit_status
         finished = True
     except TimeoutError:
         raise AdapterRunError(

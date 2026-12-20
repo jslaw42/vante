@@ -11,6 +11,7 @@ from typing import Any, override
 import pytest
 from fake_containers import FakeContainerCli
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_provider import FakeEndpoint, Reply, Status
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
 from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import (
@@ -1839,3 +1840,67 @@ async def test_chat_turn_leaves_other_provider_errors_alone(
                 config=config,
                 checkpointer=checkpointer,
             )
+
+
+# Through a real provider: an OpenAI-compatible endpoint that streams
+
+
+async def _chat_against(
+    project: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, endpoint: FakeEndpoint
+) -> tuple[ChatTurnResult | BaseException, list[str], list[Any]]:
+    global_config = tmp_path / "xdg" / "vante" / "config.toml"
+    global_config.parent.mkdir(parents=True, exist_ok=True)
+    global_config.write_text('[providers.gateway]\nbase_url = "https://gateway.example/v1"\n')
+    monkeypatch.setenv("VANTE_MODELS__LEAD", "gateway:big-model")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", "sk-gw-test")
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, fixture_registry(), FakeContainerCli())
+    shown: list[str] = []
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        try:
+            result: ChatTurnResult | BaseException = await chat_turn(
+                store=store,
+                investigation="acme",
+                text="What do we have?",
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+                on_text=shown.append,
+                llm_network=endpoint.network,
+            )
+        except Exception as error:
+            result = error
+        usage = await store.list_usage("acme")
+    return result, shown, usage
+
+
+async def test_a_reply_that_breaks_off_mid_stream_is_never_asked_for_again(
+    project: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # The role event, then "We ", "have" and the connection drops.
+    endpoint = FakeEndpoint(replies=[Reply(text="", chunks=["We ", "have", " e1."], drop_after=3)])
+
+    result, shown, usage = await _chat_against(project, monkeypatch, tmp_path, endpoint)
+
+    assert isinstance(result, Exception)
+    # At most what arrived is shown, once: the redactor may still hold back its tail.
+    assert "We have".startswith("".join(shown))
+    assert len(endpoint.chat_requests()) == 1
+    assert endpoint.bodies()[0]["stream"] is True
+    assert usage == []  # the provider reported no usage for the broken-off reply
+
+
+async def test_a_rate_limited_chat_turn_recovers_and_records_one_usage_row(
+    project: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    endpoint = FakeEndpoint(replies=[Status(429), Reply(text="", chunks=["We have e1."])])
+
+    result, shown, usage = await _chat_against(project, monkeypatch, tmp_path, endpoint)
+
+    assert isinstance(result, ChatTurnResult)
+    assert result.reply == "We have e1."
+    assert "".join(shown) == "We have e1."
+    assert len(endpoint.chat_requests()) == 2
+    assert [(row.model, row.returned_model, row.input_tokens) for row in usage] == [
+        ("gateway:big-model", "big-model", 3)
+    ]

@@ -28,10 +28,17 @@ from langgraph.errors import NodeCancelledError
 
 from vante.adapters.base import RunnerError
 from vante.adapters.registry import Registry, bundled_registry
-from vante.agents.specialist import SpecialistOutcome, finish_shielded, run_specialist, thread_id
+from vante.agents.specialist import (
+    SpecialistOutcome,
+    finish_shielded,
+    resolve_lead_subjects,
+    run_specialist,
+    thread_id,
+)
 from vante.blackboard import Blackboard, FinishedLead, finish_lead
 from vante.config import AutoApprovePolicy, Config, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli, PullError
+from vante.progress import JobProgress
 from vante.project import INVESTIGATIONS_DIR
 from vante.redaction import process_redactor, sync_redactor
 from vante.schema import VanteId
@@ -97,6 +104,8 @@ class LeadDispatcher:
 
         project_config = config if config is not None else load_config(project_dir=self._project)
         self._specialist_semaphore = asyncio.Semaphore(project_config.concurrency.specialists)
+        # Queued and running jobs with their steps, for the session's bottom panel and /jobs.
+        self.progress = JobProgress()
         self._tasks: dict[VanteId, asyncio.Task[FinishedLead]] = {}
 
     def active_leads(self) -> tuple[VanteId, ...]:
@@ -113,6 +122,7 @@ class LeadDispatcher:
             name=f"vante-{thread_id(lead_id)}",
         )
         self._tasks[lead_id] = task
+        self.progress.queue(lead_id)
         task.add_done_callback(lambda done, lid=lead_id: self._on_task_done(lid, done))
         return task
 
@@ -120,6 +130,7 @@ class LeadDispatcher:
         """Untrack `task` and retrieve/report unexpected background failures via `on_error`."""
         if self._tasks.get(lead_id) is task:
             del self._tasks[lead_id]
+            self.progress.remove(lead_id)
         if task.cancelled() or self._on_error is None:
             return
         exc = task.exception()
@@ -250,10 +261,14 @@ class LeadDispatcher:
                     running_lead = await tx.transition_lead(
                         lead.id, LeadState.RUNNING, actor=Actor.SYSTEM
                     )
-                if pull_error is not None:
-                    outcome = SpecialistOutcome(error=pull_error)
-                else:
-                    outcome = await self._run_specialist(running_lead, caps, effective_config, cli)
+                subjects = await resolve_lead_subjects(self._store, running_lead)
+                with self.progress.running(running_lead, subjects):
+                    if pull_error is not None:
+                        outcome = SpecialistOutcome(error=pull_error)
+                    else:
+                        outcome = await self._run_specialist(
+                            running_lead, caps, effective_config, cli
+                        )
                 # Proposals use current availability, independent of the starting allowlist.
                 caps_list = await self._capabilities(effective_config, cli, source)
                 if self._on_capabilities is not None:
@@ -281,6 +296,8 @@ class LeadDispatcher:
             except BaseException:
                 await self._reset_to_approved(lead.id, reason="dispatcher error")
                 raise
+            # Drop the job before the finish callback, so it no longer shows as running.
+            self.progress.remove(lead.id)
             if self._on_finish is not None:
                 callback_result = self._on_finish(finished)
                 if inspect.isawaitable(callback_result):

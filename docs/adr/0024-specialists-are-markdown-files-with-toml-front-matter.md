@@ -45,3 +45,7 @@ A missing container CLI or a stopped container daemon leaves every container ada
 As a result, a specialist whose allowlist contains only container adapters has an empty effective allowlist for proposing: it is disabled and proposes nothing (for seeds, after `vante dev run`, or when a lead finishes) until the container runtime is available.
 
 To keep that silence visible rather than quiet, `vante doctor` — and session start in `vante open` — reports every disabled specialist and why.
+
+## Amendment (2026-12-19) for the compact session header
+
+With the bottom panel (ADR-0029), `vante open` shows the number of disabled specialists and points to `/status`. Both `/status` and `vante doctor` list each disabled specialist and the reason.

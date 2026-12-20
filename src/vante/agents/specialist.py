@@ -22,7 +22,7 @@ checkpoint in which every tool call has its result (no dangling tool calls).
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -43,13 +43,15 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode
-from langgraph.types import StateSnapshot
+from langgraph.prebuilt.tool_node import ToolCallRequest
+from langgraph.types import Command, StateSnapshot
 from pydantic import BaseModel, ConfigDict, Field
 
 from vante.adapters.base import AdapterRunError, RunnerError
 from vante.adapters.registry import Registry, bundled_registry
 from vante.agent_tools import MAX_CITED_IDS, AgentTools
 from vante.agents._runtime import (
+    ask_model,
     context_limit_advice,
     finish_shielded,
     has_dangling_tool_calls,
@@ -64,6 +66,7 @@ from vante.config import Config, ModelRole
 from vante.container_runner import ContainerCli
 from vante.ingest import IngestError
 from vante.llm import chat_model
+from vante.progress import track_step
 from vante.redaction import process_redactor, redacting_errors, sync_redactor
 from vante.runner import AdapterRunResult
 from vante.runner import run_adapter as runner_run_adapter
@@ -168,7 +171,7 @@ async def run_specialist(
         else config.models.for_role(ModelRole.SPECIALIST)
     )
 
-    subjects = await _resolve_lead_subjects(store, lead)
+    subjects = await resolve_lead_subjects(store, lead)
     finished_reports: list[str] = []
 
     run_adapter_tool = _build_run_adapter_tool(
@@ -192,14 +195,26 @@ async def run_specialist(
         ModelRole.SPECIALIST, config, model=specialist.model, network=llm_network
     ).bind_tools(tools)
 
-    tool_node = ToolNode(tools, handle_tool_errors=False)
+    async def observe_call(
+        request: ToolCallRequest,
+        execute: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
+    ) -> ToolMessage | Command[Any]:
+        with track_step(request.tool_call["name"]) as outcome:
+            result = await execute(request)
+            outcome.failed = isinstance(result, ToolMessage) and result.status == "error"
+            return result
+
+    tool_node = ToolNode(tools, handle_tool_errors=False, awrap_tool_call=observe_call)
 
     async def model_node(state: _SpecialistState) -> dict[str, Any]:
         prompt_messages: list[BaseMessage] = [
             SystemMessage(content=system_prompt),
             *state.messages,
         ]
-        response = await model.ainvoke(prompt_messages)
+        with track_step("model_call"):
+            response = await ask_model(model, prompt_messages)
+        if response is None:
+            raise RuntimeError("the specialist's model returned no response")
         # The provider has charged for the call, so a cancellation must not lose its row.
         await record_llm_usage(
             store,
@@ -334,7 +349,8 @@ def _outcome_from_state(state: dict[str, Any]) -> SpecialistOutcome:
     return SpecialistOutcome(error=_STOPPED_WITHOUT_FINISH)
 
 
-async def _resolve_lead_subjects(store: Store, lead: Lead) -> tuple[StoredEntity, ...]:
+async def resolve_lead_subjects(store: Store, lead: Lead) -> tuple[StoredEntity, ...]:
+    """The lead's subject entities, following merges, each once."""
     resolved: list[StoredEntity] = []
     seen: set[VanteId] = set()
     for subject_id in lead.subjects:
