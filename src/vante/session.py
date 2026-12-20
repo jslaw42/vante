@@ -194,7 +194,7 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
     (
         "/reject",
         "/reject <ids> [reason]",
-        "Reject claims or ranges (e.g. c1 c3-c7) with an optional reason",
+        "Reject IDs or ranges (c1 c3-c7). Use -- before a reason starting with an ID",
     ),
     (
         "/usage",
@@ -408,7 +408,7 @@ def _parse_id(text: str, kind: IdKind) -> VanteId:
 
 def _is_id_token(token: str) -> bool:
     """An ID or range candidate, including malformed ranges for the parser to reject."""
-    return re.match(r"[cevl]\d+($|[-,])|,", token) is not None
+    return re.match(r"-?[cevl]\d+($|[-,])|,", token) is not None
 
 
 def _looks_like_id(text: str) -> bool:
@@ -1631,11 +1631,14 @@ class Session:
         tokens = []
         reason = None
         for match in re.finditer(r"\S+", args[0]):
-            token = match.group()
-            if tokens and not _is_id_token(token):
+            word = match.group()
+            if tokens and word == "--":
+                reason = args[0][match.end() :].lstrip() or None
+                break
+            if tokens and not _is_id_token(word):
                 reason = args[0][match.start() :]
                 break
-            tokens.append(token)
+            tokens.append(word)
         try:
             ids = _parse_ids(tokens, IdKind.CLAIM)
         except ValueError as error:
@@ -1689,13 +1692,10 @@ class Session:
 
     def _claim_id(self, text: str) -> VanteId | None:
         try:
-            parsed = VanteId.parse(text)
-        except ValueError:
-            parsed = None
-        if parsed is None or parsed.kind is not IdKind.CLAIM:
-            self.echo(f"{text!r} is not a claim ID; claim IDs look like c7", style="red")
+            return _parse_id(text, IdKind.CLAIM)
+        except ValueError as error:
+            self.echo(str(error), style="red")
             return None
-        return parsed
 
     async def _show_claim(self, text: str) -> bool:
         parsed = self._claim_id(text)

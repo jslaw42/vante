@@ -127,7 +127,7 @@ async def test_confirm_refuses_a_blocked_relation_without_writing(tmp_path: Path
     assert decided == {claims.jane, claims.acme_corp}
 
 
-async def test_decisions_need_exactly_one_known_claim_id(tmp_path: Path) -> None:
+async def test_confirm_requires_one_id_and_reject_requires_at_least_one(tmp_path: Path) -> None:
     project = await setup_project(tmp_path)
     claims = await proposed_claims(project)
 
@@ -138,7 +138,7 @@ async def test_decisions_need_exactly_one_known_claim_id(tmp_path: Path) -> None
     )
 
     assert "Usage: /confirm <claim-id> (one claim at a time)" in out
-    assert "'e1' is not a claim ID; claim IDs look like c7" in out
+    assert "'e1' is not a claim ID; claim IDs look like c1" in out
     assert "Usage: /reject <ids> [reason]" in out
     assert "No claim c99. Use /claims to list proposed claims." in out
     assert "'l1' is not a claim ID" in out
@@ -181,7 +181,17 @@ async def test_bulk_reject_audits_each_claim_once_with_the_same_reason(tmp_path:
 async def test_invalid_rejection_range_leaves_all_claims_proposed(tmp_path: Path) -> None:
     project = await setup_project(tmp_path)
     await proposed_claims(project)
-    out = await review(project, "/reject c1 c3-c2 wrong order\n")
-    assert "invalid claim range" in out
+    out = await review(project, "/reject c1 c3-c2 wrong order\n/reject c1 -c3\n")
+    assert out.count("invalid claim range") == 2
     async with await Store.open(project) as store:
         assert all(c.status is ClaimStatus.PROPOSED for c in await store.claims())
+
+
+async def test_reject_can_start_the_reason_with_a_claim_id(tmp_path: Path) -> None:
+    project = await setup_project(tmp_path)
+    claims = await proposed_claims(project)
+    await review(project, "/reject c1 -- c2 contradicts this\n")
+    reopened = await review(project, "/claims c1\n")
+    assert "reason: c2 contradicts this" in reopened
+    async with await Store.open(project) as store:
+        assert (await store.get_claim(claims.acme_corp)).status is ClaimStatus.PROPOSED
