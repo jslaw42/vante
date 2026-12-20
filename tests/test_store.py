@@ -454,12 +454,12 @@ async def test_confirming_a_claimed_hard_identifier_merges_it(store: Store) -> N
     assert confirmation.record == AnalystInput(INVESTIGATION, f"confirmed {claim.id}")
 
 
-async def test_rejecting_a_claim_only_changes_its_status(store: Store) -> None:
+async def test_rejecting_a_claim_keeps_it_and_makes_no_fact(store: Store) -> None:
     page = await analyst_input(store, "page capture")
     claim = await propose(store, Entity(type=EntityType.PERSON, value="Jane Doe"), page)
 
     async with store.write() as tx:
-        rejected = await tx.reject_claim(claim.id)
+        rejected = await tx.reject_claim(claim.id, investigation=INVESTIGATION)
 
     assert rejected.decided_at is not None
     assert rejected == Claim(
@@ -480,15 +480,15 @@ async def test_only_a_proposed_claim_can_be_decided(store: Store) -> None:
     page = await analyst_input(store, "page capture")
     claim = await propose(store, Entity(type=EntityType.PERSON, value="Jane Doe"), page)
     async with store.write() as tx:
-        await tx.reject_claim(claim.id)
+        await tx.reject_claim(claim.id, investigation=INVESTIGATION)
 
     async with store.write() as tx:
         with pytest.raises(StoreError, match="rejected"):
             await tx.confirm_claim(claim.id, investigation=INVESTIGATION)
         with pytest.raises(StoreError, match="rejected"):
-            await tx.reject_claim(claim.id)
+            await tx.reject_claim(claim.id, investigation=INVESTIGATION)
         with pytest.raises(UnknownIdError, match="c99"):
-            await tx.reject_claim(VanteId(IdKind.CLAIM, 99))
+            await tx.reject_claim(VanteId(IdKind.CLAIM, 99), investigation=INVESTIGATION)
 
 
 async def test_confirming_a_relation_claim_stores_the_relation(store: Store) -> None:

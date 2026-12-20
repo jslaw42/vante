@@ -10,6 +10,8 @@ from pydantic import JsonValue, TypeAdapter
 
 from vante.schema import Entity, EntityType, IdKind, RelationType, Scope, VanteId, normalized_key
 from vante.store.models import (
+    CLAIM_CONFIRMED,
+    CLAIM_REJECTED,
     Actor,
     AdapterRun,
     AnalystInput,
@@ -681,6 +683,22 @@ def _audit_entry_from_row(row: sqlite3.Row) -> AuditEntry:
         subject=None if subject_text is None else VanteId.parse(subject_text),
         details=from_json(row["details"]),
     )
+
+
+def claim_decision(conn: sqlite3.Connection, claim_id: VanteId) -> AuditEntry | None:
+    """The latest audited decision on a claim, or `None` if none was audited."""
+    number(claim_id, IdKind.CLAIM)
+    row = conn.execute(
+        """
+        SELECT audit_log.*, investigations.name AS investigation
+        FROM audit_log
+        LEFT JOIN investigations ON investigations.id = audit_log.investigation_id
+        WHERE audit_log.subject_id = ? AND audit_log.action IN (?, ?)
+        ORDER BY audit_log.id DESC LIMIT 1
+        """,
+        (str(claim_id), CLAIM_CONFIRMED, CLAIM_REJECTED),
+    ).fetchone()
+    return None if row is None else _audit_entry_from_row(row)
 
 
 def audit_log(

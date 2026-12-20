@@ -92,7 +92,7 @@ What a merge leaves behind: the merged-away entity's vante ID keeps resolving to
 _Avoid_: Alias, tombstone, forward
 
 **Audit log**:
-The append-only record of who did what in a project and when: an analyst, an auto-approve policy, the lead agent, the blackboard or vante itself, creating investigations, changing leads and changing policies.
+The append-only record of who did what in a project and when: an analyst, an auto-approve policy, the lead agent, the blackboard or vante itself, creating investigations, deciding claims, changing leads and changing policies.
 _Avoid_: History, event log, journal
 
 **Hard identifier**:

@@ -20,6 +20,8 @@ from vante.schema import (
 from vante.store import _rows
 from vante.store.artifacts import ArtifactDirectory
 from vante.store.models import (
+    CLAIM_CONFIRMED,
+    CLAIM_REJECTED,
     Actor,
     AdapterRun,
     AnalystInput,
@@ -517,7 +519,27 @@ def confirm_claim(
             "id": claim.id.number,
         },
     )
-    return _rows.claim(conn, claim.id.number)
+    decided = _rows.claim(conn, claim.id.number)
+    fact_id = decided.fact
+    _insert_audit(
+        conn,
+        _rows.investigation_number(conn, investigation),
+        actor=Actor.ANALYST,
+        action=CLAIM_CONFIRMED,
+        subject=claim.id,
+        details={
+            "origin": claim.originating_investigation,
+            "evidence": str(confirmation),
+            "fact": str(fact_id) if isinstance(fact_id, VanteId) else _relation_text(fact_id),
+        },
+    )
+    return decided
+
+
+def _relation_text(relation: StoredRelation | None) -> str | None:
+    if relation is None:  # pragma: no cover - a confirmed claim always made a fact
+        return None
+    return f"{relation.source} {relation.type.value} {relation.target}"
 
 
 def _merge(
@@ -620,12 +642,25 @@ def _confirmed_endpoint(conn: sqlite3.Connection, endpoint: VanteId) -> VanteId:
     return claim.fact
 
 
-def reject_claim(conn: sqlite3.Connection, claim_id: VanteId) -> Claim:
-    """Mark a proposed claim rejected. Nothing else changes."""
+def reject_claim(
+    conn: sqlite3.Connection,
+    claim_id: VanteId,
+    investigation: str,
+    reason: str | None,
+    redactor: Redactor,
+) -> Claim:
+    """Mark a proposed claim rejected and audit it. Its evidence and dependents stay as they are."""
     claim = _proposed_claim(conn, claim_id)
+    acting = _rows.investigation_number(conn, investigation)
     conn.execute(
         "UPDATE claims SET status = 'rejected', decided_at = ? WHERE id = ?",
         (_rows.to_text(_rows.now()), claim.id.number),
+    )
+    details: dict[str, JsonValue] = {"origin": claim.originating_investigation}
+    if reason is not None and reason.strip():
+        details["reason"] = redactor.redact_text(reason.strip())
+    _insert_audit(
+        conn, acting, actor=Actor.ANALYST, action=CLAIM_REJECTED, subject=claim.id, details=details
     )
     return _rows.claim(conn, claim.id.number)
 

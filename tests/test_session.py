@@ -696,9 +696,7 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
     console, buf = capture_console()
 
     with create_pipe_input() as pipe:
-        pipe.send_text(
-            "/status\n/help\n/aprove\n/zzz\n/seed domain:foo.com\n/budget\n/graph\n/report\n/quit\n"
-        )
+        pipe.send_text("/status\n/help\n/aprove\n/zzz\n/budget\n/graph\n/report\n/quit\n")
         await run_session(
             project,
             "acme",
@@ -717,16 +715,19 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
     assert "Did you mean '/approve'" in out
     assert "Unknown command '/zzz'" in out
     # Milestone notices
-    assert "M4" in out
     assert "M5" in out
     for cmd, milestone in [
-        ("/seed", "M4"),
         ("/graph", "M5"),
         ("/report", "M5"),
     ]:
         assert any(cmd in line and milestone in line for line in out.splitlines()), (
             f"expected {cmd} to mention {milestone} in:\n{out}"
         )
+    # Claim decisions arrived in M4, so they are commands, not placeholders.
+    assert "/confirm is not implemented yet" not in out
+    assert "/reject is not implemented yet" not in out
+    assert "/confirm <c-id>" in out
+    assert "/reject <c-id> [reason]" in out
     # Billing belongs to gateways and providers, so /budget is gone, not postponed (ADR-0030).
     assert "Unknown command '/budget'" in out
     assert "/budget is not implemented yet" not in out

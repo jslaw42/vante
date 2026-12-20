@@ -370,7 +370,7 @@ async def test_replaying_a_reply_from_its_checkpoint_returns_the_original_claims
         email, jane = by_type[EntityType.EMAIL], by_type[EntityType.PERSON]
         async with store.write() as tx:
             await tx.confirm_claim(email.id, investigation="acme")
-            await tx.reject_claim(jane.id)
+            await tx.reject_claim(jane.id, investigation="acme")
         evidence = await store.list_evidence()
 
         async with open_checkpointer(project) as checkpointer:

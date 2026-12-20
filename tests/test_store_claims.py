@@ -68,7 +68,7 @@ async def test_retrying_a_proposal_returns_the_original_claim_even_after_a_decis
     said = await message(store, "Jane Doe works at Acme")
     original = await propose(store, JANE, [said], key="toolu_01")
     async with store.write() as tx:
-        await tx.reject_claim(original.id)
+        await tx.reject_claim(original.id, investigation=ACME)
 
     retried = await propose(store, JANE, [said], key="toolu_01")
 
@@ -127,7 +127,7 @@ async def test_proposing_a_rejected_assertion_again_never_reopens_it(store: Stor
     said = await message(store, "Acme uses example.org")
     rejected = await propose(store, DOMAIN, [said], key="toolu_01")
     async with store.write() as tx:
-        await tx.reject_claim(rejected.id)
+        await tx.reject_claim(rejected.id, investigation=ACME)
 
     same_evidence = await propose(store, DOMAIN, [said], key="toolu_02")
     new_evidence = await propose(store, DOMAIN, [await message(store, "Acme owns example.org")])
@@ -210,7 +210,7 @@ async def test_a_retry_returns_a_relation_claim_after_its_claimed_endpoint_was_r
         store, Relation(RelationType.EMPLOYED_BY, jane.id, acme.id), [said], key="toolu_02"
     )
     async with store.write() as tx:
-        await tx.reject_claim(jane.id)
+        await tx.reject_claim(jane.id, investigation=ACME)
 
     retried = await propose(
         store, Relation(RelationType.EMPLOYED_BY, jane.id, acme.id), [said], key="toolu_02"
@@ -227,7 +227,7 @@ async def test_two_namesakes_in_one_message_have_independent_decisions(store: St
     second = await propose(store, JANE, [said], key="plumber")
     assert first.id != second.id
     async with store.write() as tx:
-        await tx.reject_claim(first.id)
+        await tx.reject_claim(first.id, investigation=ACME)
     assert (await propose(store, JANE, [said], key="ceo")).status is ClaimStatus.REJECTED
     assert (await propose(store, JANE, [said], key="plumber")).status is ClaimStatus.PROPOSED
 

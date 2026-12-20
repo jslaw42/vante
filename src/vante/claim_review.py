@@ -8,10 +8,13 @@ from collections.abc import Mapping
 
 from vante.export import format_timestamp
 from vante.schema import Entity, IdKind, VanteId
-from vante.store import Claim, ClaimStatus, Relation, StoredEntity
+from vante.store import AuditEntry, Claim, ClaimStatus, Relation, StoredEntity
 
 UNKNOWN_ORIGIN = "unknown"
 """Shown for a claim stored before vante recorded its originating investigation."""
+
+UNKNOWN_DECISION = "unknown (decided before vante audited decisions)"
+"""Shown as the acting investigation of a claim decided before vante audited decisions."""
 
 
 def origin(claim: Claim) -> str:
@@ -95,14 +98,41 @@ def blocked_reason(rejected: list[VanteId]) -> str:
     return f"blocked: {noun} {ids} {verb} rejected, so this relation can't be confirmed"
 
 
-def decision(claim: Claim) -> str:
-    """What the analyst decided and when, and the fact a confirmation made."""
+def decision(claim: Claim, audit: AuditEntry | None) -> str:
+    """What the analyst decided, when and in which acting investigation, and what it made.
+
+    `audit` is the decision's audit entry. A claim decided before vante
+    audited decisions has none, so its acting investigation is unknown.
+    """
     if claim.status is ClaimStatus.PROPOSED or claim.decided_at is None:
         return "none yet"
     text = f"{claim.status.value} at {format_timestamp(claim.decided_at)}"
+    if audit is not None and audit.investigation is not None:
+        text += f" in {audit.investigation}"
+    else:
+        text += f" · acting investigation {UNKNOWN_DECISION}"
+    if claim.fact is not None:
+        text += f" · {fact_label(claim)}"
+    reason = audit.details.get("reason") if audit is not None else None
+    if isinstance(reason, str) and reason:
+        text += f" · reason: {reason}"
+    return text
+
+
+def fact_label(claim: Claim) -> str:
+    """The fact a confirmation made: `fact e3` or `fact e3 employed_by e4`; `no fact` otherwise."""
     fact = claim.fact
     if isinstance(fact, VanteId):
-        return f"{text} · fact {fact}"
+        return f"fact {fact}"
     if fact is not None:
-        return f"{text} · fact {fact.source} {fact.type.value} {fact.target}"
-    return text
+        return f"fact {fact.source} {fact.type.value} {fact.target}"
+    return "no fact"
+
+
+def dependents(claim: VanteId, claims: Mapping[VanteId, Claim]) -> list[VanteId]:
+    """The proposed relation claims that name `claim` as an endpoint, oldest first."""
+    return [
+        other.id
+        for other in claims.values()
+        if other.status is ClaimStatus.PROPOSED and claim in endpoints(other)
+    ]

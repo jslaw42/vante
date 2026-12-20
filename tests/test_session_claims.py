@@ -60,7 +60,7 @@ async def mixed_claims(project: Path) -> Claims:
         async with store.write() as tx:
             await tx.confirm_claim(jane.id, investigation="acme")
         async with store.write() as tx:
-            await tx.reject_claim(acme_corp.id)
+            await tx.reject_claim(acme_corp.id, investigation="acme")
     conn = sqlite3.connect(project / DATABASE_NAME)
     with conn:
         conn.execute(

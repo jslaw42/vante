@@ -177,9 +177,18 @@ class Transaction:
             )
         )
 
-    async def reject_claim(self, claim: VanteId) -> Claim:
-        """Reject a proposed claim. Only its status changes."""
-        return await self._run(lambda conn: _writes.reject_claim(conn, claim))
+    async def reject_claim(
+        self, claim: VanteId, *, investigation: str, reason: str | None = None
+    ) -> Claim:
+        """Reject a proposed claim as the analyst acting in `investigation`.
+
+        The claim keeps its evidence, and claims that depend on it stay
+        proposed: a decision never cascades. The audit entry records the acting
+        investigation, the claim's origin and the optional `reason`, redacted.
+        """
+        return await self._run(
+            lambda conn: _writes.reject_claim(conn, claim, investigation, reason, self._redactor)
+        )
 
     async def create_lead(
         self,
@@ -582,6 +591,14 @@ class Store:
         return await self._read(
             lambda conn: _rows.proposed_claim(conn, investigation, proposal_key)
         )
+
+    async def claim_decision(self, claim: VanteId) -> AuditEntry | None:
+        """The audit entry of the analyst's decision on `claim`.
+
+        `None` while the claim is proposed, and for a claim decided before
+        vante audited decisions, whose acting investigation is unknown.
+        """
+        return await self._read(lambda conn: _rows.claim_decision(conn, claim))
 
     async def claims(self, status: ClaimStatus | None = None) -> list[Claim]:
         """The claims with this status, or all of them, oldest first."""

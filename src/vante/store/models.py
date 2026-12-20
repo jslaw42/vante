@@ -250,6 +250,12 @@ class Lead:
     finished_at: datetime | None = None
 
 
+CLAIM_CONFIRMED = "claim_confirmed"
+"""The audit action of the analyst confirming a claim, in the acting investigation."""
+CLAIM_REJECTED = "claim_rejected"
+"""The audit action of the analyst rejecting a claim, in the acting investigation."""
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class AuditEntry:
     """One append-only audit log record (ADR-0001)."""

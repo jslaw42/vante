@@ -143,7 +143,7 @@ def test_ls_claims_lists_and_filters_by_status(project: Path) -> None:
                 rationale="weak mention",
                 evidence=[v1],
             )
-            await tx.reject_claim(c2.id)
+            await tx.reject_claim(c2.id, investigation="acme")
             assert c1.id.number == 1
 
     asyncio.run(seed_claims())

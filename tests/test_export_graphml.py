@@ -257,7 +257,7 @@ async def test_confirmed_same_as_merges_entities_relations_and_seeds_and_exclude
             rationale="unlikely",
             evidence=[v4],
         )
-        await tx.reject_claim(rejected.id)
+        await tx.reject_claim(rejected.id, investigation="second")
 
     text = await export_graphml(project)
     graph = graph_of(text)
