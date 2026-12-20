@@ -30,11 +30,12 @@ from vante.config import (
     Config,
     ConfigError,
     ModelRole,
-    parse_model_id,
+    parse_model_reference,
     resolve_model,
 )
 
 __all__ = [
+    "LEAD_AGENT",
     "Approval",
     "ApprovalError",
     "Approvals",
@@ -167,6 +168,10 @@ def _project_key(project: Path) -> str:
     return str(project.resolve())
 
 
+LEAD_AGENT = "the lead agent"
+"""The `ProviderUse.purpose` of chat and report turns."""
+
+
 @dataclass(frozen=True)
 class ProviderUse:
     """A model vante is about to call, and the provider that would receive the request."""
@@ -175,7 +180,7 @@ class ProviderUse:
     endpoint: str
     """The provider's normalized ``base_url``."""
     model: str
-    """The ``provider:model`` string."""
+    """The model reference."""
     purpose: str
     """Who would call it, for example ``the lead agent``."""
     source: str | None
@@ -193,7 +198,7 @@ def provider_use(
     model_source: str | None = None,
 ) -> ProviderUse | None:
     """The `ProviderUse` for `role` under `config`, or for `model` (a specialist definition's
-    ``provider:model``, selected by `model_source`) when given.
+    model reference, selected by `model_source`) when given.
 
     `source` answers which layer sets a dotted config key (`vante.config.setting_source`).
     Returns `None` when no request could be sent at all, because no model is configured or the
@@ -207,7 +212,7 @@ def provider_use(
     return ProviderUse(
         alias=choice.alias,
         endpoint=choice.provider.base_url,
-        model=choice.spec,
+        model=choice.reference,
         purpose=purpose,
         source=where,
     )
@@ -228,7 +233,7 @@ def trusted_providers(config: Config) -> frozenset[tuple[str, str]]:
     and ``VANTE_*`` alone, after missing roles take the lead (`Config.global_models`)."""
     trusted: set[tuple[str, str]] = set()
     for model in config.global_models.by_role().values():
-        alias, _ = parse_model_id(model)
+        alias, _ = parse_model_reference(model)
         if (provider := config.providers.get(alias)) is not None:
             trusted.add((alias, provider.base_url))
     return frozenset(trusted)
@@ -245,7 +250,7 @@ def sharing_warning() -> str:
 
 def describe_use(use: ProviderUse) -> list[str]:
     """The lines shown before asking for approval: source, alias, endpoint, model, warning."""
-    _, model_id = parse_model_id(use.model)
+    _, model_id = parse_model_reference(use.model)
     lines = [f"{_capitalized(use.purpose)} would use a provider this project hasn't approved."]
     if use.source is not None:
         lines.append(f"  Source:   {use.source}")

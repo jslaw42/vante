@@ -28,7 +28,7 @@ from pydantic import BaseModel, ConfigDict, Field, Strict, ValidationError, fiel
 from pydantic_core import ErrorDetails, PydanticCustomError
 
 from vante.adapters.registry import Registry
-from vante.config import ModelId, SpecialistName
+from vante.config import ModelReference, SpecialistName
 from vante.schema import EntityType
 
 DEFAULT_MAX_STEPS = 20
@@ -55,7 +55,7 @@ class _FrontMatter(BaseModel):
     description: str
     accepts: _EntityTypes
     adapters: Annotated[list[str], Field(min_length=1)]
-    model: ModelId | None = None
+    model: ModelReference | None = None
     max_steps: Annotated[int, Field(gt=0)] = DEFAULT_MAX_STEPS
 
     @field_validator("description")

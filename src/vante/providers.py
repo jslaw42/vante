@@ -12,7 +12,7 @@ from vante.config import (
     Config,
     ModelRole,
     ProviderSettings,
-    parse_model_id,
+    parse_model_reference,
     setting_source,
 )
 from vante.keys import provider_key_advice, provider_key_source
@@ -77,7 +77,9 @@ def transport_description(provider: ProviderSettings, config: Config) -> str:
 def roles_using(alias: str, config: Config) -> tuple[ModelRole, ...]:
     """The roles whose effective model `alias` serves."""
     return tuple(
-        role for role, model in config.models.by_role().items() if parse_model_id(model)[0] == alias
+        role
+        for role, model in config.models.by_role().items()
+        if parse_model_reference(model)[0] == alias
     )
 
 
@@ -86,32 +88,48 @@ class ModelInUse:
     """One model a session may call, who calls it and the provider that would get the
     requests."""
 
-    spec: str
-    """The ``provider:model`` string."""
-    users: tuple[str, ...]
-    """The roles whose effective model it is, then ``the <name> specialist`` for each
-    specialist definition that picks it."""
+    reference: str
+    """The model reference."""
+    roles: tuple[ModelRole, ...]
+    """The roles whose effective model it is."""
+    specialists: tuple[str, ...] = ()
+    """The specialist definitions that pick it, by name."""
     alias: str
     provider: ProviderSettings | None
     """`None` when no provider has the alias."""
 
+    @property
+    def users(self) -> tuple[str, ...]:
+        """Who calls it, as the transcript names them: the roles, then ``the <name>
+        specialist`` for each specialist definition."""
+        return (
+            *(role.value for role in self.roles),
+            *(f"the {name} specialist" for name in self.specialists),
+        )
+
 
 def models_in_use(config: Config, definitions: Mapping[str, str]) -> list[ModelInUse]:
-    """The models `config`'s roles and the specialist `definitions` (name to ``model``) select,
-    one entry per ``provider:model`` in role order; empty without a lead model."""
-    users: dict[str, list[str]] = {}
+    """The models `config`'s roles and the specialist `definitions` (name to model reference)
+    select, one entry per model reference in role order; empty without a lead model."""
+    roles: dict[str, list[ModelRole]] = {}
     for role, model in config.models.by_role().items():
-        users.setdefault(model, []).append(role.value)
-    if not users:
+        roles.setdefault(model, []).append(role)
+    if not roles:
         return []
+    specialists: dict[str, list[str]] = {}
     for name, model in definitions.items():
-        users.setdefault(model, []).append(f"the {name} specialist")
+        roles.setdefault(model, [])
+        specialists.setdefault(model, []).append(name)
     in_use = []
-    for model, names in users.items():
-        alias, _ = parse_model_id(model)
+    for model, model_roles in roles.items():
+        alias, _ = parse_model_reference(model)
         in_use.append(
             ModelInUse(
-                spec=model, users=tuple(names), alias=alias, provider=config.providers.get(alias)
+                reference=model,
+                roles=tuple(model_roles),
+                specialists=tuple(specialists.get(model, ())),
+                alias=alias,
+                provider=config.providers.get(alias),
             )
         )
     return in_use

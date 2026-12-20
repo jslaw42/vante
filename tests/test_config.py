@@ -11,7 +11,7 @@ from vante.config import (
     ConfigError,
     ModelRole,
     load_config,
-    parse_model_id,
+    parse_model_reference,
     setting_source,
 )
 
@@ -1081,7 +1081,7 @@ def test_every_file_layer_can_set_models(env: dict[str, str], tmp_path: Path, la
 def test_a_model_id_splits_once_and_keeps_the_model_opaque(
     spec: str, alias: str, model: str
 ) -> None:
-    assert parse_model_id(spec) == (alias, model)
+    assert parse_model_reference(spec) == (alias, model)
 
 
 @pytest.mark.parametrize(

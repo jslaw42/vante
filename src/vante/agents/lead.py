@@ -188,7 +188,7 @@ async def report_turn(
             recorded=proposed_leads,
         ),
     ]
-    model_spec = config.models.for_role(ModelRole.LEAD)
+    model_reference = config.models.for_role(ModelRole.LEAD)
     base_model = chat_model(ModelRole.LEAD, config, network=llm_network)
     bound_model = base_model.bind_tools(tools)
     delivery_prompt = process_redactor().redact_text(_format_report_delivery(unreported))
@@ -199,8 +199,8 @@ async def report_turn(
         capabilities=capabilities,
         base_model=base_model,
         bound_model=bound_model,
-        model_spec=model_spec,
-        endpoint=model_endpoint(config, model_spec),
+        model_reference=model_reference,
+        endpoint=model_endpoint(config, model_reference),
         thought_source="lead" if config.thinking.is_on(ModelRole.LEAD) else None,
         tools=tools,
         checkpointer=checkpointer,
@@ -213,7 +213,7 @@ async def report_turn(
     run_config = await _prepare_thread_config(graph, checkpointer, tid)
     run_config["recursion_limit"] = _DEFAULT_RECURSION_LIMIT
 
-    final_state = await _run_turn(graph, delivery_prompt, "report", run_config, model_spec)
+    final_state = await _run_turn(graph, delivery_prompt, "report", run_config, model_reference)
     _raise_on_tool_call_error(final_state)
     summary = _final_reply_text(final_state)
     generated = final_state.get("generated_brief")
@@ -312,7 +312,7 @@ async def chat_turn(
             recorded=proposed_leads,
         ),
     ]
-    model_spec = config.models.for_role(ModelRole.LEAD)
+    model_reference = config.models.for_role(ModelRole.LEAD)
     base_model = chat_model(ModelRole.LEAD, config, network=llm_network)
     bound_model = base_model.bind_tools(tools)
     graph = _compile_graph(
@@ -321,8 +321,8 @@ async def chat_turn(
         capabilities=capabilities,
         base_model=base_model,
         bound_model=bound_model,
-        model_spec=model_spec,
-        endpoint=model_endpoint(config, model_spec),
+        model_reference=model_reference,
+        endpoint=model_endpoint(config, model_reference),
         thought_source="lead" if config.thinking.is_on(ModelRole.LEAD) else None,
         tools=tools,
         checkpointer=checkpointer,
@@ -337,7 +337,7 @@ async def chat_turn(
     run_config["recursion_limit"] = _DEFAULT_RECURSION_LIMIT
     safe_text = process_redactor().redact_text(text)
 
-    final_state = await _run_turn(graph, safe_text, "chat", run_config, model_spec)
+    final_state = await _run_turn(graph, safe_text, "chat", run_config, model_reference)
     _raise_on_tool_call_error(final_state)
     reply = _final_reply_text(final_state)
     return ChatTurnResult(
@@ -348,7 +348,7 @@ async def chat_turn(
 
 
 async def _run_turn(
-    graph: Any, text: str, mode: str, run_config: RunnableConfig, model_spec: str
+    graph: Any, text: str, mode: str, run_config: RunnableConfig, model_reference: str
 ) -> dict[str, Any]:
     """Run one turn that starts with the analyst's or vante's `text` and return the final
     state, turning a runaway graph or a context-limit error into a `LeadAgentError`."""
@@ -372,7 +372,7 @@ async def _run_turn(
         ) from error
     except Exception as error:
         if is_context_limit_error(error):
-            raise LeadAgentError(context_limit_advice(ModelRole.LEAD, model_spec)) from error
+            raise LeadAgentError(context_limit_advice(ModelRole.LEAD, model_reference)) from error
         raise
 
 
@@ -397,7 +397,7 @@ def _compile_graph(
     capabilities: Sequence[SpecialistCapabilities],
     base_model: Any,
     bound_model: Any,
-    model_spec: str,
+    model_reference: str,
     endpoint: str | None,
     thought_source: str | None,
     tools: Sequence[BaseTool],
@@ -436,7 +436,7 @@ def _compile_graph(
             store,
             investigation,
             role=ModelRole.LEAD,
-            model=model_spec,
+            model=model_reference,
             endpoint=endpoint,
             message=response,
             lead=None,
@@ -457,7 +457,7 @@ def _compile_graph(
             store,
             investigation,
             role=ModelRole.LEAD,
-            model=model_spec,
+            model=model_reference,
             endpoint=endpoint,
             message=response,
             lead=None,

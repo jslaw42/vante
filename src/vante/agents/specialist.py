@@ -165,7 +165,7 @@ async def run_specialist(
     sync_redactor(config)
     effective_registry = bundled_registry() if registry is None else registry
     specialist = capabilities.specialist
-    model_spec = (
+    model_reference = (
         specialist.model
         if specialist.model is not None
         else config.models.for_role(ModelRole.SPECIALIST)
@@ -221,8 +221,8 @@ async def run_specialist(
             store,
             lead.investigation,
             role=ModelRole.SPECIALIST,
-            model=model_spec,
-            endpoint=model_endpoint(config, model_spec),
+            model=model_reference,
+            endpoint=model_endpoint(config, model_reference),
             message=response,
             lead=lead.id,
         )
@@ -281,7 +281,7 @@ async def run_specialist(
     except Exception as error:
         if not is_context_limit_error(error):
             raise
-        return SpecialistOutcome(error=context_limit_advice(ModelRole.SPECIALIST, model_spec))
+        return SpecialistOutcome(error=context_limit_advice(ModelRole.SPECIALIST, model_reference))
     return _outcome_from_state(final_state)
 
 

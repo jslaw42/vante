@@ -57,6 +57,7 @@ from vante.agents import (
     report_turn,
 )
 from vante.approvals import (
+    LEAD_AGENT,
     ApprovalError,
     Clearance,
     ProviderGate,
@@ -72,7 +73,7 @@ from vante.config import (
     Config,
     ModelRole,
     load_config,
-    parse_model_id,
+    parse_model_reference,
     setting_source,
 )
 from vante.container_runner import ContainerCli, DockerCli
@@ -463,7 +464,8 @@ class Session:
         """One line per model: who calls it, how its requests travel, and whether its provider
         still needs approval."""
         for index, model in enumerate(self.models):
-            line = f"{model.spec} for {', '.join(model.users)} · {model_route(model, self.config)}"
+            route = model_route(model, self.config)
+            line = f"{model.reference} for {', '.join(model.users)} · {route}"
             clearance = self._clearance(model)
             if clearance not in (None, Clearance.TRUSTED, Clearance.APPROVED):
                 line += f" · {clearance}"
@@ -537,7 +539,7 @@ class Session:
             return
         self.echo("Models:")
         for model in self.models:
-            self.echo(f"  {model.spec} for {', '.join(model.users)}")
+            self.echo(f"  {model.reference} for {', '.join(model.users)}")
             route = model_route(model, self.config)
             if model.provider is None:
                 self.echo(f"    {route}", style="yellow")
@@ -1418,7 +1420,7 @@ class Session:
 
 def _alias(model: str) -> str | None:
     try:
-        return parse_model_id(model)[0]
+        return parse_model_reference(model)[0]
     except ValueError:
         return None
 
@@ -1532,7 +1534,7 @@ async def run_session(
 
             # One gate for the session: chat, report turns and every lead's specialist.
             gate = ProviderGate(project, trusted=trusted_providers(config), ask=confirm_provider)
-            lead_use = provider_use(config, ModelRole.LEAD, purpose="the lead agent", source=source)
+            lead_use = provider_use(config, ModelRole.LEAD, purpose=LEAD_AGENT, source=source)
 
             dispatcher = LeadDispatcher(
                 on_capabilities=update_capabilities,

@@ -144,8 +144,8 @@ async def test_specialist_runs_dns_and_subfinder_queries_graph_and_finishes_with
     )
     seen_models: list[tuple[ModelRole, str]] = []
 
-    def factory(role: ModelRole, config: Config, model_spec: str) -> ScriptedChatModel:
-        seen_models.append((role, model_spec))
+    def factory(role: ModelRole, config: Config, model_reference: str) -> ScriptedChatModel:
+        seen_models.append((role, model_reference))
         return fake
 
     install_model(monkeypatch, factory)
@@ -222,8 +222,8 @@ async def test_specialist_front_matter_model_override_is_used_and_recorded_in_us
     )
     seen: list[str] = []
 
-    def factory(role: ModelRole, config: Config, model_spec: str) -> ScriptedChatModel:
-        seen.append(model_spec)
+    def factory(role: ModelRole, config: Config, model_reference: str) -> ScriptedChatModel:
+        seen.append(model_reference)
         return fake
 
     install_model(monkeypatch, factory)

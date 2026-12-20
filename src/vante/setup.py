@@ -44,7 +44,7 @@ from vante.config import (
     is_plain_http_off_loopback,
     load_config,
     normalize_base_url,
-    parse_model_id,
+    parse_model_reference,
     setting_source,
 )
 from vante.container_runner import ContainerCli, PullError
@@ -354,7 +354,7 @@ class _LlmStep:
                 f"Model ID for the lead agent, exactly as {alias} names it"
             ).strip()
             try:
-                parse_model_id(f"{alias}:{model}")
+                parse_model_reference(f"{alias}:{model}")
             except ValueError:
                 self._prompter.say("A model ID can't be empty or contain spaces.")
                 continue

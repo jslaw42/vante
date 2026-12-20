@@ -1,7 +1,7 @@
 """LLM seam: the one factory that builds chat models (ADR-0005, ADR-0028).
 
 Every agent gets its chat model through `chat_model`: a `ChatOpenAI` that speaks the OpenAI
-Chat Completions protocol to the provider the role's ``provider:model`` names. vante has no
+Chat Completions protocol to the provider the role's model reference names. vante has no
 built-in providers: each is an endpoint the analyst defines in the global config or
 ``VANTE_*`` (`vante.config.ProviderSettings`).
 
@@ -97,7 +97,7 @@ def test_chat_model(role: ModelRole, config: Config, model: str) -> BaseChatMode
 
     This is the one seam for CLI and integration tests, which replace it via
     ``monkeypatch.setattr(llm, "test_chat_model", ...)``, matching `vante.cli.dev_run_transport`.
-    `model` is the ``provider:model`` string the role or override selects.
+    `model` is the model reference the role or override selects.
     """
     return None
 
@@ -111,25 +111,25 @@ def chat_model(
 ) -> BaseChatModel:
     """Build the chat model for `role` under `config`, optionally overriding `model`.
 
-    `model`, when given, is a ``provider:model`` string (for example a specialist definition's
+    `model`, when given, is a model reference (for example a specialist definition's
     override). `network` is the network provider connections and the reachability check use;
     `None` is the real network, and tests pass a fake one. Tracing is forced off unless
     ``config.tracing.langsmith`` is enabled.
     """
     resolved_role = _parse_role(role)
     try:
-        spec = model if model is not None else config.models.for_role(resolved_role)
+        reference = model if model is not None else config.models.for_role(resolved_role)
     except ConfigError as error:
         raise LlmError(str(error)) from None
 
     configure_tracing(enabled=config.tracing.langsmith)
 
-    injected = test_chat_model(resolved_role, config, spec)
+    injected = test_chat_model(resolved_role, config, reference)
     if injected is not None:
         return injected
 
     try:
-        choice = resolve_model(config, resolved_role, spec)
+        choice = resolve_model(config, resolved_role, reference)
         route = llm_transport.route(choice.alias, config, network=network)
         return _build(choice.model, route, config.thinking.for_role(resolved_role))
     except (ConfigError, TransportError) as error:

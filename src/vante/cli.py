@@ -31,6 +31,7 @@ from vante.adapters.images import ImagesLockError
 from vante.adapters.manifest import ManifestError
 from vante.adapters.registry import Registry, UnknownAdapterError, bundled_registry
 from vante.approvals import (
+    LEAD_AGENT,
     ApprovalError,
     Approvals,
     ProviderGate,
@@ -1403,7 +1404,7 @@ def dev_chat(
                     provider_use(
                         config,
                         ModelRole.LEAD,
-                        purpose="the lead agent",
+                        purpose=LEAD_AGENT,
                         source=lambda key: setting_source(
                             key, project_dir=project, investigation_dir=inv_dir
                         ),

@@ -445,8 +445,8 @@ def test_the_test_chat_model_hook_injects_a_fake_without_a_key(
     seen: list[tuple[ModelRole, str]] = []
     sentinel = object()
 
-    def inject(role: ModelRole, cfg: Config, model_spec: str) -> object:
-        seen.append((role, model_spec))
+    def inject(role: ModelRole, cfg: Config, model_reference: str) -> object:
+        seen.append((role, model_reference))
         return sentinel
 
     monkeypatch.setattr(llm, "test_chat_model", inject)

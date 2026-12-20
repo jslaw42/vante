@@ -304,16 +304,17 @@ single underscores between segments. ``VANTE_*`` reads a double underscore as ne
 ProviderAlias = Annotated[str, Field(pattern=f"^{PROVIDER_ALIAS.pattern}$")]
 
 
-def parse_model_id(spec: str) -> tuple[str, str]:
-    """Split a ``provider:model`` string at its first colon into ``(alias, model)``.
+def parse_model_reference(reference: str) -> tuple[str, str]:
+    """Split a model reference (``provider:model``) at its first colon into ``(alias, model
+    ID)``.
 
     The model part is opaque: it keeps any slashes and further colons, as gateways and local
     servers spell their models (``openrouter:anthropic/claude-sonnet-5-5``, ``local:qwen3:32b``).
     Only the spelling is checked here; whether a provider has the alias is checked where the
     model is used (`resolve_model`).
     """
-    alias, sep, model = spec.partition(":")
-    if not sep or not alias or not model or any(ch.isspace() for ch in spec):
+    alias, sep, model = reference.partition(":")
+    if not sep or not alias or not model or any(ch.isspace() for ch in reference):
         raise ValueError("must be spelled 'provider:model', for example 'openrouter:openai/gpt-5'")
     if not PROVIDER_ALIAS.fullmatch(alias):
         raise ValueError(
@@ -323,13 +324,13 @@ def parse_model_id(spec: str) -> tuple[str, str]:
     return alias, model
 
 
-def _validate_model_id(spec: str) -> str:
-    parse_model_id(spec)
-    return spec
+def _validate_model_reference(reference: str) -> str:
+    parse_model_reference(reference)
+    return reference
 
 
-ModelId = Annotated[str, AfterValidator(_validate_model_id)]
-"""A ``provider:model`` string: a provider alias, a colon, then an opaque model ID."""
+ModelReference = Annotated[str, AfterValidator(_validate_model_reference)]
+"""A model reference: a provider alias, a colon, then an opaque model ID."""
 
 
 def define_provider_advice(alias: str) -> str:
@@ -381,9 +382,9 @@ class ModelsSettings(_Section):
     keeps its model.
     """
 
-    lead: ModelId | None = None
-    specialist: ModelId | None = None
-    report: ModelId | None = None
+    lead: ModelReference | None = None
+    specialist: ModelReference | None = None
+    report: ModelReference | None = None
 
     def explicit(self, role: ModelRole) -> str | None:
         """The model reference set for `role` itself, before an unset role takes the lead."""
@@ -654,8 +655,8 @@ class Config(_Settings):
 class ModelChoice:
     """The model one role or override uses, and the provider that serves it."""
 
-    spec: str
-    """The ``provider:model`` string as configured."""
+    reference: str
+    """The model reference as configured."""
     alias: str
     model: str
     """The model ID sent to the provider, opaque to vante."""
@@ -663,31 +664,31 @@ class ModelChoice:
 
 
 def resolve_model(config: Config, role: ModelRole, model: str | None = None) -> ModelChoice:
-    """The model `role` uses under `config`, or `model` (a ``provider:model`` override such as
-    a specialist definition's) when given, with its provider.
+    """The model `role` uses under `config`, or `model` (a model reference override such
+    as a specialist definition's) when given, with its provider.
 
     Raises `ConfigError` when no model is configured, the spelling is wrong, or no provider
     has the alias. Loads nothing but the config, so offline checks can call it.
     """
-    spec = model if model is not None else config.models.for_role(role)
+    reference = model if model is not None else config.models.for_role(role)
     try:
-        alias, model_id = parse_model_id(spec)
+        alias, model_id = parse_model_reference(reference)
     except ValueError as error:
-        raise ConfigError(f"invalid model {spec!r}: {error}") from None
+        raise ConfigError(f"invalid model {reference!r}: {error}") from None
     provider = config.providers.get(alias)
     if provider is None:
         raise ConfigError(
-            f"the model {spec!r} names the provider {alias!r}, which isn't defined; "
+            f"the model {reference!r} names the provider {alias!r}, which isn't defined; "
             + define_provider_advice(alias)
         )
-    return ModelChoice(spec=spec, alias=alias, model=model_id, provider=provider)
+    return ModelChoice(reference=reference, alias=alias, model=model_id, provider=provider)
 
 
 def model_endpoint(config: Config, model: str) -> str | None:
     """The normalized ``base_url`` of the provider the model reference `model` names, or `None`
     when it names no defined provider."""
     try:
-        alias, _ = parse_model_id(model)
+        alias, _ = parse_model_reference(model)
     except ValueError:
         return None
     provider = config.providers.get(alias)
