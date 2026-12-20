@@ -229,6 +229,15 @@ class Transaction:
             )
         )
 
+    async def hold_lead(self, lead: VanteId, *, scope: Scope, reason: str) -> Lead:
+        """Record `lead`'s current `scope` and leave it for the analyst's fresh review (an
+        approved lead goes back to `proposed`), auditing `reason` in the same transaction
+        (ADR-0031)."""
+        reason = self._redactor.redact_text(reason)
+        return await self._run(
+            lambda conn: _writes.hold_lead(conn, lead, scope=scope, reason=reason)
+        )
+
     async def mark_lead_reported(
         self, lead: VanteId, *, finished_at: datetime | None = None
     ) -> Lead:

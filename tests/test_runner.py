@@ -4,6 +4,7 @@ import asyncio
 import logging
 import os
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -568,3 +569,12 @@ async def test_run_adapter_links_evidence_to_lead_and_refuses_lead_with_blackboa
                 blackboard=bb,
                 store=store,
             )
+
+
+async def test_standalone_run_enforces_investigation_scope(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_Stalls, "manifest", replace(_Stalls.manifest, scope=Scope.ACTIVE))
+    adapter = NativeAdapter(adapter=_Stalls(), settings=lambda _: None, endpoint=lambda _: None)
+    monkeypatch.setitem(NATIVE_ADAPTERS, "stalls", adapter)
+    assert "active scope" in await refused(project, "stalls", E1, "acme")

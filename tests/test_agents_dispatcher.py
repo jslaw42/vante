@@ -18,7 +18,7 @@ from vante import llm
 from vante.adapters.registry import Registry, load_registry
 from vante.agents import dispatcher as dispatcher_module
 from vante.agents.checkpoints import open_checkpointer
-from vante.agents.dispatcher import LeadDispatcher, LeadDispatchError
+from vante.agents.dispatcher import LeadDispatcher, LeadDispatchError, LeadHeldError
 from vante.agents.specialist import STEP_LIMIT_ERROR, thread_id
 from vante.config import AutoApprovePolicy, Config, ModelRole
 from vante.progress import Job
@@ -33,6 +33,7 @@ from vante.schema import (
     RefEndpoint,
     RelationRecord,
     RelationType,
+    Scope,
     VanteId,
 )
 from vante.specialists import Specialist
@@ -1069,3 +1070,146 @@ async def test_finishing_lead_cannot_propose_a_specialist_declined_while_it_ran(
         assert [(p.specialist, p.state) for p in finished.proposals] == [
             ("dns-only", LeadState.APPROVED)
         ]
+
+
+def active_subfinder_registry(tmp_path: Path) -> Registry:
+    """The fixture registry, but with subfinder active instead of passive."""
+    adapters_dir = tmp_path / "active-adapters"
+    (adapters_dir / "subfinder").mkdir(parents=True)
+    manifest = (REGISTRY_FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
+    (adapters_dir / "subfinder" / "manifest.toml").write_text(
+        manifest.replace('scope = "passive"', 'scope = "active"')
+    )
+    return load_registry(adapters_dir=adapters_dir, lock=REGISTRY_FIXTURES / "images.lock")
+
+
+def allow_active(project: Path, allowed: bool) -> None:
+    (project / "investigations" / "acme" / "vante.toml").write_text(
+        f"allow_active = {str(allowed).lower()}\n"
+    )
+
+
+def refusing_transport(requests: list[httpx.Request]) -> httpx.MockTransport:
+    def handle(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(500)
+
+    return httpx.MockTransport(handle)
+
+
+async def approve(store: Store, lead: Lead) -> Lead:
+    async with store.write() as tx:
+        return await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
+
+
+@pytest.mark.parametrize(
+    ("lead_scope", "allowed", "reason"),
+    [
+        # Approved while the investigation permitted active scope; resumed after it stopped.
+        (Scope.ACTIVE, False, "allow_active = true"),
+        # Approved as passive; the specialist gained an active adapter since.
+        (Scope.PASSIVE, True, "widened"),
+        (Scope.PASSIVE, False, "widened"),
+    ],
+)
+async def test_a_lead_outside_its_scope_is_held_for_review_before_any_call(
+    project: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    lead_scope: Scope,
+    allowed: bool,
+    reason: str,
+) -> None:
+    fake = ScriptedChatModel(script=[])
+    install_model(monkeypatch, lambda *_: fake)
+    allow_active(project, allowed)
+    containers = FakeContainerCli(stdout=FOUND_WWW, missing_images={SUBFINDER_IMAGE})
+    asked: list[str] = []
+    requests: list[httpx.Request] = []
+
+    async def confirm_pull(name: str) -> bool:
+        asked.append(name)
+        return True
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        async with store.write() as tx:
+            lead = await tx.create_lead(
+                "acme",
+                specialist="infra-mapper",
+                subjects=[E1],
+                rationale="map seed",
+                scope=lead_scope,
+                proposed_by=Actor.ANALYST,
+            )
+        lead = await approve(store, lead)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            # Simulate a session opened before permission was revoked on disk.
+            config=Config(allow_active=True) if not allowed else None,
+            registry=active_subfinder_registry(tmp_path),
+            containers=containers,
+            transport=refusing_transport(requests),
+            confirm_pull=confirm_pull,
+        )
+
+        with pytest.raises(LeadHeldError, match=reason):
+            await dispatcher.run_lead(lead.id)
+
+        held = await store.get_lead(lead.id)
+        log = await store.audit_log("acme")
+
+    assert held.state is LeadState.PROPOSED
+    assert held.scope is Scope.ACTIVE
+    assert (log[-1].actor, log[-1].action) == (Actor.SYSTEM, "lead_held")
+    assert reason in str(log[-1].details["reason"])
+    assert fake.calls == []
+    assert containers.runs == []
+    assert containers.pulls == []
+    assert asked == []
+    assert requests == []
+
+
+async def test_an_active_lead_runs_when_permitted_and_on_approves_its_active_follow_ups(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall("run_adapter", {"name": "subfinder", "entity_ids": ["e1"]}),
+                )
+            ),
+            ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Found www."}),)),
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    allow_active(project, True)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        async with store.write() as tx:
+            lead = await tx.create_lead(
+                "acme",
+                specialist="infra-mapper",
+                subjects=[E1],
+                rationale="map seed",
+                scope=Scope.ACTIVE,
+                proposed_by=Actor.ANALYST,
+            )
+        lead = await approve(store, lead)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=active_subfinder_registry(tmp_path),
+            containers=FakeContainerCli(stdout=FOUND_WWW),
+            transport=dns_transport(),
+            auto_approve=lambda: AutoApprovePolicy.ON,
+        )
+        finished = await dispatcher.run_lead(lead.id)
+
+    assert finished.lead.state is LeadState.DONE
+    (follow_up,) = finished.proposals
+    assert follow_up.scope is Scope.ACTIVE
+    assert follow_up.state is LeadState.APPROVED

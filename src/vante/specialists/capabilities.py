@@ -21,7 +21,7 @@ A specialist is enabled exactly when its allowlist for proposing isn't empty; it
 the `specialists` setting (default: every built-in) leaves the specialist out.
 """
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -153,15 +153,24 @@ class SpecialistCapabilities:
 
     @property
     def scope(self) -> Scope:
-        """The scope of a lead for this specialist (ADR-0023): active if any adapter on its
-        whole allowlist is active, whether or not it can run now, else passive.
+        """The scope of a lead for this specialist (ADR-0023, ADR-0031): active if any adapter
+        on its whole allowlist is active, whether or not it can run now, else passive.
 
         Unavailable adapters count too: one may become available before the lead starts, and
         an auto-approved passive lead must never get to run an active adapter.
         """
-        if any(a.scope is Scope.ACTIVE for a in self.adapters):
-            return Scope.ACTIVE
-        return Scope.PASSIVE
+        return _scope_of(a.scope for a in self.adapters)
+
+
+def specialist_scope(specialist: Specialist, registry: Registry) -> Scope:
+    """The scope of a lead for `specialist`, as `SpecialistCapabilities.scope` classifies it,
+    from the manifests alone: no adapter's availability is checked, so no container CLI runs.
+    """
+    return _scope_of(registry.get(name).scope for name in specialist.adapters)
+
+
+def _scope_of(scopes: Iterable[Scope]) -> Scope:
+    return Scope.ACTIVE if any(s is Scope.ACTIVE for s in scopes) else Scope.PASSIVE
 
 
 async def specialist_capabilities(
