@@ -1,21 +1,18 @@
 """The interactive investigation session: REPL shell, lead backlog and dispatcher lifecycle.
 
 `vante open <investigation>` runs `run_session`, which holds the project lock, recovers any
-interrupted leads, shows the investigation summary (purpose, brief, specialist capabilities
-and lead counts), starts the `LeadDispatcher`, and serves a `prompt_toolkit` + Rich REPL
-where background job progress prints above the active prompt (`patch_stdout`).
+interrupted leads, shows the investigation header, starts the `LeadDispatcher`, and reads input
+in the bottom panel (`vante.panel`, ADR-0029) while the transcript prints above it (`patch_stdout`).
 
-Chat and report turns share one investigation thread. A lead finishing wakes the report
-loop, which drains pending reports from the store once the foreground turn releases it.
+One worker serializes chat and report turns on the investigation thread. It drains pending
+reports before queued messages while the panel continues to accept input.
 """
 
 import asyncio
 import difflib
-import select
 import shlex
-import signal
-import threading
-from collections import Counter
+import time
+from collections import Counter, deque
 from collections.abc import (
     AsyncGenerator,
     Awaitable,
@@ -33,18 +30,17 @@ from typing import Any, override
 import httpcore
 import httpcore2
 import httpx
-from prompt_toolkit import Application, PromptSession
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.document import Document
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.input import Input
-from prompt_toolkit.input.typeahead import clear_typeahead
 from prompt_toolkit.output import Output
 from prompt_toolkit.patch_stdout import patch_stdout
 from rich.console import Console, RenderableType
 from rich.table import Table
 from rich.text import Text
 
+from vante import __version__
 from vante.adapters.images import download_size
 from vante.adapters.registry import Registry, bundled_registry
 from vante.agents import (
@@ -52,6 +48,7 @@ from vante.agents import (
     ReportTurnResult,
     chat_turn,
     finish_shielded,
+    observe_tokens,
     open_checkpointer,
     report_turn,
 )
@@ -59,6 +56,8 @@ from vante.blackboard import FinishedLead
 from vante.config import AutoApprovePolicy, Config, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli
 from vante.export import format_timestamp
+from vante.panel import BottomPanel
+from vante.progress import job_detail
 from vante.project import (
     INVESTIGATIONS_DIR,
     ProjectLock,
@@ -86,6 +85,7 @@ from vante.store import (
     UnknownIdError,
 )
 from vante.tools import format_size
+from vante.transcript import Reply, analyst_message, reply_block
 
 HISTORY_NAME = ".history"
 """Per-investigation REPL history filename under `<project>/investigations/<name>/`."""
@@ -122,7 +122,7 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
         "Show or change the auto-approve policy for this session only",
     ),
     ("/run", "/run <specialist> <entity…>", "Create and approve a lead manually as analyst"),
-    ("/jobs", "/jobs", "Show running and queued specialist jobs"),
+    ("/jobs", "/jobs [<lead-id>]", "List jobs or show progress and evidence for one lead"),
     ("/cancel", "/cancel <l-id>", "Cancel a running job and return its lead to approved"),
     ("/entity", "/entity <e-id>", "Show an entity's details, relations and evidence"),
     ("/status", "/status", "Show investigation status, specialists and lead counts"),
@@ -212,7 +212,7 @@ class VanteCompleter(Completer):
                     yield Completion(policy.value, start_position=-len(word))
             return
 
-        if command in ("/approve", "/dismiss"):
+        if command in ("/approve", "/dismiss") or (command == "/jobs" and arg_index == 0):
             yield from self._complete_ids(word, include_entities=False, include_leads=True)
             return
 
@@ -312,10 +312,6 @@ def _redact(text: str) -> str:
     return process_redactor().redact_text(text)
 
 
-class _PausePrompt(Exception):
-    """Yield the terminal to a pull question without submitting the current line."""
-
-
 class Session:
     """An open investigation session driving a `LeadDispatcher` and a REPL command loop."""
 
@@ -331,8 +327,7 @@ class Session:
         dispatcher: LeadDispatcher,
         capabilities: tuple[SpecialistCapabilities, ...],
         console: Console,
-        prompt_session: PromptSession[str],
-        confirm_session: PromptSession[str] | None = None,
+        panel: BottomPanel,
         completer: VanteCompleter | None = None,
         on_chat: ChatHandler | None = None,
         on_lead_finished: LeadFinishedHandler | None = None,
@@ -348,14 +343,21 @@ class Session:
         self.policy: AutoApprovePolicy = config.auto_approve
         self.console = console
         self._terminal = asyncio.Lock()
-        self._prompt_session = prompt_session
-        self._confirm_session = confirm_session if confirm_session is not None else prompt_session
+        self._panel = panel
         self._completer = completer
         self._on_chat = on_chat
         self._on_lead_finished = on_lead_finished
-        self._turn_lock = asyncio.Lock()
-        self._reports_ready = asyncio.Event()
-        self._notices: list[Text] | None = None
+        self._queue: deque[str] = deque()
+        self._ready = asyncio.Event()
+        self._reports_ready = False
+        self._chat: asyncio.Task[None] | None = None
+        self._started = 0.0
+        self._activity = ""
+        self._interruptible = False
+        self._stream_done = asyncio.Event()
+        self._stream_done.set()
+        self._notices: list[Text] = []
+        self._startup_progress: asyncio.Task[None] | None = None
         self._running = False
         self._commands: dict[str, CommandHandler] = {
             "/leads": self._cmd_leads,
@@ -373,27 +375,31 @@ class Session:
 
     def echo(self, text: str, *, style: str | None = None) -> None:
         """Print one redacted line to the session console."""
-        line = Text(_redact(text), style=style or "")
-        if self._notices is None:
-            self.console.print(line)
+        self.print(Text(_redact(text), style=style or ""))
+
+    def _notice(self, text: str, *, style: str | None = None) -> None:
+        if self._stream_done.is_set():
+            self.echo(text, style=style)
         else:
-            self._notices.append(line)
+            self._notices.append(Text(_redact(text), style=style or ""))
 
     def print(self, renderable: RenderableType) -> None:
-        """Print a Rich renderable (table, text, group) to the session console."""
-        if isinstance(renderable, str):
-            self.echo(renderable)
-        else:
-            self.console.print(renderable)
+        """Keep immediate command output on its own line, even mid-stream."""
+        self.console.print(Text(_redact(renderable)) if isinstance(renderable, str) else renderable)
 
     async def show_start_summary(self, lock: ProjectLock) -> None:
-        """Show recovery notices, purpose, brief, specialists and lead counts on session start."""
-        await self._deliver_reports()
+        """Open the transcript with the investigation and any recovery notices."""
         inv = await self.store.get_investigation(self.investigation)
-        seeds = await self.store.seeds(self.investigation)
-        leads = await self.store.list_leads(self.investigation)
-
-        self.echo(f"Investigation: {inv.name} (auto-approve: {self.policy.value})", style="bold")
+        self.echo(
+            f"vante {__version__} · {inv.name} · {self.config.models.lead or 'no lead model'}",
+            style="bold cyan",
+        )
+        if inv.purpose:
+            self.echo(f"Purpose: {inv.purpose}")
+        disabled = sum(not cap.enabled for cap in self.capabilities)
+        if disabled:
+            noun = "specialist" if disabled == 1 else "specialists"
+            self.echo(f"{disabled} {noun} disabled · /status for details", style="dim")
         if lock.recovered_leads:
             inv_recovered = [
                 lead for lead in lock.recovered_leads if lead.investigation == self.investigation
@@ -406,12 +412,13 @@ class Session:
                     style="yellow",
                 )
 
-        if inv.purpose:
-            self.echo(f"Purpose: {inv.purpose}")
-
-        self._show_brief(inv, seeds)
-        self._show_specialists()
-        self._show_lead_counts(leads)
+        try:
+            await self._deliver_reports()
+        finally:
+            if self._startup_progress is not None:
+                self._startup_progress.cancel()
+                await asyncio.gather(self._startup_progress, return_exceptions=True)
+                self._startup_progress = None
 
     def _show_brief(self, inv: Investigation, seeds: list[StoredEntity]) -> None:
         if inv.brief is not None and inv.brief:
@@ -454,35 +461,54 @@ class Session:
         self.echo(f"Leads: {summary}")
 
     async def handle_lead_finished(self, finished: FinishedLead) -> None:
-        """Report a finished background lead above the prompt and dispatch auto-approved leads."""
+        """Report a finished background lead in the transcript and dispatch auto-approved leads."""
         lead = finished.lead
         if lead.state is LeadState.DONE:
-            self.echo(f"Lead {lead.id} ({lead.specialist}) done.", style="green")
+            count = len(finished.proposals)
+            noun = "proposal" if count == 1 else "proposals"
+            suffix = f" · {count} {noun}" if count else "."
+            self._notice(f"⎿ Lead {lead.id} ({lead.specialist}) done{suffix}", style="dim")
         else:
             detail = lead.error or "failed"
-            self.echo(f"Lead {lead.id} ({lead.specialist}) failed: {detail}", style="red")
+            self._notice(f"⎿ Lead {lead.id} ({lead.specialist}) failed: {detail}", style="red")
+        if lead.started_at is not None and lead.finished_at is not None:
+            elapsed = max(0, int((lead.finished_at - lead.started_at).total_seconds()))
+            self._notice(
+                f"  Worked for {elapsed}s · {lead.finished_at.astimezone():%H:%M}", style="dim"
+            )
         self._show_proposals(finished.proposals)
         if self._running:
             for proposal in finished.proposals:
                 if proposal.state is LeadState.APPROVED:
                     self.dispatcher.start(proposal.id)
-        self._reports_ready.set()
-        await self._refresh_completions()
+        self._reports_ready = True
+        self._ready.set()
+        await self._refresh_panel()
         if self._on_lead_finished is not None:
             await self._on_lead_finished(self, finished)
 
     def _show_proposals(self, proposals: Sequence[Lead]) -> None:
         for proposal in proposals:
             if proposal.state is LeadState.APPROVED:
-                self.echo(
+                self._notice(
                     f"  Auto-approved {proposal.id} ({proposal.specialist}): {proposal.rationale}"
                 )
             else:
-                self.echo(f"  Proposed {proposal.id} ({proposal.specialist}): {proposal.rationale}")
+                self._notice(
+                    f"  Proposed {proposal.id} ({proposal.specialist}): {proposal.rationale}"
+                )
+
+    def _reporting(self, ids: tuple[VanteId, ...]) -> None:
+        self._begin("Reporting on " + ", ".join(map(str, ids)))
+        if not self._running:
+            self._startup_progress = asyncio.create_task(self._panel.startup_status(self.status))
 
     def _show_report(self, report: ReportTurnResult) -> None:
-        self.echo(report.summary)
+        reply_block(self.console, _redact(report.summary))
         self._show_proposals(report.proposed_leads)
+        self._completed()
+        if self._chat is not None:
+            self._begin("Thinking", interruptible=True)
 
     @asynccontextmanager
     async def _guard_turn(self) -> AsyncGenerator[None]:
@@ -492,6 +518,7 @@ class Session:
             detail = str(error) or type(error).__name__
             self.echo(f"Lead agent: {detail} Check your provider with `vante setup`.", style="red")
         finally:
+            self._clear_activity()
             # Proposals commit independently of the turn, even on Ctrl-C or provider errors.
             # Startup dispatches after the summary, and shutdown must not start new jobs.
             if self._running:
@@ -508,21 +535,83 @@ class Session:
                 policy=lambda: self.policy,
                 llm_network=self._llm_network,
                 on_report=self._show_report,
+                on_reporting=self._reporting,
             )
             if report is not None:
-                await self._refresh_completions()
+                await self._refresh_panel()
 
-    async def _report_loop(self) -> None:
+    def interrupt(self) -> bool:
+        if self._chat is None or self._chat.done() or not self._interruptible:
+            return False
+        if not self._chat.cancelling():
+            self._chat.cancel()
+        return True
+
+    def status(self) -> str:
+        if not self._activity:
+            return ""
+        elapsed = int(time.monotonic() - self._started)
+        hint = " · esc to interrupt" if self._interruptible else ""
+        return f"✻ {self._activity}… {elapsed}s{hint}"
+
+    def queued(self) -> str:
+        if not self._queue:
+            return ""
+        more = f" (+{len(self._queue) - 1} more)" if len(self._queue) > 1 else ""
+        return "queued: " + _redact(self._queue[0]) + more
+
+    def _begin(self, activity: str, *, interruptible: bool = False) -> None:
+        self._interruptible = interruptible
+        self._activity = activity
+        self._started = time.monotonic()
+        self._panel.redraw()
+
+    def _completed(self) -> None:
+        elapsed = int(time.monotonic() - self._started)
+        self.echo(f"Worked for {elapsed}s · {time.strftime('%H:%M')}", style="dim")
+        self._clear_activity()
+
+    def _clear_activity(self) -> None:
+        self._interruptible = False
+        self._activity = ""
+        self._panel.redraw()
+
+    async def _turn_loop(self) -> None:
+        """One writer for the lead agent thread. Reports take priority over queued chat."""
         while True:
-            await self._reports_ready.wait()
-            async with self._turn_lock:
-                self._reports_ready.clear()
-                await self._deliver_reports()
+            await self._ready.wait()
+            self._ready.clear()
+            while self._reports_ready or self._queue:
+                try:
+                    if self._reports_ready:
+                        self._reports_ready = False
+                        await self._deliver_reports()
+                    else:
+                        await self._run_chat(self._queue.popleft())
+                        await self._refresh_panel()
+                except Exception as error:
+                    # A failed dispatch or panel refresh must not strand later messages.
+                    self.echo(f"error: {error}", style="red")
+
+    async def _run_chat(self, text: str) -> None:
+        analyst_message(self.console, _redact(text))
+        self._begin("Thinking", interruptible=True)
+        self._chat = asyncio.create_task(self.handle_chat(text))
+        try:
+            await self._chat
+        except asyncio.CancelledError:
+            parent = asyncio.current_task()
+            if parent is None or parent.cancelling():
+                raise
+            self.echo("Chat turn discarded.", style="yellow")
+        finally:
+            self._chat = None
+            self._clear_activity()
 
     def handle_lead_error(self, lead_id: VanteId, error: BaseException) -> None:
-        """Report an unexpected background task failure above the prompt, redacted."""
+        """Report an unexpected background task failure in the transcript, redacted."""
         detail = str(error) or type(error).__name__
-        self.echo(f"Lead {lead_id} failed to finish: {detail}", style="red")
+        self._notice(f"⎿ Lead {lead_id} failed to finish: {detail}", style="red")
 
     async def handle_line(self, line: str) -> bool:
         """Process one line of analyst input. Returns `False` when the session should exit."""
@@ -531,51 +620,24 @@ class Session:
             return True
         if stripped.startswith("/"):
             return await self.dispatch_command(stripped)
-        await self._foreground_chat(stripped)
+        self._queue.append(stripped)
+        self._ready.set()
         return True
-
-    async def _foreground_chat(self, text: str) -> None:
-        # Between prompts the terminal sends SIGINT to the process. Keep the
-        # session task (and its dispatcher) alive while cancelling the chat.
-        async def run_turn() -> None:
-            async with self._turn_lock:
-                await self.handle_chat(text)
-
-        if threading.current_thread() is not threading.main_thread():
-            await run_turn()
-            return
-
-        loop = asyncio.get_running_loop()
-        turn = asyncio.create_task(run_turn())
-        parent = asyncio.current_task()
-
-        def interrupt(*_: object) -> None:
-            loop.call_soon_threadsafe(turn.cancel)
-
-        previous = signal.signal(signal.SIGINT, interrupt)
-        try:
-            await turn
-        except asyncio.CancelledError:
-            if parent is None or parent.cancelling():
-                raise
-            self.echo("Chat turn discarded.", style="yellow")
-        finally:
-            signal.signal(signal.SIGINT, previous)
 
     async def handle_chat(self, text: str) -> None:
         """Stream a foreground chat turn on this investigation's thread."""
         if self._on_chat is not None:
             await self._on_chat(self, text)
+            self._completed()
             return
 
-        def stream(chunk: str) -> None:
-            if self._notices is None:
-                self._notices = []
-            self.console.print(Text(chunk), end="", soft_wrap=True)
+        reply = Reply(self.console)
 
-        # Pull confirmations share the terminal with the prompt and the streamed
-        # reply. Keep it until the final newline and any queued notices are printed.
-        async with self._terminal, self._guard_turn():
+        def stream(chunk: str) -> None:
+            self._stream_done.clear()
+            reply.feed(chunk)
+
+        async with self._guard_turn():
             try:
                 result = await chat_turn(
                     store=self.store,
@@ -587,15 +649,18 @@ class Session:
                     llm_network=self._llm_network,
                     text=text,
                     on_text=stream,
+                    on_response_end=reply.flush,
                     on_report=self._show_report,
+                    on_reporting=self._reporting,
                 )
             finally:
-                if self._notices is not None:
-                    notices, self._notices = self._notices, None
-                    self.console.print()
-                    for notice in notices:
-                        self.console.print(notice)
+                self._stream_done.set()
+                reply.flush()
+                for notice in self._notices:
+                    self.console.print(notice)
+                self._notices.clear()
             self._show_proposals(result.proposed_leads)
+            self._completed()
 
     async def dispatch_command(self, line: str) -> bool:
         """Dispatch a slash command. Returns `False` when the session should exit."""
@@ -868,9 +933,31 @@ class Session:
         )
         return True
 
+    async def _lead_in_investigation(self, text: str) -> Lead | None:
+        """The lead `text` names in this investigation, or `None` after echoing why not."""
+        try:
+            lead_id = _parse_single_lead_id(text)
+        except ValueError as error:
+            self.echo(str(error), style="red")
+            return None
+        try:
+            lead = await self.store.get_lead(lead_id)
+        except (UnknownIdError, OverflowError):
+            self.echo(f"No lead {lead_id}.", style="red")
+            return None
+        if lead.investigation != self.investigation:
+            self.echo(f"{lead_id} belongs to investigation {lead.investigation!r}.", style="red")
+            return None
+        return lead
+
     async def _cmd_jobs(self, args: list[str]) -> bool:
+        if len(args) > 1:
+            self.echo("Usage: /jobs [<lead-id>]", style="red")
+            return True
         if args:
-            self.echo("Usage: /jobs", style="red")
+            lead = await self._lead_in_investigation(args[0])
+            if lead is not None:
+                self.echo(await job_detail(self.store, lead, self.dispatcher.progress))
             return True
         active_ids = self.dispatcher.active_leads()
         if not active_ids:
@@ -916,22 +1003,10 @@ class Session:
         if len(args) != 1:
             self.echo("Usage: /cancel <lead-id>", style="red")
             return True
-        try:
-            lead_id = _parse_single_lead_id(args[0])
-        except ValueError as error:
-            self.echo(str(error), style="red")
+        lead = await self._lead_in_investigation(args[0])
+        if lead is None:
             return True
-        try:
-            lead = await self.store.get_lead(lead_id)
-        except UnknownIdError:
-            self.echo(f"No lead {lead_id}.", style="red")
-            return True
-        if lead.investigation != self.investigation:
-            self.echo(
-                f"{lead_id} belongs to investigation {lead.investigation!r}.",
-                style="red",
-            )
-            return True
+        lead_id = lead.id
         if lead_id not in self.dispatcher.active_leads():
             self.echo(f"Lead {lead_id} is not running (currently {lead.state.value}).")
             return True
@@ -1039,6 +1114,7 @@ class Session:
         )
         self.echo(f"Auto-approve policy: {self.policy.value} ({policy_note})")
         self.echo(f"Entities: {len(entities)} ({len(seeds)} seeds)")
+        self._show_brief(inv, seeds)
         self._show_specialists()
         self._show_lead_counts(leads)
         active = self.dispatcher.active_leads()
@@ -1069,32 +1145,15 @@ class Session:
 
     async def confirm_pull(self, name: str, size: int | None) -> bool:
         detail = "size unknown" if size is None else f"≈{format_size(size)}"
-        app = self._prompt_session.app
-        if app.is_running and not app.is_done:
-            app.exit(exception=_PausePrompt())
+        await self._stream_done.wait()
+        self._panel.pause()
         async with self._terminal:
-            # prompt_toolkit processes typeahead before rendering the question.
-            confirmation = self._confirm_session.app
-            clear_typeahead(confirmation.input)
-
-            def discard_pending_keys(rendered: Application[str]) -> None:
-                # Also discard input that arrived while the question was being drawn.
-                rendered.after_render -= discard_pending_keys
-                terminal = rendered.input
-                while not terminal.closed and select.select([terminal], [], [], 0)[0]:
-                    terminal.read_keys()
-                terminal.flush_keys()
-
-            confirmation.after_render += discard_pending_keys
             try:
-                answer = await self._confirm_session.prompt_async(
-                    f"{name}'s image isn't pulled ({detail}). Pull it now? [Y/n] "
+                return await self._panel.ask(
+                    f"{name}'s image isn't pulled ({detail}). Pull it now? [Y/n] ", default=True
                 )
-            except (KeyboardInterrupt, EOFError):
+            except EOFError:
                 return False
-            finally:
-                confirmation.after_render -= discard_pending_keys
-            return answer.strip().lower() in ("", "y", "yes")
 
     async def _confirm_quit(self) -> bool:
         """Ask before cancelling running jobs on exit. Returns `True` when exit is confirmed."""
@@ -1107,17 +1166,13 @@ class Session:
             f"{noun} still running ({ids}). Cancel and return leads to approved?",
             style="yellow",
         )
+        self._panel.pause()
         try:
             async with self._terminal:
-                answer = await self._confirm_session.prompt_async(
-                    "Cancel running jobs and quit? [y/N] "
-                )
-        except KeyboardInterrupt:
-            self.echo("Staying in session.")
-            return False
+                if await self._panel.ask("Cancel running jobs and quit? [y/N] ", default=False):
+                    return True
         except EOFError:
-            return True
-        if answer.strip().lower() in ("y", "yes"):
+            # Ctrl-D at the question confirms, so Ctrl-D twice quits.
             return True
         self.echo("Staying in session.")
         return False
@@ -1130,11 +1185,13 @@ class Session:
                     loaded[eid] = await self.store.get_entity(eid)
         return loaded
 
-    async def _refresh_completions(self) -> None:
+    async def _refresh_panel(self) -> None:
+        """Refresh the footer counts and the completion snapshot."""
+        leads = await self.store.list_leads(self.investigation)
+        self._panel.update_proposed(sum(lead.state is LeadState.PROPOSED for lead in leads))
         if self._completer is None:
             return
         entities = await self.store.list_entities()
-        leads = await self.store.list_leads(self.investigation)
         active = tuple(str(lid) for lid in self.dispatcher.active_leads())
         specialists = tuple(c.specialist.name for c in self.capabilities if c.enabled)
         self._completer.snapshot = CompletionSnapshot(
@@ -1147,31 +1204,28 @@ class Session:
         )
 
     async def run(self) -> None:
-        """Run the interactive prompt loop until `/quit` or EOF."""
+        """Read and handle analyst input in the bottom panel until `/quit` or EOF."""
         self._running = True
-        reports = asyncio.create_task(self._report_loop())
-        prompt = f"vante:{self.investigation}> "
-        draft = Document()
+        turns = asyncio.create_task(self._turn_loop())
         try:
             await self.dispatcher.dispatch_approved(self.investigation)
             while True:
                 try:
-                    await self._refresh_completions()
+                    await self._refresh_panel()
                 except Exception as error:
                     self.echo(f"error: {error}", style="red")
                 try:
                     async with self._terminal:
-                        default, draft = draft, Document()
-                        line = await self._prompt_session.prompt_async(prompt, default=default)
-                except _PausePrompt:
-                    draft = self._prompt_session.default_buffer.document
-                    continue
-                except KeyboardInterrupt:
-                    continue
+                        line = await self._panel.read()
                 except EOFError:
                     if await self._confirm_quit():
                         break
                     continue
+                if line is None:
+                    continue
+                if line.strip().startswith("/"):
+                    # The panel erases the input, so keep the analyst's line in the transcript.
+                    analyst_message(self.console, _redact(line.strip()))
                 try:
                     should_continue = await self.handle_line(line)
                 except Exception as error:
@@ -1181,13 +1235,12 @@ class Session:
                     break
         finally:
             self._running = False
-            reports.cancel()
-            await finish_shielded(self._shutdown(reports))
+            turns.cancel()
+            await finish_shielded(self._shutdown(turns))
 
-    async def _shutdown(self, reports: asyncio.Task[None]) -> None:
+    async def _shutdown(self, *tasks: asyncio.Task[None]) -> None:
         try:
-            with suppress(asyncio.CancelledError):
-                await reports
+            await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             await self.dispatcher.cancel_all()
 
@@ -1239,7 +1292,7 @@ async def run_session(
 
     Holds the project lock (recovering any leads left `running`), resolves `investigation`
     if omitted, opens the store and checkpointer, starts the `LeadDispatcher`, and runs
-    the prompt_toolkit REPL until exit. On exit, active jobs are cancelled (containers
+    the bottom panel until exit. On exit, active jobs are cancelled (containers
     killed, leads returned to `approved`), the databases close, the WAL is checkpointed,
     and the lock is released.
     """
@@ -1277,17 +1330,6 @@ async def run_session(
             inv_dir.mkdir(parents=True, exist_ok=True)
             completer = VanteCompleter()
             history = RedactingFileHistory(str(inv_dir / HISTORY_NAME))
-            prompt_session: PromptSession[str] = PromptSession(
-                history=history,
-                completer=completer,
-                input=prompt_input,
-                output=prompt_output,
-            )
-            confirm_session: PromptSession[str] = PromptSession(
-                input=prompt_input,
-                output=prompt_output,
-            )
-
             session_ref: list[Session] = []
 
             def current_policy() -> AutoApprovePolicy:
@@ -1326,7 +1368,21 @@ async def run_session(
                 on_error=handle_error,
             )
 
-            with patch_stdout(raw=True):
+            panel = BottomPanel(
+                progress=dispatcher.progress,
+                history=history,
+                completer=completer,
+                input=prompt_input,
+                output=prompt_output,
+                model=_redact(config.models.lead or "no lead model"),
+                investigation=_redact(resolved_inv),
+                policy=current_policy,
+                interrupt=lambda: session_ref[0].interrupt(),
+                status=lambda: session_ref[0].status(),
+                queued=lambda: session_ref[0].queued(),
+            )
+            panel.open()
+            with patch_stdout(raw=True), observe_tokens(panel.add_tokens):
                 out_console = Console() if console is None else console
                 session = Session(
                     project=project,
@@ -1338,8 +1394,7 @@ async def run_session(
                     llm_network=llm_network,
                     capabilities=caps,
                     console=out_console,
-                    prompt_session=prompt_session,
-                    confirm_session=confirm_session,
+                    panel=panel,
                     completer=completer,
                     on_chat=on_chat,
                     on_lead_finished=on_lead_finished,

@@ -4,7 +4,9 @@ import asyncio
 import inspect
 import json
 import re
-from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Generator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from langchain_core.exceptions import ContextOverflowError
@@ -178,6 +180,25 @@ def _arguments(raw: str) -> dict[str, Any] | None:
     return arguments if isinstance(arguments, dict) else None
 
 
+_token_observer: ContextVar[Callable[[int], None] | None] = ContextVar(
+    "vante_token_observer", default=None
+)
+
+
+@contextmanager
+def observe_tokens(observer: Callable[[int], None]) -> Generator[None]:
+    """Call `observer` with the tokens of every LLM call made in this context, for all roles.
+
+    Tasks started inside the block inherit the observer, so lead runs started by the
+    dispatcher count as well as lead agent turns.
+    """
+    token = _token_observer.set(observer)
+    try:
+        yield
+    finally:
+        _token_observer.reset(token)
+
+
 def token_counts(message: AIMessage) -> tuple[int | None, int | None]:
     """Return `(input_tokens, output_tokens)` from `message.usage_metadata`.
 
@@ -224,6 +245,8 @@ async def record_llm_usage(
     """
     input_tokens, output_tokens = token_counts(message)
     reported_model = returned_model(message)
+    if observer := _token_observer.get():
+        observer((input_tokens or 0) + (output_tokens or 0))
 
     async def _write() -> None:
         async with store.write() as tx:
