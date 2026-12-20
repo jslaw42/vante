@@ -10,12 +10,13 @@ from vante.schema import (
 )
 
 
-def test_there_are_thirteen_core_entity_types_with_snake_case_values() -> None:
+def test_there_are_fourteen_core_entity_types_with_snake_case_values() -> None:
     assert {entity_type.value for entity_type in EntityType} == {
         "person",
         "organization",
         "username",
         "account",
+        "platform",
         "email",
         "phone",
         "domain",
@@ -100,3 +101,10 @@ def test_entity_rejects_unknown_types_and_fields() -> None:
         Entity.model_validate({"type": "vehicle", "value": "ABC-123"})
     with pytest.raises(ValidationError):
         Entity.model_validate({"type": "person", "value": "Jane", "normalized_key": "jane"})
+
+
+def test_platforms_and_accounts_share_stable_names() -> None:
+    for name in ("Twitter", "X", "twitter.com", "x.com"):
+        assert normalized_key(EntityType.PLATFORM, name) == "twitter"
+        assert normalized_key(EntityType.ACCOUNT, f"{name}:Ab:3") == "twitter:Ab:3"
+    assert normalized_key(EntityType.PLATFORM, " New.Service ") == "new.service"

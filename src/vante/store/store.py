@@ -13,7 +13,7 @@ from typing import Self
 from pydantic import JsonValue
 
 from vante.redaction import Redactor, process_redactor
-from vante.schema import Entity, EntityType, IdKind, RelationType, Scope, VanteId
+from vante.schema import Entity, EntityRecord, EntityType, IdKind, RelationType, Scope, VanteId
 from vante.store import _rows, _writes
 from vante.store._db import Worker
 from vante.store.artifacts import ArtifactDirectory
@@ -133,6 +133,14 @@ class Transaction:
         """Store an entity resting on `evidence` and return it as stored."""
         return await self._run(
             lambda conn: _writes.upsert_entity(conn, entity, [evidence], self._redactor)
+        )
+
+    async def upsert_registry_entity(
+        self, record: EntityRecord, *, evidence: VanteId
+    ) -> tuple[StoredEntity, tuple[VanteId, ...]]:
+        """Attach a registry fact to its oldest match and return other matches for review."""
+        return await self._run(
+            lambda conn: _writes.upsert_registry_entity(conn, record, evidence, self._redactor)
         )
 
     async def upsert_relation(self, relation: Relation, *, evidence: VanteId) -> StoredRelation:

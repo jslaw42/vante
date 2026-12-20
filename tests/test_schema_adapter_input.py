@@ -83,3 +83,11 @@ def test_adapter_input_rejects_what_the_contract_does_not_allow(
 ) -> None:
     with pytest.raises(ValidationError, match=message):
         AdapterInput.model_validate_json(json.dumps(document))
+
+
+def test_subject_hosts_can_be_sent_to_a_passive_adapter() -> None:
+    document = {"inputs": [DOMAIN_INPUT], "subject_hosts": ["example.com", "192.0.2.1"]}
+    assert (
+        AdapterInput.model_validate(document).model_dump(mode="json")["subject_hosts"]
+        == document["subject_hosts"]
+    )

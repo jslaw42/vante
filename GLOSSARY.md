@@ -78,6 +78,21 @@ _Avoid_: External ID, registration number (as a general term)
 A typed, directed link between two entities, for example `resolves_to`, `registered`, `employed_by` or `uses_alias`.
 _Avoid_: Edge, link, connection
 
+**has_account_on**:
+An Email, Phone or Username is tied to an account on a Platform. The account holder may be unknown.
+
+**in_domain**:
+An Email has the target Domain after its `@`.
+
+**covers**:
+A Certificate names the Domain in its subject or subject alternative names.
+
+**in_netblock**:
+An IP belongs to the allocation represented by the Netblock.
+
+**officer_of**:
+A Person or Organization holds or held a registered office in an Organization. This implies no employment.
+
 **Evidence**:
 The record of where a piece of knowledge came from: an adapter run, an analyst input or a note, with its time, source and artifact.
 _Avoid_: Source, proof, log entry
@@ -367,11 +382,14 @@ Replacing every configured secret of at least 8 characters, an **adapter key** o
 _Avoid_: Masking, scrubbing, sanitizing
 
 **Contract record**:
-One line of an adapter's JSONL output: a header, entity, relation, claim or artifact record.
+One line of an adapter's JSONL output: a header, entity, relation, claim, outcome or artifact record.
 _Avoid_: Message, event, row
 
+**Subject outcome**:
+An adapter's report that one input entity failed or remained rate limited. Other subjects in the run can still yield facts.
+
 **Adapter input**:
-What a container adapter reads on stdin: the contract version, the adapter run's input entities with their vante IDs, and the adapter's non-secret settings.
+What a container adapter reads on stdin: the contract version, the adapter run's input entities with their vante IDs, the adapter's non-secret settings and optionally the project's subject hosts.
 _Avoid_: Request, payload, job spec
 
 **Ref**:

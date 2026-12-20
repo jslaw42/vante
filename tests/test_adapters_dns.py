@@ -110,7 +110,7 @@ async def test_output_starts_with_a_header_naming_the_dns_adapter_at_vantes_vers
 
     assert records[0] == {
         "kind": "header",
-        "contract_version": "1.1",
+        "contract_version": "1.2",
         "adapter": {"name": "dns", "version": vante.__version__},
     }
     assert [record["kind"] for record in records].count("header") == 1

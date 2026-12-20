@@ -12,6 +12,7 @@ An adapter writes one JSON object per line, discriminated by `kind`:
   structured source, such as an entity extracted from page text, with a
   confidence and a rationale. It becomes a fact only when the analyst confirms
   it (ADR-0003). `same_as` is valid only here.
+- `outcome`: an input subject failed or remained rate limited.
 - `artifact`: a raw capture the adapter wrote to the run's artifact directory,
   such as the tool's raw output, by its SHA-256 and relative path.
 
@@ -40,16 +41,17 @@ from pydantic import (
     PlainSerializer,
     PlainValidator,
     TypeAdapter,
+    ValidationInfo,
     WithJsonSchema,
     field_validator,
 )
 from pydantic.json_schema import JsonSchemaMode
 
-from vante.schema.entities import Entity, EntityType
+from vante.schema.entities import Entity, EntityType, normalize_registry_identifier
 from vante.schema.ids import IdKind, VanteId
 from vante.schema.relations import RelationType
 
-CONTRACT_VERSION = "1.1"
+CONTRACT_VERSION = "1.2"
 """The contract version this vante writes and reads, as `MAJOR.MINOR`."""
 
 
@@ -114,6 +116,17 @@ class EntityRecord(Entity, _EntityRecordHead):
     computes the `normalized_key`, adapters don't send it.
     """
 
+    identifiers: tuple[
+        Annotated[str, Field(pattern=r"^(lei|gb-coh|gb-coh-officer|rir-org):.+$")], ...
+    ] = Field(default=(), exclude_if=lambda ids: not ids)
+
+    @field_validator("identifiers")
+    @classmethod
+    def _registry_ids(cls, values: tuple[str, ...], info: ValidationInfo) -> tuple[str, ...]:
+        if values and info.data.get("type") not in (EntityType.PERSON, EntityType.ORGANIZATION):
+            raise ValueError("only a Person or Organization can carry registry identifiers")
+        return tuple(dict.fromkeys(map(normalize_registry_identifier, values)))
+
 
 def _parse_entity_id(value: object) -> VanteId:
     if isinstance(value, VanteId):
@@ -139,6 +152,14 @@ EntityId = Annotated[
         }
     ),
 ]
+
+
+class SubjectOutcomeRecord(_Model):
+    """One input subject that could not be completed. Other subjects may succeed."""
+
+    kind: Literal["outcome"] = "outcome"
+    subject: EntityId
+    status: Literal["failed", "rate_limited"]
 
 
 class RefEndpoint(_Model):
@@ -173,7 +194,9 @@ class AdapterInput(_Model):
 
     # vante writes this and wrappers read it, so its JSON Schema is the
     # serialization schema, where every field vante always writes is required.
-    model_config = ConfigDict(json_schema_serialization_defaults_required=True)
+    model_config = ConfigDict(
+        json_schema_extra={"required": ["contract_version", "inputs", "settings"]}
+    )
 
     contract_version: ContractVersion = Field(
         default=CONTRACT_VERSION,
@@ -184,6 +207,12 @@ class AdapterInput(_Model):
     )
     settings: dict[str, JsonValue] = Field(
         default_factory=dict, description="The adapter's non-secret settings."
+    )
+
+    subject_hosts: tuple[str, ...] | None = Field(
+        default=None,
+        exclude_if=lambda hosts: hosts is None,
+        description="Project domains and IPs a passive fetch must avoid, including on redirects.",
     )
 
 
@@ -234,6 +263,15 @@ class ClaimRecord(_Model):
         min_length=1, pattern=r"\S", description="Why the adapter makes this claim."
     )
 
+    @field_validator("asserts")
+    @classmethod
+    def _no_inferred_identifiers(
+        cls, value: EntityRecord | ClaimedRelationRecord
+    ) -> EntityRecord | ClaimedRelationRecord:
+        if isinstance(value, EntityRecord) and value.identifiers:
+            raise ValueError("registry identifiers require a registry fact")
+        return value
+
     @field_validator("rationale")
     @classmethod
     def _not_blank(cls, value: str) -> str:
@@ -279,7 +317,12 @@ class ArtifactRecord(_Model):
 
 
 type ContractRecord = Annotated[
-    HeaderRecord | EntityRecord | RelationRecord | ClaimRecord | ArtifactRecord,
+    HeaderRecord
+    | EntityRecord
+    | RelationRecord
+    | ClaimRecord
+    | ArtifactRecord
+    | SubjectOutcomeRecord,
     Field(discriminator="kind"),
 ]
 

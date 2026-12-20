@@ -129,7 +129,7 @@ async def test_an_adapter_run_is_exported_with_every_field_and_its_artifact_hash
         "investigation": "acme",
         "adapter": "dns",
         "adapter_version": vante.__version__,
-        "contract_version": "1.1",
+        "contract_version": "1.2",
         "image_digest": None,
         "command": f"dns {vante.__version__} on e1 (domain:example.com)",
         "egress": "direct",

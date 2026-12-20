@@ -17,6 +17,11 @@ def test_relation_types_are_a_closed_snake_case_vocabulary() -> None:
         "registered",
         "uses_alias",
         "employed_by",
+        "has_account_on",
+        "in_domain",
+        "covers",
+        "in_netblock",
+        "officer_of",
         "same_as",
     }
 
@@ -38,6 +43,14 @@ def test_relation_types_are_a_closed_snake_case_vocabulary() -> None:
         (R.REGISTERED, E.EMAIL, E.ACCOUNT),
         (R.USES_ALIAS, E.PERSON, E.USERNAME),
         (R.USES_ALIAS, E.ACCOUNT, E.USERNAME),
+        (R.HAS_ACCOUNT_ON, E.EMAIL, E.PLATFORM),
+        (R.HAS_ACCOUNT_ON, E.PHONE, E.PLATFORM),
+        (R.HAS_ACCOUNT_ON, E.USERNAME, E.PLATFORM),
+        (R.IN_DOMAIN, E.EMAIL, E.DOMAIN),
+        (R.COVERS, E.CERTIFICATE, E.DOMAIN),
+        (R.IN_NETBLOCK, E.IP, E.NETBLOCK),
+        (R.OFFICER_OF, E.PERSON, E.ORGANIZATION),
+        (R.OFFICER_OF, E.ORGANIZATION, E.ORGANIZATION),
         (R.EMPLOYED_BY, E.PERSON, E.ORGANIZATION),
     ],
 )
@@ -104,6 +117,11 @@ EXPECTED_FACT_PAIRS: dict[str, set[tuple[str, str]]] = {
     "registered": {(source, target) for source in _REGISTRANTS for target in ("domain", "account")},
     "uses_alias": {("person", "username"), ("organization", "username"), ("account", "username")},
     "employed_by": {("person", "organization")},
+    "has_account_on": {(s, "platform") for s in ("email", "phone", "username")},
+    "in_domain": {("email", "domain")},
+    "covers": {("certificate", "domain")},
+    "in_netblock": {("ip", "netblock")},
+    "officer_of": {("person", "organization"), ("organization", "organization")},
     "same_as": set(),
 }
 

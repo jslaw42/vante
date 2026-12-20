@@ -8,7 +8,16 @@ from datetime import UTC, datetime
 
 from pydantic import JsonValue, TypeAdapter
 
-from vante.schema import Entity, EntityType, IdKind, RelationType, Scope, VanteId, normalized_key
+from vante.schema import (
+    Entity,
+    EntityType,
+    IdKind,
+    RelationType,
+    Scope,
+    SubjectOutcomeRecord,
+    VanteId,
+    normalized_key,
+)
 from vante.store.models import (
     CLAIM_CONFIRMED,
     CLAIM_REJECTED,
@@ -122,6 +131,14 @@ def entity(conn: sqlite3.Connection, row_number: int) -> StoredEntity:
         type=EntityType(row["type"]),
         value=row["value"],
         normalized_key=row["normalized_key"],
+        identifiers=tuple(
+            r["identifier"]
+            for r in conn.execute(
+                "SELECT identifier FROM registry_identifiers "
+                "WHERE entity_id = ? ORDER BY identifier",
+                (current,),
+            )
+        ),
         attributes=from_json(row["attributes"]),
         evidence=tuple(VanteId(IdKind.EVIDENCE, r["evidence_id"]) for r in evidence),
     )
@@ -161,6 +178,9 @@ def evidence(conn: sqlite3.Connection, row_number: int) -> Evidence:
             egress=row["egress"],
             endpoint=row["endpoint"],
             exit_status=row["exit_status"],
+            outcomes=tuple(
+                SubjectOutcomeRecord.model_validate(o) for o in json.loads(row["outcomes"])
+            ),
             artifacts=tuple(ArtifactRef(a["sha256"], a["media_type"]) for a in artifacts),
         )
     return Evidence(

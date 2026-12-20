@@ -1,13 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "vante adapter contract record",
-  "description": "One line of an adapter run's JSONL output, adapter contract version 1.1. The first line is a header record. This schema checks structure only: at ingest vante also normalizes each entity value by its type's rules, so a record can pass this schema and still be rejected. What a container adapter reads on stdin is checked by #/$defs/AdapterInput. Generated from src/vante/schema/contract.py by `python -m vante.schema`; don't edit by hand.",
+  "description": "One line of an adapter run's JSONL output, adapter contract version 1.2. The first line is a header record. This schema checks structure only: at ingest vante also normalizes each entity value by its type's rules, so a record can pass this schema and still be rejected. What a container adapter reads on stdin is checked by #/$defs/AdapterInput. Generated from src/vante/schema/contract.py by `python -m vante.schema`; don't edit by hand.",
   "discriminator": {
     "mapping": {
       "artifact": "#/$defs/ArtifactRecord",
       "claim": "#/$defs/ClaimRecord",
       "entity": "#/$defs/EntityRecord",
       "header": "#/$defs/HeaderRecord",
+      "outcome": "#/$defs/SubjectOutcomeRecord",
       "relation": "#/$defs/RelationRecord"
     },
     "propertyName": "kind"
@@ -27,6 +28,9 @@
     },
     {
       "$ref": "#/$defs/ArtifactRecord"
+    },
+    {
+      "$ref": "#/$defs/SubjectOutcomeRecord"
     }
   ],
   "$defs": {
@@ -59,7 +63,7 @@
       "description": "What a container adapter reads on stdin: the run's input entities and its settings.\n\nRecords point to an input entity as `{\"id\": ...}`. `settings` holds the\nadapter's non-secret settings; secrets never travel on stdin (ADR-0020).",
       "properties": {
         "contract_version": {
-          "default": "1.1",
+          "default": "1.2",
           "description": "The adapter contract version vante speaks, as MAJOR.MINOR.",
           "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
           "title": "Contract Version",
@@ -81,6 +85,22 @@
           "description": "The adapter's non-secret settings.",
           "title": "Settings",
           "type": "object"
+        },
+        "subject_hosts": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Project domains and IPs a passive fetch must avoid, including on redirects.",
+          "title": "Subject Hosts"
         }
       },
       "required": [
@@ -297,6 +317,15 @@
           "description": "Type-specific details the source reported, such as a display name.",
           "title": "Attributes",
           "type": "object"
+        },
+        "identifiers": {
+          "default": [],
+          "items": {
+            "pattern": "^(lei|gb-coh|gb-coh-officer|rir-org):.+$",
+            "type": "string"
+          },
+          "title": "Identifiers",
+          "type": "array"
         }
       },
       "required": [
@@ -309,11 +338,12 @@
       "type": "object"
     },
     "EntityType": {
-      "description": "The core entity types (design \u00a73), named after STIX 2.1 where it has a match.\n\nThe value format of each type:\n\n- `person`: a human's name. Soft.\n- `organization`: a company, agency or group's name. Soft.\n- `username`: a bare handle without a platform, e.g. `jdoe`.\n- `account`: one platform's account as `<platform>:<account ID>`, e.g. `github:12345`.\n- `email`: an email address.\n- `phone`: a phone number in E.164 form, e.g. `+14155550123`.\n- `domain`: a DNS name, e.g. `acme.com`.\n- `ip`: an IPv4 or IPv6 address.\n- `netblock`: a CIDR block, e.g. `192.0.2.0/24`, or an ASN, e.g. `AS13335`.\n- `certificate`: an X.509 certificate's SHA-256 fingerprint in hex.\n- `url`: an absolute URL with a host.\n- `location`: a place, such as a postal address or a city. Soft.\n- `document`: a document or captured page, by its title or name. Soft.\n\nEvery type but the soft ones is a hard identifier with a `normalized_key`.\nSoft entities are merged only when the analyst confirms a `same_as` claim.",
+      "description": "The core entity types (design \u00a73), named after STIX 2.1 where it has a match.\n\nThe value format of each type:\n\n- `person`: a human's name. Soft.\n- `organization`: a company, agency or group's name. Soft.\n- `username`: a bare handle without a platform, e.g. `jdoe`.\n- `platform`: the stable service name, e.g. `twitter`.\n- `account`: one platform's account as `<platform>:<account ID>`, e.g. `github:12345`.\n- `email`: an email address.\n- `phone`: a phone number in E.164 form, e.g. `+14155550123`.\n- `domain`: a DNS name, e.g. `acme.com`.\n- `ip`: an IPv4 or IPv6 address.\n- `netblock`: a CIDR block, e.g. `192.0.2.0/24`, or an ASN, e.g. `AS13335`.\n- `certificate`: an X.509 certificate's SHA-256 fingerprint in hex.\n- `url`: an absolute URL with a host.\n- `location`: a place, such as a postal address or a city. Soft.\n- `document`: a document or captured page, by its title or name. Soft.\n\nEvery type but the soft ones is a hard identifier with a `normalized_key`.\nSoft entities can also match by registry identifier (ADR-0035).",
       "enum": [
         "person",
         "organization",
         "username",
+        "platform",
         "account",
         "email",
         "phone",
@@ -459,10 +489,48 @@
         "registered",
         "uses_alias",
         "employed_by",
+        "has_account_on",
+        "in_domain",
+        "covers",
+        "in_netblock",
+        "officer_of",
         "same_as"
       ],
       "title": "RelationType",
       "type": "string"
+    },
+    "SubjectOutcomeRecord": {
+      "additionalProperties": false,
+      "description": "One input subject that could not be completed. Other subjects may succeed.",
+      "properties": {
+        "kind": {
+          "const": "outcome",
+          "default": "outcome",
+          "title": "Kind",
+          "type": "string"
+        },
+        "subject": {
+          "description": "The vante ID of an input entity, e.g. e42.",
+          "pattern": "^e[1-9][0-9]*$",
+          "title": "Subject",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "failed",
+            "rate_limited"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "subject",
+        "status"
+      ],
+      "title": "SubjectOutcomeRecord",
+      "type": "object"
     }
   }
 }

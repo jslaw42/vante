@@ -21,7 +21,7 @@ def test_contract_schema_is_json_schema_2020_12_naming_the_contract_version() ->
     schema = json.loads(contract_json_schema())
 
     assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
-    assert "contract version 1.1." in schema["description"]
+    assert "contract version 1.2." in schema["description"]
 
 
 def test_contract_schema_definitions_keep_their_model_names() -> None:
@@ -36,7 +36,7 @@ def test_every_record_in_the_contract_schema_requires_its_kind() -> None:
     schema = json.loads(contract_json_schema())
     records = [schema["$defs"][ref["$ref"].rsplit("/", 1)[1]] for ref in schema["oneOf"]]
 
-    assert len(records) == 5
+    assert len(records) == 6
     for record in records:
         assert "kind" in record["required"], record["title"]
 

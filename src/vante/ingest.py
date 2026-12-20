@@ -59,9 +59,11 @@ from vante.schema import (
     RefEndpoint,
     RelationRecord,
     RelationType,
+    SubjectOutcomeRecord,
     VanteId,
     is_allowed_relation,
 )
+from vante.schema.entities import PLATFORM_DISPLAY_NAMES
 from vante.store import (
     AdapterRun,
     ArtifactChangedError,
@@ -145,6 +147,7 @@ class AdapterRunSummary:
     new_entities: tuple[VanteId, ...]
     merged_entities: tuple[VanteId, ...]
     claims: tuple[VanteId, ...]
+    outcomes: tuple[SubjectOutcomeRecord, ...] = ()
 
 
 type AfterIngest = Callable[[Transaction, AdapterRunSummary], Awaitable[None]]
@@ -231,6 +234,7 @@ class _Batch:
 
     run: AdapterRunMetadata
     header: HeaderRecord | None = None
+    outcomes: dict[VanteId, SubjectOutcomeRecord] = field(default_factory=dict)
     refs: dict[str, _Ref] = field(default_factory=dict)
     entities: list[EntityRecord] = field(default_factory=list)
     relations: list[tuple[int, RelationRecord]] = field(default_factory=list)
@@ -260,6 +264,12 @@ class _Batch:
                 self.entity_claims.append((record, entity))
             case ClaimRecord(asserts=ClaimedRelationRecord() as relation):
                 self.relation_claims.append((line, record, relation))
+            case SubjectOutcomeRecord():
+                if record.subject not in {e.id for e in self.run.inputs}:
+                    raise IngestError(line, f"{record.subject} is not an input entity of this run")
+                if record.subject in self.outcomes:
+                    raise IngestError(line, f"duplicate outcome for {record.subject}")
+                self.outcomes[record.subject] = record
             case ArtifactRecord():
                 self.artifacts.append((line, record))
 
@@ -402,6 +412,7 @@ class _Batch:
                 new_entities=tuple(writer.new),
                 merged_entities=tuple(writer.merged),
                 claims=tuple(writer.claims),
+                outcomes=tuple(self.outcomes.values()),
             )
             if after is not None:
                 await after(tx, summary)
@@ -421,6 +432,7 @@ class _Batch:
             egress=run.egress,
             endpoint=None if run.endpoint is None else redact_url(run.endpoint),
             exit_status=run.exit_status,
+            outcomes=tuple(self.outcomes.values()),
             artifacts=artifacts,
         )
 
@@ -438,7 +450,22 @@ class _Writer:
         self.claims: list[VanteId] = []
 
     async def entity(self, record: EntityRecord) -> None:
-        stored = await self._tx.upsert_entity(_entity(record), evidence=self._evidence)
+        if record.identifiers:
+            stored, conflicts = await self._tx.upsert_registry_entity(
+                record, evidence=self._evidence
+            )
+            for other in conflicts:
+                claim = await self._tx.propose_claim(
+                    Relation(RelationType.SAME_AS, stored.id, other),
+                    investigation=self._investigation,
+                    confidence=0.5,
+                    rationale="The registry record links identifiers held by separate entities.",
+                    evidence=[self._evidence],
+                )
+                if claim.id not in self.claims:
+                    self.claims.append(claim.id)
+        else:
+            stored = await self._tx.upsert_entity(_entity(record), evidence=self._evidence)
         self._ids[record.ref] = stored.id
         if stored.id not in self.new and stored.id not in self.merged:
             # The run's evidence was recorded in this transaction, so an entity
@@ -475,7 +502,12 @@ class _Writer:
 
 def _entity(record: EntityRecord) -> Entity:
     """The entity an entity record names, without its ref."""
-    return Entity(type=record.type, value=record.value, attributes=record.attributes)
+    value, attributes = record.value, record.attributes
+    if record.type in (EntityType.PLATFORM, EntityType.ACCOUNT):
+        value = record.normalized_key or value
+        if record.type is EntityType.PLATFORM and value in PLATFORM_DISPLAY_NAMES:
+            attributes = {**attributes, "display_name": PLATFORM_DISPLAY_NAMES[value]}
+    return Entity(type=record.type, value=value, attributes=attributes)
 
 
 def _sha256(file: Path) -> str:

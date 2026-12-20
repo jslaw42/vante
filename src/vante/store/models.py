@@ -6,7 +6,7 @@ from enum import StrEnum
 
 from pydantic import JsonValue
 
-from vante.schema import Entity, EntityType, RelationType, Scope, VanteId
+from vante.schema import Entity, EntityType, RelationType, Scope, SubjectOutcomeRecord, VanteId
 
 
 class StoreError(Exception):
@@ -75,6 +75,7 @@ class AdapterRun:
     endpoint: str | None
     exit_status: int
     artifacts: tuple[ArtifactRef, ...] = ()
+    outcomes: tuple[SubjectOutcomeRecord, ...] = ()
 
 
 type EvidenceRecord = AdapterRun | AnalystInput
@@ -116,6 +117,7 @@ class StoredEntity:
     normalized_key: str | None
     attributes: dict[str, JsonValue] = field(hash=False)
     evidence: tuple[VanteId, ...]
+    identifiers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

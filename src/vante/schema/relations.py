@@ -51,6 +51,11 @@ class RelationType(StrEnum):
     REGISTERED = "registered"
     USES_ALIAS = "uses_alias"
     EMPLOYED_BY = "employed_by"
+    HAS_ACCOUNT_ON = "has_account_on"
+    IN_DOMAIN = "in_domain"
+    COVERS = "covers"
+    IN_NETBLOCK = "in_netblock"
+    OFFICER_OF = "officer_of"
     SAME_AS = "same_as"
 
 
@@ -61,6 +66,13 @@ _REGISTERED = (_E.DOMAIN, _E.ACCOUNT)
 _ALIAS_USERS = (_E.PERSON, _E.ORGANIZATION, _E.ACCOUNT)
 
 _FACT_PAIRS: dict[RelationType, frozenset[tuple[EntityType, EntityType]]] = {
+    RelationType.HAS_ACCOUNT_ON: frozenset(
+        product((_E.EMAIL, _E.PHONE, _E.USERNAME), (_E.PLATFORM,))
+    ),
+    RelationType.IN_DOMAIN: frozenset({(_E.EMAIL, _E.DOMAIN)}),
+    RelationType.COVERS: frozenset({(_E.CERTIFICATE, _E.DOMAIN)}),
+    RelationType.IN_NETBLOCK: frozenset({(_E.IP, _E.NETBLOCK)}),
+    RelationType.OFFICER_OF: frozenset(product(_OWNERS, (_E.ORGANIZATION,))),
     RelationType.RESOLVES_TO: frozenset({(_E.DOMAIN, _E.IP)}),
     RelationType.MAIL_HANDLED_BY: frozenset({(_E.DOMAIN, _E.DOMAIN)}),
     RelationType.NAME_SERVER: frozenset({(_E.DOMAIN, _E.DOMAIN)}),

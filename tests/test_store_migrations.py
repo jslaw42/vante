@@ -149,6 +149,7 @@ async def test_migrating_an_m1_era_database_preserves_data_and_enables_new_featu
 
         domain = await store.get_entity(VanteId(IdKind.ENTITY, 1))
         ip = await store.get_entity(VanteId(IdKind.ENTITY, 2))
+        assert domain.identifiers == ()
         assert domain.type is EntityType.DOMAIN
         assert ip.type is EntityType.IP
         [rel] = await store.relations_of(domain.id)
@@ -374,3 +375,22 @@ async def test_reopening_a_v5_database_keeps_claims_and_marks_their_origin_unkno
 
         assert newer.originating_investigation == "acme"
         assert (await store.get_claim(proposed.id)).originating_investigation is None
+
+
+async def test_existing_account_aliases_keep_citations_and_one_key(tmp_path: Path) -> None:
+    _build_m1_database(tmp_path)
+    with sqlite3.connect(tmp_path / "vante.db") as conn:
+        conn.executemany(
+            "INSERT INTO entities(id,type,value,normalized_key,attributes) "
+            "VALUES (?,'account',?,?, '{}')",
+            [(3, "X:Ab", "x:Ab"), (4, "Twitter:Ab", "twitter:Ab"), (5, "X.com:B", "x.com:B")],
+        )
+        conn.execute("INSERT INTO entity_evidence VALUES (3,1),(4,1),(5,1)")
+    conn.close()
+    async with await Store.open(tmp_path) as store:
+        [account] = await store.find_entities(EntityType.ACCOUNT, "twitter:Ab")
+        assert account.id == VanteId.parse("e3")
+        assert await store.get_entity(VanteId.parse("e4")) == account
+        assert account.evidence == (VanteId.parse("v1"),)
+        [other] = await store.find_entities(EntityType.ACCOUNT, "X:B")
+        assert other.normalized_key == "twitter:B"

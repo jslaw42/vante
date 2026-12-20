@@ -1,5 +1,6 @@
 """Write operations. Each runs on the writer's thread inside the caller's transaction."""
 
+import json
 import sqlite3
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -10,12 +11,14 @@ from pydantic import JsonValue, ValidationError
 from vante.redaction import Redactor
 from vante.schema import (
     Entity,
+    EntityRecord,
     EntityType,
     IdKind,
     RelationType,
     Scope,
     VanteId,
     is_allowed_relation,
+    normalize_account,
 )
 from vante.store import _rows
 from vante.store.artifacts import ArtifactDirectory
@@ -233,9 +236,9 @@ def _insert_adapter_run(
         """
         INSERT INTO evidence (
             kind, investigation_id, recorded_at, adapter, adapter_version, contract_version,
-            image_digest, command, started_at, ended_at, egress, endpoint, exit_status
+            image_digest, command, started_at, ended_at, egress, endpoint, exit_status, outcomes
         )
-        VALUES ('adapter_run', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES ('adapter_run', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             investigation,
@@ -250,6 +253,7 @@ def _insert_adapter_run(
             redactor.redact_text(run.egress),
             redactor.redact_text(run.endpoint) if run.endpoint is not None else None,
             run.exit_status,
+            json.dumps([o.model_dump(mode="json") for o in run.outcomes]),
         ),
     )
     try:
@@ -289,29 +293,60 @@ def _redacted_identifier(entity: Entity, redactor: Redactor) -> tuple[str, str |
     return value, normalized
 
 
+def upsert_registry_entity(
+    conn: sqlite3.Connection, record: EntityRecord, evidence: VanteId, redactor: Redactor
+) -> tuple[StoredEntity, tuple[VanteId, ...]]:
+    """One authority can link records, but only the analyst can combine existing owners."""
+    if any(redactor.redact_text(i) != i for i in record.identifiers):
+        raise StoreError("registry identifier contains a configured secret")
+    matches = conn.execute(
+        """
+        SELECT DISTINCT e.id, e.attributes FROM registry_identifiers r
+        JOIN entities e ON e.id = r.entity_id
+        WHERE r.type = ? AND r.identifier IN (SELECT value FROM json_each(?))
+        ORDER BY e.id
+        """,
+        (record.type.value, json.dumps(record.identifiers)),
+    ).fetchall()
+    stored = upsert_entity(
+        conn, record, [evidence], redactor, existing=matches[0] if matches else None
+    )
+    conn.executemany(
+        """INSERT INTO registry_identifiers (type, identifier, entity_id) VALUES (?, ?, ?)
+           ON CONFLICT(type, identifier) DO NOTHING""",
+        [(record.type.value, i, stored.id.number) for i in record.identifiers],
+    )
+    return _rows.entity(conn, stored.id.number), tuple(
+        VanteId(IdKind.ENTITY, r["id"]) for r in matches[1:]
+    )
+
+
 def upsert_entity(
     conn: sqlite3.Connection,
     entity: Entity,
     evidence: Sequence[VanteId],
     redactor: Redactor,
+    *,
+    existing: sqlite3.Row | None = None,
 ) -> StoredEntity:
     """Insert the entity, or for a known hard identifier attach the evidence to the existing one.
 
     The unique `(type, normalized_key)` index makes this the automatic merge of
     ADR-0017. The existing entity keeps its display value and its attribute
-    values; attributes it doesn't have yet are added. Soft types have no key,
-    so they always insert.
+    values; attributes it doesn't have yet are added. Soft types insert unless
+    a registry match is supplied.
     """
     evidence_numbers = _require_evidence(conn, evidence)
     value, normalized = _redacted_identifier(entity, redactor)
     attributes = redactor.redact_attributes(entity.attributes)
-    existing = None
     if normalized is not None:
-        existing = conn.execute(
+        row = conn.execute(
             "SELECT id, attributes FROM entities WHERE type = ? AND normalized_key = ?",
             (entity.type.value, normalized),
         ).fetchone()
-    if existing is None:
+    else:
+        row = existing
+    if row is None:
         cursor = conn.execute(
             "INSERT INTO entities (type, value, normalized_key, attributes) VALUES (?, ?, ?, ?)",
             (
@@ -323,8 +358,8 @@ def upsert_entity(
         )
         entity_number = _lastrowid(cursor)
     else:
-        entity_number = _rows.row_id(existing)
-        _add_attributes(conn, "entities", entity_number, existing["attributes"], attributes)
+        entity_number = _rows.row_id(row)
+        _add_attributes(conn, "entities", entity_number, row["attributes"], attributes)
     conn.executemany(
         "INSERT OR IGNORE INTO entity_evidence (entity_id, evidence_id) VALUES (?, ?)",
         [(entity_number, e) for e in evidence_numbers],
@@ -687,10 +722,32 @@ def _relation_text(relation: StoredRelation | None) -> str | None:
     return f"{relation.source} {relation.type.value} {relation.target}"
 
 
+def migrate_account_aliases(conn: sqlite3.Connection) -> None:
+    """Rekey pre-1.2 Accounts, keeping old citations when aliases now coincide."""
+    rows = conn.execute(
+        "SELECT id, normalized_key FROM entities WHERE type = 'account' AND merged_into IS NULL "
+        "ORDER BY id"
+    ).fetchall()
+    # Release the old keys before assigning them in age order. The oldest account
+    # can be an alias of a younger account that already holds the canonical key.
+    conn.execute("UPDATE entities SET normalized_key = NULL WHERE type = 'account'")
+    owners: dict[str, VanteId] = {}
+    for row in rows:
+        key = normalize_account(row["normalized_key"])
+        current = VanteId(IdKind.ENTITY, row["id"])
+        if key in owners:
+            _merge(conn, owners[key], current, _rows.entity(conn, current.number).evidence)
+        else:
+            owners[key] = current
+            conn.execute(
+                "UPDATE entities SET normalized_key = ? WHERE id = ?", (key, current.number)
+            )
+
+
 def _merge(
     conn: sqlite3.Connection, one: VanteId, other: VanteId, evidence: Sequence[VanteId]
 ) -> int:
-    """Merge two soft entities into the older one and return its row number (ADR-0017).
+    """Merge two entities into the older one and return its row number (ADR-0017).
 
     The survivor keeps its value and its attribute values and gains the other's
     attributes, evidence and relations, plus `evidence` for the merge itself.
@@ -718,6 +775,9 @@ def _merge(
             {"survivor": survivor, "merged": merged},
         )
         _move_links(conn, "entity_evidence", "entity_id", "evidence_id", merged, survivor)
+        conn.execute(
+            "UPDATE registry_identifiers SET entity_id = ? WHERE entity_id = ?", (survivor, merged)
+        )
         _move_relations(conn, merged, survivor)
     conn.executemany(
         "INSERT OR IGNORE INTO entity_evidence (entity_id, evidence_id) VALUES (?, ?)",

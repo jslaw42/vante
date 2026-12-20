@@ -19,7 +19,8 @@ as with `vante dev run`.
   "vante_version": "<the vante that wrote it>",
   "investigations": [{"name", "created_at", "seeds": [entity ID, ...]}],
   "entities": [{"id", "type", "value", "normalized_key" (null for a soft type),
-                "attributes", "evidence": [evidence ID, ...]}],
+                "attributes", optional "identifiers" (sorted registry identifiers),
+                "evidence": [evidence ID, ...]}],
   "redirects": {merged-away entity ID: surviving entity ID},
   "relations": [{"type", "source", "target", "attributes", "evidence": [...]}],
   "evidence": [
@@ -27,7 +28,8 @@ as with `vante dev run`.
     {"id", "kind": "adapter_run", "recorded_at", "investigation", "adapter",
      "adapter_version", "contract_version", "image_digest" (null for a native
      adapter), "command", "started_at", "ended_at", "egress", "endpoint",
-     "exit_status", "artifacts": [{"sha256", "media_type"}], "lead": lead ID or null}
+     "exit_status", optional "outcomes",
+     "artifacts": [{"sha256", "media_type"}], "lead": lead ID or null}
   ],
   "claims": [{"id", "status": "proposed" | "confirmed" | "rejected",
               "asserts": {"kind": "entity", "type", "value", "attributes"}
@@ -96,6 +98,7 @@ _GRAPHML_KEYS: tuple[_GraphmlKey, ...] = (
     _GraphmlKey("n_evidence", "node", "evidence", "string"),
     _GraphmlKey("n_evidence_count", "node", "evidence_count", "int"),
     _GraphmlKey("n_attributes", "node", "attributes", "string"),
+    _GraphmlKey("n_identifiers", "node", "identifiers", "string"),
     _GraphmlKey("e_label", "edge", "label", "string"),
     _GraphmlKey("e_type", "edge", "type", "string"),
     _GraphmlKey("e_evidence", "edge", "evidence", "string"),
@@ -162,6 +165,8 @@ def _add_node(graph: ET.Element, entity: StoredEntity, seed_investigations: list
     _add_data(node, "n_evidence", ",".join(_ids(entity.evidence)))
     _add_data(node, "n_evidence_count", str(len(entity.evidence)))
     _add_data(node, "n_attributes", _compact_json(entity.attributes))
+    if entity.identifiers:
+        _add_data(node, "n_identifiers", _compact_json(entity.identifiers))
 
 
 def _add_edge(graph: ET.Element, relation: StoredRelation) -> None:
@@ -264,6 +269,7 @@ def serialize_entity(entity: StoredEntity) -> dict[str, object]:
         "value": entity.value,
         "normalized_key": entity.normalized_key,
         "attributes": entity.attributes,
+        **({"identifiers": list(entity.identifiers)} if entity.identifiers else {}),
         "evidence": _ids(entity.evidence),
     }
 
@@ -298,6 +304,8 @@ def serialize_evidence(
             for artifact in record.artifacts
         ],
     }
+    if record.outcomes:
+        result["outcomes"] = [o.model_dump(mode="json") for o in record.outcomes]
     if run_leads is not None:
         lead = run_leads.get(evidence.id)
         result["lead"] = str(lead) if lead is not None else None

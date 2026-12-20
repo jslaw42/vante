@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from importlib import resources
 from pathlib import Path
 
+from vante.store import _writes
 from vante.store.models import StoreError
 
 BUSY_TIMEOUT_SECONDS = 5.0
@@ -79,6 +80,8 @@ def migrate(conn: sqlite3.Connection) -> None:
         for version, sql in migrations[current:]:
             for statement in _statements(sql):
                 conn.execute(statement)
+            if version == 8:
+                _writes.migrate_account_aliases(conn)
             conn.execute(f"PRAGMA user_version = {version:d}")
         conn.execute("COMMIT")
     except BaseException:

@@ -21,8 +21,8 @@ from vante.schema import (
 )
 
 
-def test_the_current_contract_version_is_1_1() -> None:
-    assert CONTRACT_VERSION == "1.1"
+def test_the_current_contract_version_is_1_2() -> None:
+    assert CONTRACT_VERSION == "1.2"
 
 
 def test_header_record_round_trips_through_jsonl() -> None:
@@ -243,3 +243,27 @@ def test_artifact_record_rejects_bad_hashes_paths_and_media_types(field: str, va
 
     with pytest.raises(ValidationError):
         parse_record(line)
+
+
+def test_registry_identifiers_are_normalized_by_scheme() -> None:
+    entity = parse_record(
+        '{"kind":"entity","ref":"a","type":"organization","value":"Acme",'
+        '"identifiers":["lei:5493001kjtiigc8y1r12","gb-coh:123","gb-coh:sc123456",'
+        '"gb-coh-officer:Ab_c-3","rir-org:ARIN:abc-1"]}'
+    )
+    assert isinstance(entity, EntityRecord)
+    assert entity.identifiers == (
+        "lei:5493001KJTIIGC8Y1R12",
+        "gb-coh:00000123",
+        "gb-coh:SC123456",
+        "gb-coh-officer:Ab_c-3",
+        "rir-org:arin:ABC-1",
+    )
+
+
+@pytest.mark.parametrize(
+    "identifier", ["unknown:1", "lei:abc", "gb-coh:!", "rir-org:abc", "gb-coh-officer: "]
+)
+def test_bad_registry_identifier_is_refused(identifier: str) -> None:
+    with pytest.raises(ValidationError):
+        EntityRecord(ref="a", type=EntityType.PERSON, value="Jane", identifiers=(identifier,))
