@@ -155,6 +155,7 @@ async def report_turn(
     checkpointer: BaseCheckpointSaver[Any],
     policy: Policy | None = None,
     on_report: OnReport | None = None,
+    on_reporting: Callable[[tuple[VanteId, ...]], None] | None = None,
     max_messages: int = DEFAULT_MAX_MESSAGES,
     llm_network: httpcore2.NetworkBackend | None = None,
 ) -> ReportTurnResult | None:
@@ -171,6 +172,8 @@ async def report_turn(
     unreported = await _unreported_leads(store, investigation)
     if not unreported:
         return None
+    if on_reporting is not None:
+        on_reporting(tuple(lead.id for lead in unreported))
 
     effective_policy = config.auto_approve if policy is None else policy
     proposed_leads: list[Lead] = []
@@ -288,7 +291,9 @@ async def chat_turn(
     policy: Policy | None = None,
     max_messages: int = DEFAULT_MAX_MESSAGES,
     on_text: OnText | None = None,
+    on_response_end: Callable[[], None] | None = None,
     on_report: OnReport | None = None,
+    on_reporting: Callable[[tuple[VanteId, ...]], None] | None = None,
     llm_network: httpcore2.NetworkBackend | None = None,
 ) -> ChatTurnResult:
     """Deliver any pending reports, then run one analyst chat turn and stream the reply."""
@@ -310,6 +315,7 @@ async def chat_turn(
         max_messages=max_messages,
         llm_network=llm_network,
         on_report=on_report,
+        on_reporting=on_reporting,
     )
 
     effective_policy = config.auto_approve if policy is None else policy
@@ -338,6 +344,7 @@ async def chat_turn(
         checkpointer=checkpointer,
         max_messages=max_messages,
         on_text=on_text,
+        on_response_end=on_response_end,
         delivered_leads=(),
     )
 
@@ -390,6 +397,7 @@ def _compile_graph(
     max_messages: int,
     on_text: OnText | None,
     delivered_leads: Sequence[Lead],
+    on_response_end: Callable[[], None] | None = None,
 ) -> Any:
     tool_node = ToolNode(list(tools), handle_tool_errors=False)
     streamed_before = False
@@ -410,6 +418,8 @@ def _compile_graph(
         if response is None:
             raise LeadAgentError("lead model returned no response")
         if shown is not None and shown.shown_any:
+            if on_response_end is not None:
+                on_response_end()
             streamed_before = True
             ended_with_newline = shown.ended_with_newline
 

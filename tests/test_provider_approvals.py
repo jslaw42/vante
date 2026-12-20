@@ -15,7 +15,7 @@ from typing import override
 import pytest
 from fake_containers import FakeContainerCli
 from fake_provider import FakeEndpoint, Reply
-from prompt_toolkit.input import create_pipe_input
+from fake_terminal import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.console import Console
 from test_container_runner import REGISTRY_FIXTURES
@@ -288,14 +288,25 @@ async def session(
     after: str = "/quit\n",
     *,
     quit_after_lead: bool = False,
+    after_reply: str | None = None,
 ) -> str:
     """Run a session that types `lines`, answers the first provider question with `answer` and
-    then types `after` (or quits once a lead finishes); returns the console output."""
+    then types `after` (or quits once a lead finishes, or once `after_reply` is shown); returns
+    the console output."""
     buf = io.StringIO()
     console = Console(file=buf, width=200, no_color=True)
     with create_pipe_input() as pipe:
-        output = Answer(pipe.send_text, answer, after)
+        output = Answer(pipe.send_text, answer, after if after_reply is None else "")
         pipe.send_text(lines)
+
+        async def quit_after_reply(reply: str) -> None:
+            while reply not in buf.getvalue():
+                await asyncio.sleep(0.01)
+            pipe.send_text(after)
+
+        waiting = (
+            None if after_reply is None else asyncio.create_task(quit_after_reply(after_reply))
+        )
 
         async def quit_on_finish(*_: object) -> None:
             pipe.send_text("/quit\n")
@@ -316,6 +327,8 @@ async def session(
             ),
             timeout=10,
         )
+        if waiting is not None:
+            waiting.cancel()
     return buf.getvalue()
 
 
@@ -343,9 +356,10 @@ async def test_approving_a_provider_in_a_session_is_remembered_for_the_project(
     project: Path, endpoint: FakeEndpoint
 ) -> None:
     override_lead(project, "other:big")
+    endpoint.replies = [Reply(text="Nothing new yet."), Reply(text="Still nothing.")]
 
-    out = await session(project, "What do we have?\n", "y")
-    again = await session(project, "Anything else?\n/quit\n", "n")
+    out = await session(project, "What do we have?\n", "y", after_reply="Nothing new yet.")
+    again = await session(project, "Anything else?\n", "n", after_reply="Still nothing.")
 
     assert questions(out) == 1
     assert "Nothing new yet." in out

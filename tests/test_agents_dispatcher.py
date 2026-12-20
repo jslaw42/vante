@@ -3,6 +3,7 @@
 import asyncio
 import os
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, override
 
@@ -20,6 +21,7 @@ from vante.agents.checkpoints import open_checkpointer
 from vante.agents.dispatcher import LeadDispatcher, LeadDispatchError
 from vante.agents.specialist import STEP_LIMIT_ERROR, thread_id
 from vante.config import AutoApprovePolicy, Config, ModelRole
+from vante.progress import Job
 from vante.project import init_project, new_investigation
 from vante.schema import (
     AdapterInfo,
@@ -166,6 +168,70 @@ async def test_dispatcher_runs_approved_lead_finishes_atomically_and_proposes_fo
             ("lead_proposed", Actor.BLACKBOARD),
             ("lead_approved", Actor.AUTO_APPROVE),
         ]
+
+
+async def test_dispatcher_reports_each_step_of_a_job_to_subscribers(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(ScriptedCall("run_adapter", {"name": "dns", "entity_ids": ["e1"]}),)
+            ),
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall("run_adapter", {"name": "subfinder", "entity_ids": ["e1"]}),
+                )
+            ),
+            ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Partly mapped."}),)),
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=FakeContainerCli(stdout=FOUND_WWW, exit_status=2),
+            transport=dns_transport(),
+        )
+        snapshots: list[tuple[Job, ...]] = []
+        rows: list[tuple[str, ...]] = []
+
+        def record() -> None:
+            snapshots.append(dispatcher.progress.jobs())
+            rows.append(dispatcher.progress.rows(datetime.now(UTC)))
+
+        unsubscribe = dispatcher.progress.subscribe(record)
+        await dispatcher.run_lead(lead.id)
+        unsubscribe()
+
+    assert rows[0] == ("l1 · queued",)
+    running_rows = [row[0] for row in rows if row and row[0] != "l1 · queued"]
+    assert all(row.startswith("l1 infra-mapper · example.com · ") for row in running_rows)
+    assert any(row.endswith(" · subfinder") for row in running_rows)
+    assert snapshots[-1] == ()
+    job = snapshots[-2][0]
+    assert job.specialist == "infra-mapper"
+    assert job.subjects == ("example.com",)
+    assert [(step.name, step.failed) for step in job.steps] == [
+        ("model_call", False),
+        ("run_adapter", False),
+        ("dns", False),
+        ("model_call", False),
+        ("run_adapter", True),
+        ("subfinder", True),
+        ("model_call", False),
+        ("finish", False),
+    ]
+    assert all(step.finished_at is not None for step in job.steps)
+    assert [(s.subjects, s.exit_status, s.egress) for s in job.steps if s.egress is not None] == [
+        (("example.com",), 0, "direct"),
+        (("example.com",), 2, "direct"),
+    ]
 
 
 async def test_dispatcher_refuses_non_approved_lead(project: Path) -> None:

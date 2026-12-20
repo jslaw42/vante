@@ -1,6 +1,7 @@
 """Agents on LangGraph and LangChain: the one package besides `vante.llm` and `vante.telemetry`
 that may import them (ADR-0005)."""
 
+from vante.agents._runtime import observe_tokens
 from vante.agents.checkpoints import RedactingSerializer, open_checkpointer
 from vante.agents.dispatcher import LeadDispatcher, LeadDispatchError
 from vante.agents.langchain_tools import langchain_tools
@@ -43,6 +44,7 @@ __all__ = [
     "initial_brief",
     "investigation_thread_id",
     "langchain_tools",
+    "observe_tokens",
     "open_checkpointer",
     "report_turn",
     "run_specialist",
