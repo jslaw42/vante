@@ -45,6 +45,7 @@ from vante.llm_transport import (
     TransportError,
     probe_provider,
 )
+from vante.store import is_token_count
 from vante.telemetry import configure_tracing
 
 __all__ = [
@@ -386,13 +387,11 @@ def _mark_unreported(metadata: dict[str, Any], usage: object) -> None:
     """
     if not isinstance(usage, Mapping) or not usage:
         return
-    missing = [field for field, reported in _TOKEN_FIELDS if not _is_count(usage.get(reported))]
+    missing = [
+        field for field, reported in _TOKEN_FIELDS if not is_token_count(usage.get(reported))
+    ]
     if missing:
         metadata[UNREPORTED_TOKENS] = missing
-
-
-def _is_count(value: object) -> bool:
-    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _retry_wait(error: BaseException, retries: int) -> float | None:

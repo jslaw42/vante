@@ -258,6 +258,11 @@ class AuditEntry:
     details: dict[str, JsonValue] = field(default_factory=dict, hash=False)
 
 
+def is_token_count(value: object) -> bool:
+    """Whether `value` is a token count a usage record can hold: a non-negative integer."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class UsageRecord:
     """One LLM call's token counts recorded against an investigation and optional lead."""

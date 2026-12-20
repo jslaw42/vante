@@ -28,6 +28,7 @@ from vante.store.models import (
     Subgraph,
     UnknownIdError,
     UsageRecord,
+    is_token_count,
 )
 from vante.store.store import Store, Transaction
 
@@ -61,4 +62,5 @@ __all__ = [
     "Transaction",
     "UnknownIdError",
     "UsageRecord",
+    "is_token_count",
 ]

@@ -28,7 +28,7 @@ from vante.config import ModelRole
 from vante.llm import UNREPORTED_TOKENS, error_chain
 from vante.redaction import process_redactor
 from vante.schema import VanteId
-from vante.store import Store
+from vante.store import Store, is_token_count
 
 
 async def finish_shielded[T](write: Coroutine[Any, Any, T]) -> T:
@@ -237,9 +237,7 @@ def token_counts(message: AIMessage) -> tuple[int | None, int | None]:
 
 
 def _count(value: object) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        return None
-    return value
+    return value if isinstance(value, int) and is_token_count(value) else None
 
 
 def returned_model(message: AIMessage) -> str | None:

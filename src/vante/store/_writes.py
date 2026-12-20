@@ -37,6 +37,7 @@ from vante.store.models import (
     StoreError,
     UnknownIdError,
     UsageRecord,
+    is_token_count,
 )
 
 _LEAD_PROPOSERS = frozenset({Actor.BLACKBOARD, Actor.LEAD_AGENT, Actor.ANALYST})
@@ -865,7 +866,7 @@ def record_usage(
     for name, count in (("input_tokens", input_tokens), ("output_tokens", output_tokens)):
         if count is None:
             continue
-        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        if not is_token_count(count):
             raise ValueError(f"{name} must be a non-negative integer or None, got {count!r}")
     lead_number: int | None = None
     if lead is not None:
