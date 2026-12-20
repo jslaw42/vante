@@ -209,8 +209,8 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
 _CLAIMS_USAGE = "/claims [all|confirmed|rejected|<claim-id>]"
 
 _FUTURE_MILESTONE_COMMANDS: Mapping[str, str] = {
-    "/graph": "M5 (Graph view and reports)",
-    "/report": "M5 (Graph view and reports)",
+    "/graph": "M6 (Graph view and reports)",
+    "/report": "M6 (Graph view and reports)",
 }
 
 

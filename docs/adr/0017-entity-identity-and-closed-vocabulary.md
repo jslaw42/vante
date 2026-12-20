@@ -16,3 +16,7 @@ Entities, evidence, claims and leads get per-project integer IDs, shown with a k
 ## Amendment (2026-12-20) — Review the merge before confirmation
 
 A `same_as` decision requires the analyst to approve a merge preview. Before any write, recompute the preview inside the decision transaction. Refuse a missing, mismatched or stale preview. A background change to either entity or its relations can change the evidence or identity links that would be combined. In that case the analyst must see the current effects before deciding again.
+
+## Amendment (2026-12-20) — Platforms
+
+[ADR-0032](0032-platforms-and-north-star-relations.md) adds Platform as a hard type and extends the relation vocabulary for the north-star pivots.

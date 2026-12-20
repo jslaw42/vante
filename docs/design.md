@@ -64,7 +64,7 @@ The analyst chats with the lead agent in plain text and uses slash commands:
 | `/usage [models\|<lead-id>]`, `/status` | Investigation usage, proposed claims and role endpoints |
 | `/report` | Write a report |
 
-[M4 — Analyst control and knowledge management](m4.md) adds evidence-backed claims from chat, review, explicit seeding, scope checks and offline usage inspection. M5 adds interactive graph exploration and reporting. The CLI already supports `vante graph` and GraphML export.
+[M4 — Analyst control and knowledge management](m4.md) adds evidence-backed claims from chat, review, explicit seeding, scope checks and offline usage inspection. [M5 — North-star collection](m5.md) adds the people, web, certificate, registration and corporate adapters the [north-star scenario](#north-star-scenario) needs. M6 adds interactive graph exploration and reporting. The CLI already supports `vante graph` and GraphML export.
 
 A session resolves its providers, models and trusted providers once, when it opens; config changes take effect in the next session. Provider approvals are read before each request instead, so an approval or revocation made in another terminal applies at once. It starts by showing each role's model and where its requests go, and warns prominently when local and remote providers are mixed. On resume it says which models changed since the conversation was last used, and when the same model reference now points at another endpoint, asks for a provider approval before sending the conversation to a new endpoint, keeps the history the new model can use and reports, without deleting anything, what it can't (ADR-0028).
 
@@ -103,10 +103,10 @@ A **project** is a case workspace holding several **investigations** that share 
 
 ### Data model
 
-- **Entities:** a fixed set of core types: Person, Organization, Username, Account, Email, Phone, Domain, IP, Netblock/ASN, Certificate, URL, Location, Document. Aligned with STIX 2.1 cyber-observables where it fits.
-- **Relations:** typed and directed, from a closed vocabulary with allowed source and target types (`owns`, `registered`, `resolves_to`, `subdomain_of`, `uses_alias`, `employed_by`, …). `subdomain_of` (Domain → Domain) links a host to the input domain it was found under, not to an intermediate label. `same_as` is only valid inside a claim and only between two soft-type entities of the same type (ADR-0017).
+- **Entities:** a fixed set of core types: Person, Organization, Username, Account, Platform, Email, Phone, Domain, IP, Netblock/ASN, Certificate, URL, Location, Document. Aligned with STIX 2.1 cyber-observables where it fits.
+- **Relations:** typed and directed, from a closed vocabulary with allowed source and target types (`owns`, `registered`, `resolves_to`, `subdomain_of`, `uses_alias`, `employed_by`, `has_account_on`, …; ADR-0032). `subdomain_of` (Domain → Domain) links a host to the input domain it was found under, not to an intermediate label. `same_as` is only valid inside a claim and only between two soft-type entities of the same type (ADR-0017).
 - **Provenance rule (ADR-0003):** every entity and relation must point to evidence: an adapter run with its artifact, an analyst input, or a note. LLM inferences and anything an LLM extracts from page text are **claims** with a confidence score and the evidence they rest on. Claims become facts only when the analyst confirms them.
-- **Merging (ADR-0008, ADR-0017):** automatic only on normalized hard identifiers (lowercased email, punycode/lowercased domain, canonical IP, bare username handle, platform plus account ID). The store keeps one entity per hard identifier, so ingesting a known one adds evidence to it. Soft identity matches are claims. Person ↔ person or organization ↔ organization is a `same_as` claim; confirming one merges the two soft-type entities and leaves a redirect from the merged-away ID. "The same human behind these two accounts" never merges the Accounts, since each keeps its own hard identifier; it is a claim that one Person `owns` both.
+- **Merging (ADR-0008, ADR-0017):** automatic only on normalized hard identifiers (lowercased email, punycode/lowercased domain, canonical IP, bare username handle, platform name, platform plus account ID). The store keeps one entity per hard identifier, so ingesting a known one adds evidence to it. Soft identity matches are claims. Person ↔ person or organization ↔ organization is a `same_as` claim; confirming one merges the two soft-type entities and leaves a redirect from the merged-away ID. "The same human behind these two accounts" never merges the Accounts, since each keeps its own hard identifier; it is a claim that one Person `owns` both.
 - **IDs:** per-project integers with a kind prefix (`e42` entity, `v103` evidence, `c7` claim, `l12` lead), short enough to type in the session and cite in reports (ADR-0017).
 - **Store access:** stdlib `sqlite3` behind one store module, with a single serialized writer for vante's asyncio code (ADR-0018).
 
@@ -204,10 +204,10 @@ Each adapter has a **manifest**: accepted and produced entity types, passive/act
 | People | holehe, maigret |
 | Infra | subfinder, DNS (batched), crt.sh, RDAP/WHOIS, Shodan (optional key) |
 | Corporate | OpenCorporates (API key) and/or priority national registries |
-| Web | `web_search` (search API, e.g. Brave), `fetch_page` (page capture plus extracted text) |
+| Web | `web-search` (search API, e.g. Brave), `fetch-page` (page capture plus extracted text) |
 | Breach metadata | HIBP (optional key) |
 
-All specialists can use web search and page fetch. Facts an LLM extracts from page text are claims that cite the capture.
+Specialists that work on emails, usernames or organizations can search the web. Page fetch takes URLs, so result pages reach a page-reading specialist through leads (ADR-0023). Facts an LLM extracts from page text are claims that cite the capture. [M5](m5.md#adapters) builds the adapters the north-star scenario needs; Shodan and HIBP come later.
 
 ### Egress (ADR-0021)
 
@@ -267,7 +267,7 @@ Python 3.12+, packaged with `uv`.
 
 - **Adapters:** golden tests that check recorded raw tool output → expected JSONL, plus a CI smoke test per image.
 - **Store and orchestration:** unit tests with a fake LLM (scripted responses).
-- **Agent quality:** an eval suite that runs the north-star scenario against a **controlled test persona owned by the author** (throwaway email, usernames, domain) with known ground truth, measuring coverage and false merges.
+- **Agent quality:** an eval suite that runs the north-star scenario against a **controlled test persona owned by the author** (throwaway email, usernames, domain) with known ground truth, measuring coverage and false merges. It runs outside pytest and CI, with the ground truth kept outside the repository ([M5](m5.md#eval)).
 
 ## 10. Planned beyond v1
 

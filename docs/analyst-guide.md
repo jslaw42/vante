@@ -49,7 +49,7 @@ Type plain text to talk to the lead agent. You can keep typing while jobs run. D
 | `/usage [models\|<lead-id>]`, `/status` | Token usage and the investigation's state |
 | `/quit` | Exit after confirming cancellation of any running jobs |
 
-`/graph` and `/report` are planned for M5 and say so if you type them. `vante graph` and `vante export --format graphml` already show the confirmed graph from the command line.
+`/graph` and `/report` are planned for M6 and say so if you type them. `vante graph` and `vante export --format graphml` already show the confirmed graph from the command line.
 
 ## From chat to claims
 

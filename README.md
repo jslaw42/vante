@@ -2,7 +2,7 @@
 
 vante (from *advantage*) is an open-source agent harness for OSINT work. An analyst starts a project, seeds an investigation, and a lead agent hands collection work to specialists that drive OSINT tools in containers. Everything found lands in a persistent, evidence-backed knowledge base, and the analyst steers the work by approving or dismissing the leads the agents propose.
 
-> **Pre-alpha.** On `main`, you can chat with the lead agent, review claims, merge entities, choose seeds, approve leads and inspect token usage. Interactive graph exploration and reports are planned for M5.
+> **Pre-alpha.** On `main`, you can chat with the lead agent, review claims, merge entities, choose seeds, approve leads and inspect token usage. Planned next: M5 brings the people, web and corporate adapters the north-star scenario needs, then M6 brings interactive graph exploration and reports.
 
 ## Install
 

@@ -717,10 +717,10 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
     # Milestone notices
     assert "/seed <type:value|e-id>" in out
     assert "/seed is not implemented yet" not in out
-    assert "M5" in out
+    assert "M6" in out
     for cmd, milestone in [
-        ("/graph", "M5"),
-        ("/report", "M5"),
+        ("/graph", "M6"),
+        ("/report", "M6"),
     ]:
         assert any(cmd in line and milestone in line for line in out.splitlines()), (
             f"expected {cmd} to mention {milestone} in:\n{out}"

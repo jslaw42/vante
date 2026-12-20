@@ -55,12 +55,20 @@ _Avoid_: User (when the investigative role is meant), operator
 ## Knowledge
 
 **Entity**:
-A typed thing in the knowledge base, for example a Person, Organization, Username, Account, Email, Domain, IP, Certificate, URL or Document.
+A typed thing in the knowledge base, for example a Person, Organization, Username, Account, Platform, Email, Domain, IP, Certificate, URL or Document.
 _Avoid_: Node, object, artifact (for this meaning)
 
 **Normalized key**:
 The canonical form of an entity's hard identifier, for example `jane@acme.com` for `Jane@ACME.com`. Entities of one type with the same normalized key are the same entity. Soft types (Person, Organization, Location, Document) have none.
 _Avoid_: Canonical value, dedupe key, fingerprint
+
+**Platform**:
+An online service where people hold accounts, named like an Account's platform part, for example `github` or `mastodon.social`. `has_account_on` links an Email, Phone or Username to it when a source shows an account exists there but not which one (ADR-0032).
+_Avoid_: Site, service, website (for this meaning)
+
+**Shared mail domain**:
+A domain whose addresses belong to unrelated people, such as `gmail.com`. An email at one doesn't pivot to the domain.
+_Avoid_: Free-mail domain, webmail
 
 **Relation**:
 A typed, directed link between two entities, for example `resolves_to`, `registered`, `employed_by` or `uses_alias`.
@@ -103,7 +111,7 @@ The append-only record of who did what in a project and when: an analyst, an aut
 _Avoid_: History, event log, journal
 
 **Hard identifier**:
-A value that identifies exactly one thing of its type once normalized, such as an email address, a domain, an IP, a bare username handle, or a platform plus its account ID. Entities with the same hard identifier are the same entity.
+A value that identifies exactly one thing of its type once normalized, such as an email address, a domain, an IP, a bare username handle, a platform name, or a platform plus its account ID. Entities with the same hard identifier are the same entity.
 _Avoid_: Unique key, selector, strong identifier
 
 ## Work
@@ -150,6 +158,14 @@ The **auto-approve policy** operates within this boundary.
 **Scope**:
 Whether a lead is passive (only queries third-party sources) or active (touches systems the subject owns). A **permitted lead** falls within the **investigation scope**.
 _Avoid_: Mode, aggressiveness
+
+**Test persona**:
+A set of throwaway identities the author controls, such as an email, usernames and a domain, with known ground truth. An eval runs the north-star scenario against it.
+_Avoid_: Target, dummy, fixture (for this meaning)
+
+**Oracle analyst**:
+The eval's stand-in for the **analyst**. It confirms claims that match the **test persona**'s ground truth and rejects the rest, so an eval can pivot without a human.
+_Avoid_: Fake analyst, bot
 
 ## Session
 
