@@ -8,7 +8,13 @@ import pytest
 from vante.adapters.base import AdapterManifest, Resources, Scope
 from vante.adapters.images import PinnedImage
 from vante.adapters.manifest import ManifestError
-from vante.adapters.registry import AdapterKind, Registry, UnknownAdapterError, load_registry
+from vante.adapters.registry import (
+    AdapterKind,
+    Registry,
+    UnknownAdapterError,
+    bundled_registry,
+    load_registry,
+)
 from vante.schema import EntityType
 
 FIXTURES = Path(__file__).parent / "fixtures" / "registry"
@@ -47,9 +53,23 @@ def test_the_registry_lists_native_and_container_adapters_each_with_its_kind() -
 
     assert listed == [
         ("dns", AdapterKind.NATIVE),
+        ("email-domain", AdapterKind.NATIVE),
         ("holehe", AdapterKind.CONTAINER),
         ("subfinder", AdapterKind.CONTAINER),
     ]
+
+
+def test_the_bundled_registry_lists_email_domain_as_a_native_adapter_without_network() -> None:
+    adapter = bundled_registry().get("email-domain")
+
+    assert adapter.kind is AdapterKind.NATIVE
+    assert adapter.runnable
+    assert not adapter.network
+    assert bundled_registry().get("dns").network
+
+
+def test_container_adapters_use_the_network() -> None:
+    assert fixture_registry().get("holehe").network
 
 
 def test_a_container_adapter_without_a_pin_is_known_but_not_runnable() -> None:
@@ -70,7 +90,9 @@ def test_looking_up_an_unknown_name_lists_the_known_ones() -> None:
     with pytest.raises(UnknownAdapterError) as caught:
         fixture_registry().get("whois")
 
-    assert str(caught.value) == ("no adapter named 'whois'; known adapters: dns, holehe, subfinder")
+    assert str(caught.value) == (
+        "no adapter named 'whois'; known adapters: dns, email-domain, holehe, subfinder"
+    )
 
 
 def test_a_pinned_image_without_a_manifest_is_not_an_adapter() -> None:

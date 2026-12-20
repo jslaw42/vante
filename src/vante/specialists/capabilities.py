@@ -308,7 +308,7 @@ class _AdapterChecker:
 
     async def _state(self, adapter: RegisteredAdapter) -> tuple[AdapterState, str | None]:
         """The adapter's state, and why it is unavailable (`None` unless it is)."""
-        egress = resolve_egress(self._config, adapter.name)
+        egress = resolve_egress(self._config, adapter.name, network=adapter.network)
         reasons = self._refusals(adapter, egress)
         image = None
         if isinstance(adapter, ContainerAdapter):

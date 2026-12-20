@@ -218,6 +218,9 @@ class AdapterSettings(_Section):
 DIRECT = "direct"
 """The built-in egress profile: no proxy."""
 
+NO_NETWORK = "none"
+"""The egress of an adapter that sends no network traffic. No config can select or define it."""
+
 ProxyUrl = Annotated[
     AnyUrl, UrlConstraints(allowed_schemes=["http", "https", "socks5h"], host_required=True)
 ]
@@ -267,8 +270,9 @@ class _GlobalEgress(_EgressSelection):
     @field_validator("profiles")
     @classmethod
     def _refuse_direct(cls, profiles: dict[str, EgressProfile]) -> dict[str, EgressProfile]:
-        if DIRECT in profiles:
-            raise ValueError(f"{DIRECT} is built in and can't be defined")
+        for built_in in (DIRECT, NO_NETWORK):
+            if built_in in profiles:
+                raise ValueError(f"{built_in} is built in and can't be defined")
         bad = [name for name in profiles if not PROFILE_NAME.fullmatch(name)]
         if bad:
             raise ValueError(

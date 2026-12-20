@@ -59,7 +59,9 @@ def test_the_installed_wheel_lists_its_container_adapters(wheel: Path, tmp_path:
         "import sys; sys.path.insert(0, sys.argv[1]);"
         "from vante.adapters.registry import bundled_registry;"
         "print([(a.name, a.kind.value, a.runnable) for a in bundled_registry()]);"
-        "print(bundled_registry().get('subfinder').manifest.version)"
+        "print(bundled_registry().get('subfinder').manifest.version);"
+        "from vante.adapters.email_domain import load_shared_mail_domains;"
+        "print(load_shared_mail_domains().find('gmail.com'))"
     )
 
     listed = subprocess.run(  # noqa: S603 - our own interpreter on our own script
@@ -70,9 +72,10 @@ def test_the_installed_wheel_lists_its_container_adapters(wheel: Path, tmp_path:
     ).stdout
 
     assert listed == (
-        "[('dns', 'native', True), ('holehe', 'container', False), "
-        "('subfinder', 'container', True)]\n"
+        "[('dns', 'native', True), ('email-domain', 'native', True), "
+        "('holehe', 'container', False), ('subfinder', 'container', True)]\n"
         "2.6.7\n"
+        "('gmail.com', 'public-email-providers-domains')\n"
     )
 
 

@@ -15,6 +15,7 @@ from typing import Any, ClassVar
 
 from vante.adapters.base import Adapter, AdapterManifest
 from vante.adapters.dns import DnsAdapter
+from vante.adapters.email_domain import EmailDomainAdapter
 from vante.adapters.images import ADAPTER_NAME, PinnedImage, read_images_lock
 from vante.adapters.manifest import MANIFEST_FILE, ManifestError, ManifestFile, read_manifest_file
 from vante.config import Config, DnsSettings
@@ -56,6 +57,11 @@ class NativeAdapter[S]:
         return True
 
     @property
+    def network(self) -> bool:
+        """Whether a run sends network traffic; without, it takes no egress."""
+        return self.manifest.network
+
+    @property
     def scope(self) -> Scope:
         return self.manifest.scope
 
@@ -87,6 +93,11 @@ class ContainerAdapter:
         return self.manifest is not None
 
     @property
+    def network(self) -> bool:
+        """Always true: a container adapter's tool gets a network, if only its egress."""
+        return True
+
+    @property
     def scope(self) -> Scope:
         """Its scope, from its manifest file, even before its image is pinned."""
         return self.manifest_file.scope
@@ -113,8 +124,19 @@ def _dns_endpoint(settings: DnsSettings) -> str:
     return str(settings.resolver)
 
 
+def _no_settings(config: Config) -> None:
+    return None
+
+
+def _no_endpoint(settings: None) -> None:
+    return None
+
+
 NATIVE_ADAPTERS: Mapping[str, NativeAdapter[Any]] = {
     "dns": NativeAdapter(adapter=DnsAdapter(), settings=_dns_settings, endpoint=_dns_endpoint),
+    "email-domain": NativeAdapter(
+        adapter=EmailDomainAdapter(), settings=_no_settings, endpoint=_no_endpoint
+    ),
 }
 """Every built-in native adapter, keyed by its manifest name."""
 

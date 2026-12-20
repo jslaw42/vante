@@ -15,12 +15,14 @@ from pydantic import AnyUrl
 from vante.adapters.registry import NATIVE_ADAPTERS
 from vante.config import load_config
 from vante.egress import (
+    NO_EGRESS,
     Egress,
     EgressError,
     check_reachable,
     check_reachable_sync,
     egress_transport,
     install_log_scrubbing,
+    refuse_environment_proxy,
     refuse_unproxyable,
     resolve_egress,
     resolve_llm_egress,
@@ -50,6 +52,7 @@ def egress_for(
     investigation_selects: str | None = None,
     env_selects: str | None = None,
     cli_selects: str | None = None,
+    network: bool = True,
 ) -> Egress:
     """The egress of a run of `adapter` with each layer selecting the profile it's given."""
     selects = "" if global_selects is None else f'[egress]\nprofile = "{global_selects}"\n'
@@ -74,7 +77,7 @@ def egress_for(
         env=env,
         overrides={"egress.profile": cli_selects},
     )
-    return resolve_egress(config, adapter)
+    return resolve_egress(config, adapter, network=network)
 
 
 def test_with_no_selection_a_run_goes_direct(tmp_path: Path) -> None:
@@ -103,7 +106,7 @@ def test_with_no_selection_a_run_goes_direct(tmp_path: Path) -> None:
     ],
 )
 def test_a_later_config_layers_selection_wins(
-    tmp_path: Path, layers: dict[str, str], expected: str
+    tmp_path: Path, layers: dict[str, Any], expected: str
 ) -> None:
     assert egress_for(tmp_path, **layers).profile == expected
 
@@ -132,6 +135,36 @@ def test_a_pin_to_direct_wins_over_a_selected_proxy(tmp_path: Path) -> None:
     assert egress == Egress(profile="direct")
 
 
+def test_an_adapter_without_network_takes_no_egress_whatever_is_selected_or_pinned(
+    tmp_path: Path,
+) -> None:
+    egress = egress_for(
+        tmp_path,
+        "email-domain",
+        project='[egress.adapters]\nemail-domain = "pin"\n',
+        investigation_selects="inv",
+        network=False,
+    )
+
+    assert egress == NO_EGRESS
+    assert egress.label == "none"
+    assert egress.proxy is None
+    assert not egress.network
+
+
+def test_no_egress_ignores_proxy_variables_in_the_environment() -> None:
+    refuse_environment_proxy(NO_EGRESS, {"HTTPS_PROXY": "http://corp-proxy:3128"})
+
+    with pytest.raises(EgressError):
+        refuse_environment_proxy(Egress(profile="direct"), {"HTTPS_PROXY": "http://corp:3128"})
+
+
+async def test_the_transport_of_no_egress_refuses_every_request() -> None:
+    async with httpx.AsyncClient(transport=egress_transport(NO_EGRESS)) as http:
+        with pytest.raises(httpx.ConnectError, match="egress none sends no traffic"):
+            await http.get("https://example.com/")
+
+
 def test_a_pin_for_another_adapter_does_not_apply(tmp_path: Path) -> None:
     egress = egress_for(
         tmp_path, project='[egress.adapters]\nwhois = "pin"\n', investigation_selects="inv"
@@ -157,6 +190,7 @@ def test_the_real_transport_is_built_by_httpx_for_the_proxy(url: str, pool: type
     # Without a test network, nothing private is touched: httpx builds the proxy pool itself.
     transport = egress_transport(proxied(url))
 
+    assert isinstance(transport, httpx.AsyncHTTPTransport)
     assert isinstance(transport._pool, pool)
 
 

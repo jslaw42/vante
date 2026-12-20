@@ -68,6 +68,10 @@ class AdapterManifest:
     """The pinned image a container adapter runs; `None` for a native adapter."""
     resources: Resources | None = None
     """A container adapter's default limits; `None` for a native adapter."""
+    network: bool = True
+    """Whether a run sends any network traffic. A native adapter that sends none, such as
+    email-domain, takes the egress ``none``: no egress profile, proxy or proxy variable
+    concerns it, and its HTTP client refuses every request."""
 
     def header(self) -> HeaderRecord:
         """The header record that starts every adapter run's output."""

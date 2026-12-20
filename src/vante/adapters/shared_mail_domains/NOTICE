@@ -1,0 +1,50 @@
+The shared mail domains in this directory are taken from the lists below, each under its own license.
+
+==============================================================================
+public-email-providers-domains
+https://github.com/tompec/public-email-providers-domains at a7836826afe2aaf30cb8dbe5d2cf983e6b29ca69
+License: MIT
+==============================================================================
+
+MIT License
+
+Copyright (c) 2023 thomas.io
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+==============================================================================
+disposable-email-domains
+https://github.com/disposable-email-domains/disposable-email-domains at c08bf2d289b45ef756e28f47f25d0b4ebc0dffe4
+License: CC0-1.0
+==============================================================================
+
+CC0 1.0 Universal (CC0 1.0)
+Public Domain Dedication
+
+No Copyright
+
+The person who associated a work with this deed has dedicated
+the work to the public domain by waiving all of his or her rights
+to the work worldwide under copyright law, including all related
+and neighboring rights, to the extent allowed by law.
+
+You can copy, modify, distribute and perform the work, even
+for commercial purposes, all without asking permission.
+
+Details: https://creativecommons.org/publicdomain/zero/1.0/legalcode

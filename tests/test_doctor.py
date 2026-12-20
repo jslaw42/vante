@@ -92,6 +92,7 @@ async def test_with_a_working_docker_every_pinned_adapter_can_run_direct(
     assert isinstance(report, Report)
     assert statuses(report.adapters) == {
         "dns": Status.OK,
+        "email-domain": Status.OK,
         "holehe": Status.FAILED,  # images.lock pins no image for it
         "subfinder": Status.OK,
     }
@@ -600,7 +601,11 @@ async def test_a_proxy_profile_is_checked_from_the_host_and_through_the_egress_f
         ("rm", "-f", forwarder, f"vante-{token}"),
         ("network", "rm", egress_network),
     ]
-    assert statuses(report.adapters) == {"dns": Status.OK, "subfinder": Status.OK}
+    assert statuses(report.adapters) == {
+        "dns": Status.OK,
+        "email-domain": Status.OK,
+        "subfinder": Status.OK,
+    }
     assert report.ok
 
 
@@ -625,6 +630,21 @@ async def test_a_proxy_the_host_cant_reach_stops_its_adapters_and_starts_no_forw
         )
     assert not any(c[:2] == ("network", "create") for c in containers.log)
     assert not report.ok
+
+
+async def test_an_adapter_without_network_can_run_whatever_the_egress(
+    pinned: Registry, project: Path
+) -> None:
+    env = {"HTTPS_PROXY": "http://corp-proxy:3128"}
+
+    for config, network in ((Config(), None), (proxied(), proxy(reachable=False))):
+        report = await diagnose(
+            pinned, FakeContainerCli(), config, project=project, network=network, env=env
+        )
+
+        assert check(report.adapters, "email-domain") == Check(
+            name="email-domain", status=Status.OK, detail="can run without network"
+        )
 
 
 async def test_a_proxy_the_forwarder_cant_reach_on_native_linux_gets_the_loopback_advice(
@@ -690,7 +710,11 @@ async def test_a_profile_only_native_adapters_use_only_warns_when_containers_can
     )
 
     assert check(report.egress, "local").status is Status.WARNING
-    assert statuses(report.adapters) == {"dns": Status.OK, "subfinder": Status.OK}
+    assert statuses(report.adapters) == {
+        "dns": Status.OK,
+        "email-domain": Status.OK,
+        "subfinder": Status.OK,
+    }
     assert report.ok
 
 
@@ -704,7 +728,11 @@ async def test_a_missing_forwarder_doesnt_fail_a_profile_no_container_adapter_us
 
     assert check(report.images, "egress-forwarder").status is Status.WARNING
     assert check(report.egress, "local").status is Status.WARNING
-    assert statuses(report.adapters) == {"dns": Status.OK, "subfinder": Status.OK}
+    assert statuses(report.adapters) == {
+        "dns": Status.OK,
+        "email-domain": Status.OK,
+        "subfinder": Status.OK,
+    }
     assert report.ok
 
 
@@ -1003,7 +1031,11 @@ async def test_doctor_fails_when_llm_egress_proxy_is_unreachable(
     )
     assert "s3cret-pass" not in llm_egress.detail
     assert check(report.egress, "corp").status is Status.FAILED
-    assert statuses(report.adapters) == {"dns": Status.OK, "subfinder": Status.OK}
+    assert statuses(report.adapters) == {
+        "dns": Status.OK,
+        "email-domain": Status.OK,
+        "subfinder": Status.OK,
+    }
     assert not report.ok
 
 
@@ -1021,7 +1053,11 @@ async def test_doctor_fails_direct_llm_egress_when_https_proxy_env_is_set_even_f
     assert llm_egress.detail.startswith("direct: HTTPS_PROXY is set, but the egress is direct")
     assert check(report.egress, "direct").status is Status.FAILED
     # Adapters use the `local` profile, which ignores HTTPS_PROXY.
-    assert statuses(report.adapters) == {"dns": Status.OK, "subfinder": Status.OK}
+    assert statuses(report.adapters) == {
+        "dns": Status.OK,
+        "email-domain": Status.OK,
+        "subfinder": Status.OK,
+    }
     assert not report.ok
 
 

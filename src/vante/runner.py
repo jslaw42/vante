@@ -230,7 +230,7 @@ async def _run_adapter(
         for name in manifest.required_keys:
             # Registers a keychain-only key before the run can echo it.
             adapter_key(name, effective_config)
-        egress = resolve_egress(effective_config, manifest.name)
+        egress = resolve_egress(effective_config, manifest.name, network=manifest.network)
         inputs = tuple(InputEntity(id=t.id, type=t.type, value=t.value) for t in targets)
         proposals: list[Lead] = []
 

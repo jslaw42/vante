@@ -67,7 +67,7 @@ An online service where people hold accounts, named like an Account's platform p
 _Avoid_: Site, service, website (for this meaning)
 
 **Shared mail domain**:
-A domain whose addresses belong to unrelated people, such as `gmail.com`. An email at one doesn't pivot to the domain.
+A domain whose addresses belong to unrelated people, such as `gmail.com` or the disposable `mailinator.com`, or a subdomain of one. An email at one doesn't pivot to the domain.
 _Avoid_: Free-mail domain, webmail
 
 **Registry identifier**:
@@ -302,7 +302,7 @@ One execution of an adapter against a batch of input entities. It is the evidenc
 _Avoid_: Job, scan, execution
 
 **Adapter manifest**:
-An adapter's description of itself: its name and version, the entity types it accepts and produces, its scope, whether it takes a batch, and its timeout. It also lists the API keys it requires and whether it can run behind a proxy. A container adapter's manifest adds its image and resource limits but has no version: a container adapter's version comes from its pinned image tag.
+An adapter's description of itself: its name and version, the entity types it accepts and produces, its scope, whether it takes a batch, and its timeout. It also lists the API keys it requires, whether it can run behind a proxy and, for a native adapter, whether it sends network traffic at all. A container adapter's manifest adds its image and resource limits but has no version: a container adapter's version comes from its pinned image tag.
 _Avoid_: Descriptor, metadata, spec
 
 **Runnable**:
@@ -342,11 +342,11 @@ Running a wrapper over recorded tool output instead of the tool, so golden tests
 _Avoid_: Dry run, mock run
 
 **Native adapter**:
-An adapter that queries a plain HTTP API (for example RDAP or crt.sh) inside vante itself.
+An adapter that runs inside vante itself: it queries a plain HTTP API (for example RDAP or crt.sh), or, like email-domain, derives its results from its input alone without any network.
 _Avoid_: Built-in tool, API plugin
 
 **Egress**:
-The network route an adapter's traffic takes, for example direct or through a configured proxy. It is recorded with the evidence.
+The network route an adapter's traffic takes, for example direct or through a configured proxy. It is recorded with the evidence. An adapter that sends no traffic takes the egress `none`.
 _Avoid_: Network mode, exit
 
 **Egress profile**:

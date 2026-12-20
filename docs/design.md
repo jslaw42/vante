@@ -218,6 +218,8 @@ Named **egress profiles** are defined in the global config: the built-in `direct
 
 Native adapters use the proxy directly. A proxied container run sits on a per-run internal Docker network whose only other member is the **egress forwarder**, which relays its traffic to the proxy; the tool gets the proxy as `ADAPTER_PROXY` and no DNS of its own. A proxy at `127.0.0.1` or `localhost` is reached from the forwarder as `host.docker.internal`. With Docker Desktop, OrbStack and Colima that reaches the host's loopback; with a native Linux daemon it is the bridge's address, so a proxy bound only to loopback must also listen there, for example `SocksPort 172.17.0.1:9050` for Tor, or the run is refused. Before the tool starts, a probe from the forwarder checks that the proxy is reachable and refuses the run if it isn't. The forwarder and the network are removed however the run ends; everything vante starts for a run carries a `vante.run` label and a `vante.expires` lease, and the next run removes what is left past its lease. The egress network has no gateway to the host. An `https://` profile is refused for container adapters for now. Adapters that can't run behind a proxy are refused under a proxy profile. VPN orchestration is left to the analyst.
 
+A native adapter whose manifest says it sends no network traffic, such as `email-domain`, takes the built-in egress `none` instead. No profile, pin or proxy variable concerns it, its HTTP client refuses every request, and the evidence records `none`. No config can define or select `none`.
+
 ## 6. Configuration (ADR-0014)
 
 Precedence, lowest to highest:

@@ -151,7 +151,10 @@ async def diagnose(
     the roles use gets one `probe_provider` request, a GET of its models list (ADR-0028).
     """
     runtime = await check_runtime(cli, Path(config.container.cli).name)
-    egress = {adapter.name: resolve_egress(config, adapter.name) for adapter in registry}
+    egress = {
+        adapter.name: resolve_egress(config, adapter.name, network=adapter.network)
+        for adapter in registry
+    }
     proxied = any(
         isinstance(adapter, ContainerAdapter) and egress[adapter.name].proxy is not None
         for adapter in registry
@@ -173,7 +176,7 @@ async def diagnose(
     mount = await _mount_check(cli, config, project, runtime, registry, present)
     selected = {config.egress.profile, *config.egress.adapters.values()}
     llm_proxied = _llm_egress_used(config)
-    used = {chosen.profile for chosen in egress.values()} | (
+    used = {chosen.profile for chosen in egress.values() if chosen.network} | (
         {config.llm.egress} if llm_proxied else set()
     )
     used_by_containers = {
@@ -374,6 +377,27 @@ class _Found:
             required = adapter.manifest_file.required_keys
         else:
             required = adapter.manifest.required_keys
+        if egress.network:
+            reasons += self._egress(adapter, egress)
+        reasons += [
+            _missing_key(key) for key in sorted(required) if adapter_key(key, self.config) is None
+        ]
+        pin = self.config.egress.adapters.get(adapter.name)
+        if not egress.network:  # no profile or pin concerns it
+            route = " without network"
+        else:
+            route = "" if pin is None else f", pinned to {pin}"
+        if not reasons:
+            return Check(name=adapter.name, status=Status.OK, detail=f"can run{route}")
+        return Check(
+            name=adapter.name,
+            status=Status.FAILED,
+            detail=f"can't run{route}: {'; '.join(reasons)}",
+        )
+
+    def _egress(self, adapter: RegisteredAdapter, egress: Egress) -> list[str]:
+        """Why `adapter` can't use `egress`, a profile it sends traffic through."""
+        reasons = []
         profile = self.profiles[egress.profile]
         if adapter.manifest is not None:
             try:
@@ -387,18 +411,7 @@ class _Found:
                 f"its egress profile {profile.name} can't be used from a container "
                 "(see Egress profiles)"
             )
-        reasons += [
-            _missing_key(key) for key in sorted(required) if adapter_key(key, self.config) is None
-        ]
-        pin = self.config.egress.adapters.get(adapter.name)
-        pinned = "" if pin is None else f", pinned to {pin}"
-        if not reasons:
-            return Check(name=adapter.name, status=Status.OK, detail=f"can run{pinned}")
-        return Check(
-            name=adapter.name,
-            status=Status.FAILED,
-            detail=f"can't run{pinned}: {'; '.join(reasons)}",
-        )
+        return reasons
 
     def _container(self, adapter: ContainerAdapter) -> list[str]:
         if adapter.manifest is None:

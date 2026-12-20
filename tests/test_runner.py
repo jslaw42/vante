@@ -19,7 +19,7 @@ from vante.adapters.registry import NATIVE_ADAPTERS, NativeAdapter, load_registr
 from vante.export import export_json
 from vante.project import init_project, new_investigation
 from vante.runner import RunnerError, run_adapter
-from vante.schema import ContractRecord, EntityType, VanteId
+from vante.schema import ContractRecord, EntityType, RelationType, VanteId
 from vante.store import AdapterRun, Snapshot, Store
 
 E1 = VanteId.parse("e1")
@@ -112,7 +112,9 @@ async def test_requests_name_only_vante_and_its_version(project: Path) -> None:
 async def test_an_unknown_adapter_is_refused_naming_the_known_ones(project: Path) -> None:
     message = await refused_with_fixture_registry(project, "whois")
 
-    assert message == "no adapter named 'whois'; known adapters: dns, holehe, subfinder"
+    assert (
+        message == "no adapter named 'whois'; known adapters: dns, email-domain, holehe, subfinder"
+    )
 
 
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
@@ -339,6 +341,33 @@ async def test_an_unreachable_proxy_refuses_the_run_with_nothing_stored(
         "the egress profile tor can't reach its proxy socks5h://127.0.0.1:9050 "
         "([Errno 61] Connection refused); the run is refused rather than sent direct"
     )
+
+
+async def test_an_adapter_without_network_runs_with_no_egress_whatever_the_proxy_settings(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Neither an unreachable proxy profile nor a proxy variable concerns a run that sends
+    # nothing, and its evidence says it had no egress.
+    global_config(tmp_path, '[egress]\nprofile = "tor"\n' + TOR)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    proxy = FakeProxy(replay_fixtures, reachable=False)
+    created = await new_investigation(project, "jane", ["email:jane@acme.com"])
+    [email] = created.seeds
+
+    result = await run_adapter(project, "email-domain", email.id, "jane", network=proxy)
+
+    assert proxy.tcp_connects == []
+    async with await Store.open(project) as store:
+        evidence = await store.get_evidence(result.summary.evidence)
+        [domain] = [await store.get_entity(e) for e in result.summary.new_entities]
+        relations = await store.relations_of(email.id)
+    assert isinstance(evidence.record, AdapterRun)
+    assert evidence.record.egress == "none"
+    assert evidence.record.endpoint is None
+    assert (domain.type, domain.value) == (EntityType.DOMAIN, "acme.com")
+    assert [(r.type, r.source, r.target) for r in relations] == [
+        (RelationType.IN_DOMAIN, email.id, domain.id)
+    ]
 
 
 async def test_refusing_an_unreachable_proxy_never_shows_its_credentials(
