@@ -1344,7 +1344,7 @@ def test_parse_lead_ids_rejects_mixed_kinds_reversed_and_oversized_ranges() -> N
         parse_lead_ids(["l1-l20000"])
 
 
-async def test_report_uses_policy_at_proposal_time_and_updates_brief(
+async def test_report_holds_proposal_when_policy_changes_and_updates_brief(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1401,8 +1401,8 @@ async def test_report_uses_policy_at_proposal_time_and_updates_brief(
                 await started.wait()
                 await output.showing("Reporting on l1…")
                 assert "esc to interrupt" not in output.screen()
-                pipe.send_text("/auto off\n")
-                while "Auto-approve policy set to off" not in buf.getvalue():
+                pipe.send_text("/auto on\n")
+                while "Auto-approve policy set to on" not in buf.getvalue():
                     await asyncio.sleep(0.01)
                 release.set()
                 while "Mapping complete." not in buf.getvalue():
@@ -1626,9 +1626,7 @@ async def test_ctrl_c_discards_only_chat_keeps_history_and_proposal(
             ("Chat turn discarded.", "/jobs\nTry again\n"),
             ("Next answer.", ""),
         )
-        if passive:
-            assert "No jobs running." not in out
-            assert "1 job is still running (l2)" in out
+        assert "No jobs running." in out
     finally:
         signal.signal(signal.SIGINT, previous)
     assert "discarded" in out.lower()
@@ -1639,7 +1637,9 @@ async def test_ctrl_c_discards_only_chat_keeps_history_and_proposal(
     assert "Try again" in messages
     assert "Discard this" in (project / INVESTIGATIONS_DIR / "acme" / ".history").read_text()
     async with await Store.open(project) as store:
-        assert (await store.get_lead(VanteId.parse("l2"))).rationale == "Keep this proposal."
+        proposal = await store.get_lead(VanteId.parse("l2"))
+        assert proposal.rationale == "Keep this proposal."
+        assert proposal.state is LeadState.PROPOSED
 
 
 async def test_quit_during_report_commit_still_shows_committed_summary(

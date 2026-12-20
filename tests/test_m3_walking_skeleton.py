@@ -169,7 +169,8 @@ def supervised_loop(
     assert f"● {SUMMARY}" in out.splitlines()
     result = agent.calls[-1].messages[-1]
     assert result.type == "tool"
-    assert json.loads(result.text)["entities"][0] == {
+    data = result.text.removeprefix("<untrusted_data>").removesuffix("</untrusted_data>")
+    assert json.loads(data)["entities"][0] == {
         "id": "e2",
         "type": "ip",
         "value": "192.0.2.1",

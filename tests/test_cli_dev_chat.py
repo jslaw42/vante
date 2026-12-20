@@ -103,7 +103,8 @@ def test_dev_chat_runs_one_turn_with_tools_proposes_lead_and_records_usage(
     # Verify find_entities actually succeeded and returned e1 in the ToolMessage.
     tool_msgs = [m for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
     assert len(tool_msgs) == 1
-    payload = json.loads(str(tool_msgs[0].content))
+    data = tool_msgs[0].text.removeprefix("<untrusted_data>").removesuffix("</untrusted_data>")
+    payload = json.loads(data)
     assert payload["entities"][0]["id"] == "e1"
     assert payload["entities"][0]["value"] == "example.com"
 

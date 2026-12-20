@@ -441,3 +441,29 @@ async def test_only_genuinely_new_claims_are_announced_once_each(
     # The rejected c1 comes back unchanged, and repeating the statement returns c2 again.
     assert [str(c.id) for c in second.proposed_claims] == ["c2", "c1"]
     assert announced == ["c2"]
+
+
+async def test_next_turn_reports_new_claim_decisions_once_across_reopens(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = script(
+        monkeypatch,
+        ScriptedTurn(tool_calls=(entity("organization", "Acme"),)),
+        ScriptedTurn(tool_calls=(entity("person", "Jane Doe"),)),
+        "Two proposals.",
+        "I see the decisions.",
+        "No changes.",
+    )
+    async with await Store.open(project) as store:
+        result = await chat(store, project, MESSAGE)
+        org, person = result.proposed_claims
+        async with store.write() as tx:
+            await tx.confirm_claim(org.id, investigation="acme")
+            await tx.reject_claim(person.id, investigation="acme")
+        await chat(store, project, "What changed?")
+        await chat(store, project, "Anything else?")
+
+    notice = str(fake.calls[3].messages[0].content)
+    assert "c1 confirmed as e2" in notice
+    assert "c2 rejected" in notice
+    assert "c1 confirmed" not in str(fake.calls[4].messages[0].content)
