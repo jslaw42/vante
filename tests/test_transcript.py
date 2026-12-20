@@ -5,7 +5,7 @@ import io
 import pytest
 from rich.console import Console
 
-from vante.transcript import Reply
+from vante.transcript import Reply, session_header
 
 
 def render(*chunks: str) -> str:
@@ -14,6 +14,32 @@ def render(*chunks: str) -> str:
     for chunk in chunks:
         reply.feed(chunk)
     reply.flush()
+    return output.getvalue()
+
+
+def render_header(
+    *,
+    width: int = 100,
+    version: str = "0.1.0",
+    project: str = "acme-corp",
+    investigation: str = "perimeter",
+    model: str = "openai/gpt-4o",
+    purpose: str = "",
+    models: tuple[str, ...] = (),
+    disabled_specialists: int = 0,
+) -> str:
+    output = io.StringIO()
+    console = Console(file=output, width=width, height=40, no_color=True)
+    session_header(
+        console,
+        version=version,
+        project=project,
+        investigation=investigation,
+        model=model,
+        purpose=purpose,
+        models=models,
+        disabled_specialists=disabled_specialists,
+    )
     return output.getvalue()
 
 
@@ -38,3 +64,65 @@ def test_invisible_response_does_not_consume_the_marker() -> None:
     reply.feed("Visible")
     reply.flush()
     assert output.getvalue() == "● Visible\n"
+
+
+def test_session_header_places_logo_left_of_version_and_project_model() -> None:
+    out = render_header()
+    lines = out.splitlines()
+
+    assert len(lines) == 10
+    assert lines[0].startswith("    ___     ")
+    assert lines[4].startswith("/:/__/  ___ ")
+    assert lines[5].startswith("|:|  | /\\__\\")
+    assert lines[9].startswith("  ~~~~      ")
+
+    right_lines = [line[15:].strip() for line in lines if line[15:].strip()]
+    assert right_lines == [
+        "vante 0.1.0",
+        "acme-corp / perimeter · openai/gpt-4o",
+    ]
+
+
+def test_session_header_stacks_purpose_models_and_disabled_specialists_beside_logo() -> None:
+    out = render_header(
+        purpose="Check external attack surface",
+        models=(
+            "home:small for lead, report · on this machine, direct",
+            "other:big for specialist · on this machine, direct · needs approval",
+        ),
+        disabled_specialists=2,
+    )
+    lines = out.splitlines()
+
+    assert len(lines) == 10
+    right = [line[15:].rstrip() for line in lines]
+    start = right.index("vante 0.1.0")
+    assert right[start : start + 7] == [
+        "vante 0.1.0",
+        "acme-corp / perimeter · openai/gpt-4o",
+        "",
+        "Purpose: Check external attack surface",
+        "Models: home:small for lead, report · on this machine, direct",
+        "        other:big for specialist · on this machine, direct · needs approval",
+        "2 specialists disabled · /status for details",
+    ]
+
+
+def test_session_header_uses_singular_noun_for_one_disabled_specialist() -> None:
+    out = render_header(disabled_specialists=1)
+    assert "1 specialist disabled · /status for details" in out
+
+
+def test_session_header_wraps_long_text_without_breaking_logo_on_narrow_terminals() -> None:
+    out = render_header(
+        width=52,
+        purpose="Check the full external attack surface across every subsidiary",
+        models=("openai/gpt-4o for lead, specialist · remote, through direct",),
+    )
+    lines = out.splitlines()
+
+    assert lines[0].startswith("    ___     ")
+    assert lines[5].startswith("|:|  | /\\__\\")
+    assert lines[9].startswith("  ~~~~      ")
+    assert "vante 0.1.0" in out
+    assert "subsidiary" in out

@@ -130,7 +130,7 @@ from vante.store import (
     UsageRecord,
 )
 from vante.tools import format_size
-from vante.transcript import Reply, analyst_message, reply_block
+from vante.transcript import Reply, analyst_message, reply_block, session_header
 from vante.usage import PARTIAL_NOTE, UsageTotals, by_model, by_role, totals
 
 HISTORY_NAME = ".history"
@@ -497,18 +497,19 @@ class Session:
     async def show_start_summary(self, lock: ProjectLock) -> None:
         """Open the transcript with the investigation and any recovery notices."""
         inv = await self.store.get_investigation(self.investigation)
-        self.echo(
-            f"vante {__version__} · {inv.name} · {self.config.models.lead or 'no lead model'}",
-            style="bold cyan",
-        )
-        if inv.purpose:
-            self.echo(f"Purpose: {inv.purpose}")
-        self._show_models()
-        await self._disclose_model_change()
         disabled = sum(not cap.enabled for cap in self.capabilities)
-        if disabled:
-            noun = "specialist" if disabled == 1 else "specialists"
-            self.echo(f"{disabled} {noun} disabled · /status for details", style="dim")
+        session_header(
+            self.console,
+            version=__version__,
+            project=_redact(self.project.name),
+            investigation=_redact(inv.name),
+            model=_redact(self.config.models.lead or "no lead model"),
+            purpose=_redact(inv.purpose),
+            models=self._model_lines(),
+            disabled_specialists=disabled,
+        )
+        self._warn_mixed_providers()
+        await self._disclose_model_change()
         if lock.recovered_leads:
             inv_recovered = [
                 lead for lead in lock.recovered_leads if lead.investigation == self.investigation
@@ -529,16 +530,20 @@ class Session:
                 await asyncio.gather(self._startup_progress, return_exceptions=True)
                 self._startup_progress = None
 
-    def _show_models(self) -> None:
-        """One line per model: who calls it, how its requests travel, and whether its provider
-        still needs approval."""
-        for index, model in enumerate(self.models):
+    def _model_lines(self) -> list[str]:
+        """One redacted line per model: who calls it, how its requests travel, and whether its
+        provider still needs approval."""
+        lines: list[str] = []
+        for model in self.models:
             route = model_route(model, self.config)
             line = f"{model.reference} for {', '.join(model.users)} · {route}"
             clearance = self._clearance(model)
             if clearance not in (None, Clearance.TRUSTED, Clearance.APPROVED):
                 line += f" · {clearance}"
-            self.echo(("Models: " if index == 0 else " " * 8) + line, style="dim")
+            lines.append(_redact(line))
+        return lines
+
+    def _warn_mixed_providers(self) -> None:
         remote = remote_when_mixed(self.models)
         if remote:
             places = ", ".join(

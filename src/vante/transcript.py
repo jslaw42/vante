@@ -1,11 +1,79 @@
 """Append-only rendering for the session transcript."""
 
-from rich.console import Console
+from collections.abc import Sequence
+
+from rich.console import Console, Group, RenderableType
 from rich.markdown import Markdown
 from rich.style import Style
+from rich.table import Table
 from rich.text import Text
 
 _ACCENT = Style(color="cyan")
+
+_LOGO: tuple[tuple[str, str], ...] = (
+    ("    ___     ", "bold cyan"),
+    ("   /\\__\\    ", "bold cyan"),
+    ("  /:/  /    ", "bold cyan"),
+    (" /:/  /     ", "cyan"),
+    ("/:/__/  ___ ", "cyan"),
+    ("|:|  | /\\__\\", "cyan"),
+    ("|:|  |/:/  /", "cyan"),
+    ("|:|__/:/  / ", "cyan"),
+    (" \\::::/__/  ", "dim cyan"),
+    ("  ~~~~      ", "dim cyan"),
+)
+
+
+def _logo() -> Text:
+    text = Text()
+    for index, (line, style) in enumerate(_LOGO):
+        if index:
+            text.append("\n")
+        text.append(line, style=style)
+    return text
+
+
+def session_header(
+    console: Console,
+    *,
+    version: str,
+    project: str,
+    investigation: str,
+    model: str,
+    purpose: str = "",
+    models: Sequence[str] = (),
+    disabled_specialists: int = 0,
+) -> None:
+    """Print the session banner: ASCII art on the left with version, project and model beside it."""
+    title = Text.assemble(("vante", "bold cyan"), (f" {version}", "dim"))
+    context = Text.assemble(
+        (project, "bold"),
+        (" / ", "dim"),
+        investigation,
+        (" · ", "dim"),
+        (model, "dim"),
+    )
+    right: list[RenderableType] = [title, context]
+    details: list[RenderableType] = []
+    if purpose:
+        details.append(Text.assemble(("Purpose: ", "dim"), purpose))
+    for index, model_line in enumerate(models):
+        prefix = "Models: " if index == 0 else " " * 8
+        details.append(Text(f"{prefix}{model_line}", style="dim"))
+    if disabled_specialists:
+        noun = "specialist" if disabled_specialists == 1 else "specialists"
+        details.append(
+            Text(f"{disabled_specialists} {noun} disabled · /status for details", style="dim")
+        )
+    if details:
+        right.append(Text(""))
+        right.extend(details)
+
+    grid = Table.grid(padding=(0, 3, 0, 0))
+    grid.add_column(no_wrap=True)
+    grid.add_column(vertical="middle")
+    grid.add_row(_logo(), Group(*right))
+    console.print(grid)
 
 
 def analyst_message(console: Console, text: str) -> None:

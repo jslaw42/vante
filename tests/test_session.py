@@ -177,9 +177,9 @@ async def test_session_opens_with_compact_header_and_keeps_detail_in_status(
     assert "0 running · 0 queued · 1 proposed lead · ? for shortcuts" in output.text
     out = buf.getvalue()
     header, detail = out.split("› /status")
+    assert "|:|  | /\\__\\" in header
     assert f"vante {__version__}" in header
-    assert "acme" in header
-    assert FAKE_LEAD in header
+    assert f"{project.name} / acme · {FAKE_LEAD}" in header
     assert "Check external attack surface" in header
     assert "Seeds:" not in header
     assert "Specialists:" not in header
@@ -188,7 +188,7 @@ async def test_session_opens_with_compact_header_and_keeps_detail_in_status(
     assert "infra-mapper" in detail
     assert "1 proposed" in detail
     assert "  Found one domain." in out.splitlines()
-    # The header's last line is the models line; the chat message gets a blank line around it.
+    # The header ends with the logo block; the chat message gets a blank line around it.
     assert "\n\n› Which domains are known?\n\n● Looking up domains." in header
     assert model.calls[-1].messages[-1].type == "tool"
     assert "e1" in model.calls[-1].messages[-1].content
