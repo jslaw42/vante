@@ -15,7 +15,7 @@ from typing import Any, override
 import pytest
 from fake_containers import FakeContainerCli
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
-from fake_terminal import PanelOutput, scripted_input
+from fake_terminal import PanelOutput, Script
 from langchain_core.messages import ToolMessage
 from rich.console import Console
 from test_session import (
@@ -97,33 +97,33 @@ async def session(
             all_done.set()
 
     waited: dict[str, int] = {}
-    with scripted_input() as pipe:
-        task = asyncio.create_task(
-            run_session(
-                project,
-                investigation,
-                registry=fakes.registry or fixture_registry(),
-                containers=fakes.containers,
-                transport=dns_transport(),
-                driver=pipe.drive(panel, console),
-                on_lead_finished=on_finish,
-            )
+    pipe = Script()
+    task = asyncio.create_task(
+        run_session(
+            project,
+            investigation,
+            registry=fakes.registry or fixture_registry(),
+            containers=fakes.containers,
+            transport=dns_transport(),
+            driver=pipe.drive(panel, console),
+            on_lead_finished=on_finish,
         )
-        try:
-            async with asyncio.timeout(10):
-                pipe.send_text(lines)
-                for marker, reply in steps:
-                    waited[marker] = waited.get(marker, 0) + 1
-                    while (buf.getvalue() + panel.text).count(marker) < waited[marker]:
-                        await asyncio.sleep(0.01)
-                    pipe.send_text(reply)
-                if started is not None:
-                    await started.wait()
-                if finished:
-                    await all_done.wait()
-        finally:
-            pipe.send_text("/quit\ny\n")  # y cancels a job still running
-            await asyncio.wait_for(task, 10)
+    )
+    try:
+        async with asyncio.timeout(10):
+            pipe.send_text(lines)
+            for marker, reply in steps:
+                waited[marker] = waited.get(marker, 0) + 1
+                while (buf.getvalue() + panel.painted).count(marker) < waited[marker]:
+                    await asyncio.sleep(0.01)
+                pipe.send_text(reply)
+            if started is not None:
+                await started.wait()
+            if finished:
+                await all_done.wait()
+    finally:
+        pipe.send_text("/quit\ny\n")  # y cancels a job still running
+        await asyncio.wait_for(task, 10)
     return Session(buf.getvalue(), fakes.containers)
 
 

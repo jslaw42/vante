@@ -93,7 +93,7 @@ from vante.config import (
 )
 from vante.container_runner import ContainerCli, DockerCli
 from vante.export import format_timestamp
-from vante.panel import BottomPanel, SessionDriver, run_app
+from vante.panel import SessionApp, SessionDriver, run_app
 from vante.progress import job_detail
 from vante.project import (
     INVESTIGATIONS_DIR,
@@ -132,7 +132,7 @@ from vante.store import (
     UsageRecord,
 )
 from vante.tools import format_size
-from vante.transcript import Reply, Transcript, reply_markdown, session_header
+from vante.transcript import ClaimNotice, Reply, Transcript, reply_markdown, session_header
 from vante.usage import PARTIAL_NOTE, UsageTotals, by_model, by_role, totals
 
 HISTORY_NAME = ".history"
@@ -440,7 +440,7 @@ class Session:
         models: Sequence[ModelInUse] = (),
         capabilities: tuple[SpecialistCapabilities, ...],
         transcript: Transcript,
-        panel: BottomPanel,
+        panel: SessionApp,
         completer: VanteCompleter | None = None,
         on_chat: ChatHandler | None = None,
         on_lead_finished: LeadFinishedHandler | None = None,
@@ -476,7 +476,7 @@ class Session:
         self._interruptible = False
         self._stream_done = asyncio.Event()
         self._stream_done.set()
-        self._notices: list[Text] = []
+        self._notices: list[RenderableType] = []
         self._running = False
         self._commands: dict[str, CommandHandler] = {
             "/leads": self._cmd_leads,
@@ -515,7 +515,7 @@ class Session:
         """Show one redacted notice line, held back while a reply streams."""
         self._notice_line(_line(text, style))
 
-    def _notice_line(self, line: Text) -> None:
+    def _notice_line(self, line: RenderableType) -> None:
         """Show a notice now, or after the reply that is streaming, so input stays live."""
         if self._stream_done.is_set():
             self.transcript.notice(line)
@@ -525,13 +525,7 @@ class Session:
     def _announce_claim(self, claim: Claim) -> None:
         """Announce a new claim once, on one line that keeps its ID however narrow."""
         summary = " ".join(short_assertion(claim.asserts).splitlines())
-        prefix = f"  Proposed {claim.id} for review"
-        if self.transcript.width <= len(prefix):
-            prefix = str(claim.id)
-        text = f"{prefix}: {summary}"
-        line = Text(_redact(text))
-        line.truncate(self.transcript.width, overflow="ellipsis")
-        self._notice_line(line)
+        self._notice_line(ClaimNotice(str(claim.id), _redact(summary)))
 
     async def show_start_summary(self, lock: ProjectLock) -> None:
         """Open the transcript with the investigation and any recovery notices."""
@@ -2036,7 +2030,7 @@ async def run_session(
                 on_error=handle_error,
             )
 
-            panel = BottomPanel(
+            panel = SessionApp(
                 progress=dispatcher.progress,
                 history=history,
                 completer=completer,

@@ -1,19 +1,19 @@
 """Drive a Textual session headlessly and read its transcript widgets."""
 
 import asyncio
-from collections.abc import Awaitable, Callable, Generator
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable
 
 from rich.console import Console
 from rich.text import Text
 from textual import events
 from textual.widgets import Static
 
-from vante.panel import BottomPanel, SessionDriver
+from vante.panel import SessionApp, SessionDriver
 
 
 class PanelOutput:
     columns = 120
+    painted = ""
     after_paint: Callable[[], None] | None = None
 
     def __init__(self, columns: int = 120) -> None:
@@ -23,6 +23,9 @@ class PanelOutput:
 
     def write(self, data: str) -> None:
         self.text += data
+
+    def record_paint(self, screen: str) -> None:
+        self.painted += screen + "\n"
 
     def screen(self) -> str:
         return self.current
@@ -56,13 +59,14 @@ class Script:
         self.pending.extend(events.Key(_KEYS.get(char, char), char) for char in text)
 
     def drive(self, output: PanelOutput, console: Console) -> SessionDriver:
-        async def run(app: BottomPanel, start: Callable[[], Awaitable[None]]) -> None:
+        async def run(app: SessionApp, start: Callable[[], Awaitable[None]]) -> None:
             async with app.run_test(size=(min(console.width, output.columns), 40)) as pilot:
                 task = asyncio.ensure_future(start())
                 count = 0
                 last = ""
                 try:
                     while True:
+                        finished = task.done()
                         entries = app.transcript.query(Static)
                         for entry in list(entries)[count:]:
                             if entry.styles.margin.top:
@@ -71,9 +75,7 @@ class Script:
                             if entry.styles.margin.bottom:
                                 console.line()
                             count += 1
-                        slots = [
-                            w for w in app.screen.children if isinstance(w, Static) and w.display
-                        ]
+                        slots = [w for w in app.screen.query(Static) if w.id and w.display]
                         screen = "\n".join(
                             w.content.plain for w in slots if isinstance(w.content, Text)
                         )
@@ -81,11 +83,13 @@ class Script:
                             last = screen
                             output.current = screen
                             output.write(screen + "\n")
+                            app.call_after_refresh(output.record_paint, screen)
                             if output.after_paint is not None:
+                                await app.wait_for_refresh()
                                 await pilot.pause()
                                 output.after_paint()
                                 output.after_paint = None
-                        if task.done():
+                        if finished:
                             await task
                             return
                         for event in self.pending:
@@ -98,8 +102,3 @@ class Script:
                         await asyncio.gather(task, return_exceptions=True)
 
         return run
-
-
-@contextmanager
-def scripted_input() -> Generator[Script]:
-    yield Script()

@@ -15,7 +15,7 @@ from typing import override
 import pytest
 from fake_containers import FakeContainerCli
 from fake_provider import FakeEndpoint, Reply
-from fake_terminal import PanelOutput, scripted_input
+from fake_terminal import PanelOutput, Script
 from rich.console import Console
 from test_container_runner import REGISTRY_FIXTURES
 from typer.testing import CliRunner
@@ -320,38 +320,36 @@ async def session(
     the console output."""
     buf = io.StringIO()
     console = Console(file=buf, width=200, no_color=True)
-    with scripted_input() as pipe:
-        output = Answer(pipe.send_text, answer, after if after_reply is None else "", typeahead)
-        pipe.send_text(lines)
+    pipe = Script()
+    output = Answer(pipe.send_text, answer, after if after_reply is None else "", typeahead)
+    pipe.send_text(lines)
 
-        async def quit_after_reply(reply: str) -> None:
-            while reply not in buf.getvalue():
-                await asyncio.sleep(0.01)
-            pipe.send_text(after)
+    async def quit_after_reply(reply: str) -> None:
+        while reply not in buf.getvalue():
+            await asyncio.sleep(0.01)
+        pipe.send_text(after)
 
-        waiting = (
-            None if after_reply is None else asyncio.create_task(quit_after_reply(after_reply))
-        )
+    waiting = None if after_reply is None else asyncio.create_task(quit_after_reply(after_reply))
 
-        async def quit_on_finish(*_: object) -> None:
-            pipe.send_text("/quit\n")
+    async def quit_on_finish(*_: object) -> None:
+        pipe.send_text("/quit\n")
 
-        await asyncio.wait_for(
-            run_session(
-                project,
-                "acme",
-                registry=load_registry(
-                    adapters_dir=REGISTRY_FIXTURES / "adapters",
-                    lock=REGISTRY_FIXTURES / "images.lock",
-                ),
-                containers=FakeContainerCli(),
-                driver=pipe.drive(output, console),
-                on_lead_finished=quit_on_finish if quit_after_lead else None,
+    await asyncio.wait_for(
+        run_session(
+            project,
+            "acme",
+            registry=load_registry(
+                adapters_dir=REGISTRY_FIXTURES / "adapters",
+                lock=REGISTRY_FIXTURES / "images.lock",
             ),
-            timeout=10,
-        )
-        if waiting is not None:
-            waiting.cancel()
+            containers=FakeContainerCli(),
+            driver=pipe.drive(output, console),
+            on_lead_finished=quit_on_finish if quit_after_lead else None,
+        ),
+        timeout=10,
+    )
+    if waiting is not None:
+        waiting.cancel()
     return buf.getvalue()
 
 

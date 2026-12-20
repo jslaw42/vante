@@ -7,14 +7,16 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import override
 
-from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.buffer import Buffer, CompletionState
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.history import History
 from rich.cells import chop_cells
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
+from textual.containers import VerticalScroll
 from textual.filter import NoColor
+from textual.screen import Screen
 from textual.widgets import Static
 
 from vante.progress import JobProgress
@@ -39,7 +41,11 @@ def format_tokens(count: int) -> str:
     return f"{count / 1_000_000:.1f}M"
 
 
-class BottomPanel(App[None], inherit_bindings=False):
+class SessionScreen(Screen[None], inherit_bindings=False):
+    """Leave Ctrl-C to the editor even when transcript text is selected."""
+
+
+class SessionApp(App[None], inherit_bindings=False):
     """Keep the editor alive across questions and the transcript across turns."""
 
     CSS = """
@@ -53,9 +59,14 @@ class BottomPanel(App[None], inherit_bindings=False):
     }
     #footer, #jobs, #queued { text-wrap: nowrap; text-overflow: clip; }
     #footer.shortcuts { text-wrap: wrap; text-overflow: fold; }
-    #jobs { max-height: 30%; overflow-y: auto; }
+    #job-list { height: auto; max-height: 55%; }
+    #editor.question { text-wrap: wrap; }
     """
     AUTO_FOCUS = None
+
+    @override
+    def get_default_screen(self) -> SessionScreen:
+        return SessionScreen()
 
     def __init__(
         self,
@@ -125,7 +136,11 @@ class BottomPanel(App[None], inherit_bindings=False):
     @override
     def compose(self) -> ComposeResult:
         yield self.transcript
-        yield from self._slots.values()
+        for name, slot in self._slots.items():
+            if name == "jobs":
+                yield VerticalScroll(slot, id="job-list", can_focus=False)
+            else:
+                yield slot
 
     def on_mount(self) -> None:
         self._unsubscribe = self._progress.subscribe(self.redraw)
@@ -185,6 +200,7 @@ class BottomPanel(App[None], inherit_bindings=False):
         )
         self._show("top", rule)
         self._show("bottom", rule)
+        self._slots["editor"].set_class(bool(self._question), "question")
         self._show("editor", self._input_line() if visible else Text())
         self._slots["footer"].set_class(self._showing_shortcuts, "shortcuts")
         self._show("footer", self._hints() if visible else Text())
@@ -201,16 +217,30 @@ class BottomPanel(App[None], inherit_bindings=False):
         cursor = len(line) + buf.cursor_position
         line.append(buf.text + " ")
         line.stylize("reverse", cursor, cursor + 1)
+        # Keep the cursor in view even when a paste exceeds half the screen.
+        width = max(1, self.size.width)
+        height = max(1, self.size.height // 2)
+        if not self._question and line.cell_len > width * height:
+            rows = chop_cells(line.plain, width)
+            cursor_row = len(chop_cells(line.plain[: cursor + 1], width)) - 1
+            first = max(0, cursor_row - height + 1)
+            offset = sum(map(len, rows[:first]))
+            return line[offset : offset + sum(map(len, rows[first : first + height]))]
         return line
 
     def _hints(self) -> Text:
         if self._showing_shortcuts:
             return Text(_SHORTCUTS, style="dim")
         if not self._question and self._editor.text:
-            matches = self._matches()
+            state = self._editor.complete_state
+            matches = self._matches() if state is None else state.completions
+            selected = 0 if state is None else state.complete_index or 0
+            start = max(0, selected - 7)
             if matches:
                 return Text(
-                    "\n".join(f"{m.text}  {m.display_meta_text}" for m in matches[:8]),
+                    "\n".join(
+                        f"{m.text}  {m.display_meta_text}" for m in matches[start : start + 8]
+                    ),
                     no_wrap=True,
                     overflow="crop",
                 )
@@ -258,6 +288,9 @@ class BottomPanel(App[None], inherit_bindings=False):
         self._answer.reset()
         try:
             self.redraw()
+            if drop_typeahead:
+                # The provider disclosure or merge preview must accompany the question.
+                self.transcript.scroll_end(animate=False)
             await self.wait_for_refresh()
             # Key events may still be in Textual's event queue when consent becomes visible.
             since = time.monotonic() if default or drop_typeahead else 0
@@ -288,6 +321,7 @@ class BottomPanel(App[None], inherit_bindings=False):
             if key == "enter":
                 result = buf.text
                 buf.reset(append_to_history=not self._question)
+                self.redraw()
                 return result
             if key == "ctrl+c":
                 if not self._question and self._interrupt and self._interrupt():
@@ -304,9 +338,26 @@ class BottomPanel(App[None], inherit_bindings=False):
                     self._interrupt()
             elif event.character == "?" and not self._question and not buf.text:
                 self._showing_shortcuts = not shortcuts
-            elif key == "tab" and not self._question:
-                if matches := self._matches():
-                    buf.apply_completion(matches[0])
+            elif key in ("tab", "shift+tab") and not self._question:
+                if buf.complete_state is None:
+                    matches = self._matches()
+                    if not matches:
+                        continue
+                    buf.complete_state = CompletionState(buf.document, matches)
+                if key == "tab":
+                    buf.complete_next()
+                else:
+                    buf.complete_previous()
+            elif key == "ctrl+w":
+                buf.delete_before_cursor(
+                    -(buf.document.find_start_of_previous_word(WORD=True) or 0)
+                )
+            elif key == "ctrl+t":
+                buf.swap_characters_before_cursor()
+            elif key == "ctrl+left":
+                buf.cursor_position += buf.document.find_previous_word_beginning() or 0
+            elif key == "ctrl+right":
+                buf.cursor_position += buf.document.find_next_word_ending() or 0
             elif key == "up":
                 buf.history_backward()
             elif key == "down":
@@ -331,10 +382,10 @@ class BottomPanel(App[None], inherit_bindings=False):
                 buf.insert_text(event.character)
 
 
-type SessionDriver = Callable[[BottomPanel, Callable[[], Awaitable[None]]], Awaitable[None]]
+type SessionDriver = Callable[[SessionApp, Callable[[], Awaitable[None]]], Awaitable[None]]
 
 
-async def run_app(panel: BottomPanel, start: Callable[[], Awaitable[None]]) -> None:
+async def run_app(panel: SessionApp, start: Callable[[], Awaitable[None]]) -> None:
     """Run the session in Textual's context and propagate failures after terminal cleanup."""
 
     async def session() -> None:

@@ -8,15 +8,15 @@ from rich.text import Text
 from textual import events
 from textual.widgets import Static
 
-from vante.panel import BottomPanel, format_tokens
+from vante.panel import SessionApp, format_tokens
 from vante.progress import JobProgress
 from vante.schema import VanteId
 from vante.session import VanteCompleter
 from vante.transcript import Reply
 
 
-def panel(progress: JobProgress | None = None) -> BottomPanel:
-    return BottomPanel(
+def panel(progress: JobProgress | None = None) -> SessionApp:
+    return SessionApp(
         history=InMemoryHistory(),
         completer=VanteCompleter(),
         model="sonnet",
@@ -64,7 +64,7 @@ async def test_history_and_keys() -> None:
         assert await reading == "ahib"
 
 
-def rows(app: BottomPanel, name: str) -> str:
+def rows(app: SessionApp, name: str) -> str:
     widget = app.query_one("#" + name, Static)
     return "\n".join(widget.render_line(y).text.rstrip() for y in range(widget.size.height))
 
@@ -205,3 +205,55 @@ async def test_mouse_wheel_stops_at_header() -> None:
 )
 def test_token_totals_are_compact(count: int, shown: str) -> None:
     assert format_tokens(count) == shown
+
+
+async def test_long_draft_follows_cursor_and_tab_cycles() -> None:
+    app = panel()
+    async with app.run_test(size=(20, 12)) as pilot, asyncio.timeout(4):
+        reading = asyncio.create_task(app.read())
+        app.post_message(events.Paste("start " + "x" * 200 + " tail"))
+        await pilot.pause()
+        assert "tail" in rows(app, "editor")
+        await pilot.press("home")
+        assert "start" in rows(app, "editor")
+        await pilot.press("end", "ctrl+w", "enter")
+        assert await reading == "start " + "x" * 200 + " "
+        reading = asyncio.create_task(app.read())
+        await pilot.press("/", "tab", "tab", "enter")
+        assert await reading == "/approve"
+
+
+async def test_expanded_jobs_and_disclosures_are_visible() -> None:
+    progress = JobProgress()
+    app = panel(progress)
+    async with app.run_test() as pilot, asyncio.timeout(4):
+        reading = asyncio.create_task(app.read())
+        for n in range(1, 11):
+            progress.queue(VanteId.parse(f"l{n}"))
+        app.transcript.header(Text("header\n" * 50))
+        await pilot.press("ctrl+j")
+        assert "l10" in rows(app, "jobs")
+        await pilot.press("pageup")
+        app.pause()
+        assert await reading is None
+        app.transcript.notice(Text("Provider details"))
+        question = asyncio.create_task(app.ask("Approve?", default=False, drop_typeahead=True))
+        await pilot.pause()
+        assert app.transcript.scroll_y == app.transcript.max_scroll_y
+        await pilot.press("n", "enter")
+        assert not await question
+
+
+async def test_claim_notice_uses_current_width() -> None:
+    from vante.transcript import ClaimNotice
+
+    app = panel()
+    async with app.run_test(size=(18, 12)) as pilot:
+        app.transcript.notice(ClaimNotice("c1", "organization: Example"))
+        await pilot.pause()
+        entry = app.transcript.query_one(Static)
+        assert entry.size.height == 1
+        assert entry.render_line(0).text.startswith("c1:")
+        await pilot.resize_terminal(80, 12)
+        await pilot.pause()
+        assert "Proposed c1 for review: organization: Example" in entry.render_line(0).text

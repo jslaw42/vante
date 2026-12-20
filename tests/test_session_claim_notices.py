@@ -8,7 +8,7 @@ from typing import Any, override
 import pytest
 from fake_containers import FakeContainerCli
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
-from fake_terminal import PanelOutput, scripted_input
+from fake_terminal import PanelOutput, Script
 from rich.console import Console
 from test_session import (
     capture_console,
@@ -165,28 +165,28 @@ async def test_claims_can_be_reviewed_while_a_background_job_runs(
     console, buf = capture_console()
     output = PanelOutput()
 
-    with scripted_input() as pipe:
-        task = asyncio.create_task(
-            run_session(
-                project,
-                "acme",
-                registry=fixture_registry(),
-                containers=FakeContainerCli(),
-                driver=pipe.drive(output, console),
-            )
+    pipe = Script()
+    task = asyncio.create_task(
+        run_session(
+            project,
+            "acme",
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            driver=pipe.drive(output, console),
         )
-        try:
-            async with asyncio.timeout(5):
-                pipe.send_text("/approve l1\n")
-                await output.showing("1 running · 0 queued")
-                pipe.send_text(f"/confirm {claims.jane}\n/status\n")
-                while "Claims:" not in buf.getvalue():
-                    await asyncio.sleep(0.01)
-                screen = output.screen()
-        finally:
-            gate.set()
-            pipe.send_text("/quit\ny\n")
-            await asyncio.wait_for(task, 5)
+    )
+    try:
+        async with asyncio.timeout(5):
+            pipe.send_text("/approve l1\n")
+            await output.showing("1 running · 0 queued")
+            pipe.send_text(f"/confirm {claims.jane}\n/status\n")
+            while "Claims:" not in buf.getvalue():
+                await asyncio.sleep(0.01)
+            screen = output.screen()
+    finally:
+        gate.set()
+        pipe.send_text("/quit\ny\n")
+        await asyncio.wait_for(task, 5)
     async with await Store.open(project) as store:
         jane = await store.get_claim(claims.jane)
 

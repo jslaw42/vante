@@ -14,7 +14,7 @@ import pytest
 from fake_containers import FakeContainerCli
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
 from fake_provider import FakeEndpoint
-from fake_terminal import scripted_input
+from fake_terminal import Script
 from rich.console import Console
 from test_adapters_dns import RESOLVER, replay_fixtures
 from test_cli_setup import ACCOUNT, GLOBAL, KEY
@@ -39,39 +39,40 @@ def invoke(*args: str, stdin: str | None = None) -> str:
 
 
 def session(monkeypatch: pytest.MonkeyPatch, commands: str) -> str:
-    with scripted_input() as pipe:
-        # The dispatcher runs in the background. Wait for the report before asking about it.
-        class Transcript(io.StringIO):
-            @override
-            def write(self, text: str, /) -> int:
-                written = super().write(text)
-                if text.strip() == f"● {SUMMARY}":
-                    pipe.send_text(f"{QUESTION}\n")
-                if text.startswith("Worked for") and any(
-                    reply in self.getvalue()
-                    for reply in (ANSWER, "We left l2 proposed.", "Starting from the brief.")
-                ):
-                    pipe.send_text("/quit\n")
-                return written
+    pipe = Script()
 
-        transcript = Transcript()
-        console = Console(file=transcript, width=140, no_color=True, highlight=False)
-        output = PullAnswer(pipe.send_text, "yes")
-        monkeypatch.setattr(cli, "interactive_terminal", lambda: True)
-        monkeypatch.setattr("vante.session.run_app", pipe.drive(output, console))
-        pipe.send_text(commands)
-        # A missing prompt or report must fail the test instead of hanging CI.
-        timeout = Timer(20, pipe.send_text, args=("\x04\x04",))
-        timeout.start()
-        try:
-            invoke("open", "acme")
-        finally:
-            timeout.cancel()
-            timeout.join()
-        if "/approve" in commands:
-            assert "subfinder's image isn't pulled" in output.text
-            assert "Pull it now? [Y/n]" in output.text
-        return transcript.getvalue()
+    # The dispatcher runs in the background. Wait for the report before asking about it.
+    class Transcript(io.StringIO):
+        @override
+        def write(self, text: str, /) -> int:
+            written = super().write(text)
+            if text.strip() == f"● {SUMMARY}":
+                pipe.send_text(f"{QUESTION}\n")
+            if text.startswith("Worked for") and any(
+                reply in self.getvalue()
+                for reply in (ANSWER, "We left l2 proposed.", "Starting from the brief.")
+            ):
+                pipe.send_text("/quit\n")
+            return written
+
+    transcript = Transcript()
+    console = Console(file=transcript, width=140, no_color=True, highlight=False)
+    output = PullAnswer(pipe.send_text, "yes")
+    monkeypatch.setattr(cli, "interactive_terminal", lambda: True)
+    monkeypatch.setattr("vante.session.run_app", pipe.drive(output, console))
+    pipe.send_text(commands)
+    # A missing prompt or report must fail the test instead of hanging CI.
+    timeout = Timer(20, pipe.send_text, args=("\x04\x04",))
+    timeout.start()
+    try:
+        invoke("open", "acme")
+    finally:
+        timeout.cancel()
+        timeout.join()
+    if "/approve" in commands:
+        assert "subfinder's image isn't pulled" in output.text
+        assert "Pull it now? [Y/n]" in output.text
+    return transcript.getvalue()
 
 
 async def backlog() -> list[Lead]:

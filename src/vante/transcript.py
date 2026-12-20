@@ -40,11 +40,6 @@ def _logo() -> Text:
 class Transcript(Protocol):
     """The session's append-only transcript, one method per kind of entry."""
 
-    @property
-    def width(self) -> int:
-        """Columns available to one line of the transcript."""
-        ...
-
     def header(self, banner: RenderableType) -> None:
         """Open the transcript with the session banner."""
         ...
@@ -68,6 +63,22 @@ class Transcript(Protocol):
     def command_output(self, renderable: RenderableType) -> None:
         """Show what a slash command printed."""
         ...
+
+
+@dataclass(frozen=True)
+class ClaimNotice:
+    """Preserve the claim ID and fit the redacted summary on one row at any width."""
+
+    claim_id: str
+    summary: str
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        prefix = f"  Proposed {self.claim_id} for review"
+        if options.max_width <= len(prefix):
+            prefix = self.claim_id
+        line = Text(f"{prefix}: {self.summary}")
+        line.truncate(options.max_width, overflow="ellipsis")
+        yield line
 
 
 @dataclass
@@ -103,10 +114,6 @@ class ReplyBlock:
 
 class TranscriptView(VerticalScroll, can_focus=False):
     """One reflowable widget per entry, anchored until the analyst scrolls up."""
-
-    @property
-    def width(self) -> int:
-        return self.scrollable_content_region.width or self.app.size.width
 
     def on_mount(self) -> None:
         self.anchor()

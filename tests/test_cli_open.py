@@ -9,7 +9,7 @@ import httpx
 import pytest
 from fake_containers import FakeContainerCli
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
-from fake_terminal import PanelOutput, scripted_input
+from fake_terminal import PanelOutput, Script
 from rich.console import Console
 from test_adapters_dns import RESOLVER, replay_fixtures
 from test_container_runner import FOUND_WWW, REGISTRY_FIXTURES
@@ -93,11 +93,11 @@ def test_vante_open_runs_scripted_session_and_defaults_to_only_investigation(
 
     buf = io.StringIO()
     console = Console(file=buf, width=120, no_color=True, highlight=False)
-    with scripted_input() as pipe:
-        monkeypatch.setattr("vante.session.run_app", pipe.drive(PanelOutput(), console))
-        pipe.send_text("/leads\n/status\n/quit\n")
-        # Omit investigation name: defaults to the project's only investigation.
-        result = runner.invoke(app, ["open"])
+    pipe = Script()
+    monkeypatch.setattr("vante.session.run_app", pipe.drive(PanelOutput(), console))
+    pipe.send_text("/leads\n/status\n/quit\n")
+    # Omit investigation name: defaults to the project's only investigation.
+    result = runner.invoke(app, ["open"])
 
     assert result.exit_code == 0, result.output
     out = buf.getvalue()
@@ -109,10 +109,10 @@ def test_vante_open_runs_scripted_session_and_defaults_to_only_investigation(
     # Also verify explicit investigation name works and approves/runs a lead.
     buf2 = io.StringIO()
     console2 = Console(file=buf2, width=120, no_color=True, highlight=False)
-    with scripted_input() as pipe2:
-        monkeypatch.setattr("vante.session.run_app", pipe2.drive(PanelOutput(), console2))
-        pipe2.send_text("/run infra-mapper e1\n/quit\ny\n")
-        result2 = runner.invoke(app, ["open", "acme"])
+    pipe2 = Script()
+    monkeypatch.setattr("vante.session.run_app", pipe2.drive(PanelOutput(), console2))
+    pipe2.send_text("/run infra-mapper e1\n/quit\ny\n")
+    result2 = runner.invoke(app, ["open", "acme"])
 
     assert result2.exit_code == 0, result2.output
     assert "l2" in buf2.getvalue()
