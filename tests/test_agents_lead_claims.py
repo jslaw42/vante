@@ -199,7 +199,7 @@ async def test_an_existing_hard_identifier_is_reused_not_claimed(
 
     assert json.loads(tool_results(fake, 1)[0]) == {
         "entity": "e1",
-        "asserts": "domain: Example.COM",
+        "asserts": "domain: example.com",
     }
     assert [c.asserts for c in claims] == [
         Entity(type=EntityType.PERSON, value="Jane Doe"),
@@ -236,6 +236,9 @@ async def test_a_relation_that_is_already_a_fact_is_reused_not_claimed(
 @pytest.mark.parametrize(
     ("call", "problem"),
     [
+        (entity("domain", "example.com", evidence=["v999"]), "v999"),
+        (entity("domain", "example.com", cites_message=False), "cite"),
+        (entity("domain", "example.com", rationale="   "), "rationale"),
         (entity("email", "not an email"), "invalid email"),
         (entity("person", "Jane Doe", cites_message=False), "cite"),
         (entity("person", "Jane Doe", evidence=["v999"]), "v999"),

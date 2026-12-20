@@ -150,12 +150,6 @@ class ClaimProposals:
         except ValueError as error:
             raise _tool_error(f"invalid {type.value} {value!r}: {error}") from None
         key = self._key(tool_call_id)
-        retried = await self._store.proposed_claim(self._investigation, key) is not None
-        if not retried and asserts.type in HARD_IDENTIFIER_TYPES:
-            known = await self._store.find_entities(asserts.type, asserts.value)
-            if len(known) == 1:
-                fact = known[0]
-                return _payload({"entity": str(fact.id), "asserts": short_assertion(asserts)})
         return await self._propose(asserts, key, confidence, rationale, evidence, cites_message)
 
     async def _propose_relation(
@@ -171,10 +165,6 @@ class ClaimProposals:
     ) -> str:
         asserts = Relation(type, _endpoint(source), _endpoint(target))
         key = self._key(tool_call_id)
-        if await self._store.proposed_claim(self._investigation, key) is None:
-            fact = await self._fact(asserts)
-            if fact is not None:
-                return _payload({"relation": fact})
         return await self._propose(asserts, key, confidence, rationale, evidence, cites_message)
 
     async def _propose(
@@ -189,8 +179,17 @@ class ClaimProposals:
         cited = [_evidence_id(raw) for raw in evidence or ()]
         if not cited and not cites_message:
             raise _tool_error("cite the analyst's message, existing evidence IDs or both")
+        if not rationale.strip():
+            raise _tool_error("a claim's rationale must not be blank")
         reply = self._current()
         try:
+            if await self._store.proposed_claim(self._investigation, key) is None:
+                existing = await self._existing_fact(asserts)
+                if existing is not None:
+                    # No proposal will be written, so check the citations here as well.
+                    for evidence_id in cited:
+                        await self._store.get_evidence(evidence_id)
+                    return existing
             async with self._store.write() as tx:
                 if cites_message:
                     message = await tx.record_analyst_message(
@@ -218,6 +217,18 @@ class ClaimProposals:
                 "asserts": short_assertion(claim.asserts),
             }
         )
+
+    async def _existing_fact(self, asserts: Entity | Relation) -> str | None:
+        if isinstance(asserts, Relation):
+            relation = await self._fact(asserts)
+            return _payload({"relation": relation}) if relation is not None else None
+        if asserts.type not in HARD_IDENTIFIER_TYPES:
+            return None
+        known = await self._store.find_entities(asserts.type, asserts.value)
+        if len(known) != 1:
+            return None
+        fact = known[0]
+        return _payload({"entity": str(fact.id), "asserts": f"{fact.type.value}: {fact.value}"})
 
     async def _fact(self, relation: Relation) -> str | None:
         """The stored relation `relation` already is, if both endpoints are entities."""

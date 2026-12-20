@@ -98,7 +98,7 @@ class Transaction:
         )
 
     async def record_analyst_message(self, investigation: str, *, key: str, text: str) -> VanteId:
-        """Store an analyst's chat message as analyst input and return its evidence ID.
+        """Store a supporting message as analyst input and return its evidence ID.
 
         `key` identifies the message within `investigation`, such as its ID in the
         lead agent's thread: recording it again returns the same evidence, and the

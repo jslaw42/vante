@@ -33,6 +33,9 @@ An identifier for one claim proposal within its **originating investigation**. R
 **Equivalent claim**:
 The same assertion on exactly the same evidence. Compare hard identifiers by normalized key and relations by their endpoints and type. Attributes must match. Only a retry can identify a soft entity claim, since one message may mention two people with the same name.
 
+**Message key**:
+A stable identifier for an analyst message within an investigation. Claims that cite the same message share its evidence record.
+
 **Supporting message**:
 An analyst's chat message that a proposed **claim** cites. It is stored once as analyst input evidence, however many claims cite it. A message no claim cites is not stored as evidence.
 
