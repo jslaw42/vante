@@ -12,7 +12,7 @@ import httpx
 import keyring
 import pytest
 from fake_containers import FakeContainerCli
-from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn, graph_result
 from fake_provider import FakeEndpoint
 from fake_terminal import create_pipe_input
 from rich.console import Console
@@ -169,8 +169,7 @@ def supervised_loop(
     assert f"● {SUMMARY}" in out.splitlines()
     result = agent.calls[-1].messages[-1]
     assert result.type == "tool"
-    data = result.text.removeprefix("<untrusted_data>").removesuffix("</untrusted_data>")
-    assert json.loads(data)["entities"][0] == {
+    assert graph_result(result)["entities"][0] == {
         "id": "e2",
         "type": "ip",
         "value": "192.0.2.1",

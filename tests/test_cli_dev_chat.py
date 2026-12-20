@@ -1,13 +1,12 @@
 """The hidden `vante dev chat <investigation> "<text>"` CLI command: one lead-agent chat turn."""
 
 import asyncio
-import json
 import os
 from pathlib import Path
 
 import pytest
 from fake_containers import FakeContainerCli
-from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn, graph_result
 from langchain_core.messages import ToolMessage
 from test_container_runner import REGISTRY_FIXTURES
 from typer.testing import CliRunner
@@ -103,8 +102,7 @@ def test_dev_chat_runs_one_turn_with_tools_proposes_lead_and_records_usage(
     # Verify find_entities actually succeeded and returned e1 in the ToolMessage.
     tool_msgs = [m for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
     assert len(tool_msgs) == 1
-    data = tool_msgs[0].text.removeprefix("<untrusted_data>").removesuffix("</untrusted_data>")
-    payload = json.loads(data)
+    payload = graph_result(tool_msgs[0])
     assert payload["entities"][0]["id"] == "e1"
     assert payload["entities"][0]["value"] == "example.com"
 

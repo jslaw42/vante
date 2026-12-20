@@ -90,7 +90,7 @@ async def propose_lead(
     scope: Scope,
     proposed_by: Actor,
     depth: int,
-    policy: AutoApprovePolicy,
+    policy: AutoApprovePolicy = AutoApprovePolicy.OFF,
     allow_active: bool = False,
 ) -> Lead:
     """Create a proposed lead and, if `policy` approves it, approve it as `auto_approve`.

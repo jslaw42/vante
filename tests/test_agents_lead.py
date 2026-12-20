@@ -10,7 +10,7 @@ from typing import Any, override
 
 import pytest
 from fake_containers import FakeContainerCli
-from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn, graph_result
 from fake_provider import FakeEndpoint, Reply, Status
 from fake_provider import ToolCall as ProviderToolCall
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
@@ -193,12 +193,7 @@ async def test_chat_turn_calls_graph_tool_streams_reply_records_usage_and_builds
     # The graph tool call succeeded and returned the entity record in a ToolMessage.
     tool_msgs = [m for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
     assert len(tool_msgs) == 1
-    content = str(tool_msgs[0].content)
-    assert content.startswith("<untrusted_data>")
-    assert content.endswith("</untrusted_data>")
-    tool_payload = json.loads(
-        content.removeprefix("<untrusted_data>").removesuffix("</untrusted_data>")
-    )
+    tool_payload = graph_result(tool_msgs[0])
     assert tool_payload["entities"][0]["id"] == "e1"
     assert tool_payload["entities"][0]["type"] == "domain"
     assert tool_payload["entities"][0]["value"] == "example.com"
@@ -621,6 +616,9 @@ async def test_chat_turn_delivers_pending_reports_before_answering(
     # Report callback fired before chat text streamed.
     assert events[0] == "report:Delivered l1: found MX mail.example.com."
     assert events[1] == "text:The new finding is MX mail.example.com from l1."
+    replayed = next(m for m in fake.calls[2].messages if isinstance(m, HumanMessage))
+    assert "<untrusted_data>### Lead l1" in replayed.text
+    assert replayed.text.endswith("DNS returned MX mail.example.com.</untrusted_data>")
     # The chat call's system prompt already contains the updated brief.
     chat_system = str(fake.calls[2].messages[0].content)
     assert "Updated brief: example.com has MX mail.example.com." in chat_system
