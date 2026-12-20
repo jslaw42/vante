@@ -110,6 +110,7 @@ from vante.store import (
 )
 from vante.tools import format_size
 from vante.transcript import Reply, analyst_message, reply_block
+from vante.usage import PARTIAL_NOTE, UsageTotals, by_model, by_role, totals
 
 HISTORY_NAME = ".history"
 """Per-investigation REPL history filename under `<project>/investigations/<name>/`."""
@@ -149,6 +150,11 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
     ("/jobs", "/jobs [<lead-id>]", "List jobs or show progress and evidence for one lead"),
     ("/cancel", "/cancel <l-id>", "Cancel a running job and return its lead to approved"),
     ("/entity", "/entity <e-id>", "Show an entity's details, relations and evidence"),
+    (
+        "/usage",
+        "/usage [models|<l-id>]",
+        "Show LLM calls and tokens by role, by endpoint and model, or for one lead",
+    ),
     (
         "/status",
         "/status",
@@ -244,6 +250,12 @@ class VanteCompleter(Completer):
             yield from self._complete_ids(word, include_entities=False, include_leads=True)
             return
 
+        if command == "/usage" and arg_index == 0:
+            if "models".startswith(word.lower()):
+                yield Completion("models", start_position=-len(word))
+            yield from self._complete_ids(word, include_entities=False, include_leads=True)
+            return
+
         if command == "/cancel" and arg_index == 0:
             for lid in self.snapshot.active_lead_ids:
                 if lid.startswith(word.lower()):
@@ -336,6 +348,17 @@ def _parse_single_entity_id(text: str) -> VanteId:
     return parsed
 
 
+def _usage_line(sums: UsageTotals) -> str:
+    """The investigation's cumulative LLM usage across sessions, on one `/status` line."""
+    if not sums.calls:
+        return "LLM usage: none recorded"
+    calls = "1 call" if sums.calls == 1 else f"{sums.calls:,} calls"
+    return (
+        f"LLM usage: {calls} · input {sums.input} · output {sums.output} · "
+        f"total {sums.total} tokens · /usage for details"
+    )
+
+
 def _redact(text: str) -> str:
     return process_redactor().redact_text(text)
 
@@ -407,6 +430,7 @@ class Session:
             "/cancel": self._cmd_cancel,
             "/entity": self._cmd_entity,
             "/status": self._cmd_status,
+            "/usage": self._cmd_usage,
             "/help": self._cmd_help,
             "/quit": self._cmd_quit,
         }
@@ -1276,6 +1300,7 @@ class Session:
         self._show_brief(inv, seeds)
         self._show_specialists()
         self._show_lead_counts(leads)
+        self.echo(_usage_line(totals(await self.store.list_usage(self.investigation))))
         active = self.dispatcher.active_leads()
         if active:
             ids = ", ".join(str(lid) for lid in active)
@@ -1283,6 +1308,60 @@ class Session:
         else:
             self.echo("Active jobs: none")
         return True
+
+    async def _cmd_usage(self, args: list[str]) -> bool:
+        if len(args) > 1:
+            self.echo("Usage: /usage [models|<lead-id>]", style="red")
+            return True
+        if args and args[0].lower() != "models":
+            lead = await self._lead_in_investigation(args[0])
+            if lead is None:
+                return True
+            records = await self.store.list_usage(self.investigation, lead=lead.id)
+            if not records:
+                self.echo(f"No LLM usage recorded for {lead.id}.")
+                return True
+            self.echo(f"Usage for {lead.id} · {lead.specialist}", style="bold")
+            rows = [([role], sums) for role, sums in by_role(records)]
+            self._print_usage(["Role"], rows, totals(records))
+            return True
+        records = await self.store.list_usage(self.investigation)
+        if not records:
+            self.echo("No LLM usage recorded for this investigation.")
+            return True
+        if args:
+            models = [
+                ([key.endpoint, key.model, key.reported_model], sums)
+                for key, sums in by_model(records)
+            ]
+            self._print_usage(["Endpoint", "Model", "Reported model"], models, totals(records))
+            return True
+        rows = [([role], sums) for role, sums in by_role(records)]
+        self._print_usage(["Role"], rows, totals(records))
+        return True
+
+    def _print_usage(
+        self, labels: list[str], rows: list[tuple[list[str], UsageTotals]], total: UsageTotals
+    ) -> None:
+        """A table of calls and tokens with one row per group and a total row."""
+        table = Table(show_edge=False)
+        for label in labels:
+            table.add_column(label)
+        for column in ("Calls", "Input", "Output", "Total"):
+            table.add_column(column, justify="right")
+
+        def cells(sums: UsageTotals) -> list[Text]:
+            counts = (sums.input, sums.output, sums.total)
+            return [Text(f"{sums.calls:,}"), *(Text(str(count)) for count in counts)]
+
+        for names, sums in rows:
+            table.add_row(*(Text(_redact(name)) for name in names), *cells(sums))
+        table.add_section()
+        padding = [Text("")] * (len(labels) - 1)
+        table.add_row(Text("Total", style="bold"), *padding, *cells(total))
+        self.print(table)
+        if total.partial:
+            self.echo(PARTIAL_NOTE, style="dim")
 
     async def _cmd_help(self, args: list[str]) -> bool:
         if args:
