@@ -45,6 +45,7 @@ from datetime import datetime
 from pathlib import Path
 
 from vante.adapters.base import AdapterManifest, InputEntity, redact_url
+from vante.redaction import Redactor
 from vante.schema import (
     CONTRACT_VERSION,
     ArtifactRecord,
@@ -140,7 +141,7 @@ class AdapterRunSummary:
     `new_entities` were created by the run. `merged_entities` already existed:
     a hard identifier the run returned was merged into them. Both are in the
     order the run first returned them. `claims` are the claims it proposed,
-    claimed entities first, then claimed relations.
+    including identity conflicts between registry matches.
     """
 
     evidence: VanteId
@@ -173,7 +174,7 @@ async def ingest(
     its writes commit or roll back with the run's. Ingest itself proposes no leads.
     """
     try:
-        batch = _Batch(run)
+        batch = _Batch(run, store.redactor)
         async with aclosing(_numbered(records)) as numbered:
             async for line, record in numbered:
                 batch.add(line, record)
@@ -233,6 +234,7 @@ class _Batch:
     """One adapter run's records: checked as they are added, then written together."""
 
     run: AdapterRunMetadata
+    redactor: Redactor
     header: HeaderRecord | None = None
     outcomes: dict[VanteId, SubjectOutcomeRecord] = field(default_factory=dict)
     refs: dict[str, _Ref] = field(default_factory=dict)
@@ -293,6 +295,15 @@ class _Batch:
             )
 
     def _define(self, line: int, entity: EntityRecord, *, claimed: bool) -> None:
+        if entity.type in (EntityType.PLATFORM, EntityType.ACCOUNT) or entity.identifiers:
+            # Case folding can hide an echoed secret from the store's redactor.
+            values = (
+                (*entity.identifiers, *entity.normalized_identifiers)
+                if entity.identifiers
+                else (entity.value, entity.normalized_key or "")
+            )
+            if any(self.redactor.redact_text(v) != v for v in values):
+                raise IngestError(line, "an identifier contains a configured secret")
         if entity.ref in self.refs:
             raise IngestError(
                 line,
@@ -485,8 +496,18 @@ class _Writer:
     async def claim(
         self, claim: ClaimRecord, asserts: EntityRecord | ClaimedRelationRecord
     ) -> None:
+        assertion = (
+            _entity(asserts) if isinstance(asserts, EntityRecord) else self.relation(asserts)
+        )
+        if (
+            isinstance(assertion, Relation)
+            and assertion.type is RelationType.SAME_AS
+            and assertion.source == assertion.target
+        ):
+            # Two distinct refs can now resolve to one registry owner.
+            return
         proposed = await self._tx.propose_claim(
-            _entity(asserts) if isinstance(asserts, EntityRecord) else self.relation(asserts),
+            assertion,
             investigation=self._investigation,
             confidence=claim.confidence,
             rationale=claim.rationale,

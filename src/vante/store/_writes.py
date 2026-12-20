@@ -297,7 +297,8 @@ def upsert_registry_entity(
     conn: sqlite3.Connection, record: EntityRecord, evidence: VanteId, redactor: Redactor
 ) -> tuple[StoredEntity, tuple[VanteId, ...]]:
     """One authority can link records, but only the analyst can combine existing owners."""
-    if any(redactor.redact_text(i) != i for i in record.identifiers):
+    identifiers = record.normalized_identifiers
+    if any(redactor.redact_text(i) != i for i in (*record.identifiers, *identifiers)):
         raise StoreError("registry identifier contains a configured secret")
     matches = conn.execute(
         """
@@ -306,7 +307,7 @@ def upsert_registry_entity(
         WHERE r.type = ? AND r.identifier IN (SELECT value FROM json_each(?))
         ORDER BY e.id
         """,
-        (record.type.value, json.dumps(record.identifiers)),
+        (record.type.value, json.dumps(identifiers)),
     ).fetchall()
     stored = upsert_entity(
         conn, record, [evidence], redactor, existing=matches[0] if matches else None
@@ -314,7 +315,7 @@ def upsert_registry_entity(
     conn.executemany(
         """INSERT INTO registry_identifiers (type, identifier, entity_id) VALUES (?, ?, ?)
            ON CONFLICT(type, identifier) DO NOTHING""",
-        [(record.type.value, i, stored.id.number) for i in record.identifiers],
+        [(record.type.value, i, stored.id.number) for i in identifiers],
     )
     return _rows.entity(conn, stored.id.number), tuple(
         VanteId(IdKind.ENTITY, r["id"]) for r in matches[1:]

@@ -294,7 +294,7 @@ An adapter that runs an external tool (for example maigret or subfinder) inside 
 _Avoid_: Docker tool, tool image
 
 **Adapter contract**:
-The versioned record format every adapter returns: entities, relations, claims and artifacts in vante's schema, preceded by a header naming the contract version and the adapter.
+The versioned record format every adapter returns: entities, relations, claims, subject outcomes and artifacts in vante's schema, preceded by a header naming the contract version and the adapter.
 _Avoid_: Output format, protocol, API
 
 **Adapter run**:

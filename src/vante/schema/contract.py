@@ -31,7 +31,7 @@ and output.
 
 import json
 import re
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -40,14 +40,20 @@ from pydantic import (
     JsonValue,
     PlainSerializer,
     PlainValidator,
+    PrivateAttr,
     TypeAdapter,
-    ValidationInfo,
     WithJsonSchema,
     field_validator,
+    model_validator,
 )
 from pydantic.json_schema import JsonSchemaMode
 
-from vante.schema.entities import Entity, EntityType, normalize_registry_identifier
+from vante.schema.entities import (
+    REGISTRY_IDENTIFIER_PATTERN,
+    Entity,
+    EntityType,
+    normalize_registry_identifier,
+)
 from vante.schema.ids import IdKind, VanteId
 from vante.schema.relations import RelationType
 
@@ -116,16 +122,25 @@ class EntityRecord(Entity, _EntityRecordHead):
     computes the `normalized_key`, adapters don't send it.
     """
 
-    identifiers: tuple[
-        Annotated[str, Field(pattern=r"^(lei|gb-coh|gb-coh-officer|rir-org):.+$")], ...
-    ] = Field(default=(), exclude_if=lambda ids: not ids)
+    identifiers: tuple[Annotated[str, Field(pattern=REGISTRY_IDENTIFIER_PATTERN)], ...] = Field(
+        default=(), exclude_if=lambda ids: not ids
+    )
 
-    @field_validator("identifiers")
-    @classmethod
-    def _registry_ids(cls, values: tuple[str, ...], info: ValidationInfo) -> tuple[str, ...]:
-        if values and info.data.get("type") not in (EntityType.PERSON, EntityType.ORGANIZATION):
+    _normalized_identifiers: tuple[str, ...] = PrivateAttr(default=())
+
+    @model_validator(mode="after")
+    def _registry_ids(self) -> Self:
+        if self.identifiers and self.type not in (EntityType.PERSON, EntityType.ORGANIZATION):
             raise ValueError("only a Person or Organization can carry registry identifiers")
-        return tuple(dict.fromkeys(map(normalize_registry_identifier, values)))
+        self._normalized_identifiers = tuple(
+            dict.fromkeys(map(normalize_registry_identifier, self.identifiers))
+        )
+        return self
+
+    @property
+    def normalized_identifiers(self) -> tuple[str, ...]:
+        """Registry keys for matching. Preserve the originals for redaction."""
+        return self._normalized_identifiers
 
 
 def _parse_entity_id(value: object) -> VanteId:

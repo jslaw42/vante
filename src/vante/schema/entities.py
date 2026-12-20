@@ -38,7 +38,7 @@ class EntityType(StrEnum):
     - `person`: a human's name. Soft.
     - `organization`: a company, agency or group's name. Soft.
     - `username`: a bare handle without a platform, e.g. `jdoe`.
-    - `platform`: the stable service name, e.g. `twitter`.
+    - `platform`: the stable platform name, e.g. `twitter`.
     - `account`: one platform's account as `<platform>:<account ID>`, e.g. `github:12345`.
     - `email`: an email address.
     - `phone`: a phone number in E.164 form, e.g. `+14155550123`.
@@ -293,30 +293,39 @@ PLATFORM_DISPLAY_NAMES = {"twitter": "X", "github": "GitHub"}
 
 
 def normalize_platform(value: str) -> str:
-    """Map service aliases to stable names, retaining unknown instance names."""
+    """Map platform aliases to stable names, retaining unknown instance names."""
     name = value.strip()
     if not name.isascii() or not _PLATFORM.fullmatch(name.lower()):
         raise InvalidIdentifierError(f"not a platform name: {value!r}")
     return _PLATFORM_ALIASES.get(name.lower(), name.lower())
 
 
+def _company_number(value: str) -> str:
+    return value.zfill(8) if value.isdigit() else value.upper()
+
+
+def _rir_org(value: str) -> str:
+    rir, _, handle = value.partition(":")
+    return f"{rir.lower()}:{handle.upper()}"
+
+
+# Each scheme supplies the accepted value format and its canonical form (ADR-0035).
+_REGISTRY_SCHEMES: dict[str, tuple[str, Callable[[str], str]]] = {
+    "lei": (r"[a-zA-Z0-9]{18}[0-9]{2}", str.upper),
+    "gb-coh": (r"[0-9]{1,8}|[a-zA-Z0-9]{8}", _company_number),
+    "gb-coh-officer": (r"[a-zA-Z0-9_-]+", str),  # Opaque, case-sensitive ID.
+    "rir-org": (r"[A-Za-z]+:[A-Za-z0-9_.-]+", _rir_org),
+}
+REGISTRY_IDENTIFIER_PATTERN = rf"^({'|'.join(_REGISTRY_SCHEMES)}):.+$"
+
+
 def normalize_registry_identifier(identifier: str) -> str:
-    """Canonical scheme:value (ADR-0035). Officer IDs are opaque and case sensitive."""
+    """Canonical scheme:value for a Person or Organization."""
     scheme, _, value = identifier.strip().partition(":")
-    if scheme == "lei" and re.fullmatch(r"[a-zA-Z0-9]{18}[0-9]{2}", value):
-        return f"lei:{value.upper()}"
-    if scheme == "gb-coh":
-        if re.fullmatch(r"[0-9]{1,8}", value):
-            return f"gb-coh:{value.zfill(8)}"
-        if re.fullmatch(r"[a-zA-Z0-9]{8}", value):
-            return f"gb-coh:{value.upper()}"
-    if scheme == "gb-coh-officer" and re.fullmatch(r"[a-zA-Z0-9_-]+", value):
-        return f"gb-coh-officer:{value}"
-    if scheme == "rir-org":
-        rir, _, handle = value.partition(":")
-        if re.fullmatch(r"[A-Za-z]+", rir) and re.fullmatch(r"[A-Za-z0-9_.-]+", handle):
-            return f"rir-org:{rir.lower()}:{handle.upper()}"
-    raise InvalidIdentifierError(f"invalid registry identifier: {identifier!r}")
+    rule = _REGISTRY_SCHEMES.get(scheme)
+    if rule is None or not re.fullmatch(rule[0], value):
+        raise InvalidIdentifierError(f"invalid registry identifier: {identifier!r}")
+    return f"{scheme}:{rule[1](value)}"
 
 
 def normalize_account(value: str) -> str:

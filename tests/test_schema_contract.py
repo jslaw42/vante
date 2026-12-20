@@ -252,7 +252,7 @@ def test_registry_identifiers_are_normalized_by_scheme() -> None:
         '"gb-coh-officer:Ab_c-3","rir-org:ARIN:abc-1"]}'
     )
     assert isinstance(entity, EntityRecord)
-    assert entity.identifiers == (
+    assert entity.normalized_identifiers == (
         "lei:5493001KJTIIGC8Y1R12",
         "gb-coh:00000123",
         "gb-coh:SC123456",
