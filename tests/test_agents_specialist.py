@@ -475,13 +475,19 @@ async def test_step_limit_fails_with_step_limit(
     assert len(usage) == 2
 
 
-async def test_run_adapter_reports_completed_failed_and_unattempted_subjects(
-    project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    sentinel_value = "secret-token-987654"
+@pytest.fixture
+def config_with_key(project: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Config, str]:
+    sentinel_value = "super-secret-api-key-987654"
     monkeypatch.setenv("VANTE_KEYS__DUMMY", sentinel_value)
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
     sync_redactor(config)
+    return config, sentinel_value
+
+
+async def test_run_adapter_reports_completed_failed_and_unattempted_subjects(
+    project: Path, monkeypatch: pytest.MonkeyPatch, config_with_key: tuple[Config, str]
+) -> None:
+    config, sentinel_value = config_with_key
     attempted: list[VanteId] = []
 
     class SingleDomain:
@@ -548,12 +554,9 @@ async def test_run_adapter_reports_completed_failed_and_unattempted_subjects(
 
 
 async def test_adapter_failure_redacts_secrets_and_giving_up_fails_lead(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    project: Path, monkeypatch: pytest.MonkeyPatch, config_with_key: tuple[Config, str]
 ) -> None:
-    sentinel_value = "super-secret-api-key-987654"
-    monkeypatch.setenv("VANTE_KEYS__DUMMY", sentinel_value)
-    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
-    sync_redactor(config)
+    config, sentinel_value = config_with_key
 
     fake = ScriptedChatModel(
         script=[
