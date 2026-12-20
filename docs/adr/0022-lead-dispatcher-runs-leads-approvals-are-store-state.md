@@ -1,5 +1,7 @@
 # A deterministic lead dispatcher runs leads; approvals are lead state in the store
 
+> Financial provisions superseded by [ADR-0030](0030-token-usage-and-external-billing.md).
+
 This records how ADR-0006 and ADR-0007 are carried out on LangGraph (ADR-0005).
 
 **The lead dispatcher** is plain code with no LLM, and it is the only thing that runs leads. It picks up *approved* leads, respects the concurrency caps (`concurrency.specialists`, default 3, and `concurrency.containers`, default 4) and starts each lead as a job: the lead's specialist runs as a LangGraph subgraph on the lead's subjects. When the job ends, the dispatcher marks the lead *done* with the specialist's report or *failed* with the error.

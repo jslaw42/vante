@@ -1,5 +1,7 @@
 # Reserve against both budgets before billable work
 
+> Superseded by [ADR-0030](0030-token-usage-and-external-billing.md).
+
 Three specialists can each see $0.05 left and each start a $0.04 call. Charging only after a response would let them spend $0.12. Instead, the store admits one operation at a time in a short transaction. The calls themselves still run concurrently.
 
 **One reservation, two checks.** Before dispatch, reserve an upper bound on one attempt's cost if it fits both the investigation's and, where applicable, the lead's available budget. Count the same amount against both, not twice against the investigation. A lead's estimated cost is a forecast for approval, never permission to spend. Missing prices or bounds block billable work under a cap. A cap applies to costs at vante's recorded rates, not to an external invoice it cannot observe.
