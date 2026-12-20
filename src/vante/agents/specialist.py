@@ -50,6 +50,7 @@ from vante.adapters.base import AdapterRunError, RunnerError
 from vante.adapters.registry import Registry, bundled_registry
 from vante.agent_tools import MAX_CITED_IDS, AgentTools
 from vante.agents._runtime import (
+    ask_model,
     context_limit_advice,
     finish_shielded,
     has_dangling_tool_calls,
@@ -199,7 +200,9 @@ async def run_specialist(
             SystemMessage(content=system_prompt),
             *state.messages,
         ]
-        response = await model.ainvoke(prompt_messages)
+        response = await ask_model(model, prompt_messages)
+        if response is None:
+            raise RuntimeError("the specialist's model returned no response")
         # The provider has charged for the call, so a cancellation must not lose its row.
         await record_llm_usage(
             store,

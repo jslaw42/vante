@@ -8,6 +8,11 @@ so key resolution, headers, redirects and the direct-or-proxied route all stay r
 
 `install` makes every chat model and probe that is built without an explicit ``network``
 connect here, which is what CLI tests need.
+
+Each chat completion request takes the next answer from the endpoint's script: a `Reply`, an
+HTTP error (`Status`) or no answer at all (`Hang`). A `Reply` can also break off part-way
+(`Reply.drop_after`), and the proxy can refuse the next connections (``proxy.refusals``), so
+tests can count the attempts a client makes.
 """
 
 import json
@@ -18,7 +23,7 @@ from typing import Any
 import httpcore2
 import httpx
 import pytest
-from fake_proxy import FakeProxy
+from fake_proxy import FAILURE, FakeProxy
 
 from vante import llm_transport
 
@@ -42,11 +47,35 @@ class Reply:
     chunks: Sequence[str] | None = None
     """How a streamed answer splits `text`; one chunk per character when `None`."""
     model: str | None = None
-    """The model the endpoint says answered; the requested one when `None`."""
+    """The model the endpoint says answered; the requested one when `None`, none at all when
+    empty."""
     usage: dict[str, int] | None = field(
         default_factory=lambda: {"prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5}
     )
     """The token usage the endpoint reports, or `None` for an endpoint that reports none."""
+    finish_reason: str | None = None
+    """Why the answer ends, ``length`` for a model that hit its output limit; ``tool_calls``
+    or ``stop`` when `None`."""
+    drop_after: int | None = None
+    """Close the connection after this many server-sent events of a streamed answer (half
+    the body of a complete one), before the answer is complete; `None` sends it all."""
+
+
+@dataclass(frozen=True)
+class Status:
+    """An HTTP error the endpoint answers one chat completion with."""
+
+    code: int
+    retry_after: str | None = None
+    """The Retry-After header it sends, if any."""
+
+
+@dataclass(frozen=True)
+class Hang:
+    """The endpoint receives one chat completion request and never answers it."""
+
+
+type Answer = Reply | Status | Hang
 
 
 @dataclass
@@ -58,7 +87,7 @@ class FakeEndpoint:
     for that status; `redirect_to` answers every request with a redirect there instead.
     """
 
-    replies: list[Reply] = field(default_factory=lambda: [Reply()])
+    replies: Sequence[Answer] = field(default_factory=lambda: [Reply()])
     chat_status: int = 200
     models_status: int = 200
     redirect_to: str | None = None
@@ -110,14 +139,34 @@ class FakeEndpoint:
             body = json.loads(request.content)
             count = len(self.chat_requests())
             reply = self.replies[min(count - 1, len(self.replies) - 1)]
+            if isinstance(reply, Status):
+                return _error(reply.code, retry_after=reply.retry_after)
+            if isinstance(reply, Hang):
+                return httpx.Response(200, extensions={FAILURE: "hang"})
             if body.get("stream"):
                 include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
+                events = list(_sse(body["model"], reply, include_usage=include_usage))
+                if reply.drop_after is not None:
+                    return httpx.Response(
+                        200,
+                        headers={"content-type": "text/event-stream"},
+                        content="".join(events[: reply.drop_after]),
+                        extensions={FAILURE: "drop"},
+                    )
+                return httpx.Response(
+                    200, headers={"content-type": "text/event-stream"}, content="".join(events)
+                )
+            completion = json.dumps(_completion(body["model"], reply)).encode()
+            if reply.drop_after is not None:
                 return httpx.Response(
                     200,
-                    headers={"content-type": "text/event-stream"},
-                    content="".join(_sse(body["model"], reply, include_usage=include_usage)),
+                    headers={"content-type": "application/json"},
+                    content=completion[: len(completion) // 2],
+                    extensions={FAILURE: "drop"},
                 )
-            return httpx.Response(200, json=_completion(body["model"], reply))
+            return httpx.Response(
+                200, headers={"content-type": "application/json"}, content=completion
+            )
         return _error(404)
 
 
@@ -128,14 +177,24 @@ _ERRORS = {
     404: ("not_found", "Not found."),
     429: ("rate_limit_exceeded", "Rate limit reached."),
     500: ("server_error", "The server had an error while processing your request."),
+    503: ("overloaded", "The server is overloaded. Please try again later."),
 }
 
 
-def _error(status: int) -> httpx.Response:
+def _error(status: int, *, retry_after: str | None = None) -> httpx.Response:
     code, message = _ERRORS.get(status, ("server_error", "Something went wrong."))
+    headers = {"retry-after": retry_after} if retry_after is not None else {}
     return httpx.Response(
-        status, json={"error": {"message": message, "type": code, "param": None, "code": code}}
+        status,
+        headers=headers,
+        json={"error": {"message": message, "type": code, "param": None, "code": code}},
     )
+
+
+def _finish_reason(reply: Reply) -> str:
+    if reply.finish_reason is not None:
+        return reply.finish_reason
+    return "tool_calls" if reply.tool_calls else "stop"
 
 
 def _completion(model: str, reply: Reply) -> dict[str, Any]:
@@ -153,31 +212,40 @@ def _completion(model: str, reply: Reply) -> dict[str, Any]:
         "id": "chatcmpl-fake",
         "object": "chat.completion",
         "created": 0,
-        "model": reply.model or model,
+        "model": _answered(model, reply),
         "choices": [
             {
                 "index": 0,
                 "message": message,
-                "finish_reason": "tool_calls" if reply.tool_calls else "stop",
+                "finish_reason": _finish_reason(reply),
             }
         ],
     }
     if reply.usage is not None:
         completion["usage"] = reply.usage
+    if completion["model"] is None:
+        del completion["model"]
     return completion
 
 
+def _answered(model: str, reply: Reply) -> str | None:
+    if reply.model is None:
+        return model
+    return reply.model or None
+
+
 def _sse(model: str, reply: Reply, *, include_usage: bool) -> Iterator[str]:
-    answered = reply.model or model
+    answered = _answered(model, reply)
 
     def chunk(delta: dict[str, Any], finish: str | None = None) -> str:
-        data = {
+        data: dict[str, Any] = {
             "id": "chatcmpl-fake",
             "object": "chat.completion.chunk",
             "created": 0,
-            "model": answered,
             "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
         }
+        if answered is not None:
+            data["model"] = answered
         return f"data: {json.dumps(data)}\n\n"
 
     yield chunk({"role": "assistant", "content": ""})
@@ -202,15 +270,16 @@ def _sse(model: str, reply: Reply, *, include_usage: bool) -> Iterator[str]:
         yield chunk(
             {"tool_calls": [{"index": index, "function": {"arguments": call.arguments[half:]}}]}
         )
-    yield chunk({}, "tool_calls" if reply.tool_calls else "stop")
+    yield chunk({}, _finish_reason(reply))
     if include_usage and reply.usage is not None:
-        usage = {
+        usage: dict[str, Any] = {
             "id": "chatcmpl-fake",
             "object": "chat.completion.chunk",
             "created": 0,
-            "model": answered,
             "choices": [],
             "usage": reply.usage,
         }
+        if answered is not None:
+            usage["model"] = answered
         yield f"data: {json.dumps(usage)}\n\n"
     yield "data: [DONE]\n\n"

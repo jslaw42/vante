@@ -1420,8 +1420,17 @@ async def test_reports_wait_for_foreground_chat_and_print_once(
             return await super()._agenerate(*args, **kwargs)
 
     class ChatModel(ScriptedChatModel):
+        chatted: bool = False
+
         @override
         async def _astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[ChatGenerationChunk]:
+            if self.chatted:  # the report turn: its scripted answer, in one chunk
+                result = await self._agenerate(*args, **kwargs)
+                yield ChatGenerationChunk(
+                    message=AIMessageChunk(content=result.generations[0].message.content)
+                )
+                return
+            self.chatted = True
             yield ChatGenerationChunk(message=AIMessageChunk(content="Chat "))
             streaming.set()
             await finished.wait()

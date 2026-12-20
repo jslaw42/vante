@@ -72,6 +72,14 @@ def user_state_in_tmp(
 
 
 @pytest.fixture(autouse=True)
+def no_wait_between_llm_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retried LLM requests go again at once, so retry tests don't sleep."""
+    from vante import llm
+
+    monkeypatch.setattr(llm, "RETRY_WAIT", (0.0,) * len(llm.RETRY_WAIT))
+
+
+@pytest.fixture(autouse=True)
 def fake_keyring() -> Iterator[MemoryKeyring]:
     """Swap in an empty in-memory keyring backend for every test."""
     original = keyring.get_keyring()

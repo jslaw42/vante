@@ -1,14 +1,28 @@
 """Shared LangGraph runtime helpers for specialists and the lead agent (ADR-0005, ADR-0022)."""
 
 import asyncio
+import inspect
+import json
 import re
-from collections.abc import Coroutine, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from typing import Any
 
 from langchain_core.exceptions import ContextOverflowError
-from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, ToolMessage
+from langchain_core.language_models import LanguageModelInput
+from langchain_core.messages import (
+    AIMessage,
+    AIMessageChunk,
+    BaseMessage,
+    InvalidToolCall,
+    ToolCall,
+    ToolMessage,
+)
+from langchain_core.messages.ai import add_ai_message_chunks
+from langchain_core.runnables import Runnable
 
 from vante.config import ModelRole
+from vante.llm import UNREPORTED_TOKENS
+from vante.redaction import process_redactor
 from vante.schema import VanteId
 from vante.store import Store
 
@@ -81,15 +95,104 @@ def chunk_text(chunk: AIMessage | AIMessageChunk) -> str:
     return "".join(_text_parts(chunk))
 
 
+type OnText = Callable[[str], Awaitable[None] | None]
+"""Receives a reply's text as it arrives, secrets redacted."""
+
+
+async def ask_model(
+    model: Runnable[LanguageModelInput, BaseMessage],
+    messages: Sequence[BaseMessage],
+    *,
+    on_text: OnText | None = None,
+) -> AIMessage | None:
+    """One reply from `model` to `messages`, or `None` if nothing arrived.
+
+    The reply streams when the model's provider streams (``streaming``), and its text reaches
+    `on_text` as it arrives, redacted even where a secret spans chunks. Streamed tool calls
+    are assembled before the reply is returned, and their arguments must be one complete JSON
+    object: arguments cut off part-way, for example at the output limit, make an invalid tool
+    call rather than a repaired guess at what the model meant.
+    """
+    redactor = process_redactor().text_stream()
+    chunks: list[AIMessageChunk] = []
+    complete: AIMessage | None = None
+
+    async def emit(text: str) -> None:
+        if on_text is not None and text:
+            out = on_text(text)
+            if inspect.isawaitable(out):
+                await out
+
+    async for chunk in model.astream(list(messages)):
+        if not isinstance(chunk, (AIMessageChunk, AIMessage)):
+            continue
+        await emit(redactor.feed(chunk_text(chunk)))
+        if isinstance(chunk, AIMessageChunk):
+            chunks.append(chunk)
+        else:  # a provider that doesn't stream answers with the complete reply
+            complete = chunk
+    await emit(redactor.flush())
+
+    if chunks:
+        return _assembled(add_ai_message_chunks(chunks[0], *chunks[1:]))
+    return complete
+
+
+def _assembled(full: AIMessageChunk) -> AIMessage:
+    """The complete reply a stream of chunks adds up to, with strictly parsed tool calls."""
+    calls: list[ToolCall] = []
+    invalid: list[InvalidToolCall] = []
+    for chunk in full.tool_call_chunks:
+        name, raw, call_id = chunk.get("name"), chunk.get("args") or "", chunk.get("id")
+        arguments = _arguments(raw)
+        if name is not None and name != "" and arguments is not None:
+            calls.append(ToolCall(name=name, args=arguments, id=call_id, type="tool_call"))
+        else:
+            invalid.append(
+                InvalidToolCall(
+                    name=name,
+                    args=raw,
+                    id=call_id,
+                    error="the arguments are not one complete JSON object",
+                    type="invalid_tool_call",
+                )
+            )
+    return AIMessage(
+        content=full.content,
+        tool_calls=calls,
+        invalid_tool_calls=invalid,
+        usage_metadata=full.usage_metadata,
+        response_metadata=full.response_metadata,
+        additional_kwargs=full.additional_kwargs,
+        id=full.id,
+    )
+
+
+def _arguments(raw: str) -> dict[str, Any] | None:
+    if not raw.strip():
+        return {}  # a call without arguments
+    try:
+        arguments = json.loads(raw, strict=False)
+    except ValueError:
+        return None
+    return arguments if isinstance(arguments, dict) else None
+
+
 def token_counts(message: AIMessage) -> tuple[int | None, int | None]:
     """Return `(input_tokens, output_tokens)` from `message.usage_metadata`.
 
-    A count the provider didn't report is `None` (unknown); a reported zero stays zero.
+    A count the provider didn't report is `None` (unknown), including one the provider's
+    model client lists as unreported (`UNREPORTED_TOKENS`); a reported zero stays zero.
     """
     usage = message.usage_metadata
     if not isinstance(usage, dict):
         return None, None
-    return _count(usage.get("input_tokens")), _count(usage.get("output_tokens"))
+    unreported = message.response_metadata.get(UNREPORTED_TOKENS) or ()
+    input_tokens, output_tokens = (
+        None if field in unreported else _count(usage.get(field))
+        for field in ("input_tokens", "output_tokens")
+    )
+    return input_tokens, output_tokens
 
 
 def _count(value: object) -> int | None:
