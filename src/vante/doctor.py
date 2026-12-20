@@ -25,7 +25,7 @@ from vante.adapters.registry import (
     RegisteredAdapter,
     Registry,
 )
-from vante.config import DIRECT, Config
+from vante.config import DIRECT, Config, ModelRole
 from vante.container_runner import (
     Completed,
     ContainerCli,
@@ -57,6 +57,8 @@ from vante.keys import (
     provider_key_advice,
     provider_key_source,
 )
+from vante.llm_transport import ProbeResult, ProbeStatus, probe_provider
+from vante.providers import key_description, transport_description
 from vante.specialists import (
     AdapterState,
     Specialist,
@@ -103,6 +105,8 @@ class Report:
     llm: tuple[Check, ...]
     adapters: tuple[Check, ...]
     specialists: tuple[Check, ...] = ()
+    llm_connection: tuple[Check, ...] = ()
+    """What probing each provider in use found; empty unless asked for (``--test-llm``)."""
 
     @property
     def ok(self) -> bool:
@@ -116,6 +120,7 @@ class Report:
                 *self.egress,
                 *self.leftovers,
                 *self.llm,
+                *self.llm_connection,
                 *self.adapters,
                 *self.specialists,
             )
@@ -132,6 +137,7 @@ async def diagnose(
     env: Mapping[str, str] | None = None,
     specialists: Mapping[str, Specialist] | None = None,
     source: SettingSource | None = None,
+    test_llm: bool = False,
 ) -> Report:
     """Check what can run here under `config`, and remove the stale leftovers of earlier runs.
 
@@ -139,6 +145,9 @@ async def diagnose(
     network proxies are checked over, and `env` the process environment; both are the real
     ones when `None`, and tests pass fakes. `specialists` defaults to the built-in specialists
     validated against `registry`; `source` names the config layer that set a key, for messages.
+
+    Nothing here talks to an LLM provider unless `test_llm` is set: then each defined provider
+    the roles use gets one `probe_provider` request, a GET of its models list (ADR-0028).
     """
     runtime = await check_runtime(cli, Path(config.container.cli).name)
     egress = {adapter.name: resolve_egress(config, adapter.name) for adapter in registry}
@@ -162,7 +171,10 @@ async def diagnose(
     leftovers = await _leftovers(cli, project, runtime_usable=runtime.usable)
     mount = await _mount_check(cli, config, project, runtime, registry, present)
     selected = {config.egress.profile, *config.egress.adapters.values()}
-    used = {chosen.profile for chosen in egress.values()} | {config.llm.egress}
+    llm_proxied = _llm_egress_used(config)
+    used = {chosen.profile for chosen in egress.values()} | (
+        {config.llm.egress} if llm_proxied else set()
+    )
     used_by_containers = {
         egress[adapter.name].profile
         for adapter in registry
@@ -211,12 +223,18 @@ async def diagnose(
         egress=tuple(profile.check for profile in profiles),
         leftovers=leftovers,
         llm=(
-            _llm_egress(found),
+            _llm_egress(found) if llm_proxied else _llm_egress_unused(config),
+            *model_checks(config, source),
+            *(provider_check(alias, config, env) for alias in configured_providers(config)),
             *ignored_variables(env),
-            *(provider_key_check(alias, config, env) for alias in configured_providers(config)),
         ),
         adapters=adapters,
         specialists=tuple(_specialist_check(cap) for cap in capabilities),
+        llm_connection=tuple(
+            probe_check(alias, probe_provider(alias, config))
+            for alias in configured_providers(config)
+            if test_llm and alias in config.providers
+        ),
     )
 
 
@@ -299,6 +317,22 @@ class _CheckedCli:
         progress: Callable[[str], None] | None = None,
     ) -> None:
         raise AssertionError("specialist_capabilities never pulls images")
+
+
+def _llm_egress_used(config: Config) -> bool:
+    """Whether LLM requests may take ``llm.egress``: unless every provider the roles use is
+    defined and on the loopback, which is reached directly (ADR-0028)."""
+    used = [config.providers.get(alias) for alias in configured_providers(config)]
+    return not used or any(provider is None or not provider.is_loopback for provider in used)
+
+
+def _llm_egress_unused(config: Config) -> Check:
+    return Check(
+        name="egress",
+        status=Status.SKIPPED,
+        detail=f"{config.llm.egress}: not used; every provider in use is on this machine and is "
+        "reached directly",
+    )
 
 
 def _llm_egress(found: "_Found") -> Check:
@@ -720,9 +754,54 @@ def ignored_variables(env: Mapping[str, str] | None = None) -> tuple[Check, ...]
     )
 
 
-def provider_key_check(alias: str, config: Config, env: Mapping[str, str] | None = None) -> Check:
-    """Whether provider `alias` is defined and its API key resolves under `config`, and from
-    where; never the key.
+def model_checks(config: Config, source: SettingSource | None = None) -> tuple[Check, ...]:
+    """The effective model of each role and the config layer that sets it, offline.
+
+    A missing ``lead`` is a warning, not a failure: commands that run no LLM work without one,
+    and only sessions need it. `source` names the layer that sets a key, if given.
+    """
+    lead = config.models.lead
+    if lead is None:
+        detail = (
+            "no lead model is configured, so sessions can't start; run `vante setup`, or set "
+            '[models] lead = "<provider>:<model>" in the global config or VANTE_MODELS__LEAD'
+        )
+        return (Check(name="models.lead", status=Status.WARNING, detail=detail),)
+    checks = []
+    for role in ModelRole:
+        explicit = getattr(config.models, role.value)
+        if explicit is None:
+            detail = f"{lead}, the lead model"
+        else:
+            layer = None if source is None else source(f"models.{role.value}")
+            detail = explicit if layer is None else f"{explicit}, from {layer}"
+        checks.append(Check(name=f"models.{role.value}", status=Status.OK, detail=detail))
+    return tuple(checks)
+
+
+_PROBE_STATUSES = {
+    ProbeStatus.CONNECTED: Status.OK,
+    ProbeStatus.INCONCLUSIVE: Status.WARNING,
+    ProbeStatus.AUTH_REJECTED: Status.FAILED,
+    ProbeStatus.UNREACHABLE: Status.FAILED,
+    ProbeStatus.REFUSED: Status.FAILED,
+}
+
+
+def probe_check(alias: str, result: ProbeResult) -> Check:
+    """What probing `alias` found, without claiming more than HTTP connectivity."""
+    detail = result.detail
+    if result.status is ProbeStatus.CONNECTED:
+        detail += (
+            ": the endpoint is reachable over HTTP; that doesn't show that a model is available "
+            "or supports tool calling"
+        )
+    return Check(name=alias, status=_PROBE_STATUSES[result.status], detail=detail)
+
+
+def provider_check(alias: str, config: Config, env: Mapping[str, str] | None = None) -> Check:
+    """Whether provider `alias` is defined and has the key it needs, its endpoint and how its
+    requests travel, offline; never the key.
 
     A missing key is a warning, not a failure: adapters and the ``dev`` commands run without
     one, and only sessions need it.
@@ -735,22 +814,20 @@ def provider_key_check(alias: str, config: Config, env: Mapping[str, str] | None
             detail=f"no provider is named {alias}, so sessions can't start; define "
             f"[providers.{alias}] in the global config",
         )
-    if not provider.auth:
-        return Check(
-            name=alias, status=Status.OK, detail=f"{provider.base_url}, without authentication"
-        )
-    source = provider_key_source(alias, config, env=env)
-    if source is None:
+    if provider.auth and provider_key_source(alias, config, env=env) is None:
         return Check(
             name=alias,
             status=Status.WARNING,
             detail="no key is configured, so sessions can't start; " + provider_key_advice(alias),
         )
-    return Check(
-        name=alias,
-        status=Status.OK,
-        detail=f"{provider.base_url}, a key is configured, from {source}",
+    auth = (
+        f"key {key_description(alias, config, env=env)}"
+        if provider.auth
+        else "without authentication"
     )
+    streaming = "" if provider.streaming else "; streaming off"
+    detail = f"{provider.base_url}, {transport_description(provider, config)}; {auth}{streaming}"
+    return Check(name=alias, status=Status.OK, detail=detail)
 
 
 def _missing_key(name: str) -> str:

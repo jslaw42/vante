@@ -130,7 +130,7 @@ def supervised_loop(
 
     with monkeypatch.context() as setup:
         FakeEndpoint().install(setup)
-        invoke("setup", "--minimal", stdin=f"{KEY}\n")
+        invoke("setup", "--minimal", "--test-llm", stdin=f"{KEY}\n")
     assert keyring.get_password("vante", ACCOUNT) == KEY
     invoke("init")
     invoke(
