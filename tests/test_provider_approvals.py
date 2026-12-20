@@ -233,9 +233,9 @@ def test_approving_an_undefined_provider_fails(project: Path) -> None:
     assert "no provider named 'nowhere'" in result.output
 
 
-def test_an_auto_approved_lead_still_needs_the_provider_approved(
-    tmp_path: Path, endpoint: FakeEndpoint, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.fixture
+def auto_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A project that auto-approves passive leads, with its specialists on the provider 'other'."""
     directory = tmp_path / "case"
     directory.mkdir()
     monkeypatch.chdir(directory)
@@ -244,6 +244,13 @@ def test_an_auto_approved_lead_still_needs_the_provider_approved(
     config.write_text('auto_approve = "passive"\n' + config.read_text())
     override_models(directory, specialist="other:big")
     assert runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"]).exit_code == 0
+    return directory
+
+
+def test_an_auto_approved_lead_still_needs_the_provider_approved(
+    auto_project: Path, endpoint: FakeEndpoint
+) -> None:
+    directory = auto_project
     assert lead(directory, "l1")[:2] == (LeadState.APPROVED, Actor.AUTO_APPROVE)
 
     result = runner.invoke(app, ["dev", "lead", "l1"])
@@ -258,13 +265,16 @@ def test_an_auto_approved_lead_still_needs_the_provider_approved(
 
 
 class Answer(DummyOutput):
-    """Answers the first provider question once it has been drawn, as the analyst would
-    (anything typed before that is discarded), then types `after`."""
+    """Answers the first provider question once it has been drawn, as the analyst would, then
+    types `after`. `typeahead` arrives while the question is still being drawn."""
 
-    def __init__(self, send: Callable[[str], None], answer: str, after: str) -> None:
+    def __init__(
+        self, send: Callable[[str], None], answer: str, after: str, typeahead: str = ""
+    ) -> None:
         self.send = send
         self.answer = answer
         self.after = after
+        self.typeahead = typeahead
         self.text = ""
         self.answered = False
 
@@ -273,6 +283,8 @@ class Answer(DummyOutput):
         self.text += data
         if not self.answered and "[y/N]" in self.text:
             self.answered = True
+            if self.typeahead:
+                self.send(self.typeahead)
             asyncio.get_running_loop().call_soon(self.send, f"{self.answer}\n{self.after}")
 
 
@@ -289,6 +301,7 @@ async def session(
     *,
     quit_after_lead: bool = False,
     after_reply: str | None = None,
+    typeahead: str = "",
 ) -> str:
     """Run a session that types `lines`, answers the first provider question with `answer` and
     then types `after` (or quits once a lead finishes, or once `after_reply` is shown); returns
@@ -296,7 +309,7 @@ async def session(
     buf = io.StringIO()
     console = Console(file=buf, width=200, no_color=True)
     with create_pipe_input() as pipe:
-        output = Answer(pipe.send_text, answer, after if after_reply is None else "")
+        output = Answer(pipe.send_text, answer, after if after_reply is None else "", typeahead)
         pipe.send_text(lines)
 
         async def quit_after_reply(reply: str) -> None:
@@ -369,6 +382,18 @@ async def test_approving_a_provider_in_a_session_is_remembered_for_the_project(
     assert "other" in runner.invoke(app, ["providers", "approvals"]).output
 
 
+async def test_keys_typed_before_the_provider_question_shows_cannot_approve_it(
+    project: Path, endpoint: FakeEndpoint
+) -> None:
+    override_lead(project, "other:big")
+
+    out = await session(project, "What do we have?\n", "n", typeahead="y\n")
+
+    assert questions(out) == 1
+    assert endpoint.requests == []
+    assert "No provider approvals" in runner.invoke(app, ["providers", "approvals"]).output
+
+
 def fail_lead(project: Path, lead_id: str) -> None:
     """Leave `lead_id` failed with a report the lead agent hasn't taken yet."""
 
@@ -427,5 +452,20 @@ async def test_a_specialist_lead_in_a_session_asks_and_fails_when_denied(
     assert OTHER not in reached(endpoint)
     state, _, error = await asyncio.to_thread(lead, project, "l1")
     assert state is LeadState.FAILED
+    assert error is not None
+    assert "vante providers approve other" in error
+
+
+async def test_an_auto_approved_lead_in_a_session_still_asks_before_using_a_provider(
+    auto_project: Path, endpoint: FakeEndpoint
+) -> None:
+    directory = auto_project
+
+    out = await session(directory, "", "n", after="", quit_after_lead=True)
+
+    assert questions(out) == 1
+    assert OTHER not in reached(endpoint)
+    state, approver, error = await asyncio.to_thread(lead, directory, "l1")
+    assert (state, approver) == (LeadState.FAILED, Actor.AUTO_APPROVE)
     assert error is not None
     assert "vante providers approve other" in error
