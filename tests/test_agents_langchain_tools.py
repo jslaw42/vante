@@ -37,9 +37,17 @@ def by_name(tools: list[BaseTool]) -> dict[str, BaseTool]:
 async def test_every_agent_tool_becomes_a_described_langchain_tool(store: Store) -> None:
     tools = by_name(langchain_tools(AgentTools(store, INVESTIGATION, max_results=25)))
 
-    assert list(tools) == ["find_entities", "neighbors", "evidence_for", "open_leads", "get_lead"]
+    assert list(tools) == [
+        "find_entities",
+        "neighbors",
+        "evidence_for",
+        "read_artifact",
+        "open_leads",
+        "get_lead",
+    ]
     for name in tools:
-        assert "at most 25" in tools[name].description, name
+        cap = 4000 if name == "read_artifact" else 25
+        assert f"at most {cap}" in tools[name].description, name
         assert "truncated" in tools[name].description, name
         assert "  " not in tools[name].description, name
         assert ".Lists" not in tools[name].description, name
@@ -60,6 +68,7 @@ async def test_every_list_a_tool_truncates_can_be_paged_with_an_offset(store: St
         "find_entities": {"offset"},
         "neighbors": {"offset"},
         "evidence_for": {"offset"},
+        "read_artifact": {"offset"},
         "open_leads": {"offset"},
         "get_lead": {"subjects_offset", "runs_offset"},
     }

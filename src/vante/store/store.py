@@ -184,6 +184,7 @@ class Transaction:
         rationale: str,
         evidence: Sequence[VanteId],
         proposal_key: str | None = None,
+        originating_lead: VanteId | None = None,
     ) -> ClaimProposal:
         """`propose_claim`, also saying whether it stored a new claim.
 
@@ -200,8 +201,13 @@ class Transaction:
                 evidence,
                 proposal_key,
                 self._redactor,
+                originating_lead,
             )
         )
+
+    async def take_claim_notices(self, lead: VanteId) -> list[Claim]:
+        """Consume new proposals once, even if a failed lead is run again."""
+        return await self._run(lambda conn: _writes.take_claim_notices(conn, lead))
 
     async def confirm_claim(
         self,

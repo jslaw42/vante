@@ -25,13 +25,13 @@ An entity **claim** awaiting review, including one extracted from chat or inferr
 _Avoid_: Draft seed, suggestion
 
 **Originating investigation**:
-The **investigation** in which a **claim** was proposed. Its evidence can come from several investigations.
+The **investigation** in which a **claim** was proposed. Its evidence can come from several investigations. For a specialist proposal, the origin also records the lead.
 
 **Proposal key**:
 An identifier for one claim proposal within its **originating investigation**. Retrying with that key returns the original claim, including its decision.
 
 **Proposal outcome**:
-Whether a proposal stored a new claim, retried an earlier proposal or reused an equivalent claim. Only a new claim triggers a transcript notice in chat.
+Whether a proposal stored a new claim, retried an earlier proposal or reused an equivalent claim. Only a new claim triggers a transcript notice, immediately in chat or when its lead finishes.
 
 **Equivalent claim**:
 The same assertion on exactly the same evidence. Compare hard identifiers by normalized key and relations by their endpoints and type. Attributes must match. Only a retry can identify a soft entity claim, since one message may mention two people with the same name.
