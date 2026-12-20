@@ -118,11 +118,16 @@ class Transaction:
         self,
         asserts: Entity | Relation,
         *,
+        investigation: str,
         confidence: float,
         rationale: str,
         evidence: Sequence[VanteId],
+        proposal_key: str | None = None,
     ) -> Claim:
         """Store a claim that `asserts` is true, resting on at least one piece of evidence.
+
+        `investigation` is the originating investigation; the evidence may come
+        from any investigation in the project.
 
         A claimed relation's endpoints are entity IDs or IDs of entity claims,
         and its types must be allowed in a claim: `same_as` is, between two
@@ -130,7 +135,14 @@ class Transaction:
         """
         return await self._run(
             lambda conn: _writes.propose_claim(
-                conn, asserts, confidence, rationale, evidence, self._redactor
+                conn,
+                asserts,
+                investigation,
+                confidence,
+                rationale,
+                evidence,
+                proposal_key,
+                self._redactor,
             )
         )
 

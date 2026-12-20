@@ -388,7 +388,7 @@ class _Batch:
             evidence = await tx.record_evidence(
                 self._evidence(header, tuple(stored_artifacts.values()))
             )
-            writer = _Writer(tx, evidence)
+            writer = _Writer(tx, evidence, self.run.investigation)
             for entity in self.entities:
                 await writer.entity(entity)
             for _, relation in self.relations:
@@ -428,9 +428,10 @@ class _Batch:
 class _Writer:
     """Writes one adapter run's knowledge on its evidence, resolving refs as it goes."""
 
-    def __init__(self, tx: Transaction, evidence: VanteId) -> None:
+    def __init__(self, tx: Transaction, evidence: VanteId, investigation: str) -> None:
         self._tx = tx
         self._evidence = evidence
+        self._investigation = investigation
         self._ids: dict[str, VanteId] = {}
         self.new: dict[VanteId, None] = {}
         self.merged: dict[VanteId, None] = {}
@@ -459,6 +460,7 @@ class _Writer:
     ) -> None:
         proposed = await self._tx.propose_claim(
             _entity(asserts) if isinstance(asserts, EntityRecord) else self.relation(asserts),
+            investigation=self._investigation,
             confidence=claim.confidence,
             rationale=claim.rationale,
             evidence=[self._evidence],

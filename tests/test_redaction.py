@@ -477,6 +477,7 @@ async def test_store_redacts_evidence_entities_relations_and_claims_on_write(
                     value=f"Report for {secret}",
                     attributes={"excerpt": secret},
                 ),
+                investigation="case-1",
                 confidence=0.8,
                 rationale=f"matched token {secret} ({short})",
                 evidence=[ev_input],

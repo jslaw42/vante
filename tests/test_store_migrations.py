@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from vante.schema import EntityType, IdKind, RelationType, Scope, VanteId
-from vante.store import Actor, ClaimStatus, LeadState, Store, UnknownIdError
+from vante.store import Actor, AnalystInput, ClaimStatus, LeadState, Store, UnknownIdError
 from vante.store._db import _statements
 
 
@@ -306,3 +306,71 @@ async def test_migrating_a_v4_database_keeps_usage_rows_and_allows_unknown_count
             )
 
         assert await store.list_usage("acme") == [existing, unknown]
+
+
+def _build_v5_database(project_dir: Path) -> None:
+    """Create a vante.db at schema version 5 with a proposed and a rejected claim."""
+    _build_v4_database(project_dir)
+    sql = (
+        resources.files("vante.store.migrations")
+        .joinpath("0005_usage_returned_model_unknown_counts.sql")
+        .read_text(encoding="utf-8")
+    )
+    conn = sqlite3.connect(project_dir / "vante.db", isolation_level=None)
+    try:
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("BEGIN IMMEDIATE")
+        for statement in _statements(sql):
+            conn.execute(statement)
+        conn.execute("PRAGMA user_version = 5")
+        conn.execute(
+            """
+            INSERT INTO evidence (id, kind, investigation_id, recorded_at, description)
+            VALUES (90, 'analyst_input', 1, '2026-01-01T00:05:00+00:00', 'Jane Doe works at Acme')
+            """
+        )
+        for number, status, decided_at in (
+            (40, "proposed", None),
+            (41, "rejected", "2026-01-01T00:07:00+00:00"),
+        ):
+            conn.execute(
+                """
+                INSERT INTO claims (
+                    id, status, confidence, rationale, proposed_at, decided_at,
+                    asserts, type, value, attributes
+                )
+                VALUES (?, ?, 0.6, 'named on the team page', '2026-01-01T00:06:00+00:00', ?,
+                        'entity', 'person', 'Jane Doe', '{}')
+                """,
+                (number, status, decided_at),
+            )
+            conn.execute("INSERT INTO claim_evidence VALUES (?, 90)", (number,))
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+
+
+async def test_reopening_a_v5_database_keeps_claims_and_marks_their_origin_unknown(
+    tmp_path: Path,
+) -> None:
+    _build_v5_database(tmp_path)
+
+    async with await Store.open(tmp_path) as store:
+        assert all(claim.originating_investigation is None for claim in await store.claims())
+        proposed = await store.get_claim(VanteId(IdKind.CLAIM, 40))
+        rejected = await store.get_claim(VanteId(IdKind.CLAIM, 41))
+        assert proposed.status is ClaimStatus.PROPOSED
+        assert rejected.status is ClaimStatus.REJECTED
+        assert proposed.evidence == (VanteId(IdKind.EVIDENCE, 90),)
+
+        async with store.write() as tx:
+            newer = await tx.propose_claim(
+                proposed.asserts,
+                investigation="acme",
+                confidence=0.7,
+                rationale="named on the about page",
+                evidence=[await tx.record_evidence(AnalystInput("acme", "about page"))],
+            )
+
+        assert newer.originating_investigation == "acme"
+        assert (await store.get_claim(proposed.id)).originating_investigation is None

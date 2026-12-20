@@ -251,6 +251,7 @@ async def test_lead_subjects_follow_entity_merge_redirects(store: Store) -> None
         ev = await tx.record_evidence(AnalystInput(INVESTIGATION, "confirmed same person"))
         claim = await tx.propose_claim(
             Relation(RelationType.SAME_AS, older, newer),
+            investigation=INVESTIGATION,
             confidence=0.95,
             rationale="same person",
             evidence=[ev],

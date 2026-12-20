@@ -429,7 +429,15 @@ def evidence_for(
 
 
 def claim(conn: sqlite3.Connection, row_number: int) -> Claim:
-    row = conn.execute("SELECT * FROM claims WHERE id = ?", (row_number,)).fetchone()
+    row = conn.execute(
+        """
+        SELECT claims.*, investigations.name AS originating_investigation
+        FROM claims LEFT JOIN investigations
+            ON investigations.id = claims.originating_investigation_id
+        WHERE claims.id = ?
+        """,
+        (row_number,),
+    ).fetchone()
     if row is None:
         raise UnknownIdError(f"no claim {VanteId(IdKind.CLAIM, row_number)}")
     asserts: Entity | Relation
@@ -463,6 +471,7 @@ def claim(conn: sqlite3.Connection, row_number: int) -> Claim:
         evidence=tuple(VanteId(IdKind.EVIDENCE, r["evidence_id"]) for r in evidence),
         status=ClaimStatus(row["status"]),
         fact=fact,
+        originating_investigation=row["originating_investigation"],
     )
 
 

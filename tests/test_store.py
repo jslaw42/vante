@@ -349,7 +349,11 @@ async def test_a_claimed_entity_is_not_an_entity_until_confirmed(store: Store) -
 
     async with store.write() as tx:
         claim = await tx.propose_claim(
-            jane, confidence=0.7, rationale="named as CFO on the team page", evidence=[page]
+            jane,
+            investigation=INVESTIGATION,
+            confidence=0.7,
+            rationale="named as CFO on the team page",
+            evidence=[page],
         )
 
     assert claim.id.kind is IdKind.CLAIM
@@ -361,6 +365,7 @@ async def test_a_claimed_entity_is_not_an_entity_until_confirmed(store: Store) -
         evidence=(page,),
         status=ClaimStatus.PROPOSED,
         fact=None,
+        originating_investigation=INVESTIGATION,
     )
     assert await store.get_claim(claim.id) == claim
     assert await store.claims(ClaimStatus.PROPOSED) == [claim]
@@ -374,15 +379,33 @@ async def test_a_claim_needs_evidence_and_a_confidence_from_0_to_1(store: Store)
 
     async with store.write() as tx:
         with pytest.raises(StoreError, match="evidence"):
-            await tx.propose_claim(jane, confidence=0.5, rationale="because", evidence=[])
+            await tx.propose_claim(
+                jane, investigation=INVESTIGATION, confidence=0.5, rationale="because", evidence=[]
+            )
         with pytest.raises(UnknownIdError, match="v99"):
             await tx.propose_claim(
-                jane, confidence=0.5, rationale="because", evidence=[VanteId(IdKind.EVIDENCE, 99)]
+                jane,
+                investigation=INVESTIGATION,
+                confidence=0.5,
+                rationale="because",
+                evidence=[VanteId(IdKind.EVIDENCE, 99)],
             )
         with pytest.raises(ValueError, match="confidence"):
-            await tx.propose_claim(jane, confidence=1.5, rationale="because", evidence=[evidence])
+            await tx.propose_claim(
+                jane,
+                investigation=INVESTIGATION,
+                confidence=1.5,
+                rationale="because",
+                evidence=[evidence],
+            )
         with pytest.raises(ValueError, match="rationale"):
-            await tx.propose_claim(jane, confidence=0.5, rationale=" ", evidence=[evidence])
+            await tx.propose_claim(
+                jane,
+                investigation=INVESTIGATION,
+                confidence=0.5,
+                rationale=" ",
+                evidence=[evidence],
+            )
 
     assert await store.claims() == []
 
@@ -390,7 +413,11 @@ async def test_a_claim_needs_evidence_and_a_confidence_from_0_to_1(store: Store)
 async def propose(store: Store, asserts: Entity | Relation, evidence: VanteId) -> Claim:
     async with store.write() as tx:
         return await tx.propose_claim(
-            asserts, confidence=0.8, rationale="it looks that way", evidence=[evidence]
+            asserts,
+            investigation=INVESTIGATION,
+            confidence=0.8,
+            rationale="it looks that way",
+            evidence=[evidence],
         )
 
 
@@ -441,6 +468,7 @@ async def test_rejecting_a_claim_only_changes_its_status(store: Store) -> None:
         evidence=claim.evidence,
         status=ClaimStatus.REJECTED,
         fact=None,
+        originating_investigation=INVESTIGATION,
     )
     assert await store.find_entities(EntityType.PERSON, "Jane Doe") == []
 
@@ -517,7 +545,13 @@ async def test_a_claimed_relation_must_be_allowed_in_a_claim(store: Store) -> No
             Relation(RelationType.EMPLOYED_BY, acme.id, jane.id),
         ):
             with pytest.raises(StoreError):
-                await tx.propose_claim(relation, confidence=0.5, rationale="r", evidence=[page])
+                await tx.propose_claim(
+                    relation,
+                    investigation=INVESTIGATION,
+                    confidence=0.5,
+                    rationale="r",
+                    evidence=[page],
+                )
 
 
 async def test_confirming_same_as_merges_into_the_older_entity(store: Store) -> None:
@@ -617,6 +651,7 @@ async def test_a_snapshot_holds_the_whole_knowledge_base(store: Store) -> None:
         two = await tx.upsert_entity(Entity(type=EntityType.PERSON, value="J."), evidence=run)
         same = await tx.propose_claim(
             Relation(RelationType.SAME_AS, one.id, two.id),
+            investigation=INVESTIGATION,
             confidence=0.9,
             rationale="same photo",
             evidence=[run],
@@ -624,6 +659,7 @@ async def test_a_snapshot_holds_the_whole_knowledge_base(store: Store) -> None:
         same = await tx.confirm_claim(same.id, investigation=INVESTIGATION)
         open_claim = await tx.propose_claim(
             Entity(type=EntityType.EMAIL, value="jane@acme.com"),
+            investigation=INVESTIGATION,
             confidence=0.4,
             rationale="guessed from the pattern",
             evidence=[run],
@@ -654,6 +690,7 @@ async def test_same_as_between_ids_of_one_entity_is_refused(store: Store) -> Non
         with pytest.raises(StoreError, match="already"):
             await tx.propose_claim(
                 Relation(RelationType.SAME_AS, jd.id, jane.id),
+                investigation=INVESTIGATION,
                 confidence=0.5,
                 rationale="r",
                 evidence=[page],

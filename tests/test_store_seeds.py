@@ -92,6 +92,7 @@ async def test_a_seed_merged_into_another_entity_is_listed_as_the_surviving_enti
         evidence = await tx.record_evidence(AnalystInput(INVESTIGATION, "same face"))
         claim = await tx.propose_claim(
             Relation(type=RelationType.SAME_AS, source=older.id, target=newer.id),
+            investigation=INVESTIGATION,
             confidence=0.9,
             rationale="same photo",
             evidence=[evidence],

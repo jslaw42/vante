@@ -121,6 +121,7 @@ async def test_a_tool_answers_for_the_surviving_entity_after_a_merge(store: Stor
         )
         claim = await tx.propose_claim(
             Relation(RelationType.SAME_AS, jane.id, j_doe.id),
+            investigation=INVESTIGATION,
             confidence=0.9,
             rationale="same person",
             evidence=[evidence],
