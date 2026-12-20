@@ -49,6 +49,7 @@ from vante.agents import (
     chat_turn,
     finish_shielded,
     has_pending_reports,
+    investigation_thread_id,
     observe_tokens,
     open_checkpointer,
     report_turn,
@@ -73,6 +74,7 @@ from vante.project import (
     choose_investigation,
     project_lock,
 )
+from vante.providers import ModelInUse, model_route, models_in_use, remote_when_mixed
 from vante.redaction import process_redactor, sync_redactor
 from vante.schema import IdKind, VanteId
 from vante.specialists import (
@@ -134,7 +136,11 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
     ("/jobs", "/jobs [<lead-id>]", "List jobs or show progress and evidence for one lead"),
     ("/cancel", "/cancel <l-id>", "Cancel a running job and return its lead to approved"),
     ("/entity", "/entity <e-id>", "Show an entity's details, relations and evidence"),
-    ("/status", "/status", "Show investigation status, specialists and lead counts"),
+    (
+        "/status",
+        "/status",
+        "Show investigation status, models and their endpoints, specialists and lead counts",
+    ),
     ("/help", "/help", "Show available commands"),
     ("/quit", "/quit", "Exit the session (asks before cancelling running jobs)"),
 )
@@ -336,6 +342,7 @@ class Session:
         dispatcher: LeadDispatcher,
         provider_gate: ProviderGate,
         lead_use: ProviderUse | None,
+        models: Sequence[ModelInUse] = (),
         capabilities: tuple[SpecialistCapabilities, ...],
         console: Console,
         panel: BottomPanel,
@@ -353,6 +360,10 @@ class Session:
         self.provider_gate = provider_gate
         self.lead_use = lead_use
         """The lead model's provider, which chat and report turns must clear first."""
+        self.models = tuple(models)
+        """The models this session may call, as resolved when it opened (ADR-0028)."""
+        self.earlier_model: str | None = None
+        """The lead model the conversation used before this session, when it was another."""
         self.capabilities = capabilities
         self.policy: AutoApprovePolicy = config.auto_approve
         self.console = console
@@ -410,6 +421,8 @@ class Session:
         )
         if inv.purpose:
             self.echo(f"Purpose: {inv.purpose}")
+        self._show_models()
+        await self._disclose_model_change()
         disabled = sum(not cap.enabled for cap in self.capabilities)
         if disabled:
             noun = "specialist" if disabled == 1 else "specialists"
@@ -433,6 +446,89 @@ class Session:
                 self._startup_progress.cancel()
                 await asyncio.gather(self._startup_progress, return_exceptions=True)
                 self._startup_progress = None
+
+    def _show_models(self) -> None:
+        """One line per model: who calls it, how its requests travel, and whether its provider
+        still needs approval."""
+        for index, model in enumerate(self.models):
+            line = f"{model.spec} for {', '.join(model.users)} · {model_route(model, self.config)}"
+            approval = self._approval(model)
+            if approval not in (None, "trusted", "approved"):
+                line += f" · {approval}"
+            self.echo(("Models: " if index == 0 else " " * 8) + line, style="dim")
+        remote = remote_when_mixed(self.models)
+        if remote:
+            places = ", ".join(
+                dict.fromkeys(f"{m.alias} ({m.provider.base_url})" for m in remote if m.provider)
+            )
+            self.echo(
+                "This session mixes local and remote models: evidence and conversation history "
+                f"sent to {places} leave this machine.",
+                style="bold yellow",
+            )
+
+    async def _disclose_model_change(self) -> None:
+        """Say so before anything is sent when the conversation goes on with another model."""
+        current = self.config.models.lead
+        earlier = await self._conversation_model()
+        if current is None or earlier is None or earlier == current:
+            return
+        self.earlier_model = earlier
+        notice = (
+            f"The conversation so far used {earlier}; this session continues it with {current}."
+        )
+        use = self.lead_use
+        try:
+            cleared = self.provider_gate.is_cleared(use)
+        except ApprovalError:
+            cleared = False
+        if use is not None and not cleared:
+            notice += (
+                f" Its history goes to {use.alias} ({use.endpoint}) only once you approve that "
+                "provider."
+            )
+        self.echo(notice, style="yellow")
+
+    async def _conversation_model(self) -> str | None:
+        """The lead model that last answered on this investigation's thread, if it has one."""
+        thread = {"configurable": {"thread_id": investigation_thread_id(self.investigation)}}
+        if await self.checkpointer.aget_tuple(thread) is None:
+            return None
+        usage = await self.store.list_usage(self.investigation)
+        lead_calls = [u for u in usage if u.role == ModelRole.LEAD.value and u.lead is None]
+        return lead_calls[-1].model if lead_calls else None
+
+    def _show_endpoints(self) -> None:
+        """Each model's endpoint, route and approval, as the session resolved them at open."""
+        if not self.models:
+            self.echo("Models: none (no lead model)")
+            return
+        self.echo("Models:")
+        for model in self.models:
+            self.echo(f"  {model.spec} for {', '.join(model.users)}")
+            route = model_route(model, self.config)
+            if model.provider is None:
+                self.echo(f"    {route}", style="yellow")
+            else:
+                self.echo(f"    {model.provider.base_url} · {route} · {self._approval(model)}")
+
+    def _approval(self, model: ModelInUse) -> str | None:
+        """``trusted``, ``approved`` or ``needs approval``; `None` without a provider."""
+        if model.provider is None:
+            return None
+        use = ProviderUse(
+            alias=model.alias,
+            endpoint=model.provider.base_url,
+            model=model.spec,
+            purpose="",
+            source=None,
+        )
+        if self.provider_gate.is_trusted(use):
+            return "trusted"
+        try:
+            return "approved" if self.provider_gate.is_cleared(use) else "needs approval"
+        except ApprovalError:
+            return "approval unknown"
 
     def _show_brief(self, inv: Investigation, seeds: list[StoredEntity]) -> None:
         if inv.brief is not None and inv.brief:
@@ -534,6 +630,14 @@ class Session:
         except Exception as error:
             detail = str(error) or type(error).__name__
             self.echo(f"Lead agent: {detail} Check your provider with `vante setup`.", style="red")
+            if self.earlier_model is not None and _rejected_request(error):
+                # The history may be what the new model refused; it stays, never deleted.
+                self.echo(
+                    f"vante kept the conversation held with {self.earlier_model}; if "
+                    f"{self.config.models.lead} can't continue it, set [models] lead back to "
+                    f"{self.earlier_model}.",
+                    style="yellow",
+                )
         finally:
             self._clear_activity()
             # Proposals commit independently of the turn, even on Ctrl-C or provider errors.
@@ -1135,6 +1239,7 @@ class Session:
             else "from config"
         )
         self.echo(f"Auto-approve policy: {self.policy.value} ({policy_note})")
+        self._show_endpoints()
         self.echo(f"Entities: {len(entities)} ({len(seeds)} seeds)")
         self._show_brief(inv, seeds)
         self._show_specialists()
@@ -1279,6 +1384,23 @@ class Session:
             await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             await self.dispatcher.cancel_all()
+
+
+_REJECTED_REQUEST_STATUSES = frozenset({400, 413, 422})
+"""What a provider answers when it won't take a request as sent, such as a conversation in a
+shape or of a length its model doesn't accept."""
+
+
+def _rejected_request(error: BaseException) -> bool:
+    """Whether the provider refused `error`'s request as such, anywhere along its causes."""
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if getattr(current, "status_code", None) in _REJECTED_REQUEST_STATUSES:
+            return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def _format_evidence_summary(evidence: Evidence) -> str:
@@ -1439,6 +1561,14 @@ async def run_session(
                     lead_use=lead_use,
                     llm_network=llm_network,
                     capabilities=caps,
+                    models=models_in_use(
+                        config,
+                        {
+                            cap.specialist.name: cap.specialist.model
+                            for cap in caps
+                            if cap.enabled and cap.specialist.model is not None
+                        },
+                    ),
                     console=out_console,
                     panel=panel,
                     completer=completer,

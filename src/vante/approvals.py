@@ -298,6 +298,10 @@ class ProviderGate:
         self._declined: set[tuple[str, str]] = set()
         self._lock = asyncio.Lock()
 
+    def is_trusted(self, use: ProviderUse) -> bool:
+        """Whether `use`'s provider is one the global role defaults select."""
+        return (use.alias, use.endpoint) in self._trusted
+
     def is_cleared(self, use: ProviderUse | None) -> bool:
         """Whether `use` may go ahead without asking: no provider to send to, a trusted one,
         or one approved for this project at its endpoint."""

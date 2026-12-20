@@ -70,7 +70,7 @@ Every request carries the investigation's evidence, notes and conversation. Whoe
 - **A local provider**, one at `localhost` or a loopback IP such as `127.0.0.1` or `::1`, keeps your data on your machine. vante reaches it directly, past any proxy, and allows plain HTTP.
 - **Everything else is remote**, a server on your LAN or VPN included. vante requires HTTPS unless the provider sets `allow_insecure = true`, and routes remote requests through your global `llm.egress` profile (`direct` by default; a proxy profile fails closed). Some hosted providers block Tor exits.
 
-When a session starts, vante shows each role's model and endpoint and warns when local and remote providers are mixed. `/status` shows the same during a session.
+When a session starts, vante shows each model, the roles and specialist definitions that use it and how its requests travel (on this machine, or remote through `llm.egress`), marks a provider that still needs approval, and warns when local and remote providers are mixed. `/status` adds each model's endpoint and whether its provider is trusted, approved or needs approval.
 
 ## Using different models per role
 
@@ -100,7 +100,7 @@ vante providers revoke <name>      # withdraw an approval
 
 Approvals are stored on your machine, outside the project, in `$XDG_STATE_HOME/vante/approvals.json` (by default `~/.local/state/vante/approvals.json`), keyed by the project's resolved path, the provider alias and its endpoint. Moving the project or changing the provider's `base_url` asks again; `vante providers approvals` marks an approval whose provider now points elsewhere. A project you hand over carries no approvals. One limitation: a *different* project later created at the same path inherits the old approvals, so revoke them when you delete a project you won't recreate.
 
-Configuration changes take effect in the next session; a running session keeps the providers it opened with. When you resume with a different model, vante tells you, asks for approval before sending the conversation to a new endpoint, keeps the history the new model can use and reports anything it can't, without deleting it.
+Configuration changes take effect in the next session; a running session keeps the providers it opened with. When you resume with a different lead model, vante tells you before it sends anything, asks for approval before sending the conversation to a new endpoint and keeps the history. If the new model rejects the conversation, vante reports it, keeps the conversation and suggests setting `[models] lead` back to the model that held it.
 
 ## Example configurations
 

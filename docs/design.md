@@ -37,7 +37,7 @@ The scenario crosses all three domains on purpose. The point of the harness is c
 
 `vante open` clears the visible screen and pins the **bottom panel** below the transcript ([ADR-0029](adr/0029-session-tui-layout.md)). Earlier scrollback stays accessible. The transcript remains in the terminal after quit.
 
-The transcript opens with the vante version, investigation, lead model and purpose. If any specialists are disabled, the header shows how many and points to `/status` for the reasons. The analyst's messages appear on shaded rows. Replies and reports use Markdown. Streaming replies append completed blocks without redrawing earlier text.
+The transcript opens with the vante version, investigation, lead model and purpose, then each model the session may call with the roles that use it and how its requests travel, a prominent warning when local and remote providers are mixed and, on resume, a notice when the conversation continues with another lead model (ADR-0028). If any specialists are disabled, the header shows how many and points to `/status` for the reasons. The analyst's messages appear on shaded rows. Replies and reports use Markdown. Streaming replies append completed blocks without redrawing earlier text.
 
 From top to bottom, the panel shows:
 
