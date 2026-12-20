@@ -27,6 +27,7 @@ from test_session import (
     install_model,
     setup_project,
 )
+from test_session_claim_notices import notices
 from test_session_claims import sections
 from test_session_merges import dump
 from test_session_usage import row, table_rows
@@ -74,6 +75,7 @@ async def session(
     *steps: tuple[str, str],
     fakes: Fakes | None = None,
     finished: int = 0,
+    started: asyncio.Event | None = None,
 ) -> Session:
     """Open `investigation`, type `lines`, then answer each `(marker, reply)` step in turn.
 
@@ -117,6 +119,8 @@ async def session(
                     while (buf.getvalue() + panel.text).count(marker) < waited[marker]:
                         await asyncio.sleep(0.01)
                     pipe.send_text(reply)
+                if started is not None:
+                    await started.wait()
                 if finished:
                     await all_done.wait()
         finally:
@@ -155,11 +159,7 @@ def tool_answers(model: ScriptedChatModel) -> list[dict[str, Any]]:
     return list(seen.values())
 
 
-def notices(out: str) -> list[str]:
-    return [line.strip() for line in out.splitlines() if line.strip().startswith("Proposed c")]
-
-
-def c(number: int) -> VanteId:
+def claim_id(number: int) -> VanteId:
     return VanteId.parse(f"c{number}")
 
 
@@ -219,7 +219,7 @@ async def test_claims_from_one_message_are_reviewed_elsewhere_and_survive_checkp
     assert [c.asserts for c in claims] == [
         Entity(type=EntityType.PERSON, value="Jane Doe"),
         Entity(type=EntityType.ORGANIZATION, value="Acme Corp"),
-        Relation(RelationType.EMPLOYED_BY, c(1), c(2)),
+        Relation(RelationType.EMPLOYED_BY, claim_id(1), claim_id(2)),
     ]
     assert {(c.evidence, c.originating_investigation) for c in claims} == {((said.id,), "acme")}
 
@@ -267,7 +267,7 @@ async def test_claims_from_one_message_are_reviewed_elsewhere_and_survive_checkp
     assert "in beta · reason: not at Acme" in reopened.out
     async with await Store.open(project) as store:
         after = await store.claims()
-        jane = await store.get_claim(c(1))
+        jane = await store.get_claim(claim_id(1))
         assert isinstance(jane.fact, VanteId)
         jane_evidence = (await store.get_entity(jane.fact)).evidence
         audit = await store.audit_log()
@@ -284,7 +284,10 @@ async def test_claims_from_one_message_are_reviewed_elsewhere_and_survive_checkp
     decisions = [
         (e.investigation, e.action, e.subject) for e in audit if e.action.startswith("claim_")
     ]
-    assert decisions == [("beta", "claim_rejected", c(3)), ("beta", "claim_confirmed", c(1))]
+    assert decisions == [
+        ("beta", "claim_rejected", claim_id(3)),
+        ("beta", "claim_confirmed", claim_id(1)),
+    ]
     # Only the confirmation added evidence: the analyst's decision, never model output.
     added = [e for e in evidence_after if e not in [*evidence_before, said]]
     assert [e.kind for e in added] == [EvidenceKind.ANALYST_INPUT]
@@ -344,8 +347,8 @@ async def merged_people(project: Path, monkeypatch: pytest.MonkeyPatch) -> Peopl
         "/reject c4 a shell company\n/claims c6\n/confirm c6\n/confirm c3\n",
     )
     async with await Store.open(project) as store:
-        jane = (await store.get_claim(c(1))).fact
-        j_doe = (await store.get_claim(c(3))).fact
+        jane = (await store.get_claim(claim_id(1))).fact
+        j_doe = (await store.get_claim(claim_id(3))).fact
     assert isinstance(jane, VanteId)
     assert isinstance(j_doe, VanteId)
 
@@ -356,6 +359,17 @@ async def merged_people(project: Path, monkeypatch: pytest.MonkeyPatch) -> Peopl
         project, "acme", "Both profiles show the same photo\n", ("Proposed c7.", "")
     )
     assert notices(proposed.out) == [f"Proposed c7 for review: {j_doe} -[same_as]-> {jane}"]
+    async with await Store.open(project) as store:
+        async with store.write() as tx:
+            linked = await tx.create_lead(
+                "beta",
+                specialist="review",
+                subjects=[j_doe],
+                rationale="review the second identity",
+                proposed_by=Actor.ANALYST,
+            )
+        before_leads = [lead.id for lead in await store.list_leads("beta")]
+        before_seeds = [seed.id for seed in await store.seeds("beta")]
     before_cancel = dump(project)
     cancelled = await session(
         project, "acme", "/confirm c7\n", ("[y/N]", "n\n"), ("Merge cancelled", "")
@@ -363,6 +377,10 @@ async def merged_people(project: Path, monkeypatch: pytest.MonkeyPatch) -> Peopl
     after_cancel = dump(project)
     # Confirm from beta, so the acting investigation differs from the origin.
     merged = await session(project, "beta", "/confirm c7\n", ("[y/N]", "y\n"), ("redirects", ""))
+    async with await Store.open(project) as store:
+        assert (await store.get_lead(linked.id)).subjects == (jane,)
+        assert [lead.id for lead in await store.list_leads("beta")] == before_leads
+        assert [seed.id for seed in await store.seeds("beta")] == before_seeds
     return People(jane, j_doe, reviewed, cancelled, merged, before_cancel, after_cancel)
 
 
@@ -384,6 +402,9 @@ async def test_relations_wait_for_their_endpoints_and_a_merge_asks_twice(
     assert people.jane.number < people.j_doe.number
 
     assert f"Keeps {people.jane} (person: Jane Doe), the oldest ID" in people.cancelled.out
+    assert f"{people.j_doe} will redirect to {people.jane}" in people.cancelled.out
+    assert f"Evidence {people.jane} gains:" in people.cancelled.out
+    assert f"No relations of {people.j_doe} move" in people.cancelled.out
     assert "Merge cancelled; c7 stays proposed and nothing changed." in people.cancelled.out
     assert people.after_cancel == people.before_cancel
     assert (
@@ -414,7 +435,7 @@ async def test_relations_wait_for_their_endpoints_and_a_merge_asks_twice(
         "c6": ClaimStatus.PROPOSED,
         "c7": ClaimStatus.CONFIRMED,
     }
-    assert ("beta", "claim_confirmed", c(7)) in audit
+    assert ("beta", "claim_confirmed", claim_id(7)) in audit
     assert f"{people.jane} (person): Jane Doe\nMerged: {people.j_doe} -> {people.jane}" in (
         reopened.out
     )
@@ -484,8 +505,11 @@ async def test_a_confirmed_entity_seeds_each_investigation_once_even_through_a_r
 class GatedModel(ScriptedChatModel):
     """A specialist that never answers, so its lead stays running until the session quits."""
 
+    started: asyncio.Event
+
     @override
     async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+        self.started.set()
         await asyncio.Event().wait()
         raise AssertionError("unreachable")
 
@@ -586,12 +610,13 @@ async def test_auto_approval_follows_policy_and_scope_and_blocked_work_calls_not
 
     # Quit while an auto-approved lead runs, then resume once infra-mapper has become active:
     # the lead is held for review before anything calls out.
-    models(monkeypatch, GatedModel(script=[]), chat)
+    started = asyncio.Event()
+    models(monkeypatch, GatedModel(script=[], started=started), chat)
     gated = await session(
         project,
         "acme",
         "/auto passive\n/seed domain:h.example\n",
-        ("Auto-approved", ""),
+        started=started,  # Approval alone does not mean the specialist has started.
     )
     assert "1 job is still running" in gated.out
     (held_id, left) = (await leads_by_subject(project, "acme"))["h.example"]
@@ -655,6 +680,12 @@ async def test_usage_adds_up_across_sessions_and_reads_offline(
     )
     models(monkeypatch, silent, silent)
     await session(project, "acme", "Hi\n", ("Hello.", ""))
+    # A reported zero from a third session remains distinct from missing usage.
+    zero = ScriptedChatModel(
+        model_name="zero-model", script=[ScriptedTurn("Zero.", input_tokens=0, output_tokens=0)]
+    )
+    models(monkeypatch, zero, zero)
+    await session(project, "acme", "Hi again\n", ("Zero.", ""))
     # beta's usage never counts towards acme.
     other = ScriptedChatModel(script=[ScriptedTurn("Elsewhere.", input_tokens=9999)])
     models(monkeypatch, other, other)
@@ -670,10 +701,10 @@ async def test_usage_adds_up_across_sessions_and_reads_offline(
     )[1:]
 
     assert "no lead model" in offline.out
-    # Four lead calls in the first session and one unreported call in the second.
-    assert row(by_role, "lead")[1:] == ["5", "310 (partial)", "39 (partial)", "349 (partial)"]
+    # Four lead calls in the first session plus one unreported and one zero-token call.
+    assert row(by_role, "lead")[1:] == ["6", "310 (partial)", "39 (partial)", "349 (partial)"]
     assert row(by_role, "specialist")[1:] == ["1", "unknown", "unknown", "unknown"]
-    assert row(by_role, "Total")[1:] == ["6", "310 (partial)", "39 (partial)", "349 (partial)"]
+    assert row(by_role, "Total")[1:] == ["7", "310 (partial)", "39 (partial)", "349 (partial)"]
     assert "unknown: no call reported it (not zero)" in by_role
     assert "9,999" not in offline.out
     models_table = table_rows(by_model)
@@ -705,11 +736,12 @@ async def test_usage_adds_up_across_sessions_and_reads_offline(
         "unknown",
         "unknown",
     ] in models_table
+    assert ["unknown endpoint", FAKE_LEAD, "zero-model", "1", "0", "0", "0"] in models_table
     assert "Usage for l1 · infra-mapper" in for_l1
     assert row(for_l1, "specialist")[1:] == ["1", "unknown", "unknown", "unknown"]
     assert "lead" not in [cells[0] for cells in table_rows(for_l1)]
     assert (
-        "LLM usage: 6 calls · input 310 (partial) · output 39 (partial) · "
+        "LLM usage: 7 calls · input 310 (partial) · output 39 (partial) · "
         "total 349 (partial) tokens · /usage for details"
     ) in rest
     assert "Claims: 1 proposed in this project · /claims to review" in rest
