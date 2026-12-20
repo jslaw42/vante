@@ -226,6 +226,19 @@ def test_trusted_providers_need_no_approval(project: Path, endpoint: FakeEndpoin
     assert "No provider approvals" in runner.invoke(app, ["providers", "approvals"]).output
 
 
+def test_setup_yes_approves_no_provider(project: Path, endpoint: FakeEndpoint) -> None:
+    override_lead(project, "other:big")
+
+    setup = runner.invoke(app, ["setup", "--yes", "--minimal", "--test-llm"])
+    result = runner.invoke(app, ["dev", "chat", "acme", "What do we have?"])
+
+    assert setup.exit_code == 0, setup.output
+    assert "No provider approvals" in runner.invoke(app, ["providers", "approvals"]).output
+    assert result.exit_code == 1
+    assert "vante providers approve other" in result.output
+    assert reached(endpoint) == set()
+
+
 def test_approving_an_undefined_provider_fails(project: Path) -> None:
     result = runner.invoke(app, ["providers", "approve", "nowhere"])
 
