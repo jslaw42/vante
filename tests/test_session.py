@@ -187,10 +187,8 @@ async def test_session_opens_with_compact_header_and_keeps_detail_in_status(
     assert "infra-mapper" in detail
     assert "1 proposed" in detail
     assert "  Found one domain." in out.splitlines()
-    assert (
-        "Check external attack surface\n\n› Which domains are known?\n\n● Looking up domains."
-        in header
-    )
+    # The header's last line is the models line; the chat message gets a blank line around it.
+    assert "\n\n› Which domains are known?\n\n● Looking up domains." in header
     assert model.calls[-1].messages[-1].type == "tool"
     assert "e1" in model.calls[-1].messages[-1].content
 
