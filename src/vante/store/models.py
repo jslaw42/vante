@@ -206,6 +206,7 @@ class Claim:
     fact: VanteId | StoredRelation | None
     originating_investigation: str | None
     decided_at: datetime | None
+    originating_lead: VanteId | None = None
 
 
 class ProposalOutcome(StrEnum):

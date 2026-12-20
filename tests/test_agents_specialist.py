@@ -16,7 +16,13 @@ from fake_provider import FakeEndpoint, Reply
 from fake_provider import ToolCall as ProviderToolCall
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
 from langchain_core.exceptions import ContextOverflowError
-from langchain_core.messages import AIMessage, BaseMessage, InvalidToolCall, ToolMessage
+from langchain_core.messages import (
+    AIMessage,
+    BaseMessage,
+    HumanMessage,
+    InvalidToolCall,
+    ToolMessage,
+)
 from langchain_core.outputs import ChatResult
 from test_adapters_dns import RESOLVER, replay_fixtures
 
@@ -26,6 +32,7 @@ from vante.adapters.dns import DnsAdapter
 from vante.adapters.registry import NativeAdapter, Registry, load_registry
 from vante.agents import observe_thinking
 from vante.agents.checkpoints import open_checkpointer
+from vante.agents.claims import ClaimProposals
 from vante.agents.specialist import run_specialist, thread_id
 from vante.config import Config, ModelRole, load_config
 from vante.project import CHECKPOINTS_NAME, init_project, new_investigation
@@ -1130,3 +1137,37 @@ async def test_specialist_reasoning_is_shown_under_its_lead_and_left_out_of_chec
     assert events == [(str(lead.id), "checking"), (str(lead.id), None)]
     assert endpoint.bodies()[0]["reasoning_effort"] == "low"
     assert b"checking" not in (project / CHECKPOINTS_NAME).read_bytes()
+
+
+async def test_replaying_a_specialist_call_keeps_the_decision_and_notice_count(
+    project: Path,
+) -> None:
+    thread = [HumanMessage(content="Investigate l1", id="start"), AIMessage(content="", id="reply")]
+    args = {
+        "type": "person",
+        "value": "Jane",
+        "confidence": 0.8,
+        "rationale": "Name in source",
+        "evidence": ["v1"],
+    }
+    call = {"name": "propose_entity", "args": args, "type": "tool_call", "id": "call"}
+    async with await Store.open(project) as store:
+        lead = await create_running_lead(store)
+
+        async def propose() -> ClaimProposals:
+            proposals = ClaimProposals(store, "acme", lead=lead.id)
+            proposals.follow(thread)
+            tool = next(t for t in proposals.tools() if t.name == "propose_entity")
+            await tool.ainvoke(call)
+            return proposals
+
+        [claim] = (await propose()).proposed
+        assert claim.originating_lead == lead.id
+        async with store.write() as tx:
+            assert await tx.take_claim_notices(lead.id) == [claim]
+            await tx.reject_claim(claim.id, investigation="acme")
+        [retry] = (await propose()).proposed
+        assert retry.id == claim.id
+        assert retry.status.value == "rejected"
+        async with store.write() as tx:
+            assert await tx.take_claim_notices(lead.id) == []

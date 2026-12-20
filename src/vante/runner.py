@@ -385,7 +385,8 @@ async def _run_container(
 
 def _stderr_artifact(stderr: bytes) -> tuple[RunnerArtifact, ...]:
     """A container adapter run's stderr as an artifact on its evidence, if it wrote any."""
-    return (RunnerArtifact(content=stderr, media_type="text/plain"),) if stderr else ()
+    # Keep diagnostics distinct from the adapter's extracted text in read_artifact.
+    return (RunnerArtifact(content=stderr, media_type="text/x-stderr"),) if stderr else ()
 
 
 async def _run[S](

@@ -481,6 +481,9 @@ def claim(conn: sqlite3.Connection, row_number: int) -> Claim:
         evidence=tuple(VanteId(IdKind.EVIDENCE, r["evidence_id"]) for r in evidence),
         status=ClaimStatus(row["status"]),
         fact=fact,
+        originating_lead=VanteId(IdKind.LEAD, row["originating_lead_id"])
+        if row["originating_lead_id"] is not None
+        else None,
         originating_investigation=row["originating_investigation"],
         decided_at=None if row["decided_at"] is None else from_text(row["decided_at"]),
     )

@@ -219,3 +219,33 @@ async def test_claim_after_streamed_text_keeps_its_id_in_a_tiny_terminal(
     )
     assert out.count("c1") == 1
     assert out.index("Checking") < out.index("Recorded") < out.index("c1")
+
+
+async def test_specialist_claims_appear_once_at_finish_and_name_the_lead(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = await setup_project(tmp_path)
+    citation = {"evidence": ["v1"], "confidence": 0.8, "rationale": "From the domain"}
+    company = ScriptedCall("propose_entity", dict(citation, type="organization", value="Acme"))
+    owns = ScriptedCall("propose_relation", dict(citation, source="c1", type="owns", target="e1"))
+    model = ScriptedChatModel(
+        script=[
+            ScriptedTurn(tool_calls=(entity("person", "Invented analyst"),)),
+            ScriptedTurn(tool_calls=(company,)),
+            ScriptedTurn(tool_calls=(owns,)),
+            ScriptedTurn(tool_calls=(owns,)),
+            ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Check c2."}),)),
+            "Report received.",
+            "New brief.",
+        ]
+    )
+    install_model(monkeypatch, lambda *_: model)
+    out = await scripted_session(
+        project, "/approve l1\n", ("Lead l1 (infra-mapper) done", "/claims c2\n"), ("Origin:", "")
+    )
+    assert notices(out) == [
+        "Proposed c1 for review: organization: Acme",
+        "Proposed c2 for review: c1 -[owns]-> e1",
+    ]
+    assert out.index("Lead l1 (infra-mapper) done") < out.index("Proposed c1 for review")
+    assert "Origin: acme · lead l1" in out

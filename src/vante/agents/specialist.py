@@ -2,7 +2,7 @@
 
 Each lead runs on its own checkpoint thread ``lead-l<n>`` inside ``checkpoints.db``. The
 specialist gets its Markdown prompt, its configured model (``[models] specialist`` or the
-specialist's front-matter ``model`` override), `run_adapter`, the `AgentTools` graph queries
+specialist's front-matter ``model`` override), `run_adapter`, the `AgentTools` queries, claim tools
 and `finish(report)`. Specialists have no ``propose_lead`` tool: next steps go into the
 report and the lead agent decides (ADR-0022).
 
@@ -61,6 +61,7 @@ from vante.agents._runtime import (
     state_messages,
 )
 from vante.agents._tool_calls import check_tool_calls, corrective_update
+from vante.agents.claims import ClaimProposals
 from vante.agents.langchain_tools import langchain_tools
 from vante.config import Config, ModelRole, model_endpoint
 from vante.container_runner import ContainerCli
@@ -188,7 +189,8 @@ async def run_specialist(
     )
     finish_tool = _build_finish_tool(finished_reports)
     graph_tools = langchain_tools(AgentTools(store, lead.investigation))
-    tools: list[BaseTool] = [run_adapter_tool, *graph_tools, finish_tool]
+    claims = ClaimProposals(store, lead.investigation, lead=lead.id)
+    tools: list[BaseTool] = [run_adapter_tool, *graph_tools, *claims.tools(), finish_tool]
 
     system_prompt = _build_system_prompt(lead, subjects, capabilities)
     thought_source = str(lead.id) if config.thinking.is_on(ModelRole.SPECIALIST) else None
@@ -237,6 +239,7 @@ async def run_specialist(
 
     async def tools_node(state: _SpecialistState) -> dict[str, Any]:
         finished_reports.clear()
+        claims.follow(state.messages)
         result = await tool_node.ainvoke({"messages": state.messages})
         tool_messages: list[BaseMessage] = list(result.get("messages", ()))
         report = finished_reports[-1] if finished_reports else None
@@ -400,6 +403,8 @@ def _build_system_prompt(
     lines.extend(
         [
             "",
+            "Use propose_entity and propose_relation for inferences and extractions. "
+            "Cite existing evidence IDs. Only the analyst decides claims.",
             "When finished, call `finish(report=...)` with a concise report citing vante IDs "
             "and evidence IDs. Do not propose leads; note suggested follow-ups in your report.",
         ]

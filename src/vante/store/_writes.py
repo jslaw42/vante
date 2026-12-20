@@ -399,6 +399,7 @@ def propose_claim(
     evidence: Sequence[VanteId],
     proposal_key: str | None,
     redactor: Redactor,
+    originating_lead: VanteId | None,
 ) -> ClaimProposal:
     """Store a proposed claim. A claimed entity gets no entity row until it is confirmed.
 
@@ -407,6 +408,11 @@ def propose_claim(
     a different assertion or different evidence.
     """
     originating_investigation_id = _rows.investigation_number(conn, investigation)
+    lead_number = None
+    if originating_lead is not None:
+        lead_number = _rows.number(originating_lead, IdKind.LEAD)
+        if _rows.lead(conn, lead_number).investigation != investigation:
+            raise StoreError(f"lead {originating_lead} belongs to a different investigation")
     evidence_numbers = _require_evidence(conn, evidence)
     if not 0 <= confidence <= 1:  # also refuses NaN
         raise ValueError(f"a claim's confidence must be from 0 to 1, got {confidence}")
@@ -435,6 +441,8 @@ def propose_claim(
         "rationale": redactor.redact_text(rationale),
         "proposed_at": _rows.to_text(_rows.now()),
         "originating_investigation_id": originating_investigation_id,
+        "originating_lead_id": lead_number,
+        "notice_pending": int(lead_number is not None),
         "type": asserts.type.value,
         "attributes": _rows.to_json(redacted_attributes),
     }
@@ -464,6 +472,15 @@ def propose_claim(
     )
     _remember_key(conn, originating_investigation_id, proposal_key, claim_number)
     return ClaimProposal(_rows.claim(conn, claim_number), ProposalOutcome.NEW)
+
+
+def take_claim_notices(conn: sqlite3.Connection, lead: VanteId) -> list[Claim]:
+    rows = conn.execute(
+        "UPDATE claims SET notice_pending = 0 "
+        "WHERE originating_lead_id = ? AND notice_pending = 1 RETURNING id",
+        (_rows.number(lead, IdKind.LEAD),),
+    )
+    return [_rows.claim(conn, number) for number in sorted(row["id"] for row in rows)]
 
 
 def _equivalent_claim(

@@ -713,6 +713,8 @@ class Session:
             self._notice(
                 f"  Worked for {elapsed}s · {lead.finished_at.astimezone():%H:%M}", style="dim"
             )
+        for claim in finished.claims:
+            self._announce_claim(claim)
         self._show_proposals(finished.proposals)
         if self._running:
             for proposal in finished.proposals:
@@ -1639,6 +1641,8 @@ class Session:
         claim_origin = origin(claim)
         if claim.originating_investigation is None:
             claim_origin = f"{UNKNOWN_ORIGIN} (proposed before vante recorded origins)"
+        if claim.originating_lead is not None:
+            claim_origin += f" · lead {claim.originating_lead}"
         self.echo(f"Origin: {claim_origin}")
         self.echo(f"Confidence: {claim.confidence:.2f}")
         self.echo(f"Rationale: {claim.rationale}")

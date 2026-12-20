@@ -125,7 +125,7 @@ async def test_under_off_a_proposed_lead_waits_for_the_analyst(store: Store) -> 
 
 
 @pytest.mark.parametrize("proposed_by", [Actor.BLACKBOARD, Actor.LEAD_AGENT, Actor.ANALYST])
-async def test_under_passive_a_passive_lead_is_approved_by_auto_approve_whoever_proposed_it(
+async def test_under_passive_only_a_passive_blackboard_lead_is_auto_approved(
     store: Store, proposed_by: Actor
 ) -> None:
     subject = await add_seed(store, "example.com")
@@ -143,8 +143,12 @@ async def test_under_passive_a_passive_lead_is_approved_by_auto_approve_whoever_
             policy=AutoApprovePolicy.PASSIVE,
         )
 
-    assert lead.state is LeadState.APPROVED
     log = await store.audit_log(INVESTIGATION)
+    if proposed_by is not Actor.BLACKBOARD:
+        assert lead.state is LeadState.PROPOSED
+        assert [e.action for e in log] == ["lead_proposed"]
+        return
+    assert lead.state is LeadState.APPROVED
     assert [(e.actor, e.action, e.subject) for e in log] == [
         (proposed_by, "lead_proposed", lead.id),
         (Actor.AUTO_APPROVE, "lead_approved", lead.id),
@@ -657,7 +661,7 @@ async def test_the_policy_approves_only_within_the_investigation_scope(
             subjects=[subject],
             rationale="map it",
             scope=scope,
-            proposed_by=Actor.LEAD_AGENT,
+            proposed_by=Actor.BLACKBOARD,
             depth=0,
             policy=policy,
             allow_active=allow_active,

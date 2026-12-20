@@ -6,6 +6,7 @@ model name on every reply unless a turn or the model says the provider reports n
 integration tests inject it through ``vante.llm.test_chat_model``.
 """
 
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, override
@@ -29,6 +30,14 @@ from pydantic import PrivateAttr, SkipValidation, field_validator
 FAKE_LEAD = "fake:scripted-model"
 """The lead model tests that inject a fake chat model configure: vante ships no default, and
 the injected fake stands in for whatever the model names."""
+
+
+def graph_result(message: BaseMessage) -> dict[str, Any]:
+    """Decode a graph result as shown to the lead agent."""
+    text = message.text
+    assert text.startswith("<untrusted_data>")
+    assert text.endswith("</untrusted_data>")
+    return json.loads(text.removeprefix("<untrusted_data>").removesuffix("</untrusted_data>"))
 
 
 @dataclass(frozen=True)

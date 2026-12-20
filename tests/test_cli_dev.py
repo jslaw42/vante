@@ -321,7 +321,7 @@ def test_dev_run_runs_a_container_adapter_and_prints_what_it_found(
     assert "--user '<uid>:<gid>'" in evidence.command
     assert "src=<artifacts>" in evidence.command
     assert evidence.artifacts == (
-        ArtifactRef(hashlib.sha256(b"[INF] Found 1 subdomain\n").hexdigest(), "text/plain"),
+        ArtifactRef(hashlib.sha256(b"[INF] Found 1 subdomain\n").hexdigest(), "text/x-stderr"),
     )
 
 

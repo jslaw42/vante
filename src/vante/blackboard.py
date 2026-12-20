@@ -17,7 +17,7 @@ would be deeper than ``blackboard.max_depth``. So a failed lead that is retried 
 what its failed attempt didn't, and a dismissed lead's subjects stay dismissed.
 
 Every lead, whoever proposes it, is created through `propose_lead`, which applies the
-auto-approve policy in the same transaction, within the investigation scope (ADR-0031).
+auto-approve policy only to blackboard proposals (ADR-0034).
 """
 
 from collections import Counter
@@ -29,7 +29,7 @@ from vante.config import AutoApprovePolicy, Config
 from vante.container_runner import ContainerCli
 from vante.schema import EntityType, Scope, VanteId
 from vante.specialists import Specialist, SpecialistCapabilities, specialist_capabilities
-from vante.store import Actor, Lead, LeadState, Store, StoredEntity, Transaction
+from vante.store import Actor, Claim, Lead, LeadState, Store, StoredEntity, Transaction
 from vante.tools import SettingSource
 
 ALLOW_ACTIVE_HINT = "set allow_active = true in this investigation's vante.toml to permit it"
@@ -67,8 +67,7 @@ def hold_reason(lead: Lead, current: Scope, *, allow_active: bool) -> str | None
 def auto_approves(policy: AutoApprovePolicy, scope: Scope, *, allow_active: bool) -> bool:
     """Whether `policy` approves a lead of `scope` as soon as it is proposed.
 
-    The one place the decision is made, for leads from the blackboard, the lead agent and
-    the analyst alike. No policy approves a lead outside the investigation scope.
+    Only blackboard proposals within the investigation scope are eligible.
     """
     if scope_refusal(scope, allow_active=allow_active) is not None:
         return False
@@ -91,7 +90,7 @@ async def propose_lead(
     scope: Scope,
     proposed_by: Actor,
     depth: int,
-    policy: AutoApprovePolicy,
+    policy: AutoApprovePolicy = AutoApprovePolicy.OFF,
     allow_active: bool = False,
 ) -> Lead:
     """Create a proposed lead and, if `policy` approves it, approve it as `auto_approve`.
@@ -108,7 +107,9 @@ async def propose_lead(
         proposed_by=proposed_by,
         depth=depth,
     )
-    if not auto_approves(policy, lead.scope, allow_active=allow_active):
+    if proposed_by is not Actor.BLACKBOARD or not auto_approves(
+        policy, lead.scope, allow_active=allow_active
+    ):
         return lead
     return await tx.transition_lead(
         lead.id, LeadState.APPROVED, actor=Actor.AUTO_APPROVE, details={"policy": policy.value}
@@ -241,6 +242,7 @@ class FinishedLead:
 
     lead: Lead
     proposals: tuple[Lead, ...]
+    claims: tuple[Claim, ...] = ()
 
 
 async def finish_lead(
@@ -267,7 +269,8 @@ async def finish_lead(
             lead, state, actor=Actor.SYSTEM, result_summary=report, error=error
         )
         proposals = await blackboard.propose_for_lead(tx, lead)
-    return FinishedLead(lead=finished, proposals=tuple(proposals))
+        claims = await tx.take_claim_notices(lead)
+    return FinishedLead(lead=finished, proposals=tuple(proposals), claims=tuple(claims))
 
 
 _DISPLAY_NAMES: Mapping[EntityType, str] = {

@@ -6,10 +6,12 @@ as LangChain tools (ADR-0005). Agents get structured knowledge through these gra
 rather than retrieval (ADR-0012).
 """
 
+import asyncio
 import json
 import re
 from collections.abc import Callable, Generator, Iterable, Sequence, Sized
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from vante.export import serialize_evidence
@@ -23,6 +25,7 @@ from vante.schema import (
     normalized_key,
 )
 from vante.store import (
+    AdapterRun,
     Evidence,
     EvidenceKind,
     Lead,
@@ -33,6 +36,8 @@ from vante.store import (
     StoredRelation,
     UnknownIdError,
 )
+
+ARTIFACT_PAGE_SIZE = 4000
 
 DEFAULT_MAX_RESULTS = 50
 """How many items one tool result lists before it truncates and says so."""
@@ -240,6 +245,50 @@ class AgentTools:
         )
         return result
 
+    async def read_artifact(
+        self, evidence_id: str, offset: int = 0, artifact: int = 0
+    ) -> ToolResult:
+        """Read a page of UTF-8 plain text, by character offset and plain-text artifact index."""
+        _check_offset(offset)
+        _check_offset(artifact, "artifact")
+        asked = _parse_id(evidence_id, IdKind.EVIDENCE)
+        with _unknown_ids():
+            record = (await self._store.get_evidence(asked)).record
+            refs = (
+                [
+                    ref
+                    for ref in record.artifacts
+                    if ref.media_type.partition(";")[0].strip().lower() == "text/plain"
+                ]
+                if isinstance(record, AdapterRun)
+                else []
+            )
+            if artifact >= len(refs):
+                raise AgentToolError(f"{asked} has no extracted text at index {artifact}")
+            ref = refs[artifact]
+            path = self._store.artifact_path(ref.sha256)
+        try:
+            page = await asyncio.to_thread(_text_page, path, offset)
+        except (OSError, UnicodeError) as error:
+            raise AgentToolError(f"Cannot read UTF-8 text for {asked}") from error
+        result: ToolResult = {
+            "evidence_id": str(asked),
+            "sha256": ref.sha256,
+            "untrusted_text": page[:ARTIFACT_PAGE_SIZE],
+        }
+        if len(page) > ARTIFACT_PAGE_SIZE:
+            result["truncated"] = _call(
+                "read_artifact",
+                evidence_id=str(asked),
+                offset=offset + ARTIFACT_PAGE_SIZE,
+                artifact=artifact or None,
+            )
+        elif artifact + 1 < len(refs):
+            result["truncated"] = _call(
+                "read_artifact", evidence_id=str(asked), artifact=artifact + 1
+            )
+        return result
+
     async def open_leads(self, offset: int = 0) -> ToolResult:
         """The investigation's open leads, oldest first, without reports or errors.
 
@@ -292,6 +341,17 @@ class AgentTools:
             note="runs_truncated",
         )
         return result
+
+
+def _text_page(path: Path, offset: int) -> str:
+    """Bound memory even for a large offset. One extra character signals another page."""
+    with path.open(encoding="utf-8", newline="") as stream:
+        while offset:
+            chunk = stream.read(min(offset, 65536))
+            if not chunk:
+                return ""
+            offset -= len(chunk)
+        return stream.read(ARTIFACT_PAGE_SIZE + 1)
 
 
 def _page[T](
