@@ -207,6 +207,25 @@ class Claim:
     decided_at: datetime | None
 
 
+class ProposalOutcome(StrEnum):
+    """What proposing a claim did: stored a new claim, or returned one already stored."""
+
+    NEW = "new"
+    """A new proposed claim was stored."""
+    RETRY = "retry"
+    """The proposal key already named this claim, whatever was decided since."""
+    EQUIVALENT = "equivalent"
+    """An equivalent claim, proposed or decided, was reused under the new key."""
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimProposal:
+    """The claim a proposal returned, as stored, and whether the proposal stored it."""
+
+    claim: Claim
+    outcome: ProposalOutcome
+
+
 class Direction(StrEnum):
     """Which way a neighborhood traversal follows directed relations."""
 

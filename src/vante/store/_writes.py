@@ -27,6 +27,7 @@ from vante.store.models import (
     AnalystInput,
     AuditEntry,
     Claim,
+    ClaimProposal,
     ClaimStatus,
     EvidenceRecord,
     InvalidTransitionError,
@@ -34,6 +35,7 @@ from vante.store.models import (
     Lead,
     LeadState,
     MergePreview,
+    ProposalOutcome,
     Relation,
     SeedAddition,
     StoredEntity,
@@ -397,7 +399,7 @@ def propose_claim(
     evidence: Sequence[VanteId],
     proposal_key: str | None,
     redactor: Redactor,
-) -> Claim:
+) -> ClaimProposal:
     """Store a proposed claim. A claimed entity gets no entity row until it is confirmed.
 
     Proposing again under the same `proposal_key` in the same investigation returns
@@ -425,7 +427,7 @@ def propose_claim(
                     f"proposal key {proposal_key!r} already proposed {original.id} "
                     "with a different assertion or evidence"
                 )
-            return original
+            return ClaimProposal(original, ProposalOutcome.RETRY)
     redacted_attributes = redactor.redact_attributes(asserts.attributes)
     columns: dict[str, object] = {
         "status": ClaimStatus.PROPOSED.value,
@@ -448,7 +450,7 @@ def propose_claim(
     equivalent = None if soft else _equivalent_claim(conn, proposal, redactor)
     if equivalent is not None:
         _remember_key(conn, originating_investigation_id, proposal_key, equivalent.id.number)
-        return equivalent
+        return ClaimProposal(equivalent, ProposalOutcome.EQUIVALENT)
     names = ", ".join(columns)
     placeholders = ", ".join(f":{name}" for name in columns)
     cursor = conn.execute(
@@ -461,7 +463,7 @@ def propose_claim(
         [(claim_number, e) for e in evidence_numbers],
     )
     _remember_key(conn, originating_investigation_id, proposal_key, claim_number)
-    return _rows.claim(conn, claim_number)
+    return ClaimProposal(_rows.claim(conn, claim_number), ProposalOutcome.NEW)
 
 
 def _equivalent_claim(

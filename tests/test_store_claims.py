@@ -7,7 +7,16 @@ from pathlib import Path
 import pytest
 
 from vante.schema import Entity, EntityType, RelationType, VanteId
-from vante.store import AnalystInput, Claim, ClaimStatus, Relation, Store, StoreError
+from vante.store import (
+    AnalystInput,
+    Claim,
+    ClaimProposal,
+    ClaimStatus,
+    ProposalOutcome,
+    Relation,
+    Store,
+    StoreError,
+)
 
 ACME = "acme"
 OTHER = "globex-review"
@@ -280,3 +289,44 @@ async def test_a_proposal_key_looks_up_its_claim_in_its_investigation(store: Sto
     assert await store.proposed_claim(ACME, "call-1") == claim
     assert await store.proposed_claim(ACME, "call-2") is None
     assert await store.proposed_claim(OTHER, "call-1") is None
+
+
+async def propose_with_outcome(
+    store: Store,
+    asserts: Entity | Relation,
+    evidence: list[VanteId],
+    *,
+    investigation: str = ACME,
+    key: str | None = None,
+) -> ClaimProposal:
+    async with store.write() as tx:
+        return await tx.propose_claim_with_outcome(
+            asserts,
+            investigation=investigation,
+            confidence=0.8,
+            rationale="the analyst said so",
+            evidence=evidence,
+            proposal_key=key,
+        )
+
+
+async def test_a_proposal_says_whether_it_stored_a_new_claim_or_reused_one(
+    store: Store,
+) -> None:
+    said = await message(store, "Acme uses example.org")
+
+    first = await propose_with_outcome(store, DOMAIN, [said], key="toolu_01")
+    retried = await propose_with_outcome(store, DOMAIN, [said], key="toolu_01")
+    equivalent = await propose_with_outcome(store, DOMAIN, [said], investigation=OTHER, key="k2")
+    async with store.write() as tx:
+        await tx.reject_claim(first.claim.id, investigation=OTHER)
+    after_decision = await propose_with_outcome(store, DOMAIN, [said], key="toolu_03")
+
+    assert [p.outcome for p in (first, retried, equivalent, after_decision)] == [
+        ProposalOutcome.NEW,
+        ProposalOutcome.RETRY,
+        ProposalOutcome.EQUIVALENT,
+        ProposalOutcome.EQUIVALENT,
+    ]
+    assert {p.claim.id for p in (first, retried, equivalent, after_decision)} == {first.claim.id}
+    assert after_decision.claim.status is ClaimStatus.REJECTED

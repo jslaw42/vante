@@ -57,6 +57,7 @@ from vante.agents import (
     open_checkpointer,
     report_turn,
 )
+from vante.agents.claims import short_assertion
 from vante.approvals import (
     LEAD_AGENT,
     ApprovalError,
@@ -199,7 +200,7 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
     (
         "/status",
         "/status",
-        "Show investigation status, models and their endpoints, specialists and lead counts",
+        "Show investigation status, models, specialists, leads, usage and proposed claims",
     ),
     ("/help", "/help", "Show available commands"),
     ("/quit", "/quit", "Exit the session (asks before cancelling running jobs)"),
@@ -408,6 +409,13 @@ def _usage_line(sums: UsageTotals) -> str:
     )
 
 
+def _claims_line(outstanding: int) -> str:
+    """The project's proposed claims awaiting the analyst, on one `/status` line."""
+    if not outstanding:
+        return "Claims: none awaiting review"
+    return f"Claims: {outstanding:,} proposed in this project · /claims to review"
+
+
 def _redact(text: str) -> str:
     return process_redactor().redact_text(text)
 
@@ -493,10 +501,25 @@ class Session:
         self.print(Text(_redact(text), style=style or ""))
 
     def _notice(self, text: str, *, style: str | None = None) -> None:
+        self._notice_line(Text(_redact(text), style=style or ""))
+
+    def _notice_line(self, line: Text) -> None:
+        """Print a notice now, or after the reply that is streaming, so input stays live."""
         if self._stream_done.is_set():
-            self.echo(text, style=style)
+            self.print(line)
         else:
-            self._notices.append(Text(_redact(text), style=style or ""))
+            self._notices.append(line)
+
+    def _announce_claim(self, claim: Claim) -> None:
+        """Announce a new claim once, on one line that keeps its ID however narrow."""
+        summary = " ".join(short_assertion(claim.asserts).splitlines())
+        prefix = f"  Proposed {claim.id} for review"
+        if self.console.width <= len(prefix):
+            prefix = str(claim.id)
+        text = f"{prefix}: {summary}"
+        line = Text(_redact(text))
+        line.truncate(self.console.width, overflow="ellipsis")
+        self._notice_line(line)
 
     def print(self, renderable: RenderableType) -> None:
         """Keep immediate command output on its own line, even mid-stream."""
@@ -913,6 +936,7 @@ class Session:
                     on_response_end=reply.flush,
                     on_report=self._show_report,
                     on_reporting=self._reporting,
+                    on_claim=self._announce_claim,
                 )
             finally:
                 self._stream_done.set()
@@ -1672,6 +1696,7 @@ class Session:
         self._show_specialists()
         self._show_lead_counts(leads)
         self.echo(_usage_line(totals(await self.store.list_usage(self.investigation))))
+        self.echo(_claims_line(await self.store.count_claims(ClaimStatus.PROPOSED)))
         active = self.dispatcher.active_leads()
         if active:
             ids = ", ".join(str(lid) for lid in active)

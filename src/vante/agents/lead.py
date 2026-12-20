@@ -283,9 +283,14 @@ async def chat_turn(
     on_response_end: Callable[[], None] | None = None,
     on_report: OnReport | None = None,
     on_reporting: Callable[[tuple[VanteId, ...]], None] | None = None,
+    on_claim: Callable[[Claim], None] | None = None,
     llm_network: httpcore2.NetworkBackend | None = None,
 ) -> ChatTurnResult:
-    """Deliver any pending reports, then run one analyst chat turn and stream the reply."""
+    """Deliver any pending reports, then run one analyst chat turn and stream the reply.
+
+    `on_claim` hears of each new claim as soon as its proposal commits, even if the turn
+    fails or is interrupted later.
+    """
     if not text.strip():
         raise ValueError("chat message must not be blank")
     if max_messages < 1:
@@ -309,7 +314,7 @@ async def chat_turn(
 
     effective_policy = config.auto_approve if policy is None else policy
     proposed_leads: list[Lead] = []
-    claims = ClaimProposals(store, investigation)
+    claims = ClaimProposals(store, investigation, on_new=on_claim)
     tools: list[BaseTool] = [
         *langchain_tools(AgentTools(store, investigation)),
         _build_propose_lead_tool(

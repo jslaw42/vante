@@ -385,7 +385,8 @@ async def test_replaying_a_reply_from_its_checkpoint_returns_the_original_claims
             for messages in (c.checkpoint["channel_values"].get("messages", []) for c in history)
             if messages and isinstance(messages[-1], AIMessage) and messages[-1].tool_calls
         )
-        replay = ClaimProposals(store, "acme")
+        announced: list[str] = []
+        replay = ClaimProposals(store, "acme", on_new=lambda c: announced.append(str(c.id)))
         replay.follow(thread)
         tools = {tool.name: tool for tool in replay.tools()}
         answers = [
@@ -400,5 +401,43 @@ async def test_replaying_a_reply_from_its_checkpoint_returns_the_original_claims
         {"claim": str(jane.id), "status": "rejected", "asserts": "person: Jane Doe"},
     ]
     assert {c.id for c in replay.proposed} == {email.id, jane.id}
+    assert announced == []
     assert len(claims) == 2
     assert evidence_after == evidence
+
+
+async def test_only_genuinely_new_claims_are_announced_once_each(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Equivalent proposals in a later reply and a decided claim coming back are no news."""
+    inferred = entity("email", "jane@acme.example", evidence=["v1"], cites_message=False)
+    stated = entity("email", "jd@acme.example")
+    script(
+        monkeypatch,
+        ScriptedTurn(tool_calls=(inferred,)),
+        "Proposed c1.",
+        ScriptedTurn(tool_calls=(stated,)),
+        ScriptedTurn(tool_calls=(inferred, stated)),
+        "Proposed c2.",
+    )
+    announced: list[str] = []
+
+    async with await Store.open(project) as store:
+        first = await chat(store, project, "Who writes from example.com?")
+        async with store.write() as tx:
+            await tx.reject_claim(first.proposed_claims[0].id, investigation="acme")
+        config, caps = await setup(project)
+        async with open_checkpointer(project) as checkpointer:
+            second = await chat_turn(
+                store=store,
+                investigation="acme",
+                text=MESSAGE,
+                capabilities=caps,
+                config=config,
+                checkpointer=checkpointer,
+                on_claim=lambda claim: announced.append(str(claim.id)),
+            )
+
+    # The rejected c1 comes back unchanged, and repeating the statement returns c2 again.
+    assert [str(c.id) for c in second.proposed_claims] == ["c2", "c1"]
+    assert announced == ["c2"]

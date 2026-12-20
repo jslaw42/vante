@@ -16,7 +16,7 @@ different messages or replies never share a key, even when a server reuses tool 
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Annotated
 
@@ -33,7 +33,7 @@ from vante.schema import (
     RelationType,
     VanteId,
 )
-from vante.store import Claim, Relation, Store, StoreError
+from vante.store import Claim, ProposalOutcome, Relation, Store, StoreError
 
 _EVIDENCE = (
     "IDs of existing evidence the claim rests on, such as ['v3'], when inferring from what "
@@ -88,11 +88,19 @@ class ClaimProposals:
 
     Call `follow` with the thread's messages before running a reply's tool calls. `proposed`
     lists the claims the tools returned this turn, in order and without repeats.
+    `on_new` hears of each new claim once its proposal has committed.
     """
 
-    def __init__(self, store: Store, investigation: str) -> None:
+    def __init__(
+        self,
+        store: Store,
+        investigation: str,
+        *,
+        on_new: Callable[[Claim], None] | None = None,
+    ) -> None:
         self._store = store
         self._investigation = investigation
+        self._on_new = on_new
         self._reply: _Reply | None = None
         self.proposed: list[Claim] = []
 
@@ -198,7 +206,7 @@ class ClaimProposals:
                         text=reply.message_text,
                     )
                     cited.append(message)
-                claim = await tx.propose_claim(
+                proposal = await tx.propose_claim_with_outcome(
                     asserts,
                     investigation=self._investigation,
                     confidence=confidence,
@@ -208,8 +216,11 @@ class ClaimProposals:
                 )
         except (StoreError, ValueError) as error:
             raise _tool_error(str(error)) from None
+        claim = proposal.claim
         if all(c.id != claim.id for c in self.proposed):
             self.proposed.append(claim)
+        if proposal.outcome is ProposalOutcome.NEW and self._on_new is not None:
+            self._on_new(claim)
         return _payload(
             {
                 "claim": str(claim.id),

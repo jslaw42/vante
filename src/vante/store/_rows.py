@@ -494,6 +494,11 @@ def _endpoint(entity_number: int | None, claim_number: int | None) -> VanteId:
     return VanteId(IdKind.CLAIM, claim_number)
 
 
+def count_claims(conn: sqlite3.Connection, status: ClaimStatus) -> int:
+    row = conn.execute("SELECT COUNT(*) FROM claims WHERE status = ?", (status.value,)).fetchone()
+    return int(row[0])
+
+
 def claims(conn: sqlite3.Connection, status: ClaimStatus | None) -> list[Claim]:
     if status is None:
         rows = conn.execute("SELECT id FROM claims ORDER BY id").fetchall()
