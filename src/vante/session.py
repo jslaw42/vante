@@ -57,11 +57,13 @@ from vante.agents import (
 )
 from vante.approvals import (
     ApprovalError,
+    Clearance,
     ProviderGate,
     ProviderNotApproved,
     ProviderUse,
     describe_use,
     provider_use,
+    trusted_providers,
 )
 from vante.blackboard import FinishedLead
 from vante.config import AutoApprovePolicy, Config, ModelRole, load_config, setting_source
@@ -453,9 +455,9 @@ class Session:
         still needs approval."""
         for index, model in enumerate(self.models):
             line = f"{model.spec} for {', '.join(model.users)} · {model_route(model, self.config)}"
-            approval = self._approval(model)
-            if approval not in (None, "trusted", "approved"):
-                line += f" · {approval}"
+            clearance = self._clearance(model)
+            if clearance not in (None, Clearance.TRUSTED, Clearance.APPROVED):
+                line += f" · {clearance}"
             self.echo(("Models: " if index == 0 else " " * 8) + line, style="dim")
         remote = remote_when_mixed(self.models)
         if remote:
@@ -511,23 +513,15 @@ class Session:
             if model.provider is None:
                 self.echo(f"    {route}", style="yellow")
             else:
-                self.echo(f"    {model.provider.base_url} · {route} · {self._approval(model)}")
+                self.echo(f"    {model.provider.base_url} · {route} · {self._clearance(model)}")
 
-    def _approval(self, model: ModelInUse) -> str | None:
-        """``trusted``, ``approved`` or ``needs approval``; `None` without a provider."""
+    def _clearance(self, model: ModelInUse) -> Clearance | str | None:
+        """Whether `model`'s provider is trusted, approved or needs approval; `None` without a
+        provider."""
         if model.provider is None:
             return None
-        use = ProviderUse(
-            alias=model.alias,
-            endpoint=model.provider.base_url,
-            model=model.spec,
-            purpose="",
-            source=None,
-        )
-        if self.provider_gate.is_trusted(use):
-            return "trusted"
         try:
-            return "approved" if self.provider_gate.is_cleared(use) else "needs approval"
+            return self.provider_gate.clearance(model.alias, model.provider.base_url)
         except ApprovalError:
             return "approval unknown"
 
@@ -1518,7 +1512,7 @@ async def run_session(
                 return await session_ref[0].confirm_provider(use)
 
             # One gate for the session: chat, report turns and every lead's specialist.
-            gate = ProviderGate(project, ask=confirm_provider)
+            gate = ProviderGate(project, trusted=trusted_providers(config), ask=confirm_provider)
             lead_use = provider_use(config, ModelRole.LEAD, purpose="the lead agent", source=source)
 
             dispatcher = LeadDispatcher(

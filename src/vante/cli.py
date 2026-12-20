@@ -1115,7 +1115,7 @@ def providers_approve(
                 f"no provider named {name!r} is defined; define [providers.{name}] in the "
                 f"global config or set VANTE_PROVIDERS__{name.upper()}__BASE_URL"
             )
-        if (name, provider.base_url) in trusted_providers():
+        if (name, provider.base_url) in trusted_providers(config):
             _echo(
                 f"{name} ({provider.base_url}) is a trusted provider: your global role "
                 "defaults select it, so it needs no approval."
@@ -1400,7 +1400,7 @@ def dev_chat(
                 inv_dir = project / INVESTIGATIONS_DIR / investigation
                 config, capabilities = await _capabilities(project, inv_dir, adapter_registry())
                 # Unattended: no one can approve a provider here, so the gate fails closed.
-                await ProviderGate(project).clear(
+                await ProviderGate(project, trusted=trusted_providers(config)).clear(
                     provider_use(
                         config,
                         ModelRole.LEAD,

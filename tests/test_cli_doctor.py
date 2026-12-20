@@ -377,6 +377,42 @@ def test_test_llm_fails_when_the_endpoint_cant_be_reached(
     assert shown.startswith("✗ gateway couldn't reach https://gateway.example/v1/models")
 
 
+def test_test_llm_never_probes_a_provider_the_project_hasnt_approved(
+    containers: FakeContainerCli,
+    endpoint: FakeEndpoint,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    global_toml = tmp_path / "xdg" / "vante" / "config.toml"
+    global_toml.write_text(
+        GLOBAL + '[providers.ollama]\nbase_url = "http://localhost:11434/v1"\nauth = false\n'
+    )
+    assert runner.invoke(app, ["init", "case"]).exit_code == 0
+    project = tmp_path / "case"
+    with (project / "vante.toml").open("a") as config:
+        config.write('\n[models]\nreport = "ollama:qwen3:32b"\n')
+    monkeypatch.chdir(project)
+
+    result = runner.invoke(app, ["doctor", "--test-llm"])
+
+    assert result.exit_code == 0, result.output
+    assert [str(r.url) for r in endpoint.requests] == ["https://gateway.example/v1/models"]
+    assert connection_section(result.stdout)[1] == (
+        "! ollama not probed: needs approval for this project; run `vante providers approve "
+        "ollama` first"
+    )
+
+    assert runner.invoke(app, ["providers", "approve", "ollama"], input="y\n").exit_code == 0
+    endpoint.requests.clear()
+
+    result = runner.invoke(app, ["doctor", "--test-llm"])
+
+    assert [str(r.url) for r in endpoint.requests] == [
+        "https://gateway.example/v1/models",
+        "http://localhost:11434/v1/models",
+    ]
+
+
 def test_doctor_names_the_vante_variable_when_the_key_comes_from_it(
     containers: FakeContainerCli, monkeypatch: pytest.MonkeyPatch
 ) -> None:

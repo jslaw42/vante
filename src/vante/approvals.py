@@ -23,13 +23,13 @@ import tempfile
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 
 from vante.config import (
     Config,
     ConfigError,
     ModelRole,
-    load_config,
     parse_model_id,
     resolve_model,
 )
@@ -39,6 +39,7 @@ __all__ = [
     "ApprovalError",
     "Approvals",
     "AskApproval",
+    "Clearance",
     "ProviderGate",
     "ProviderNotApproved",
     "ProviderUse",
@@ -222,23 +223,16 @@ def _role_source(role: ModelRole, config: Config, source: SettingSource) -> str 
     return None if layer is None else f"{layer} ({key})"
 
 
-def trusted_providers(env: Mapping[str, str] | None = None) -> frozenset[tuple[str, str]]:
-    """The ``(alias, endpoint)`` pairs the globally resolved role defaults select: the global
-    config and ``VANTE_*`` alone, after missing roles take the lead. Nothing is trusted when
-    that config doesn't load."""
-    try:
-        config = load_config(env=env)
-    except ConfigError:
-        return frozenset()
+def trusted_providers(config: Config) -> frozenset[tuple[str, str]]:
+    """The ``(alias, endpoint)`` pairs `config`'s global role defaults select: the global config
+    and ``VANTE_*`` alone, after missing roles take the lead (`Config.global_models`)."""
     trusted: set[tuple[str, str]] = set()
     for role in ModelRole:
         try:
-            alias, _ = parse_model_id(config.models.for_role(role))
-        except (ConfigError, ValueError):
+            choice = resolve_model(config, role, config.global_models.for_role(role))
+        except ConfigError:
             continue
-        provider = config.providers.get(alias)
-        if provider is not None:
-            trusted.add((alias, provider.base_url))
+        trusted.add((choice.alias, choice.provider.base_url))
     return frozenset(trusted)
 
 
@@ -274,9 +268,21 @@ type AskApproval = Callable[[ProviderUse], Awaitable[bool]]
 """Asks the analyst whether to approve a provider; `True` only for an affirmative answer."""
 
 
+class Clearance(StrEnum):
+    """Whether a provider may receive requests for a project, and why."""
+
+    TRUSTED = "trusted"
+    APPROVED = "approved"
+    NEEDS_APPROVAL = "needs approval"
+
+
 class ProviderGate:
     """Clears each provider use against the trusted providers and the approval store, asking
     the analyst through `ask` when someone can answer.
+
+    `trusted` is the session's or command's snapshot (`trusted_providers` of the config it
+    loaded). Approvals are read live, so ``vante providers approve`` and ``revoke`` in another
+    terminal take effect at the next request.
 
     One gate serves one session or command. Questions are serialized, so concurrent leads that
     need the same provider ask once, and a provider the analyst declined is not asked about
@@ -287,28 +293,32 @@ class ProviderGate:
         self,
         project: Path,
         *,
+        trusted: frozenset[tuple[str, str]],
         ask: AskApproval | None = None,
-        trusted: frozenset[tuple[str, str]] | None = None,
         approvals: Approvals | None = None,
     ) -> None:
         self.project = project.resolve()
         self._ask = ask
-        self._trusted = trusted_providers() if trusted is None else trusted
+        self._trusted = trusted
         self._approvals = Approvals() if approvals is None else approvals
         self._declined: set[tuple[str, str]] = set()
         self._lock = asyncio.Lock()
 
-    def is_trusted(self, use: ProviderUse) -> bool:
-        """Whether `use`'s provider is one the global role defaults select."""
-        return (use.alias, use.endpoint) in self._trusted
+    def clearance(self, alias: str, endpoint: str) -> Clearance:
+        """Whether the provider `alias` at `endpoint` is trusted, approved for this project, or
+        needs approval. Raises `ApprovalError` when the approval store can't be read."""
+        if (alias, endpoint) in self._trusted:
+            return Clearance.TRUSTED
+        if self._approvals.is_approved(self.project, alias, endpoint):
+            return Clearance.APPROVED
+        return Clearance.NEEDS_APPROVAL
 
     def is_cleared(self, use: ProviderUse | None) -> bool:
         """Whether `use` may go ahead without asking: no provider to send to, a trusted one,
         or one approved for this project at its endpoint."""
-        if use is None:
-            return True
-        target = (use.alias, use.endpoint)
-        return target in self._trusted or self._approvals.is_approved(self.project, *target)
+        return (
+            use is None or self.clearance(use.alias, use.endpoint) is not Clearance.NEEDS_APPROVAL
+        )
 
     async def clear(self, use: ProviderUse | None) -> None:
         """Return once `use` may send requests, asking if needed; raise `ProviderNotApproved`

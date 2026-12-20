@@ -608,6 +608,11 @@ class Config(_Settings):
     providers: dict[ProviderAlias, ProviderSettings] = {}
     """The LLM providers by alias: global config and ``VANTE_*`` only (ADR-0014)."""
     pricing: Pricing = Pricing()
+    global_models: ModelsSettings = ModelsSettings()
+    """The role models the global config and ``VANTE_*`` alone select, before any project,
+    investigation or command-line override: their providers are the trusted ones (ADR-0028).
+    `load_config` fills it from the same reads as everything else, so it is part of the
+    snapshot."""
 
 
 @dataclass(frozen=True)
@@ -733,6 +738,9 @@ def load_config(
     for layer in layers:
         layer.check()
     merged = _deep_merge([layer.data for layer in layers])
+    merged["global_models"] = _deep_merge(
+        [dict(_table(layer.data, "models")) for layer in layers if layer.is_global]
+    )
     try:
         config = Config.model_validate(merged)
     except ValidationError as error:
@@ -811,6 +819,12 @@ class _Layer:
     """For a config file, which kind it is, so errors can say where a key belongs instead."""
     spellings: Mapping[tuple[str, ...], str] = field(default_factory=dict)
     """How this source spells a key, for example ``VANTE_DNS__RESOLVER`` for ``dns.resolver``."""
+
+    @property
+    def is_global(self) -> bool:
+        """Whether the analyst's own settings for every project: the global config or
+        ``VANTE_*``."""
+        return self.file_kind == "global" or self.model is _EnvironmentLayer
 
     def check(self) -> None:
         try:

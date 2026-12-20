@@ -35,7 +35,7 @@ from vante.agents.specialist import (
     run_specialist,
     thread_id,
 )
-from vante.approvals import ProviderGate, provider_use
+from vante.approvals import ProviderGate, provider_use, trusted_providers
 from vante.blackboard import Blackboard, FinishedLead, finish_lead
 from vante.config import AutoApprovePolicy, Config, ModelRole, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli, PullError
@@ -101,14 +101,16 @@ class LeadDispatcher:
         self._transport = transport
         self._network = network
         self._llm_network = llm_network
-        # Without a gate that can ask, no one can approve a provider: fail closed (ADR-0028).
-        self._provider_gate = (
-            ProviderGate(self._project) if provider_gate is None else provider_gate
-        )
         self._on_finish = on_finish
         self._on_error = on_error
 
         project_config = config if config is not None else load_config(project_dir=self._project)
+        # Without a gate that can ask, no one can approve a provider: fail closed (ADR-0028).
+        self._provider_gate = (
+            ProviderGate(self._project, trusted=trusted_providers(project_config))
+            if provider_gate is None
+            else provider_gate
+        )
         self._specialist_semaphore = asyncio.Semaphore(project_config.concurrency.specialists)
         # Queued and running jobs with their steps, for the session's bottom panel and /jobs.
         self.progress = JobProgress()

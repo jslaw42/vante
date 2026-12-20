@@ -25,6 +25,7 @@ from vante.adapters.registry import (
     RegisteredAdapter,
     Registry,
 )
+from vante.approvals import ApprovalError, Clearance, ProviderGate, trusted_providers
 from vante.config import DIRECT, Config, ModelRole
 from vante.container_runner import (
     Completed,
@@ -231,7 +232,7 @@ async def diagnose(
         adapters=adapters,
         specialists=tuple(_specialist_check(cap) for cap in capabilities),
         llm_connection=tuple(
-            probe_check(alias, probe_provider(alias, config))
+            _connection_check(alias, config, project)
             for alias in configured_providers(config)
             if test_llm and alias in config.providers
         ),
@@ -786,6 +787,30 @@ _PROBE_STATUSES = {
     ProbeStatus.UNREACHABLE: Status.FAILED,
     ProbeStatus.REFUSED: Status.FAILED,
 }
+
+
+def _connection_check(alias: str, config: Config, project: Path | None) -> Check:
+    """Probe `alias` only when it may receive requests: a trusted provider, or one approved
+    for `project`. Doctor never asks, so it reports any other provider instead of probing it
+    (ADR-0028)."""
+    endpoint = config.providers[alias].base_url
+    trusted = trusted_providers(config)
+    try:
+        cleared = (alias, endpoint) in trusted or (
+            project is not None
+            and ProviderGate(project, trusted=trusted).clearance(alias, endpoint)
+            is Clearance.APPROVED
+        )
+    except ApprovalError as error:
+        return Check(name=alias, status=Status.WARNING, detail=f"not probed: {error}")
+    if not cleared:
+        return Check(
+            name=alias,
+            status=Status.WARNING,
+            detail="not probed: needs approval for this project; run `vante providers approve "
+            f"{alias}` first",
+        )
+    return probe_check(alias, probe_provider(alias, config))
 
 
 def probe_check(alias: str, result: ProbeResult) -> Check:

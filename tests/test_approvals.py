@@ -20,6 +20,7 @@ from vante.config import ModelRole, load_config
 
 HOME = "http://localhost:8001/v1"
 OTHER = "http://localhost:8002/v1"
+TRUSTED = frozenset({("home", HOME)})
 
 
 @pytest.fixture(autouse=True)
@@ -50,7 +51,7 @@ async def test_concurrent_uses_of_one_provider_ask_once(tmp_path: Path) -> None:
         await release.wait()
         return True
 
-    gate = ProviderGate(tmp_path, ask=ask)
+    gate = ProviderGate(tmp_path, trusted=TRUSTED, ask=ask)
     clears = [
         asyncio.create_task(gate.clear(other(f"the specialist of lead {n}"))) for n in range(3)
     ]
@@ -71,7 +72,7 @@ async def test_a_declined_provider_is_not_asked_about_again_by_the_same_gate(
         asked.append(use)
         return False
 
-    gate = ProviderGate(tmp_path, ask=ask)
+    gate = ProviderGate(tmp_path, trusted=TRUSTED, ask=ask)
     for _ in range(2):
         with pytest.raises(ProviderNotApproved, match="vante providers approve other"):
             await gate.clear(other())
@@ -84,7 +85,7 @@ async def test_an_approval_made_elsewhere_clears_a_declined_provider(tmp_path: P
     async def ask(use: ProviderUse) -> bool:
         return False
 
-    gate = ProviderGate(tmp_path, ask=ask)
+    gate = ProviderGate(tmp_path, trusted=TRUSTED, ask=ask)
     with pytest.raises(ProviderNotApproved):
         await gate.clear(other())
     Approvals().approve(tmp_path, "other", OTHER)  # vante providers approve, in another terminal
@@ -94,17 +95,40 @@ async def test_an_approval_made_elsewhere_clears_a_declined_provider(tmp_path: P
 
 async def test_an_unattended_gate_fails_closed(tmp_path: Path) -> None:
     with pytest.raises(ProviderNotApproved, match="no one is here to approve it"):
-        await ProviderGate(tmp_path).clear(other())
+        await ProviderGate(tmp_path, trusted=TRUSTED).clear(other())
 
 
 def test_defining_a_provider_trusts_nothing_but_a_global_role_default_does(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert trusted_providers() == {("home", HOME)}
+    assert trusted_providers(load_config()) == {("home", HOME)}
 
     monkeypatch.setenv("VANTE_MODELS__REPORT", "other:big")
 
-    assert trusted_providers() == {("home", HOME), ("other", OTHER)}
+    assert trusted_providers(load_config()) == {("home", HOME), ("other", OTHER)}
+
+
+def test_a_project_override_is_not_trusted(tmp_path: Path) -> None:
+    (tmp_path / "vante.toml").write_text('[models]\nlead = "other:big"\n')
+
+    assert trusted_providers(load_config(project_dir=tmp_path)) == {("home", HOME)}
+
+
+async def test_a_gate_trusts_what_the_config_snapshot_selected_not_the_global_config_now(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot = load_config()
+    monkeypatch.setenv("VANTE_MODELS__LEAD", "other:big")  # the analyst edits it mid-session
+
+    gate = ProviderGate(tmp_path, trusted=trusted_providers(snapshot))
+
+    assert gate.is_cleared(provider_use(snapshot, ModelRole.LEAD, purpose="x", source=_none))
+    with pytest.raises(ProviderNotApproved):
+        await gate.clear(other())
+
+
+def _none(key: str) -> None:
+    return None
 
 
 def test_a_specialist_definition_names_itself_as_the_source(tmp_path: Path) -> None:
