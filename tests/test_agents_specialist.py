@@ -3,7 +3,8 @@
 import asyncio
 import json
 import os
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,9 @@ from langchain_core.messages import AIMessage, ToolMessage
 from test_adapters_dns import RESOLVER, replay_fixtures
 
 from vante import llm
-from vante.adapters.registry import Registry, load_registry
+from vante.adapters.base import AdapterRunError, RunContext
+from vante.adapters.dns import DnsAdapter
+from vante.adapters.registry import NativeAdapter, Registry, load_registry
 from vante.agents import observe_thinking
 from vante.agents.checkpoints import open_checkpointer
 from vante.agents.specialist import run_specialist, thread_id
@@ -24,6 +27,7 @@ from vante.project import init_project, new_investigation
 from vante.redaction import sync_redactor
 from vante.schema import (
     AdapterInfo,
+    ContractRecord,
     Entity,
     EntityRecord,
     EntityType,
@@ -471,6 +475,78 @@ async def test_step_limit_fails_with_step_limit(
     assert len(usage) == 2
 
 
+async def test_run_adapter_reports_completed_failed_and_unattempted_subjects(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sentinel_value = "secret-token-987654"
+    monkeypatch.setenv("VANTE_KEYS__DUMMY", sentinel_value)
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    sync_redactor(config)
+    attempted: list[VanteId] = []
+
+    class SingleDomain:
+        manifest = replace(DnsAdapter.manifest, batch=False)
+
+        async def run(self, context: RunContext[None]) -> AsyncIterator[ContractRecord]:
+            [subject] = context.inputs
+            attempted.append(subject.id)
+            if subject.value == "second.example.com":
+                raise AdapterRunError(f"bad token {sentinel_value}")
+            yield self.manifest.header()
+            yield WWW
+
+    adapter = NativeAdapter(
+        adapter=SingleDomain(), settings=lambda _: None, endpoint=lambda _: None
+    )
+    reg = Registry(adapters={**fixture_registry().adapters, "dns": adapter})
+    containers = FakeContainerCli()
+    [caps] = await specialist_capabilities(config, reg, containers)
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        subjects = [E1]
+        async with store.write() as tx:
+            ev = await tx.record_evidence(AnalystInput(investigation="acme", description="seeds"))
+            for domain in ("second.example.com", "third.example.com"):
+                entity = await tx.upsert_entity(
+                    Entity(type=EntityType.DOMAIN, value=domain), evidence=ev
+                )
+                subjects.append(entity.id)
+        lead = await create_running_lead(store, subjects=subjects)
+        ids = [str(subject) for subject in subjects]
+        fake = ScriptedChatModel(
+            script=[
+                ScriptedTurn(
+                    tool_calls=(ScriptedCall("run_adapter", {"name": "dns", "entity_ids": ids}),)
+                ),
+                ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),)),
+            ]
+        )
+        install_model(monkeypatch, lambda *_: fake)
+        await run_specialist(
+            project=project,
+            store=store,
+            lead=lead,
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+            registry=reg,
+            containers=containers,
+        )
+        [evidence] = (await store.get_lead(lead.id)).runs
+
+    assert attempted == subjects[:2]
+    [message] = [m for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
+    assert message.status == "success"
+    assert sentinel_value not in str(message.content)
+    result = json.loads(str(message.content))
+    [run] = result["runs"]
+    assert run["inputs"] == [ids[0]]
+    assert run["evidence_ids"] == [str(evidence)]
+    assert run["new_entity_ids"] == ["e4"]
+    assert result["failed"]["id"] == ids[1]
+    assert "bad token [REDACTED:keys.dummy]" in result["failed"]["error"]
+    assert result["not_run"] == [ids[2]]
+
+
 async def test_adapter_failure_redacts_secrets_and_giving_up_fails_lead(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -516,6 +592,7 @@ async def test_adapter_failure_redacts_secrets_and_giving_up_fails_lead(
     assert outcome.error == "subfinder failed and I cannot proceed"
     tool_msgs = [m for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
     assert len(tool_msgs) == 1
+    assert tool_msgs[0].status == "error"
     assert "exited with status 2" in str(tool_msgs[0].content)
     assert sentinel_value not in str(tool_msgs[0].content)
 

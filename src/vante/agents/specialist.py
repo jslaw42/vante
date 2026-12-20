@@ -439,28 +439,12 @@ def _build_run_adapter_tool(
             for entity in skipped
         ]
 
-        if not eligible:
-            payload: dict[str, Any] = {
-                "adapter": name,
-                "ran": False,
-                "inputs": [],
-                "evidence_ids": [],
-                "new_entities_count": 0,
-                "new_entity_ids": [],
-                "merged_entities_count": 0,
-                "claims_count": 0,
-                "skipped": skipped_entries,
-            }
-            return redactor.redact_text(
-                json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-            )
-
         results: list[AdapterRunResult] = []
         try:
             with redacting_errors():
                 batches: list[list[VanteId]] = (
                     [[e.id for e in eligible]]
-                    if manifest.batch or len(eligible) == 1
+                    if manifest.batch and eligible
                     else [[e.id] for e in eligible]
                 )
                 for batch in batches:
@@ -479,9 +463,27 @@ def _build_run_adapter_tool(
                     )
                     results.append(result)
         except (RunnerError, AdapterRunError, IngestError, StoreError) as error:
-            raise ToolException(redactor.redact_text(str(error))) from None
+            message = redactor.redact_text(str(error))
+            if not results:
+                raise ToolException(message) from None
 
-        return redactor.redact_text(_format_run_summary(name, eligible, results, skipped_entries))
+            # Only a non-batch adapter can fail after a completed run.
+            completed = len(results)
+            payload: dict[str, Any] = {
+                "adapter": name,
+                "runs": [
+                    _run_summary(name, [subject], [result])
+                    for subject, result in zip(eligible[:completed], results, strict=True)
+                ],
+                "failed": {"id": str(eligible[completed].id), "error": message},
+                "not_run": [str(e.id) for e in eligible[completed + 1 :]],
+            }
+        else:
+            payload = _run_summary(name, eligible, results)
+
+        if skipped_entries:
+            payload["skipped"] = skipped_entries
+        return redactor.redact_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 
     return StructuredTool.from_function(
         coroutine=run_adapter_tool,
@@ -560,12 +562,11 @@ async def _check_subject_entities(
     return requested
 
 
-def _format_run_summary(
+def _run_summary(
     adapter_name: str,
     eligible: Sequence[StoredEntity],
     results: Sequence[AdapterRunResult],
-    skipped_entries: list[dict[str, str]],
-) -> str:
+) -> dict[str, Any]:
     new_ids: list[VanteId] = []
     seen_new: set[VanteId] = set()
     merged_ids: set[VanteId] = set()
@@ -583,7 +584,7 @@ def _format_run_summary(
 
     payload: dict[str, Any] = {
         "adapter": adapter_name,
-        "ran": True,
+        "ran": bool(results),
         "inputs": [str(e.id) for e in eligible],
         "evidence_ids": evidence_ids,
         "new_entities_count": len(new_ids),
@@ -593,6 +594,4 @@ def _format_run_summary(
     }
     if len(new_ids) > MAX_CITED_IDS:
         payload["new_entities_truncated"] = len(new_ids) - MAX_CITED_IDS
-    if skipped_entries:
-        payload["skipped"] = skipped_entries
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return payload
