@@ -163,6 +163,7 @@ SAVED_TRANSCRIPT_NAME = "transcript.txt"
 
 type ChatHandler = Callable[["Session", str], Awaitable[None]]
 type LeadFinishedHandler = Callable[["Session", FinishedLead], Awaitable[None]]
+type SessionOpenedHandler = Callable[["Session"], None]
 type CommandHandler = Callable[[list[str]], Awaitable[bool]]
 
 _LEAD_STATE_ORDER = (
@@ -2138,6 +2139,7 @@ async def run_session(
     driver: SessionDriver | None = None,
     on_chat: ChatHandler | None = None,
     on_lead_finished: LeadFinishedHandler | None = None,
+    on_open: SessionOpenedHandler | None = None,
 ) -> None:
     """Open an interactive session for `investigation` inside `project`.
 
@@ -2146,6 +2148,9 @@ async def run_session(
     the bottom panel until exit. On exit, active jobs are cancelled (containers
     killed, leads returned to `approved`), the session summary prints on the normal
     screen, the databases close, the WAL is checkpointed, and the lock is released.
+
+    `on_open` gets the session once it is built, before it starts. A `driver` that acts as
+    the analyst without a terminal, such as the north-star eval's, reads its state there.
     """
     project = project.resolve()
 
@@ -2270,6 +2275,8 @@ async def run_session(
                 on_lead_finished=on_lead_finished,
             )
             session_ref.append(session)
+            if on_open is not None:
+                on_open(session)
 
             started = False
 

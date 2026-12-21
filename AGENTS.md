@@ -35,3 +35,4 @@ Tests never touch the network: pytest-socket blocks it. Fake the LLM, adapters a
 ## Area guides
 
 - [adapters/AGENTS.md](adapters/AGENTS.md): read before working on an adapter image or the adapter contract.
+- [evals/README.md](evals/README.md): the north-star eval, which runs outside the wheel and pytest against a test persona whose ground truth stays outside the repository.

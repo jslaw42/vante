@@ -194,8 +194,11 @@ _Avoid_: Mode, aggressiveness
 A set of throwaway identities the author controls, such as an email, usernames and a domain, with known ground truth. An eval runs the north-star scenario against it.
 _Avoid_: Target, dummy, fixture (for this meaning)
 
+**Ground truth**:
+What is known to be true about the **test persona**: its seeds, entities and relations, in a file kept outside the repository. An eval scores a run against it.
+
 **Oracle analyst**:
-The eval's stand-in for the **analyst**. It confirms claims that match the **test persona**'s ground truth and rejects the rest, so an eval can pivot without a human.
+The eval's stand-in for the **analyst**. It confirms claims that match the **test persona**'s **ground truth** and rejects the rest, and approves proposed leads whose subjects are all in the ground truth and dismisses the rest, so an eval can pivot without a human.
 _Avoid_: Fake analyst, bot
 
 ## Session
