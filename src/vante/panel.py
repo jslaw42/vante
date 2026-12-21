@@ -136,7 +136,8 @@ class SessionApp(App[None], inherit_bindings=False):
                 "footer",
             )
         }
-        self._started_input = False
+        # Once shown, the input stays on screen across submits and questions.
+        self._input_shown = False
 
     @override
     def compose(self) -> ComposeResult:
@@ -197,7 +198,7 @@ class SessionApp(App[None], inherit_bindings=False):
             return
         self._show("activity", Text(self._status()))
         self._show("thinking", Text(self._thinking_rows(), style="dim"))
-        visible = self._started_input or bool(self._question)
+        visible = self._input_shown
         self._show("queued", Text(self._queued() if visible else "", style="dim", no_wrap=True))
         self._show("jobs", Text(self._jobs() if visible else "", no_wrap=True))
         editor = self._slots["editor"]
@@ -284,7 +285,7 @@ class SessionApp(App[None], inherit_bindings=False):
             self._keys.put_nowait(None)
 
     async def read(self) -> str | None:
-        self._started_input = self._reading = True
+        self._input_shown = self._reading = True
         self._editor.load_history_if_not_yet_loaded()
         try:
             return await self._read_line(self._editor)
@@ -293,6 +294,7 @@ class SessionApp(App[None], inherit_bindings=False):
 
     async def ask(self, question: str, *, default: bool, drop_typeahead: bool = False) -> bool:
         self._question = question
+        self._input_shown = True
         self._answer.reset()
         try:
             self.redraw()

@@ -290,3 +290,47 @@ async def test_claim_notice_uses_current_width() -> None:
         await pilot.resize_terminal(80, 12)
         await pilot.pause()
         assert "Proposed c1 for review: organization: Example" in entry.render_line(0).text
+
+
+async def watch_input(app: SessionApp, seen: list[bool], stop: asyncio.Event) -> None:
+    """Record whether the input is on screen, sampling well inside one 60 fps frame."""
+    editor = app.query_one("#editor", Static)
+    while not stop.is_set():
+        content = editor.content
+        shown = isinstance(content, Text) and bool(content.plain.strip())
+        seen.append(editor.is_mounted and editor.display and shown)
+        await asyncio.sleep(0.001)
+
+
+async def test_input_stays_on_screen_across_submits_and_questions() -> None:
+    app = panel()
+    async with app.run_test() as pilot, asyncio.timeout(5):
+        # A question before the first read, such as an image pull at startup.
+        asking = asyncio.create_task(app.ask("Pull? [Y/n] ", default=True))
+        await pilot.pause()
+        seen: list[bool] = []
+        stop = asyncio.Event()
+        watcher = asyncio.create_task(watch_input(app, seen, stop))
+        await pilot.press("enter")
+        assert await asking
+        await pilot.pause()
+        for line in ("hello", "/status"):
+            reading = asyncio.create_task(app.read())
+            await pilot.press(*line, "enter")
+            assert await reading == line
+            await pilot.pause()
+        reading = asyncio.create_task(app.read())
+        await pilot.press("d", "r")
+        app.pause()
+        assert await reading is None
+        asking = asyncio.create_task(app.ask("Quit? [y/N] ", default=False))
+        await pilot.pause()
+        assert "Quit?" in rows(app, "editor")
+        await pilot.press("enter")
+        assert not await asking
+        await pilot.pause()
+        assert "❯ dr" in rows(app, "editor")
+        stop.set()
+        await watcher
+        assert len(seen) > 10
+        assert all(seen), seen.index(False)
