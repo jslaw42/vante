@@ -1885,17 +1885,16 @@ async def test_extra_enter_after_quit_confirmation_cannot_consent_to_pull(
             app: SessionApp, question: str, *, default: bool, drop_typeahead: bool = False
         ) -> bool:
             if "isn't pulled" in question:
-                screen = app.screen
-                refresh = screen.wait_for_refresh
+                after_refresh = app.call_after_refresh
 
-                async def enter_then_refresh() -> bool:
+                def enter_then_refresh(callback: Callable[[], None]) -> bool:
                     # ask() has set the question but not painted it: press Enter now, before the
                     # refresh, rather than whenever the driver next polls the screen.
-                    monkeypatch.setattr(screen, "wait_for_refresh", refresh)
+                    monkeypatch.setattr(app, "call_after_refresh", after_refresh)
                     pipe.send_text("\n")
-                    return await refresh()
+                    return after_refresh(callback)
 
-                monkeypatch.setattr(screen, "wait_for_refresh", enter_then_refresh)
+                monkeypatch.setattr(app, "call_after_refresh", enter_then_refresh)
             return await ask(app, question, default=default, drop_typeahead=drop_typeahead)
 
         monkeypatch.setattr(SessionApp, "ask", ask_with_enter_during_render)
