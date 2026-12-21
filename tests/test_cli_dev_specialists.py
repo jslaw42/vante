@@ -18,7 +18,9 @@ SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
 
 
 @pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
+) -> None:
     """No real global config, wide terminal, fixture registry and fake container CLI."""
     for name in list(os.environ):
         if name.startswith("VANTE_"):

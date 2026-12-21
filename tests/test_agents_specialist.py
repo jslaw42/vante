@@ -53,7 +53,13 @@ from vante.schema import (
     RelationType,
     VanteId,
 )
-from vante.specialists import Specialist, SpecialistCapabilities, specialist_capabilities
+from vante.specialists import (
+    Specialist,
+    SpecialistCapabilities,
+    definition,
+    specialist_capabilities,
+)
+from vante.specialists.definition import read_specialist_file
 from vante.store import Actor, AnalystInput, Lead, LeadState, Store
 
 E1 = VanteId.parse("e1")
@@ -72,7 +78,9 @@ FOUND_WWW = jsonl(HEADER, WWW, WWW_UNDER_E1)
 
 
 @pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
+) -> None:
     for name in list(os.environ):
         if name.startswith("VANTE_"):
             monkeypatch.delenv(name)
@@ -1405,7 +1413,12 @@ async def test_org_profiler_proposes_a_registry_match_and_reuses_it_after_confir
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
     reg = fixture_registry()
     containers = FakeContainerCli()
-    caps = await capabilities_for("org-profiler", config, reg, containers)
+    # The autouse fixture swaps in reduced specialists; read the shipped org-profiler itself.
+    shipped = Path(definition.__file__).parent / "org-profiler.md"
+    profiler = read_specialist_file(shipped, reg)
+    caps = await capabilities_for(
+        "org-profiler", config, reg, containers, {profiler.name: profiler}
+    )
     search = ScriptedTurn(
         tool_calls=(ScriptedCall("run_adapter", {"name": "gleif", "entity_ids": ["e1"]}),)
     )

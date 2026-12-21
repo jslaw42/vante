@@ -66,6 +66,14 @@ def test_builtin_org_profiler_uses_registry_and_search_adapters() -> None:
     assert profiler.adapters == ("gleif", "companies-house", "web-search")
 
 
+def test_builtin_page_reader_accepts_urls_for_archive_and_live_capture() -> None:
+    reader = bundled_specialists(bundled_registry())["page-reader"]
+    assert reader.accepts == {EntityType.URL}
+    assert reader.adapters == ("archive-page", "fetch-page")
+    for instruction in ("read_artifact", "untrusted", "propose_entity", "propose_relation"):
+        assert instruction in reader.prompt
+
+
 def test_optional_model_and_max_steps_load_when_specified(tmp_path: Path) -> None:
     content = """\
 +++
