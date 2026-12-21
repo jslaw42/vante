@@ -21,7 +21,7 @@ It works like this:
 4. It stops when nothing is left to decide, after `--max-rounds` rounds of decisions (50 by default), or after `--time-limit` minutes. If the lead agent leaves a pending report after delivery stops, it scores the partial run and records why it stopped. It then quits the session and cancels any lead still running.
 5. It scores the project against the ground truth and writes the report into the project directory as `north-star-<time>.json` and `north-star-<time>.md`. The session's transcript is in `investigations/north-star/transcript.txt`.
 
-The oracle analyst answers **yes** to every question the session asks. A run approves your configured providers for the eval project, pulls missing adapter images and makes the merges it confirmed. Pull the images first with `vante tools pull` if you want to keep the pulls out of the run's time, and check your setup with `vante doctor`.
+The eval refuses new provider approvals. It uses only trusted or previously approved providers, pulls missing adapter images and makes the merges the oracle confirmed. Pull the images first with `vante tools pull` if you want to keep the pulls out of the run's time, and check your setup with `vante doctor`.
 
 `--score-only` scores an earlier run's project again, for instance after you correct the ground truth. It writes a new report next to the old one. The decisions then show the reasons the store recorded, which leaves out the reasons for confirmations, approvals and dismissals.
 

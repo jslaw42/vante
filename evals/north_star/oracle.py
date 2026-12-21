@@ -59,6 +59,42 @@ def truth_relation(
     return None
 
 
+def claim_match(
+    truth: GroundTruth, claim: Claim, seen: Observation
+) -> TruthEntity | TruthRelation | None:
+    """Match the assertion independently of whether it is ready for review."""
+    asserts = claim.asserts
+    if isinstance(asserts, Entity):
+        return truth_of(truth, Named.of(asserts))
+    merge = asserts.type is RelationType.SAME_AS
+
+    def resolve(end: VanteId) -> Named | None:
+        if merge and claim.status is ClaimStatus.CONFIRMED:
+            original = seen.original(end, claim.id)
+            entry = seen.confirmations.get(claim.id)
+            if (
+                original is not None
+                and end in seen.merged_values
+                and (entry is None or "identifiers" not in entry.details)
+                and not truth.match(original.type, original.value, ())
+            ):
+                # Before the audit retained identifiers per endpoint, a registry
+                # name absent from the ground truth could only match by moved ID.
+                survivor = seen.entity(end)
+                if survivor is not None:
+                    return Named(original.type, original.value, survivor.identifiers)
+            return original
+        return seen.claimed(end)
+
+    source, target = resolve(asserts.source), resolve(asserts.target)
+    if source is None or target is None:
+        return None
+    if merge:
+        start = truth_of(truth, source)
+        return start if start == truth_of(truth, target) else None
+    return truth_relation(truth, asserts.type, source, target)
+
+
 @dataclass(frozen=True, slots=True)
 class Oracle:
     """Decides claims and proposed leads against `truth`."""
@@ -70,25 +106,19 @@ class Oracle:
         if claim.status is not ClaimStatus.PROPOSED:
             return None
         asserts = claim.asserts
-        if isinstance(asserts, Entity):
-            found = truth_of(self.truth, Named.of(asserts))
-            if found is None:
-                return Decision(Action.REJECT, claim.id, "not in the ground truth")
-            return Decision(Action.CONFIRM, claim.id, f"is {found.ref}")
-        source, target = (seen.endpoint(end) for end in (asserts.source, asserts.target))
-        if Unresolved.PENDING in (source, target):
-            return None
-        if not isinstance(source, Named) or not isinstance(target, Named):
-            return Decision(Action.REJECT, claim.id, "an endpoint was rejected")
-        if asserts.type is RelationType.SAME_AS:
-            start, end = truth_of(self.truth, source), truth_of(self.truth, target)
-            if start is None or start != end:
-                return Decision(Action.REJECT, claim.id, "not one entity of the ground truth")
-            return Decision(Action.CONFIRM, claim.id, f"both are {start.ref}")
-        found = truth_relation(self.truth, asserts.type, source, target)
-        if found is None:
-            return Decision(Action.REJECT, claim.id, "not in the ground truth")
-        return Decision(Action.CONFIRM, claim.id, f"is {found.ref}")
+        if not isinstance(asserts, Entity):
+            ends = [seen.endpoint(end) for end in (asserts.source, asserts.target)]
+            if Unresolved.PENDING in ends:
+                return None
+            if Unresolved.REJECTED in ends:
+                return Decision(Action.REJECT, claim.id, "an endpoint was rejected")
+        match = claim_match(self.truth, claim, seen)
+        merge = asserts.type is RelationType.SAME_AS
+        if match is None:
+            reason = "not one entity of the ground truth" if merge else "not in the ground truth"
+            return Decision(Action.REJECT, claim.id, reason)
+        verb = "both are" if merge else "is"
+        return Decision(Action.CONFIRM, claim.id, f"{verb} {match.ref}")
 
     def decide_lead(self, lead: Lead, seen: Observation, *, allow_active: bool) -> Decision | None:
         """Approve or dismiss a proposed lead; `None` for a lead in any other state."""

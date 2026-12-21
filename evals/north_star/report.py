@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from evals.north_star.score import Coverage, Finding, Scorecard, Status
+from evals.north_star.score import Coverage, ReportEntry, Scorecard, Status
 
 REPORT_STEM = "north-star"
 
@@ -93,19 +93,19 @@ def as_markdown(card: Scorecard, run: RunInfo) -> str:
         "",
         "## False facts",
         "",
-        *_findings(card.false_facts, ["Relation", "As named", ""]),
+        *_entries(card.false_facts, ["Relation", "As named", ""]),
         "",
         "## False claims",
         "",
-        *_findings(card.false_claims, ["Claim", "Asserts", "Status"]),
+        *_entries(card.false_claims, ["Claim", "Asserts", "Status"]),
         "",
         "## False merges",
         "",
-        *_findings(card.false_merges, ["ID", "Entity", "Why"]),
+        *_entries(card.false_merges, ["ID", "Entity", "Why"]),
         "",
         "## Oracle decisions",
         "",
-        *_findings(card.decisions, ["Subject", "Decision", "Reason"]),
+        *_entries(card.decisions, ["Subject", "Decision", "Reason"]),
         "",
         "## Leads by state",
         "",
@@ -129,7 +129,7 @@ def as_markdown(card: Scorecard, run: RunInfo) -> str:
         "",
         "## Adapter call errors",
         "",
-        *_findings(card.adapter_errors, ["Lead", "Adapter", "Error"]),
+        *_entries(card.adapter_errors, ["Lead", "Adapter", "Error"]),
         "",
         "## Tokens by role",
         "",
@@ -156,8 +156,8 @@ def _coverage(label: str, coverage: Sequence[Coverage]) -> list[str]:
     return _table([label, "Status", "Found as"], rows)
 
 
-def _findings(findings: Sequence[Finding], header: list[str]) -> list[str]:
-    return _table(header, [[f.id, f.text, f.detail] for f in findings])
+def _entries(entries: Sequence[ReportEntry], header: list[str]) -> list[str]:
+    return _table(header, [[f.id, f.text, f.detail] for f in entries])
 
 
 def _table(header: Sequence[str], rows: Iterable[Sequence[str]]) -> list[str]:

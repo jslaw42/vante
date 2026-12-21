@@ -197,6 +197,15 @@ _Avoid_: Target, dummy, fixture (for this meaning)
 **Ground truth**:
 What is known to be true about the **test persona**: its seeds, entities and relations, in a file kept outside the repository. An eval scores a run against it.
 
+**False fact**:
+In an eval, a relation an adapter recorded about at least one ground-truth entity that the ground truth does not list.
+
+**False claim**:
+A claim that the ground truth does not support, regardless of its decision.
+
+**False merge**:
+A confirmed `same_as` whose endpoints do not identify the same ground-truth entity, or an entity that combines several ground-truth entities.
+
 **Oracle analyst**:
 The eval's stand-in for the **analyst**. It confirms claims that match the **test persona**'s **ground truth** and rejects the rest, and approves proposed leads whose subjects are all in the ground truth and dismisses the rest, so an eval can pivot without a human.
 _Avoid_: Fake analyst, bot

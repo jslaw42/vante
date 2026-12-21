@@ -503,10 +503,12 @@ async def session(
                 pipe.send_text(reply)
             await until(lambda: done >= finished)
             if started is not None:
+                # This specialist stays in Thinking until /quit cancels it.
                 await started.wait()
-            await until(
-                lambda: "Thinking" not in panel.current and "Reporting" not in panel.current
-            )
+            else:
+                await until(
+                    lambda: "Thinking" not in panel.current and "Reporting" not in panel.current
+                )
     finally:
         pipe.send_text("/quit\ny\n")  # y cancels a job still running
         await asyncio.wait_for(task, 20)

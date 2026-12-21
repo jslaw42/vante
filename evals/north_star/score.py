@@ -1,4 +1,4 @@
-"""Scoring a run against the ground truth: coverage, false findings, decisions, leads and usage.
+"""Scoring a run against the ground truth: coverage, errors, decisions, leads and usage.
 
 Each ground-truth entity and relation is one of:
 
@@ -24,7 +24,7 @@ from enum import StrEnum
 
 from evals.north_star.ground_truth import GroundTruth, TruthEntity, TruthRelation
 from evals.north_star.observation import Named, Observation
-from evals.north_star.oracle import truth_of, truth_relation
+from evals.north_star.oracle import claim_match, truth_relation
 from vante.schema import Entity, RelationType, VanteId
 from vante.store import (
     Actor,
@@ -60,8 +60,8 @@ class Coverage:
 
 
 @dataclass(frozen=True, slots=True)
-class Finding:
-    """One false fact, false claim, false merge or oracle decision."""
+class ReportEntry:
+    """One false fact, false claim, false merge, oracle decision or adapter error."""
 
     id: str
     text: str
@@ -99,14 +99,14 @@ class Scorecard:
     investigation: str
     entities: tuple[Coverage, ...]
     relations: tuple[Coverage, ...]
-    false_facts: tuple[Finding, ...]
-    false_claims: tuple[Finding, ...]
-    false_merges: tuple[Finding, ...]
-    decisions: tuple[Finding, ...]
+    false_facts: tuple[ReportEntry, ...]
+    false_claims: tuple[ReportEntry, ...]
+    false_merges: tuple[ReportEntry, ...]
+    decisions: tuple[ReportEntry, ...]
     leads: Mapping[str, int]
     adapters: tuple[AdapterUse, ...]
     tokens: tuple[TokenUse, ...]
-    adapter_errors: tuple[Finding, ...] = ()
+    adapter_errors: tuple[ReportEntry, ...] = ()
     summary: Mapping[str, Mapping[str, int]] = field(init=False)
     """Required entities and relations counted by status."""
 
@@ -160,13 +160,22 @@ class _Scoring:
         for claim in seen.snapshot.claims:
             if claim.status is not ClaimStatus.CONFIRMED:
                 continue
+            entry = seen.confirmations.get(claim.id)
+            prior = entry.details.get("prior_evidence") if entry else None
+            added = [
+                e for e in claim.evidence if not isinstance(prior, list) or str(e) not in prior
+            ]
             if isinstance(claim.fact, VanteId):
                 current = seen.current(claim.fact)
-                if isinstance(claim.asserts, Relation) and confirmed[current] < merged[current] + 1:
+                if (
+                    isinstance(claim.asserts, Relation)
+                    and (entry is None or "identifiers" not in entry.details)
+                    and confirmed[current] < merged[current] + 1
+                ):
                     continue
-                self.claimed_entities[current].update(claim.evidence)
+                self.claimed_entities[current].update(added)
             elif isinstance(claim.fact, StoredRelation):
-                self.claimed_relations[self._key(claim.fact)].update(claim.evidence)
+                self.claimed_relations[self._key(claim.fact)].update(added)
 
     def scorecard(self, reasons: Mapping[VanteId, str]) -> Scorecard:
         seen = self.seen
@@ -176,7 +185,7 @@ class _Scoring:
             relations=tuple(self._relation(r) for r in self.truth.relations),
             false_facts=tuple(self._false_facts()),
             false_claims=tuple(
-                Finding(str(c.id), self._describe(c), c.status.value)
+                ReportEntry(str(c.id), self._describe(c), c.status.value)
                 for c in seen.snapshot.claims
                 if not self._true(c)
             ),
@@ -248,7 +257,7 @@ class _Scoring:
         source, target = (self.seen.claimed(e) for e in (relation.source, relation.target))
         return relation.type is truth.type and _both(truth, source, target)
 
-    def _false_facts(self) -> Iterable[Finding]:
+    def _false_facts(self) -> Iterable[ReportEntry]:
         for relation in self.seen.snapshot.relations:
             claimed = self.claimed_relations.get(self._key(relation), set())
             if not self._is_fact(relation.evidence, claimed):
@@ -259,20 +268,12 @@ class _Scoring:
             if not any(self.truth.match(n.type, n.value, n.identifiers) for n in (source, target)):
                 continue
             if truth_relation(self.truth, relation.type, source, target) is None:
-                yield Finding(_relation_id(relation), f"{source} {relation.type.value} {target}")
+                yield ReportEntry(
+                    _relation_id(relation), f"{source} {relation.type.value} {target}"
+                )
 
     def _true(self, claim: Claim) -> bool:
-        asserts = claim.asserts
-        if isinstance(asserts, Entity):
-            return truth_of(self.truth, Named.of(asserts)) is not None
-        resolve = self.seen.original if asserts.type is RelationType.SAME_AS else self.seen.claimed
-        source, target = (resolve(e) for e in (asserts.source, asserts.target))
-        if source is None or target is None:
-            return False
-        if asserts.type is RelationType.SAME_AS:
-            start = truth_of(self.truth, source)
-            return start is not None and start == truth_of(self.truth, target)
-        return truth_relation(self.truth, asserts.type, source, target) is not None
+        return claim_match(self.truth, claim, self.seen) is not None
 
     def _describe(self, claim: Claim) -> str:
         asserts = claim.asserts
@@ -281,14 +282,14 @@ class _Scoring:
         ends = []
         for end in (asserts.source, asserts.target):
             named = (
-                self.seen.original(end)
+                self.seen.original(end, claim.id)
                 if asserts.type is RelationType.SAME_AS
                 else self.seen.claimed(end)
             )
             ends.append(f"{end} ({named})" if named is not None else str(end))
         return f"{ends[0]} {asserts.type.value} {ends[1]}"
 
-    def _false_merges(self) -> Iterable[Finding]:
+    def _false_merges(self) -> Iterable[ReportEntry]:
         for claim in self.seen.snapshot.claims:
             asserts = claim.asserts
             if (
@@ -297,14 +298,14 @@ class _Scoring:
                 and asserts.type is RelationType.SAME_AS
                 and not self._true(claim)
             ):
-                yield Finding(str(claim.id), self._describe(claim), "confirmed same_as")
+                yield ReportEntry(str(claim.id), self._describe(claim), "confirmed same_as")
         for entity in self.seen.snapshot.entities:
             several = self.truth.match(entity.type, entity.value, entity.identifiers)
             if len(several) > 1:
                 refs = ", ".join(t.ref for t in several)
-                yield Finding(str(entity.id), str(Named.of(entity)), f"conflates {refs}")
+                yield ReportEntry(str(entity.id), str(Named.of(entity)), f"conflates {refs}")
 
-    def _decisions(self, reasons: Mapping[VanteId, str]) -> Iterable[Finding]:
+    def _decisions(self, reasons: Mapping[VanteId, str]) -> Iterable[ReportEntry]:
         for entry in self.seen.audit:
             decided = _DECISIONS.get(entry.action)
             if entry.actor is not Actor.ANALYST or decided is None or entry.subject is None:
@@ -313,7 +314,7 @@ class _Scoring:
             if reason is None:
                 given = entry.details.get("reason")
                 reason = given if isinstance(given, str) else ""
-            yield Finding(str(entry.subject), decided, reason)
+            yield ReportEntry(str(entry.subject), decided, reason)
 
 
 def _is(truth: TruthEntity, named: Named | None) -> bool:

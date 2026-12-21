@@ -20,7 +20,7 @@ from evals.north_star.drive import (
 from evals.north_star.ground_truth import load_ground_truth
 from evals.north_star.observation import Observation
 from evals.north_star.report import RunInfo, write_reports
-from evals.north_star.score import Finding, Scorecard, score
+from evals.north_star.score import ReportEntry, Scorecard, score
 from vante.agents import open_checkpointer, thread_id
 from vante.config import load_config
 from vante.project import find_project
@@ -89,9 +89,9 @@ async def run_eval(
     return EvalResult(card, json_path, markdown_path)
 
 
-async def _adapter_errors(project: Path, seen: Observation) -> tuple[Finding, ...]:
+async def _adapter_errors(project: Path, seen: Observation) -> tuple[ReportEntry, ...]:
     """Failed calls leave no adapter evidence. Read the redacted specialist tool replies."""
-    errors: list[Finding] = []
+    errors: list[ReportEntry] = []
     async with open_checkpointer(project) as saver:
         for lead in seen.leads:
             checkpoint = await saver.aget({"configurable": {"thread_id": thread_id(lead.id)}})
@@ -107,7 +107,7 @@ async def _adapter_errors(project: Path, seen: Observation) -> tuple[Finding, ..
                     name = calls.pop(message.tool_call_id)
                     detail = _failure(message)
                     if detail is not None:
-                        errors.append(Finding(str(lead.id), name, detail))
+                        errors.append(ReportEntry(str(lead.id), name, detail))
     return tuple(errors)
 
 

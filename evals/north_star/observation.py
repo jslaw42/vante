@@ -18,6 +18,7 @@ from vante.store import (
     StoredEntity,
     UsageRecord,
 )
+from vante.store.models import CLAIM_CONFIRMED
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,7 +43,7 @@ class Unresolved(Enum):
     """A claimed relation's endpoint the oracle can't decide on yet, or at all."""
 
     PENDING = "a claim still awaiting a decision"
-    REFUSED = "a rejected claim, or an ID the store doesn't know"
+    REJECTED = "a rejected claim, or an ID the store doesn't know"
 
 
 type Endpoint = Named | Unresolved
@@ -111,11 +112,19 @@ class Observation:
         if claim is not None and claim.status is ClaimStatus.PROPOSED:
             return Unresolved.PENDING
         if claim is not None and claim.status is ClaimStatus.REJECTED:
-            return Unresolved.REFUSED
+            return Unresolved.REJECTED
         named = self.claimed(endpoint)
-        return Unresolved.REFUSED if named is None else named
+        return Unresolved.REJECTED if named is None else named
 
-    def original(self, endpoint: VanteId) -> Named | None:
+    @cached_property
+    def confirmations(self) -> Mapping[VanteId, AuditEntry]:
+        return {
+            entry.subject: entry
+            for entry in self.audit
+            if entry.action == CLAIM_CONFIRMED and entry.subject is not None
+        }
+
+    def original(self, endpoint: VanteId, merge: VanteId) -> Named | None:
         """A merge must be judged against the names before it redirected both IDs."""
         claim = self.claims.get(endpoint)
         if claim is not None and isinstance(claim.asserts, Entity):
@@ -123,9 +132,18 @@ class Observation:
         entity = self.entity(endpoint)
         if entity is None:
             return None
-        if endpoint in self.merged_values:
-            return Named(entity.type, self.merged_values[endpoint])
-        return Named.of(entity)
+        value = self.merged_values.get(endpoint, entity.value)
+        entry = self.confirmations.get(merge)
+        if entry is not None and "identifiers" in entry.details:
+            by_entity = entry.details["identifiers"]
+            if isinstance(by_entity, dict):
+                ids = by_entity.get(str(endpoint), [])
+                if isinstance(ids, list):
+                    return Named(entity.type, value, tuple(i for i in ids if isinstance(i, str)))
+        # Older confirmations only retained identifiers on the survivor.
+        return Named(
+            entity.type, value, () if endpoint in self.merged_values else entity.identifiers
+        )
 
     def claimed(self, endpoint: VanteId) -> Named | None:
         """A claimed relation's endpoint as named so far, decided or not."""

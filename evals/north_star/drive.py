@@ -8,8 +8,8 @@ it has confirmed something since it last spoke, it asks the lead agent what to f
 since confirming starts no work (ADR-0027). It stops when nothing is left to decide, or at
 the round or time limit.
 
-Every question the session asks is answered yes: the eval project approves the configured
-providers, pulls images and makes the merges the oracle confirmed.
+The unattended provider gate refuses new approvals. The oracle accepts image pulls
+and the merges it confirmed.
 """
 
 import asyncio
@@ -45,7 +45,7 @@ from vante.store import LeadState
 INVESTIGATION = "north-star"
 POLICY = AutoApprovePolicy.PASSIVE
 MAX_DEPTH = 3
-NEXT_STEPS = (
+LEAD_REQUEST = (
     "I have decided the open claims. Which leads should we follow next from what I "
     "confirmed? Propose them, or say there are none."
 )
@@ -145,6 +145,7 @@ async def drive(
         llm_network=world.llm_network,
         driver=analyst.driver(),
         on_open=analyst.opened,
+        unattended=True,
     )
     return analyst.run
 
@@ -227,8 +228,8 @@ class _Analyst:
             if not confirmed:
                 return "nothing left to decide"
             confirmed = False
-            self.log("Asking the lead agent for next steps.")
-            await session.handle_line(NEXT_STEPS)
+            self.log("Asking the lead agent for leads.")
+            await session.handle_line(LEAD_REQUEST)
 
     async def _round(self, session: Session) -> list[Decision]:
         """Decide every claim, waiting for claims a claim depends on, then every lead."""
@@ -273,13 +274,7 @@ async def _settle(session: Session) -> None:
     calm = 0
     while calm < _IDLE_CHECKS:
         await asyncio.sleep(_POLL)
-        idle = (
-            not session.dispatcher.active_leads()
-            and not session.status()
-            and not session.queued()
-            and not session.delivering_reports
-        )
-        calm = calm + 1 if idle else 0
+        calm = calm + 1 if session.idle else 0
 
 
 def _tally(decisions: list[Decision]) -> str:
@@ -294,7 +289,7 @@ def _type(panel: SessionApp, line: str) -> None:
 
 
 async def _answer_questions(panel: SessionApp) -> None:
-    """Answer yes to session prompts, including provider approvals and merge previews."""
+    """Accept pulls, merge previews and cancellation on quit."""
     answered = 0.0
     while True:
         editor = panel.query_one("#editor", Static)

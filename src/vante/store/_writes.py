@@ -331,6 +331,7 @@ def upsert_entity(
     redactor: Redactor,
     *,
     existing: sqlite3.Row | None = None,
+    prior: set[VanteId] | None = None,
 ) -> StoredEntity:
     """Insert the entity, or for a known hard identifier attach the evidence to the existing one.
 
@@ -362,6 +363,8 @@ def upsert_entity(
         entity_number = _lastrowid(cursor)
     else:
         entity_number = _rows.row_id(row)
+        if prior is not None:
+            prior.update(_rows.entity(conn, entity_number).evidence)
         _add_attributes(conn, "entities", entity_number, row["attributes"], attributes)
     conn.executemany(
         "INSERT OR IGNORE INTO entity_evidence (entity_id, evidence_id) VALUES (?, ?)",
@@ -375,6 +378,8 @@ def upsert_relation(
     relation: Relation,
     evidence: Sequence[VanteId],
     redactor: Redactor,
+    *,
+    prior: set[VanteId] | None = None,
 ) -> StoredRelation:
     """Insert the relation, or attach the evidence to the stored one with the same identity.
 
@@ -395,6 +400,8 @@ def upsert_relation(
     relation_number = _upsert_relation_row(
         conn, relation.type, source.id.number, target.id.number, attributes
     )
+    if prior is not None:
+        prior.update(_rows.relation(conn, relation_number).evidence)
     conn.executemany(
         "INSERT OR IGNORE INTO relation_evidence (relation_id, evidence_id) VALUES (?, ?)",
         [(relation_number, e) for e in evidence_numbers],
@@ -628,10 +635,22 @@ def confirm_claim(
         conn, artifacts, AnalystInput(investigation, description), redactor
     )
     evidence = [*claim.evidence, confirmation]
+    # Evidence links are unique. Preserve which citations already supported the
+    # fact before this confirmation so they are not attributed to the claim.
+    prior: set[VanteId] = set()
+    provenance: dict[str, JsonValue] = {}
+    if merge is not None:
+        identifiers: dict[str, JsonValue] = {}
+        for entity in (merge.survivor, merge.merged):
+            if entity is not None:
+                prior.update(entity.evidence)
+                if entity.identifiers:
+                    identifiers[str(entity.id)] = list(entity.identifiers)
+        provenance["identifiers"] = identifiers
     fact: dict[str, int] = {}
     asserts = claim.asserts
     if isinstance(asserts, Entity):
-        fact["entity_id"] = upsert_entity(conn, asserts, evidence, redactor).id.number
+        fact["entity_id"] = upsert_entity(conn, asserts, evidence, redactor, prior=prior).id.number
     else:
         source = _confirmed_endpoint(conn, asserts.source)
         target = _confirmed_endpoint(conn, asserts.target)
@@ -639,7 +658,7 @@ def confirm_claim(
             fact["entity_id"] = _merge(conn, source, target, evidence)
         else:
             relation = Relation(asserts.type, source, target, asserts.attributes)
-            stored = upsert_relation(conn, relation, evidence, redactor)
+            stored = upsert_relation(conn, relation, evidence, redactor, prior=prior)
             fact["relation_id"] = _rows.relation_number(conn, stored)
     conn.execute(
         """
@@ -656,6 +675,9 @@ def confirm_claim(
     )
     decided = _rows.claim(conn, claim.id.number)
     fact_id = decided.fact
+    overlap: list[JsonValue] = [str(e) for e in claim.evidence if e in prior]
+    if overlap:
+        provenance["prior_evidence"] = overlap
     _insert_audit(
         conn,
         _rows.investigation_number(conn, investigation),
@@ -665,6 +687,7 @@ def confirm_claim(
         details={
             "origin": claim.originating_investigation,
             "evidence": str(confirmation),
+            **provenance,
             "fact": str(fact_id) if isinstance(fact_id, VanteId) else _relation_text(fact_id),
         },
     )

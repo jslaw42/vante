@@ -1,6 +1,7 @@
 """The north-star eval's scoring: a run's knowledge base measured against the ground truth."""
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -8,7 +9,7 @@ from eval_knowledge import EMAIL, LEI, OTHER_LEI, Knowledge, knowledge, named, p
 
 from evals.north_star.ground_truth import GroundTruth
 from evals.north_star.report import RunInfo, write_reports
-from evals.north_star.score import Coverage, Finding, Scorecard, Status, TokenUse, score
+from evals.north_star.score import Coverage, ReportEntry, Scorecard, Status, TokenUse, score
 from vante.schema import EntityType, RelationType, VanteId
 from vante.store import LeadState, Relation
 
@@ -103,7 +104,7 @@ async def test_relations_adapters_record_about_the_persona_but_the_truth_lacks_a
         card = await scored(kb, truth)
 
     assert card.false_facts == (
-        Finding(
+        ReportEntry(
             f"{seed.id} has_account_on {gitlab.id}",
             f"email: {EMAIL} has_account_on platform: gitlab",
         ),
@@ -120,8 +121,8 @@ async def test_claims_the_truth_lacks_are_false_whatever_was_decided(tmp_path: P
         card = await scored(kb, truth)
 
     assert card.false_claims == (
-        Finding(str(john.id), "person: John Doe", "rejected"),
-        Finding(
+        ReportEntry(str(john.id), "person: John Doe", "rejected"),
+        ReportEntry(
             str(works.id),
             f"{john.id} (person: John Doe) employed_by {acme.id} (organization: Acme Corp)",
             "proposed",
@@ -172,7 +173,7 @@ async def test_an_entity_carrying_two_ground_truth_entities_identifiers_is_a_fal
         card = await scored(kb, holdings)
 
     assert card.false_merges == (
-        Finding(
+        ReportEntry(
             str(both.id),
             "organization: Acme Group",
             "conflates organization:Acme Corp, organization:Acme Holdings",
@@ -194,10 +195,10 @@ async def test_oracle_decisions_come_from_the_audit_log_with_the_oracle_s_reason
         card = score(truth, await kb.seen(), reasons)
 
     assert card.decisions == (
-        Finding(str(jane.id), "confirmed"),
-        Finding(str(john.id), "rejected", "no"),
-        Finding(str(approved.id), "approved"),
-        Finding(str(dismissed.id), "dismissed", "not in the ground truth: e9"),
+        ReportEntry(str(jane.id), "confirmed"),
+        ReportEntry(str(john.id), "rejected", "no"),
+        ReportEntry(str(approved.id), "approved"),
+        ReportEntry(str(dismissed.id), "dismissed", "not in the ground truth: e9"),
     )
 
 
@@ -312,3 +313,33 @@ async def test_merge_of_distinct_stored_people_is_false(tmp_path: Path) -> None:
         merge = await kb.confirm(await kb.claim(Relation(RelationType.SAME_AS, jane.id, other.id)))
         card = await scored(kb, truth)
     assert [f.id for f in card.false_merges] == [str(merge.id)]
+
+
+async def test_confirming_a_claim_citing_the_original_run_preserves_facts(tmp_path: Path) -> None:
+    truth = persona(tmp_path)
+    async with knowledge(tmp_path) as kb:
+        seed = await kb.seed()
+        run = await kb.run()
+        domain = named(DOMAIN, "acme.example")
+        fact = await kb.fact(domain, evidence=run)
+        relation = Relation(RelationType.IN_DOMAIN, seed.id, fact.id)
+        async with kb.store.write() as tx:
+            await tx.upsert_relation(relation, evidence=run)
+        await kb.confirm(await kb.claim(domain, evidence=run))
+        await kb.confirm(await kb.claim(relation, evidence=run))
+        card = await scored(kb, truth)
+    assert status(card.entities)["domain:acme.example"] is Status.FACT
+    assert status(card.relations)[f"email:{EMAIL} in_domain domain:acme.example"] is Status.FACT
+
+
+async def test_merge_remembers_the_registry_identifier_of_the_redirect(tmp_path: Path) -> None:
+    truth = persona(tmp_path)
+    async with knowledge(tmp_path) as kb:
+        acme = await kb.fact(named(ORG, "Acme Corp"))
+        registry = await kb.fact(named(ORG, "Unlisted alias"), identifiers=(f"lei:{LEI}",))
+        await kb.confirm(await kb.claim(Relation(RelationType.SAME_AS, acme.id, registry.id)))
+        seen = await kb.seen()
+    for observation in (seen, replace(seen, audit=())):
+        card = score(truth, observation)
+        assert not card.false_merges
+        assert not card.false_claims

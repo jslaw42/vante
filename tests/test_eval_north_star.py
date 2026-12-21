@@ -1,7 +1,7 @@
 """A dry run of the north-star eval against a fake ground truth, offline.
 
 The eval drives a headless session with scripted models and fake adapters: the oracle
-analyst decides what the specialists propose, asks the lead agent for next steps, quits,
+analyst decides what the specialists propose, asks the lead agent for leads, quits,
 and the run is scored into the project directory. pytest-socket blocks the network.
 """
 
@@ -14,7 +14,7 @@ from fake_containers import FakeContainerCli
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
 from test_session import FOUND_WWW, environment, fixture_registry, install_model
 
-from evals.north_star.drive import INVESTIGATION, NEXT_STEPS, EvalError, World
+from evals.north_star.drive import INVESTIGATION, LEAD_REQUEST, EvalError, World
 from evals.north_star.run import run_eval
 from vante.config import ModelRole
 from vante.store import ClaimStatus, LeadState, Store
@@ -115,7 +115,7 @@ async def test_a_dry_run_scores_what_the_oracle_analyst_let_the_session_find(
     assert decided == {ClaimStatus.CONFIRMED, ClaimStatus.REJECTED}
     assert {lead.state for lead in leads} == {LeadState.DONE}
     # Having confirmed a claim, the oracle asked the lead agent what to follow next.
-    assert any(NEXT_STEPS in str(call.messages[-1].content) for call in lead.calls)
+    assert any(LEAD_REQUEST in str(call.messages[-1].content) for call in lead.calls)
     assert lines[-1] == "Stopped: nothing left to decide."
 
     data = json.loads(result.json.read_text())
@@ -170,3 +170,31 @@ async def test_failed_adapter_and_report_still_produce_a_score(
     assert "pending report" in data["run"]["stopped"]
     assert data["adapter_errors"][0]["text"] == "subfinder"
     assert "subfinder" in result.markdown.read_text()
+
+
+async def test_startup_is_busy_and_cannot_grant_provider_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vante.approvals import ProviderNotApproved, ProviderUse
+    from vante.project import ProjectLock
+    from vante.session import Session
+
+    truth = tmp_path / "persona.toml"
+    truth.write_text(GROUND_TRUTH)
+    world = World(registry=fixture_registry(), containers=FakeContainerCli())
+    install_model(monkeypatch, lambda *_: ScriptedChatModel(script=["Noted."]))
+    checked = asyncio.Event()
+    summary = Session.show_start_summary
+
+    async def check(session: Session, lock: ProjectLock) -> None:
+        assert not session.idle
+        use = ProviderUse("other", "https://other.example/v1", "other:model", "report", None)
+        with pytest.raises(ProviderNotApproved, match="no one is here"):
+            await session.provider_gate.clear(use)
+        checked.set()
+        await summary(session, lock)
+
+    monkeypatch.setattr(Session, "show_start_summary", check)
+    async with asyncio.timeout(12):
+        await run_eval(truth, tmp_path / "run", world=world)
+    assert checked.is_set()
