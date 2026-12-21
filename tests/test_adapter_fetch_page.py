@@ -1229,6 +1229,22 @@ def test_a_direct_request_dials_the_checked_address_and_names_the_host(
     assert (response.status, response.body) == (200, b"hello")
 
 
+def test_a_chunked_body_is_read_to_its_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    # http.client closes the socket once the last chunk is in.
+    chunks = b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n"
+    server, _ = serve(
+        monkeypatch,
+        answer("HTTP/1.1 200 OK", {"Content-Type": "text/plain", "Transfer-Encoding": "chunked"})
+        + chunks,
+    )
+    request = wrapper.Request("http://acme.example/notes.txt", {}, (PUBLIC,), 30)
+
+    response = wrapper.live_fetch(None)(request)
+    server.thread.join()
+
+    assert response.body == b"hello world"
+
+
 def test_the_body_of_an_answer_the_wrapper_wont_keep_isnt_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

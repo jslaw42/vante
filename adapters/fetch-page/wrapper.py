@@ -1015,7 +1015,8 @@ def _read_body(
     """At most `MAX_BODY_BYTES + 1` bytes of the body, before `deadline`."""
     chunks: list[bytes] = []
     size = 0
-    while size <= MAX_BODY_BYTES:
+    # http.client closes the socket once the body is complete, so check before touching it.
+    while size <= MAX_BODY_BYTES and not response.isclosed():
         _settimeout(sock, deadline)
         chunk = response.read(min(_CHUNK, MAX_BODY_BYTES + 1 - size))
         if not chunk:
