@@ -88,9 +88,13 @@ def make_specialist(name: str, accepts: set[EntityType], adapters: tuple[str, ..
     )
 
 
+def mapper_catalog(registry: Registry) -> dict[str, Specialist]:
+    return {"infra-mapper": bundled_specialists(registry)["infra-mapper"]}
+
+
 async def test_all_adapters_runnable_when_images_are_pulled() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     cli = FakeContainerCli()
 
     [mapper] = await specialist_capabilities(Config(), registry, cli, specialists=specialists)
@@ -118,7 +122,7 @@ async def test_all_adapters_runnable_when_images_are_pulled() -> None:
 
 async def test_missing_pinned_image_is_pullable_on_proposing_and_off_outside_session() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     cli = FakeContainerCli(missing_images={SUBFINDER})
 
     [mapper] = await specialist_capabilities(Config(), registry, cli, specialists=specialists)
@@ -159,7 +163,7 @@ async def test_missing_pinned_image_is_pullable_on_proposing_and_off_outside_ses
 
 async def test_declined_pullable_adapter_is_unavailable_until_pulled() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     cli = FakeContainerCli(missing_images={SUBFINDER})
     declined = SessionPulls(declined=frozenset({"subfinder"}))
 
@@ -210,7 +214,7 @@ def test_session_pulls_refuse_an_adapter_both_approved_and_declined() -> None:
 
 async def test_unpinned_container_adapter_is_unavailable(tmp_path: Path) -> None:
     registry = registry_with_lock(tmp_path, "[images]\n")
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     cli = FakeContainerCli()
 
     [mapper] = await specialist_capabilities(Config(), registry, cli, specialists=specialists)
@@ -318,7 +322,7 @@ async def test_unproxyable_adapter_is_unavailable_behind_proxy_unless_pinned_dir
 
 async def test_proxied_container_adapter_needs_egress_forwarder_image(tmp_path: Path) -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     cli = FakeContainerCli(missing_images={FORWARDER})
 
     [mapper] = await specialist_capabilities(
@@ -348,7 +352,7 @@ async def test_missing_container_cli_makes_container_adapters_unavailable_but_ke
     None
 ):
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     cli = FakeContainerCli(not_installed=True)
 
     [mapper] = await specialist_capabilities(Config(), registry, cli, specialists=specialists)
@@ -394,7 +398,7 @@ async def test_project_config_specialists_list_selects_enabled_specialists() -> 
 
 async def test_unknown_specialists_in_config_are_all_refused_naming_their_source() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
 
     with pytest.raises(UnknownSpecialistError) as caught:
         await specialist_capabilities(
@@ -413,7 +417,7 @@ async def test_unknown_specialists_in_config_are_all_refused_naming_their_source
 
 async def test_deselected_specialist_names_the_config_source_that_left_it_out() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
 
     [mapper] = await specialist_capabilities(
         Config(specialists=()),
@@ -446,7 +450,8 @@ async def test_effective_accepts_narrows_to_types_an_adapter_for_proposing_takes
 async def test_a_specialists_scope_is_passive_when_every_adapter_for_proposing_is(
     tmp_path: Path,
 ) -> None:
-    [mapper] = await specialist_capabilities(Config(), fixture_registry(), FakeContainerCli())
+    caps = await specialist_capabilities(Config(), fixture_registry(), FakeContainerCli())
+    mapper = next(c for c in caps if c.specialist.name == "infra-mapper")
 
     assert [(a.name, a.scope) for a in mapper.adapters] == [
         ("dns", AdapterScope.PASSIVE),
@@ -515,7 +520,7 @@ def test_capabilities_submodule_stays_importable_as_a_module() -> None:
 
 async def test_dead_container_daemon_makes_container_adapters_unavailable_not_pullable() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     down = Completed(
         exit_status=1,
         stdout="",
@@ -546,7 +551,7 @@ async def test_a_daemon_that_doesnt_answer_in_time_makes_container_adapters_unav
     cli = FakeContainerCli(hanging={"info"})
 
     [mapper] = await specialist_capabilities(
-        Config(), registry, cli, specialists=bundled_specialists(registry)
+        Config(), registry, cli, specialists=mapper_catalog(registry)
     )
 
     by_name = {a.name: a for a in mapper.adapters}
@@ -559,7 +564,7 @@ async def test_a_daemon_that_doesnt_answer_in_time_makes_container_adapters_unav
 
 async def test_https_proxy_makes_container_adapters_unavailable_but_keeps_native() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     config = Config(
         egress=EgressSettings(
             profile="corp", profiles={"corp": EgressProfile(url="https://proxy.example:8443")}
@@ -590,7 +595,7 @@ async def test_proxy_profile_under_podman_makes_container_adapters_unavailable(
     binary: str,
 ) -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     cli = FakeContainerCli(info=PODMAN_INFO)
     proxied = proxied_config().model_copy(
         update={"container": ContainerSettings(cli=binary)}, deep=True
@@ -615,7 +620,7 @@ async def test_proxy_profile_under_podman_makes_container_adapters_unavailable(
 
 async def test_proxy_variable_under_direct_egress_makes_every_adapter_unavailable() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     env = {"HTTPS_PROXY": "http://corp:3128"}
     refusal = (
         "HTTPS_PROXY is set, but the egress is direct: the run would bypass that proxy and "
@@ -657,7 +662,7 @@ async def test_an_adapter_without_network_stays_runnable_whatever_the_egress(
 
 async def test_running_as_root_makes_container_adapters_unavailable_but_keeps_native() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
 
     [mapper] = await specialist_capabilities(
         Config(), registry, FakeContainerCli(), specialists=specialists, uid=0
@@ -690,7 +695,7 @@ async def test_daemon_errors_in_docker_info_make_container_adapters_unavailable(
     info: dict[str, object], reason: str
 ) -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     # Docker CLIs before 28.1 report a dead daemon inside `info`'s JSON and exit 0.
     cli = FakeContainerCli(info=info, missing_images={SUBFINDER})
 
@@ -729,7 +734,7 @@ async def test_container_cli_failing_partway_makes_the_rest_unavailable(tmp_path
 @pytest.mark.parametrize("binary", ["podman", "docker"])
 async def test_an_info_that_isnt_json_makes_container_adapters_unavailable(binary: str) -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     cli = FakeContainerCli(results={"info": Completed(exit_status=0, stdout="not json", stderr="")})
     config = Config(container=ContainerSettings(cli=binary))
 

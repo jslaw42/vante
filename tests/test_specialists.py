@@ -47,7 +47,6 @@ def write_specialist(tmp_path: Path, filename: str, content: str) -> Path:
 def test_builtin_infra_mapper_loads_with_expected_metadata_and_prompt() -> None:
     specialists = bundled_specialists(bundled_registry())
 
-    assert list(specialists) == ["infra-mapper"]
     mapper = specialists["infra-mapper"]
     assert mapper.name == "infra-mapper"
     assert mapper.description
@@ -59,6 +58,12 @@ def test_builtin_infra_mapper_loads_with_expected_metadata_and_prompt() -> None:
     assert "adapter" in prompt_lower
     assert "report" in prompt_lower
     assert "fact" in prompt_lower
+
+
+def test_builtin_org_profiler_uses_registry_and_search_adapters() -> None:
+    profiler = bundled_specialists(bundled_registry())["org-profiler"]
+    assert profiler.accepts == frozenset({EntityType.ORGANIZATION})
+    assert profiler.adapters == ("gleif", "companies-house", "web-search")
 
 
 def test_optional_model_and_max_steps_load_when_specified(tmp_path: Path) -> None:
