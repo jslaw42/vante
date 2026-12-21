@@ -57,6 +57,7 @@ def test_the_registry_lists_native_and_container_adapters_each_with_its_kind() -
         ("email-domain", AdapterKind.NATIVE),
         ("holehe", AdapterKind.CONTAINER),
         ("subfinder", AdapterKind.CONTAINER),
+        ("web-search", AdapterKind.NATIVE),
     ]
 
 
@@ -93,7 +94,7 @@ def test_looking_up_an_unknown_name_lists_the_known_ones() -> None:
 
     assert str(caught.value) == (
         "no adapter named 'whois'; known adapters: "
-        "companies-house, dns, email-domain, holehe, subfinder"
+        "companies-house, dns, email-domain, holehe, subfinder, web-search"
     )
 
 

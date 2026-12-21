@@ -72,7 +72,8 @@ def test_the_installed_wheel_lists_its_container_adapters(wheel: Path, tmp_path:
     assert listed == (
         "[('companies-house', 'native', True), "
         "('dns', 'native', True), ('email-domain', 'native', True), "
-        "('holehe', 'container', False), ('subfinder', 'container', True)]\n"
+        "('holehe', 'container', False), ('subfinder', 'container', True), "
+        "('web-search', 'native', True)]\n"
         "2.6.7\n"
     )
 

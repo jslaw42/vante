@@ -19,6 +19,7 @@ from vante.specialists import (
     AdapterState,
     SessionPulls,
     Specialist,
+    SpecialistCapabilities,
     UnknownSpecialistError,
     allowlist_manifests,
     bundled_specialists,
@@ -791,3 +792,29 @@ async def test_container_only_specialist_is_disabled_without_runtime(
         ("subfinder", AdapterState.UNAVAILABLE),
     ]
     assert [a.name for a in mapper.proposing_allowlist] == ["dns"]
+
+
+async def test_web_search_is_unavailable_without_a_search_instance() -> None:
+    specialist = make_specialist("email-recon", {EntityType.EMAIL}, ("web-search",))
+
+    async def capability(config: Config) -> SpecialistCapabilities:
+        [cap] = await specialist_capabilities(
+            config,
+            fixture_registry(),
+            FakeContainerCli(),
+            specialists={"email-recon": specialist},
+            env={},
+        )
+        return cap
+
+    without = await capability(Config())
+    assert [(a.name, a.state) for a in without.adapters] == [
+        ("web-search", AdapterState.UNAVAILABLE)
+    ]
+    assert "[search] url" in (without.adapters[0].reason or "")
+    assert not without.proposing_allowlist
+    assert "[search] url" in (without.disabled_reason or "")
+
+    configured = Config.model_validate({"search": {"url": "http://localhost:8888"}})
+    with_url = await capability(configured)
+    assert [a.name for a in with_url.proposing_allowlist] == ["web-search"]

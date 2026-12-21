@@ -1,0 +1,14 @@
+{
+  "query": "\"jane@example.com\"",
+  "number_of_results": 0,
+  "results": [
+    {"url": "https://example.com/team", "title": "Our team", "content": "Contact Jane", "engine": "bing", "parsed_url": ["https", "example.com", "/team", "", "", ""], "template": "default.html", "engines": ["bing", "duckduckgo"], "positions": [3, 1], "score": 2.0, "category": "general"},
+    {"title": "A broken hit", "content": "without a URL", "engine": "bing", "engines": ["bing"], "positions": [2], "score": 0.5, "category": "general"},
+    {"url": "https://example.com/about", "title": "About", "content": "", "engine": "bing", "parsed_url": ["https", "example.com", "/about", "", "", ""], "template": "default.html", "engines": ["bing"], "positions": [4], "score": 0.25, "category": "general"}
+  ],
+  "answers": [],
+  "corrections": [],
+  "infoboxes": [],
+  "suggestions": [],
+  "unresponsive_engines": []
+}

@@ -1557,3 +1557,78 @@ def test_maigret_top_sites_must_be_a_positive_integer(env: dict[str, str], value
 
     with pytest.raises(ConfigError, match=r"maigret\.top_sites"):
         load_config(env=env)
+
+
+def test_the_search_instance_comes_from_the_global_config(env: dict[str, str]) -> None:
+    url = "https://user:secretpass@search.example/searx/"
+    write(global_config(env), f'[search]\nurl = "{url}"\n')
+
+    config = load_config(env=env)
+
+    assert str(config.search.url) == url
+    assert "secretpass" not in repr(config)
+    assert "secretpass" not in config.model_dump_json()
+
+
+def test_the_search_instance_can_come_from_the_environment(env: dict[str, str]) -> None:
+    config = load_config(env={**env, "VANTE_SEARCH__URL": "http://127.0.0.1:8888"})
+
+    assert str(config.search.url) == "http://127.0.0.1:8888/"
+
+
+@pytest.mark.parametrize("layer", ["project", "investigation"])
+def test_a_project_or_investigation_config_cant_set_the_search_instance(
+    env: dict[str, str], tmp_path: Path, layer: str
+) -> None:
+    path = write(
+        layer_file(env, tmp_path, layer),
+        '[search]\nurl = "https://user:secretpass@search.example/"\n',
+    )
+
+    with pytest.raises(ConfigError, match=r"search\.url can't be set in an? \w+ config") as error:
+        load_with(env, path, layer)
+    assert "global config" in str(error.value)
+    assert "secretpass" not in str(error.value)
+
+
+def test_a_remote_search_instance_needs_https_to_carry_a_password(env: dict[str, str]) -> None:
+    write(global_config(env), '[search]\nurl = "http://user:secretpass@search.example/"\n')
+
+    with pytest.raises(ConfigError, match=r"search\.url: .*https://") as error:
+        load_config(env=env)
+    assert "secretpass" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://user:secretpass@127.0.0.1:8888/", "http://search.lan/", "https://u:p@s.example/"],
+)
+def test_a_search_instance_may_use_http_on_the_loopback_or_without_credentials(
+    env: dict[str, str], url: str
+) -> None:
+    write(global_config(env), f'[search]\nurl = "{url}"\n')
+
+    assert str(load_config(env=env).search.url) == url
+
+
+def test_the_command_line_cant_set_the_search_instance(env: dict[str, str]) -> None:
+    with pytest.raises(ConfigError, match=r"search\.url can't be set on the command line"):
+        load_config(env=env, overrides={"search.url": "https://search.example/"})
+
+
+def test_web_search_keeps_10_results_unless_configured(env: dict[str, str], tmp_path: Path) -> None:
+    assert load_config(env=env).web_search.results == 10
+
+    project = tmp_path / "project"
+    write(project / "vante.toml", "[web_search]\nresults = 25\n")
+
+    assert load_config(project_dir=project, env=env).web_search.results == 25
+    assert load_config(env=env, overrides={"web_search.results": 5}).web_search.results == 5
+
+
+@pytest.mark.parametrize("value", ["0", "-1", '"ten"'])
+def test_web_search_results_must_be_a_positive_integer(env: dict[str, str], value: str) -> None:
+    write(global_config(env), f"[web_search]\nresults = {value}\n")
+
+    with pytest.raises(ConfigError, match=r"web_search\.results"):
+        load_config(env=env)

@@ -22,6 +22,7 @@ from vante.adapters.images import PinnedImage
 from vante.adapters.registry import (
     EGRESS_FORWARDER,
     ContainerAdapter,
+    NativeAdapter,
     RegisteredAdapter,
     Registry,
 )
@@ -176,9 +177,12 @@ async def diagnose(
     mount = await _mount_check(cli, config, project, runtime, registry, present)
     selected = {config.egress.profile, *config.egress.adapters.values()}
     llm_proxied = _llm_egress_used(config)
-    used = {chosen.profile for chosen in egress.values() if chosen.network} | (
-        {config.llm.egress} if llm_proxied else set()
-    )
+    used = {
+        egress[adapter.name].profile
+        for adapter in registry
+        if adapter.network
+        and not (isinstance(adapter, NativeAdapter) and adapter.config_refusal(config) is not None)
+    } | ({config.llm.egress} if llm_proxied else set())
     used_by_containers = {
         egress[adapter.name].profile
         for adapter in registry
@@ -376,6 +380,11 @@ class _Found:
             reasons += self._container(adapter)
             required = adapter.manifest_file.required_keys
         else:
+            if (refusal := adapter.config_refusal(self.config)) is not None:
+                # A warning: an analyst who never set an adapter up isn't missing anything else.
+                return Check(
+                    name=adapter.name, status=Status.WARNING, detail=f"can't run: {refusal}"
+                )
             required = adapter.manifest.required_keys
         if egress.network:
             reasons += self._egress(adapter, egress)

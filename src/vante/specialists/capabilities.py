@@ -345,6 +345,8 @@ class _AdapterChecker:
                 reasons.append(str(error))
         else:
             manifest = adapter.manifest
+            if (refusal := adapter.config_refusal(self._config)) is not None:
+                reasons.append(refusal)
 
         if egress.proxy is not None and not manifest.proxy:
             reasons.append(

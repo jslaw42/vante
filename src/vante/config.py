@@ -97,6 +97,37 @@ class MaigretSettings(_Section):
     """How many of the top-ranked sites in maigret's database it checks."""
 
 
+class SearchSettings(_Section):
+    """The analyst's search instance, which the web-search adapter queries.
+
+    Set only in the global config or by ``VANTE_*`` variables, because its URL can carry
+    credentials, like a proxy URL (ADR-0014, ADR-0021).
+    """
+
+    url: HttpUrl | None = Field(default=None, repr=False, exclude=True)
+    """The SearXNG instance, credentials included. Without it, web-search can't run."""
+
+    @field_validator("url")
+    @classmethod
+    def _refuse_plain_credentials(cls, url: HttpUrl | None) -> HttpUrl | None:
+        if url is None or url.scheme == "https" or is_loopback_host(url.host or ""):
+            return url
+        if url.username is not None or url.password is not None:
+            raise ValueError(
+                "a search instance off the loopback must use https:// "
+                "to carry a user name or password"
+            )
+        return url
+
+
+class WebSearchSettings(_Section):
+    """What the web-search adapter keeps of each search."""
+
+    results: PositiveInt = 10
+    """How many search results it keeps per subject. It reads one page of SearXNG's answer,
+    so a larger number keeps no more than that page holds."""
+
+
 class TracingSettings(_Section):
     """Off-host tracing, which is off unless vante's own config turns it on (ADR-0010)."""
 
@@ -639,6 +670,7 @@ class _Settings(_Section):
     companies_house: CompaniesHouseSettings = CompaniesHouseSettings()
     dns: DnsSettings = DnsSettings()
     maigret: MaigretSettings = MaigretSettings()
+    web_search: WebSearchSettings = WebSearchSettings()
     tracing: TracingSettings = TracingSettings()
     container: ContainerSettings = ContainerSettings()
     adapters: dict[str, AdapterSettings] = {}
@@ -647,6 +679,7 @@ class _Settings(_Section):
     models: ModelsSettings = ModelsSettings()
     thinking: ThinkingSettings = ThinkingSettings()
     keys: AdapterKeys = Field(default={}, repr=False)
+    search: SearchSettings = SearchSettings()
     specialists: SpecialistList | None = None
     auto_approve: AutoApprovePolicy = AutoApprovePolicy.OFF
     blackboard: BlackboardSettings = BlackboardSettings()
@@ -721,8 +754,10 @@ def model_endpoint(config: Config, model: str) -> str | None:
 
 class _GlobalLayer(_Section):
     companies_house: CompaniesHouseSettings = CompaniesHouseSettings()
+    search: SearchSettings = SearchSettings()
     dns: DnsSettings = DnsSettings()
     maigret: MaigretSettings = MaigretSettings()
+    web_search: WebSearchSettings = WebSearchSettings()
     tracing: TracingSettings = TracingSettings()
     container: ContainerSettings = ContainerSettings()
     adapters: dict[str, AdapterSettings] = {}
@@ -752,6 +787,7 @@ class _ProjectLayer(_Section):
     companies_house: CompaniesHouseSettings = CompaniesHouseSettings()
     dns: _ProjectDnsSettings = _ProjectDnsSettings()
     maigret: MaigretSettings = MaigretSettings()
+    web_search: WebSearchSettings = WebSearchSettings()
     adapters: dict[str, AdapterSettings] = {}
     egress: _ProjectEgress = _ProjectEgress()
     models: ModelsSettings = ModelsSettings()
@@ -777,6 +813,7 @@ class _OverridesLayer(_Section):
     companies_house: CompaniesHouseSettings = CompaniesHouseSettings()
     dns: _ProjectDnsSettings = _ProjectDnsSettings()
     maigret: MaigretSettings = MaigretSettings()
+    web_search: WebSearchSettings = WebSearchSettings()
     tracing: TracingSettings = TracingSettings()
     container: ContainerSettings = ContainerSettings()
     adapters: dict[str, AdapterSettings] = {}

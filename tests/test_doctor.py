@@ -95,6 +95,7 @@ async def test_with_a_working_docker_every_pinned_adapter_can_run_direct(
         "companies-house": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
+        "web-search": Status.WARNING,
         "holehe": Status.FAILED,  # images.lock pins no image for it
         "subfinder": Status.OK,
     }
@@ -620,6 +621,7 @@ async def test_a_proxy_profile_is_checked_from_the_host_and_through_the_egress_f
         "companies-house": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
+        "web-search": Status.WARNING,
         "subfinder": Status.OK,
     }
     assert report.ok
@@ -738,6 +740,7 @@ async def test_a_profile_only_native_adapters_use_only_warns_when_containers_can
         "companies-house": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
+        "web-search": Status.WARNING,
         "subfinder": Status.OK,
     }
     assert report.ok
@@ -757,6 +760,7 @@ async def test_a_missing_forwarder_doesnt_fail_a_profile_no_container_adapter_us
         "companies-house": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
+        "web-search": Status.WARNING,
         "subfinder": Status.OK,
     }
     assert report.ok
@@ -1065,6 +1069,7 @@ async def test_doctor_fails_when_llm_egress_proxy_is_unreachable(
         "companies-house": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
+        "web-search": Status.WARNING,
         "subfinder": Status.OK,
     }
     assert not report.ok
@@ -1088,6 +1093,7 @@ async def test_doctor_fails_direct_llm_egress_when_https_proxy_env_is_set_even_f
         "companies-house": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
+        "web-search": Status.WARNING,
         "subfinder": Status.OK,
     }
     assert not report.ok
@@ -1309,3 +1315,28 @@ async def test_doctor_disables_container_only_specialist_under_remote_context_wi
     assert "remote Docker contexts" in sub_only.detail
     assert "hunter22" not in sub_only.detail
     assert not [c for c in containers.log if c[0] != "context"]
+
+
+async def test_web_search_warns_that_it_cant_run_without_a_search_instance(
+    registry: Registry,
+) -> None:
+    report = await diagnose(registry, FakeContainerCli(), Config(), project=None, env={})
+
+    search = check(report.adapters, "web-search")
+    assert search.status is Status.WARNING
+    assert search.detail == (
+        "can't run: web-search needs a search instance; "
+        "set [search] url in the global config or VANTE_SEARCH__URL"
+    )
+
+
+async def test_web_search_is_ok_with_a_search_instance_and_never_shows_it(
+    registry: Registry,
+) -> None:
+    config = Config.model_validate({"search": {"url": "https://user:secretpass@search.example"}})
+
+    report = await diagnose(registry, FakeContainerCli(), config, project=None, env={})
+
+    assert check(report.adapters, "web-search").status is Status.OK
+    assert "secretpass" not in repr(report)
+    assert "search.example" not in repr(report)

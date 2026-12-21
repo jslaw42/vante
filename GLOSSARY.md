@@ -322,7 +322,7 @@ A container adapter whose image `images.lock` pins but that isn't pulled yet, an
 _Avoid_: Missing, not installed
 
 **Unavailable**:
-An adapter that is neither runnable nor pullable, always with the reason: vante would refuse to run it (no pinned image, a missing required key, an egress it can't use, a missing or stopped container runtime, or a runtime setup it can't use), or the analyst declined to pull it this session.
+An adapter that is neither runnable nor pullable, always with the reason: vante would refuse to run it (no pinned image, a missing required key or **search instance**, an egress it can't use, a missing or stopped container runtime, or a runtime setup it can't use), or the analyst declined to pull it this session.
 _Avoid_: Disabled (that is what a specialist is), broken, missing
 
 **Run context**:
@@ -360,6 +360,10 @@ _Avoid_: Page content, scraped text
 **Native adapter**:
 An adapter that runs inside vante itself: it queries a plain HTTP API (for example RDAP or crt.sh), or, like email-domain, derives its results from its input alone without any network.
 _Avoid_: Built-in tool, API plugin
+
+**Search instance**:
+The analyst's own SearXNG server, with its JSON format enabled, that the web-search adapter queries. Its URL can carry credentials, so it comes only from `[search] url` in the global config or `VANTE_SEARCH__URL`. Without one, web-search is **unavailable**.
+_Avoid_: Search engine, search backend, search provider
 
 **Retry policy**:
 How a **native adapter** retries one HTTP request: the waits before each retry, the longest `Retry-After` it honours and the statuses it retries, 429 and 5xx by default. Giving up reports the subject failed or **rate limited**.

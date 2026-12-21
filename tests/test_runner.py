@@ -16,6 +16,7 @@ from test_adapters_dns import RESOLVER, replay_fixtures
 import vante
 from vante.adapters.base import AdapterManifest, AdapterRunError, AdapterScope, RunContext
 from vante.adapters.registry import NATIVE_ADAPTERS, NativeAdapter, load_registry
+from vante.adapters.web_search import NO_SEARCH_INSTANCE
 from vante.export import export_json
 from vante.project import init_project, new_investigation
 from vante.runner import RunnerError, run_adapter
@@ -114,7 +115,7 @@ async def test_an_unknown_adapter_is_refused_naming_the_known_ones(project: Path
 
     assert (
         message == "no adapter named 'whois'; known adapters: "
-        "companies-house, dns, email-domain, holehe, subfinder"
+        "companies-house, dns, email-domain, holehe, subfinder, web-search"
     )
 
 
@@ -608,3 +609,35 @@ async def test_standalone_run_enforces_investigation_scope(
     adapter = NativeAdapter(adapter=_Stalls(), settings=lambda _: None, endpoint=lambda _: None)
     monkeypatch.setitem(NATIVE_ADAPTERS, "stalls", adapter)
     assert "active scope" in await refused(project, "stalls", E1, "acme")
+
+
+async def test_web_search_is_refused_without_a_search_instance(tmp_path: Path) -> None:
+    project = await init_project(tmp_path / "people")
+    await new_investigation(project, "jane", ["email:jane@example.com"])
+
+    assert await refused(project, "web-search", E1, "jane") == NO_SEARCH_INSTANCE
+
+
+async def test_web_search_follows_its_egress_and_keeps_the_instance_out_of_the_evidence(
+    tmp_path: Path,
+) -> None:
+    project = await init_project(tmp_path / "people")
+    await new_investigation(project, "jane", ["email:jane@example.com"])
+    global_config(
+        tmp_path, TOR + '[search]\nurl = "https://user:secretpass@search.example/?key=private"\n'
+    )
+    (project / "vante.toml").write_text('[egress.adapters]\nweb-search = "tor"\n')
+    fixture = Path(__file__).parent / "fixtures/web-search/results.json"
+    proxy = FakeProxy(lambda _: httpx.Response(200, content=fixture.read_bytes()))
+
+    result = await run_adapter(project, "web-search", E1, "jane", network=proxy)
+
+    assert proxy.tunnels == [Tunnel(host="search.example", port=443, by_name=True)]
+    assert len(result.summary.new_entities) == 2
+    async with await Store.open(project) as store:
+        evidence = await store.get_evidence(result.summary.evidence)
+        relations = [await store.relations_of(entity) for entity in result.summary.new_entities]
+    assert relations == [[], []]
+    assert isinstance(evidence.record, AdapterRun)
+    assert evidence.record.endpoint == "https://***@search.example/search?***"
+    assert evidence.record.egress == "tor (socks5h)"

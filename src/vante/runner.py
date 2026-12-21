@@ -248,6 +248,8 @@ async def _run_adapter(
                 f"({classified.active_pairs()}); the lead needs a fresh review to run it"
             )
         subject_hosts = hosts.values() if classified.scope is Scope.PASSIVE else None
+        if native is not None and (refused := native.config_refusal(effective_config)) is not None:
+            raise RunnerError(refused)
         sync_redactor(effective_config)
         for name in manifest.required_keys:
             # Registers a keychain-only key before the run can echo it.

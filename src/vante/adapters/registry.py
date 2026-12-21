@@ -24,6 +24,7 @@ from vante.adapters.dns import DnsAdapter
 from vante.adapters.email_domain import EmailDomainAdapter
 from vante.adapters.images import ADAPTER_NAME, PinnedImage, read_images_lock
 from vante.adapters.manifest import MANIFEST_FILE, ManifestError, ManifestFile, read_manifest_file
+from vante.adapters.web_search import WebSearchAdapter, WebSearchOptions, search_refusal
 from vante.config import Config, DnsSettings
 from vante.schema import AdapterScope, EntityType
 
@@ -42,6 +43,10 @@ class NativeAdapter[S]:
     `S` is the adapter's settings type. `settings` picks them out of the
     effective config, and `endpoint` names the API a run with those settings
     queries, which goes into the adapter run's evidence (ingest redacts it).
+    `config_refusal` says why the effective config leaves the adapter unable
+    to run, such as web-search without a search instance, or `None` when it
+    can run; the runner refuses such a run, and the doctor and capabilities
+    report it.
     """
 
     kind: ClassVar[AdapterKind] = AdapterKind.NATIVE
@@ -49,6 +54,7 @@ class NativeAdapter[S]:
     adapter: Adapter[S]
     settings: Callable[[Config], S]
     endpoint: Callable[[S], str | None]
+    config_refusal: Callable[[Config], str | None] = field(default=lambda _config: None)
 
     @property
     def name(self) -> str:
@@ -151,6 +157,10 @@ def _no_endpoint(settings: None) -> None:
     return None
 
 
+def _web_search_endpoint(options: WebSearchOptions) -> str | None:
+    return options.endpoint
+
+
 NATIVE_ADAPTERS: Mapping[str, NativeAdapter[Any]] = {
     "companies-house": NativeAdapter(
         adapter=CompaniesHouseAdapter(),
@@ -160,6 +170,12 @@ NATIVE_ADAPTERS: Mapping[str, NativeAdapter[Any]] = {
     "dns": NativeAdapter(adapter=DnsAdapter(), settings=_dns_settings, endpoint=_dns_endpoint),
     "email-domain": NativeAdapter(
         adapter=EmailDomainAdapter(), settings=_no_settings, endpoint=_no_endpoint
+    ),
+    "web-search": NativeAdapter(
+        adapter=WebSearchAdapter(),
+        settings=WebSearchOptions.from_config,
+        endpoint=_web_search_endpoint,
+        config_refusal=search_refusal,
     ),
 }
 """Every built-in native adapter, keyed by its manifest name."""
