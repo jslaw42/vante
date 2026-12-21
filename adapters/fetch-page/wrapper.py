@@ -31,6 +31,8 @@ Importing it has no side effects: host pytest imports it for the golden tests.
 """
 
 import base64
+import codecs
+import contextlib
 import hashlib
 import http.client
 import ipaddress
@@ -42,6 +44,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import zlib
 from collections import deque
@@ -75,7 +78,10 @@ HTML_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 DEFAULT_TIMEOUT_SECONDS = 540.0
 """Default budget for the whole run, leaving headroom under the 600 s manifest timeout."""
 FETCH_TIMEOUT_SECONDS = 30.0
-"""The most one fetch may take, every redirect and the whole body included."""
+"""The most one fetch may take by the wall clock, every lookup, redirect and the whole body
+included. A rate-limited fetch that is retried gets the time again for each attempt."""
+RESOLVE_TIMEOUT_SECONDS = 10.0
+"""The most one host name lookup under `direct` may take."""
 EXTRACT_TIMEOUT_SECONDS = 60.0
 MAX_BODY_BYTES = 5 * 1024 * 1024
 """The most of a response, and of a decompressed page, the wrapper reads."""
@@ -99,6 +105,7 @@ _DNS_LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
 _NUMERIC_LABEL = re.compile(r"0x[0-9a-f]*|[0-9]+")
 """A label of a legacy IPv4 form such as `2130706433` or `0x7f.1`, which resolvers accept."""
 _NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_IPV4_COMPATIBLE = ipaddress.ip_network("::/96")
 _MAX_HOST_LENGTH = 253
 _CHUNK = 64 * 1024
 
@@ -209,7 +216,7 @@ def run(
     records: list[Record] = []
     limited_hosts: set[str] = set()
     for number, (subject, url) in enumerate(given.subjects.items(), start=1):
-        host = _plain_host(url)
+        host = _url_host(url)
         if host is not None and host in limited_hosts:
             records.append(_outcome(subject, "rate_limited"))
             continue
@@ -218,7 +225,7 @@ def run(
             files[artifact.path] = artifact.content
             records.append(artifact.record())
         if read.limited_host is not None:
-            limited_hosts.update(h for h in (host, read.limited_host) if h is not None)
+            limited_hosts.add(read.limited_host)
         if read.outcome is not None:
             records.append(_outcome(subject, read.outcome))
         records.extend(_entities(number, url, read.page, given.user_agent))
@@ -353,10 +360,14 @@ class SubjectHosts:
         return cls(frozenset(domains), frozenset(ips))
 
     def covering(self, host: str) -> str | None:
-        """The subject host that `host` equals or falls under, or `None`."""
+        """The subject host that `host` equals or falls under, or `None`. An IPv6 literal that
+        carries an IPv4 address covers that address too, since it reaches the same server."""
         address = _ip_literal(host)
         if address is not None:
-            return str(address) if str(address) in self.ips else None
+            for candidate in (address, _embedded_ipv4(address)):
+                if candidate is not None and str(candidate) in self.ips:
+                    return str(candidate)
+            return None
         labels = host.split(".")
         for start in range(len(labels)):
             candidate = ".".join(labels[start:])
@@ -422,16 +433,13 @@ def _refuse_address(host: str, address: Address) -> None:
 def forbidden_kind(address: Address) -> str | None:
     """Why the wrapper never connects to `address`, or `None` for a global address.
 
-    An IPv6 address that carries an IPv4 one (mapped, NAT64, 6to4) is judged by that address.
+    An IPv6 address that carries an IPv4 one (`_embedded_ipv4`) is judged by that address.
     """
-    if isinstance(address, ipaddress.IPv6Address):
-        embedded = address.ipv4_mapped or address.sixtofour
-        if embedded is None and address in _NAT64:
-            embedded = ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
-        if embedded is not None:
-            return forbidden_kind(embedded)
     if address.is_loopback:
         return "loopback"
+    embedded = _embedded_ipv4(address)
+    if embedded is not None:
+        return forbidden_kind(embedded)
     if address.is_link_local:
         return "link-local"
     if address.is_multicast:
@@ -441,6 +449,17 @@ def forbidden_kind(address: Address) -> str | None:
     if not address.is_global:
         return "non-global"
     return None
+
+
+def _embedded_ipv4(address: Address) -> ipaddress.IPv4Address | None:
+    """The IPv4 address an IPv6 one carries and reaches: IPv4-mapped, 6to4, NAT64 or the
+    deprecated IPv4-compatible form (`::a.b.c.d`)."""
+    if not isinstance(address, ipaddress.IPv6Address):
+        return None
+    embedded = address.ipv4_mapped or address.sixtofour
+    if embedded is None and (address in _NAT64 or address in _IPV4_COMPATIBLE):
+        embedded = ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    return embedded
 
 
 def _host(hostname: str | None) -> str | None:
@@ -486,7 +505,7 @@ def _port(parts: SplitResult) -> int:
     return port if port is not None else _DEFAULT_PORTS[parts.scheme]
 
 
-def _plain_host(url: str) -> str | None:
+def _url_host(url: str) -> str | None:
     try:
         return _host(urlsplit(url).hostname)
     except ValueError:
@@ -494,9 +513,14 @@ def _plain_host(url: str) -> str | None:
 
 
 def system_resolve(host: str, port: int) -> list[str]:
-    """`host`'s addresses through the container's resolver."""
-    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    return [str(info[4][0]) for info in infos]
+    """`host`'s addresses through the container's resolver, within `RESOLVE_TIMEOUT_SECONDS`.
+    Raises `OSError` (`TimeoutError` when the resolver takes too long)."""
+
+    def lookup() -> list[str]:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        return [str(info[4][0]) for info in infos]
+
+    return _within(RESOLVE_TIMEOUT_SECONDS, lookup, lambda: None)
 
 
 # --- Fetching one URL ------------------------------------------------------------------------
@@ -611,7 +635,7 @@ class _Reader:
             if response.status not in LIMIT_STATUSES:
                 return final_url, response
             problem = f"HTTP {response.status}"
-            host = _plain_host(final_url) or final_url
+            host = _url_host(final_url) or final_url
             if attempt + 1 == MAX_ATTEMPTS:
                 raise _Limited(problem, host)
             wait = retry_after(response.headers)
@@ -665,7 +689,11 @@ class _Reader:
         if media_type not in HTML_TYPES:
             # A plain-text page is its own text. Kept as text/plain only when it is UTF-8, so
             # every text/plain artifact is text an agent can read (ADR-0034).
-            text = body.decode(_charset(content_type), errors="replace").encode()
+            try:
+                text = body.decode(_charset(content_type), errors="replace").encode()
+            except (UnicodeError, LookupError):
+                # A codec that decodes no text, such as `idna`, `undefined` or `base64`.
+                text = body.decode("utf-8", errors="replace").encode()
             if text == body:
                 return [_Artifact(name, "text/plain", body)], _Page(
                     final_url, response.status, media_type, None
@@ -740,10 +768,9 @@ def _charset(content_type: str) -> str:
         if key.strip().lower() == "charset":
             name = value.strip().strip('"').lower()
             try:
-                "".encode(name)
+                return codecs.lookup(name).name
             except LookupError:
                 return "utf-8"
-            return name
     return "utf-8"
 
 
@@ -783,13 +810,16 @@ def _entities(number: int, url: str, page: _Page | None, user_agent: str) -> lis
         attributes["fetch_title"] = page.title
     if page.final_url == url:
         return [_entity(f"u{number}", url, attributes)]
-    records = [_entity(f"u{number}", url, {"fetch_redirected_to": page.final_url})]
+    redirected: dict[str, object] = {"fetch_redirected_to": page.final_url}
     if is_recordable_url(page.final_url):
-        records.append(_entity(f"u{number}r", page.final_url, attributes))
-    else:
-        # vante refuses a whole run for one entity it can't take; the URL stays in the exchange.
-        _note(f"left out {page.final_url!r}: vante wouldn't take it as a URL")
-    return records
+        return [
+            _entity(f"u{number}", url, redirected),
+            _entity(f"u{number}r", page.final_url, attributes),
+        ]
+    # vante refuses a whole run for one entity it can't take, so what the fetch found goes on
+    # the input URL instead.
+    _note(f"left out {page.final_url!r}: vante wouldn't take it as a URL")
+    return [_entity(f"u{number}", url, {**redirected, **attributes})]
 
 
 def is_recordable_url(url: str) -> bool:
@@ -971,7 +1001,8 @@ def parse_proxy(value: str) -> Proxy:
 
 def live_fetch(proxy: Proxy | None) -> Fetch:
     """A `Fetch` over the network: to the checked addresses under `direct`, else through
-    `proxy`. The whole request, body included, takes at most the request's timeout."""
+    `proxy`. The whole request, connecting and the body included, takes at most the request's
+    timeout by the wall clock: a server that answers a byte at a time can't stretch it."""
 
     def fetch(request: Request) -> Response:
         deadline = time.monotonic() + request.timeout
@@ -985,20 +1016,56 @@ def live_fetch(proxy: Proxy | None) -> Fetch:
             target = f"http://{_authority(host, port, 80)}{target}"
             headers.update(_proxy_authorization(proxy))
         connection = _connection(scheme, host, port, proxy, request.addresses, request.timeout)
-        try:
-            connection.request("GET", target, headers=headers)
-            sock = connection.sock
-            _settimeout(sock, deadline)
-            response = connection.getresponse()
-            names = {name.lower(): value for name, value in response.getheaders()}
-            body = b""
-            if wants_body(response.status, names):
-                body = _read_body(response, sock, deadline)
-            return Response(response.status, names, body)
-        finally:
-            connection.close()
+        opened: list[socket.socket] = []
+
+        def exchange() -> Response:
+            try:
+                connection.connect()
+                sock = connection.sock
+                if sock is not None:
+                    opened.append(sock)
+                _settimeout(sock, deadline)
+                connection.request("GET", target, headers=headers)
+                response = connection.getresponse()
+                names = {name.lower(): value for name, value in response.getheaders()}
+                body = b""
+                if wants_body(response.status, names):
+                    body = _read_body(response, sock, deadline)
+                return Response(response.status, names, body)
+            finally:
+                connection.close()
+
+        def abort() -> None:
+            for sock in opened:
+                with contextlib.suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
+
+        return _within(request.timeout, exchange, abort)
 
     return fetch
+
+
+def _within[T](seconds: float, work: Callable[[], T], abort: Callable[[], None]) -> T:
+    """`work()`'s result, or `TimeoutError` once `seconds` have passed, after calling `abort`
+    to make the abandoned `work` give up. Socket timeouts bound each call, not their sum."""
+    results: list[T] = []
+    errors: list[BaseException] = []
+
+    def target() -> None:
+        try:
+            results.append(work())
+        except BaseException as error:  # handed to the waiting thread
+            errors.append(error)
+
+    worker = threading.Thread(target=target, daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        abort()
+        raise TimeoutError
+    if errors:
+        raise errors[0]
+    return results[0]
 
 
 def _settimeout(sock: socket.socket | None, deadline: float) -> None:
@@ -1104,11 +1171,15 @@ class _Connection(http.client.HTTPConnection):
 
 
 def _connect_any(addresses: Sequence[str], port: int, timeout: float) -> socket.socket:
-    """A connection to the first of `addresses` that answers."""
+    """A connection to the first of `addresses` that answers, all of them within `timeout`."""
+    deadline = time.monotonic() + timeout
     failure: OSError | None = None
     for address in addresses:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
         try:
-            return socket.create_connection((address, port), timeout)
+            return socket.create_connection((address, port), remaining)
         except OSError as error:
             failure = error
     raise failure or OSError("no address to connect to")

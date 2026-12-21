@@ -354,11 +354,15 @@ A copy of a page as the Internet Archive recorded it at one time, named by its 1
 _Avoid_: Snapshot, cached page
 
 **Extracted text**:
-A page's main text, as trafilatura takes it from a page capture, kept as a `text/plain` artifact next to the capture. It is **untrusted text**; agents read it by evidence ID.
+A page's main text, as trafilatura takes it from a fetched HTML or XHTML page or an **archive capture**, kept as a `text/plain` artifact next to the page or capture. A plain-text page in UTF-8 is its own extracted text; one in another character set gets a UTF-8 copy. It is **untrusted text**; agents read it by evidence ID.
 _Avoid_: Page content, scraped text
 
+**Exchange**:
+What one `fetch-page` fetch sent and got, kept as a JSON artifact: the request headers, the User-Agent among them, and every hop's URL, status and response headers, with the reason when the **destination check** refused a hop.
+_Avoid_: HTTP log, transcript
+
 **Destination check**:
-What `fetch-page` checks before every request, redirects included: the URL is `http` or `https`, its host isn't a **subject host** in a passive run, and its address isn't loopback, private, link-local, multicast or otherwise not global. Under `direct` the wrapper resolves the host itself and connects only to the addresses it checked; behind a proxy, which resolves names, it can only refuse such IP literals and `localhost`. A refused hop fails the subject and stays in the run's evidence.
+What `fetch-page` checks before every request, redirects included: the URL is `http` or `https`, its host isn't a **subject host** in a passive run, and its address isn't loopback, private, link-local, multicast or otherwise not global. Under `direct` the wrapper resolves the host itself and connects only to the addresses it checked; behind a proxy, which resolves names, it can only refuse such IP literals and `localhost`. A refused hop fails the subject and stays in its **exchange**.
 _Avoid_: SSRF filter, URL allowlist
 
 **Native adapter**:

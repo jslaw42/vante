@@ -622,6 +622,21 @@ def test_a_plain_text_page_in_another_charset_gets_its_text_as_utf_8(tmp_path: P
     assert (tmp_path / "artifacts" / "e1-text.txt").read_text() == "Jürgen\n"
 
 
+@pytest.mark.parametrize("charset", ["idna", "undefined", "no-such-charset", "punycode"])
+def test_a_plain_text_page_in_a_charset_that_cant_decode_text_is_read_as_utf_8(
+    charset: str, tmp_path: Path
+) -> None:
+    records = records_of(
+        adapter_input(TEAM),
+        tmp_path,
+        fetch=FakeNetwork({TEAM: [page(b"Jane\n", f"text/plain; charset={charset}")]}),
+        resolve=public("acme.example"),
+    )
+
+    assert outcomes(records) == {}
+    assert (tmp_path / "artifacts" / "e1-page.txt").read_bytes() == b"Jane\n"
+
+
 def test_an_error_page_is_recorded_with_its_status(tmp_path: Path) -> None:
     missing = wrapper.Response(404, {"content-type": "text/html"}, HTML)
 
@@ -680,7 +695,7 @@ def test_a_network_error_fails_only_that_subject(tmp_path: Path) -> None:
     assert [e.value for e in entities(records)] == [other]
 
 
-def test_a_final_url_vante_wouldnt_take_is_left_out_but_named_on_the_input(
+def test_a_final_url_vante_wouldnt_take_is_left_out_and_its_page_recorded_on_the_input(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     final = "https://xn--zz.example/"
@@ -694,7 +709,13 @@ def test_a_final_url_vante_wouldnt_take_is_left_out_but_named_on_the_input(
     )
 
     [asked] = entities(records)
-    assert asked.attributes == {"fetch_redirected_to": final}
+    assert asked.attributes == {
+        "fetch_redirected_to": final,
+        "fetch_status": 200,
+        "fetch_content_type": "text/html",
+        "fetch_title": "Example Domain",
+        "fetch_user_agent": wrapper.DEFAULT_USER_AGENT,
+    }
     assert "vante wouldn't take it as a URL" in capsys.readouterr().err
 
 
@@ -860,6 +881,9 @@ def test_behind_a_proxy_names_are_left_to_the_proxy_to_resolve(tmp_path: Path) -
         "http://WWW.ACME.COM./team",
         "http://192.0.2.10/",
         "http://3221225994/",
+        "http://[::ffff:192.0.2.10]/",
+        "http://[64:ff9b::c000:20a]/",
+        "http://[2002:c000:20a::]/",
     ],
 )
 def test_a_passive_run_refuses_and_reports_a_redirect_into_a_subject_host(
@@ -872,7 +896,9 @@ def test_a_passive_run_refuses_and_reports_a_redirect_into_a_subject_host(
         adapter_input(news, subject_hosts=["acme.com", "192.0.2.10"]),
         tmp_path,
         fetch=network,
-        resolve=public("news.example", "acme.com", "www.acme.com"),
+        resolve=FakeResolver(
+            {"news.example": [PUBLIC], "acme.com": ["192.0.2.10"], "www.acme.com": [PUBLIC]}
+        ),
     )
 
     assert outcomes(records) == {"e1": "failed"}
@@ -947,6 +973,8 @@ def test_an_active_run_gets_no_subject_hosts_and_follows_a_redirect_into_one(
         ("2606:4700::1111", None),
         ("10.0.0.1", "private"),
         ("::ffff:127.0.0.1", "loopback"),
+        ("::7f00:1", "loopback"),
+        ("::", "private"),
     ],
 )
 def test_forbidden_kind_names_why_an_address_is_never_fetched(
@@ -1058,6 +1086,22 @@ def test_a_persistent_limit_rate_limits_every_url_on_that_host_without_asking_ag
     assert outcomes(records) == {"e1": "rate_limited", "e2": "rate_limited"}
     assert network.urls == [TEAM, TEAM, TEAM, other]
     assert [e.value for e in entities(records)] == [other]
+
+
+def test_a_limit_from_a_redirect_target_limits_only_that_host(tmp_path: Path) -> None:
+    cdn = "https://cdn.example/team"
+    about = "https://acme.example/about"
+    network = FakeNetwork({TEAM: [redirect(cdn)], cdn: [status(503)], about: [page()]})
+
+    records = records_of(
+        adapter_input(TEAM, about),
+        tmp_path,
+        fetch=network,
+        resolve=public("acme.example", "cdn.example"),
+    )
+
+    assert outcomes(records) == {"e1": "rate_limited"}
+    assert network.urls[-1] == about
 
 
 def test_a_retry_after_beyond_a_minute_is_a_persistent_limit_without_waiting(
@@ -1243,6 +1287,81 @@ def test_a_chunked_body_is_read_to_its_end(monkeypatch: pytest.MonkeyPatch) -> N
     server.thread.join()
 
     assert response.body == b"hello world"
+
+
+class StallingServer:
+    """The server's end of a socket pair: reads the request, sends `head`, then trickles a
+    byte every 50 ms until the client hangs up or the test ends."""
+
+    def __init__(self, sock: socket.socket, head: bytes = b"") -> None:
+        self.sock = sock
+        self.head = head
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self.serve)
+        self.thread.start()
+
+    def serve(self) -> None:
+        with self.sock:
+            request = b""
+            while b"\r\n\r\n" not in request:
+                request += self.sock.recv(4096)
+            try:
+                self.sock.sendall(self.head)
+                while not self.done.wait(0.05):
+                    self.sock.sendall(b"x")
+            except OSError:
+                pass
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        b"",
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 100000\r\n\r\n",
+    ],
+    ids=["headers", "body"],
+)
+def test_a_server_that_trickles_cant_stretch_a_request_past_its_timeout(
+    head: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    client, server_end = socket.socketpair()
+    monkeypatch.setattr(socket, "create_connection", lambda *args, **kwargs: client)
+    server = StallingServer(server_end, head)
+    request = wrapper.Request("http://acme.example/", {}, (PUBLIC,), 0.3)
+
+    started = time.monotonic()
+    try:
+        with pytest.raises(TimeoutError):
+            wrapper.live_fetch(None)(request)
+    finally:
+        server.done.set()
+        server.thread.join()
+
+    assert time.monotonic() - started < 2
+
+
+def test_every_checked_address_shares_one_connect_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+
+    timeouts: list[float] = []
+
+    def blackholed(target: object, timeout: float) -> socket.socket:
+        timeouts.append(timeout)
+        time.sleep(0.1)
+        raise TimeoutError
+
+    monkeypatch.setattr(socket, "create_connection", blackholed)
+
+    with pytest.raises(TimeoutError):
+        wrapper._connect_any([PUBLIC, "93.184.215.15", "93.184.215.16"], 80, 0.15)
+
+    assert timeouts[0] == pytest.approx(0.15, abs=0.01)
+    assert len(timeouts) == 2
+    assert timeouts[1] < 0.06
 
 
 def test_the_body_of_an_answer_the_wrapper_wont_keep_isnt_read(
