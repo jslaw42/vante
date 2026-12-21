@@ -209,7 +209,10 @@ class Blackboard:
                 {e.id: e for e in entities if e.type in accepts and e.id not in taken}.values()
             )
             classified = classify_lead(
-                capabilities.adapters, subjects, hosts, allow_active=self.allow_active
+                capabilities.proposal_adapters(allow_active=self.allow_active),
+                subjects,
+                hosts,
+                allow_active=self.allow_active,
             )
             if not classified.subjects:
                 continue

@@ -123,6 +123,13 @@ class SpecialistCapabilities:
             return ()
         return tuple(a for a in self.adapters if a.runnable or a.pullable)
 
+    def proposal_adapters(self, *, allow_active: bool) -> tuple[AdapterCapability, ...]:
+        """Classify permitted active work conservatively even if temporarily unavailable
+        (ADR-0031). In passive investigations only runnable or pullable adapters can keep a
+        subject in the proposal after active pairs are removed (ADR-0033).
+        """
+        return self.adapters if allow_active else self.proposing_allowlist
+
     @property
     def starting_allowlist(self) -> tuple[AdapterCapability, ...]:
         """The effective allowlist for starting a lead: runnable adapters, plus, in a session,

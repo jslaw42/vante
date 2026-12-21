@@ -1282,7 +1282,7 @@ class Session:
 
         classified = await lead_scope(
             self.store,
-            caps.adapters,
+            caps.proposal_adapters(allow_active=self.config.allow_active),
             [entity.id for entity in resolved_entities],
             allow_active=self.config.allow_active,
         )

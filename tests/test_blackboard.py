@@ -1,14 +1,17 @@
 """The blackboard's lead proposals and the auto-approve policy (ADR-0022, ADR-0023, ADR-0027)."""
 
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import override
 
 import pytest
 from fake_containers import DAEMON_DOWN, FakeContainerCli
+from fake_scope import per_host_reader
 
 from vante.adapters.base import AdapterManifest, InputEntity
+from vante.adapters.dns import DnsAdapter
 from vante.adapters.registry import Registry, load_registry
 from vante.blackboard import (
     Blackboard,
@@ -688,7 +691,6 @@ async def test_a_passive_investigation_leaves_off_active_pairs_and_approves_dns(
         policy=AutoApprovePolicy.ON,
         catalog={"mapper": specialist("mapper", "dns", "subfinder")},
         registry=active_subfinder_registry(tmp_path),
-        containers=FakeContainerCli(not_installed=True),
     )
 
     async with store.write() as tx:
@@ -722,20 +724,7 @@ async def test_under_on_an_investigation_allowing_active_approves_an_active_lead
 async def test_proposal_names_the_url_left_without_a_permitted_adapter(
     store: Store, tmp_path: Path
 ) -> None:
-    adapters = tmp_path / "adapters"
-    (adapters / "subfinder").mkdir(parents=True)
-    manifest = (REGISTRY_FIXTURES / "adapters/subfinder/manifest.toml").read_text()
-    (adapters / "subfinder/manifest.toml").write_text(
-        manifest.replace('["domain"]', '["url"]').replace('"passive"', '"per-host"')
-    )
-    registry = load_registry(adapters_dir=adapters, lock=REGISTRY_FIXTURES / "images.lock")
-    reader = Specialist(
-        name="reader",
-        description="Read pages",
-        accepts=frozenset({EntityType.URL}),
-        adapters=("subfinder",),
-        prompt="Read pages.",
-    )
+    registry, reader = per_host_reader(tmp_path)
     board = await blackboard(catalog={"reader": reader}, registry=registry)
     seeds = await add_seeds(
         store,
@@ -748,3 +737,15 @@ async def test_proposal_names_the_url_left_without_a_permitted_adapter(
     assert lead.subjects == (seeds[2].id,)
     assert "example.com is a subject host" in lead.rationale
     assert "e2 stays out of the lead" in lead.rationale
+
+
+async def test_an_unavailable_passive_adapter_cannot_keep_a_subject_in_a_passive_proposal(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        DnsAdapter, "manifest", replace(DnsAdapter.manifest, scope=AdapterScope.ACTIVE)
+    )
+    seeds = await add_seeds(store, domain("example.com"))
+    board = await blackboard(containers=FakeContainerCli(not_installed=True))
+    async with store.write() as tx:
+        assert await board.propose_for_seeds(tx, INVESTIGATION, seeds) == []

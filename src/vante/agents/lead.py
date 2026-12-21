@@ -774,7 +774,10 @@ def _build_propose_lead_tool(
             async with store.write() as tx:
                 # Per adapter and subject, against the subject hosts now (ADR-0033).
                 classified = classify_lead(
-                    cap.adapters, resolved, await tx.subject_hosts(), allow_active=allow_active
+                    cap.proposal_adapters(allow_active=allow_active),
+                    resolved,
+                    await tx.subject_hosts(),
+                    allow_active=allow_active,
                 )
                 explanation = classified.explanation()
                 if not classified.subjects:

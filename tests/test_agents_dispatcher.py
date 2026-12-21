@@ -13,6 +13,7 @@ import httpx
 import pytest
 from fake_containers import FakeContainerCli, jsonl
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_scope import per_host_reader
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from test_adapters_dns import RESOLVER, replay_fixtures
 
@@ -1318,20 +1319,7 @@ async def test_a_passive_lead_never_requests_a_pull_for_an_excluded_active_adapt
 async def test_dispatch_holds_a_passive_url_lead_when_its_host_becomes_a_subject_host(
     project: Path, tmp_path: Path
 ) -> None:
-    adapters = tmp_path / "per-host"
-    (adapters / "subfinder").mkdir(parents=True)
-    manifest = (REGISTRY_FIXTURES / "adapters/subfinder/manifest.toml").read_text()
-    (adapters / "subfinder/manifest.toml").write_text(
-        manifest.replace('["domain"]', '["url"]').replace('"passive"', '"per-host"')
-    )
-    registry = load_registry(adapters_dir=adapters, lock=REGISTRY_FIXTURES / "images.lock")
-    reader = Specialist(
-        name="reader",
-        description="Read pages",
-        accepts=frozenset({EntityType.URL}),
-        adapters=("subfinder",),
-        prompt="Read pages.",
-    )
+    registry, reader = per_host_reader(tmp_path)
     allow_active(project, True)
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         async with store.write() as tx:
