@@ -15,8 +15,11 @@
 #   platform    vante's platform name for has_account_on (ADR-0032). Never rename one.
 #   account_id  optional: the key in the result's `extra` that holds the platform's account ID.
 #   hints       optional: keys in `extra` that hold masked recovery hints, mapped to the
-#               attribute name they get on has_account_on. Other `extra` keys stay in the
-#               artifact only.
+#               attribute name they get on has_account_on. The wrapper drops a value that
+#               doesn't look masked.
+#   flags       optional: keys in `extra` that hold a boolean qualifying the answer, mapped to
+#               the attribute name that is set to true on has_account_on when they are true.
+#   Other `extra` keys stay in the artifact only.
 
 # GET api.github.com/search/users (public profile emails), then the signup form's
 # email_validity_checks. Inbox check: pending (#204).
@@ -33,9 +36,12 @@ platform = "gravatar"
 [duolingo]
 platform = "duolingo"
 
-# POST dropbox.com/2/account/check_user_with_email_exists. Inbox check: pending (#204).
+# POST dropbox.com/2/account/check_user_with_email_exists. It also answers registered for an
+# address that is only some account's recovery address, which recovery_address marks.
+# Inbox check: pending (#204).
 [dropbox]
 platform = "dropbox"
+flags = { exists_as_recovery_email = "recovery_address" }
 
 # GET api.x.com/i/users/email_available.json, the signup form's check.
 # Inbox check: pending (#204).
@@ -62,10 +68,10 @@ platform = "instagram"
 [chess_com]
 platform = "chess.com"
 
-# POST api.tatadigital.com/api/v2/sso/check-email with sendOtp false.
-# Inbox check: pending (#204).
+# POST api.tatadigital.com/api/v2/sso/check-email with sendOtp false: Tata Digital's sign-on,
+# shared by Tata Neu, Tata CLiQ and other Tata brands. Inbox check: pending (#204).
 [tatacliq]
-platform = "tatacliq"
+platform = "tatadigital"
 hints = { phone_masked = "masked_phone" }
 
 # GET api.allen-live.in/api/v1/user/identities/<email>, the identity lookup.

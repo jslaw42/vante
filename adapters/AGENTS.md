@@ -27,4 +27,6 @@ Image tags are computed, never written by hand: `<TOOL_VERSION>-<tree>`. `TOOL_V
 
 Before adding an adapter, confirm the wrapped tool's license allows redistributing it in an image, and ship the license file in the image.
 
+A tool whose modules can contact the people it looks up, such as user-scanner, gets a module allowlist: `allowlist.toml` in the adapter directory names the modules the wrapper runs, each with why it can't notify the account holder. The wrapper runs no other module. Renovate never automerges such a tool's version bump (`renovate.json`), because every module has to be checked again before it merges.
+
 `.github/workflows/images.yml` builds every adapter whose tag isn't published yet, and first smoke-tests it: it runs the image hardened and without a network over its replay fixture and checks the output against the contract's JSON Schema. On PRs it only builds. On `main` it pushes to GHCR, signs the image with cosign and opens a PR that regenerates `src/vante/images.lock` from `adapters/`. Each run reconciles all adapters, so a cancelled run is caught up by the next one; run the workflow manually to force that.

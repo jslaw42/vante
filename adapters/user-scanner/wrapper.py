@@ -40,7 +40,10 @@ NAME = "user-scanner"
 USER_SCANNER = "/opt/user-scanner/bin/user-scanner"
 ALLOWLIST = Path(__file__).with_name("allowlist.toml")
 RAW_OUTPUT = "user-scanner.json"
-"""Every JSON result user-scanner wrote in the run, in order, as kept in `/artifacts`."""
+"""Every JSON result user-scanner wrote in the run, in order, as kept in `/artifacts`.
+
+A run makes one call per email and more for retries, each writing its own JSON list, so the
+artifact is those lists joined into one, each result unchanged."""
 
 DEFAULT_TIMEOUT_SECONDS = 540.0
 """Default budget for the whole run, leaving headroom under the 600 s manifest timeout."""
@@ -71,6 +74,9 @@ _ATTRIBUTE = re.compile(r"[a-z][a-z0-9_]*")
 _RATE_LIMITED = re.compile(r"\b429\b|rate[ -]?limit", re.IGNORECASE)
 _SERVER_ERROR = re.compile(r"\b5[0-9]{2}\b")
 _MAX_HINT_LENGTH = 64
+# A masked hint hides part of its value behind one of these, and shows no long run of digits.
+_MASKS = frozenset("*xX\u2022\u25cf")
+_UNMASKED_DIGITS = re.compile(r"[0-9]{5}")
 
 # user-scanner's own email check (core/helpers.py), so an address it would refuse fails here,
 # per subject, instead of failing its call.
@@ -100,11 +106,13 @@ class _SubjectFailed(Exception):
 
 @dataclass(frozen=True)
 class Module:
-    """One allowlisted module: the platform it checks and what of its `extra` vante keeps."""
+    """One module on the module allowlist: the platform it checks and what of its `extra`
+    vante keeps."""
 
     platform: str
     account_id: str | None = None
     hints: Mapping[str, str] = field(default_factory=dict)
+    flags: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -211,12 +219,12 @@ def read_allowlist(path: Path) -> dict[str, Module]:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-        raise WrapperError(f"{path}: not a readable TOML allowlist: {error}") from None
+        raise WrapperError(f"{path}: not a readable TOML module allowlist: {error}") from None
     modules: dict[str, Module] = {}
     for name, entry in data.items():
         if not _MODULE.fullmatch(name) or not isinstance(entry, dict):
             raise WrapperError(f"{path}: {name!r} isn't a module table")
-        unknown = sorted(set(entry) - {"platform", "account_id", "hints"})
+        unknown = sorted(set(entry) - {"platform", "account_id", "hints", "flags"})
         if unknown:
             raise WrapperError(f"{path}: [{name}] has unknown keys: {', '.join(unknown)}")
         platform = entry.get("platform")
@@ -225,16 +233,23 @@ def read_allowlist(path: Path) -> dict[str, Module]:
         account_id = entry.get("account_id")
         if account_id is not None and (not isinstance(account_id, str) or not account_id):
             raise WrapperError(f"{path}: [{name}] account_id must name an extra key")
-        hints = entry.get("hints", {})
-        if not isinstance(hints, dict) or not all(
-            isinstance(key, str) and isinstance(value, str) and _ATTRIBUTE.fullmatch(value)
-            for key, value in hints.items()
-        ):
-            raise WrapperError(f"{path}: [{name}] hints must map extra keys to attribute names")
-        modules[name] = Module(platform, account_id, dict(hints))
+        hints = _attribute_map(path, name, entry, "hints")
+        flags = _attribute_map(path, name, entry, "flags")
+        modules[name] = Module(platform, account_id, hints, flags)
     if not modules:
-        raise WrapperError(f"{path}: the allowlist names no module")
+        raise WrapperError(f"{path}: the module allowlist names no module")
     return modules
+
+
+def _attribute_map(path: Path, name: str, entry: Mapping[str, object], key: str) -> dict[str, str]:
+    """An entry's map of `extra` keys to the attribute names they get on `has_account_on`."""
+    value = entry.get(key, {})
+    if not isinstance(value, dict) or not all(
+        isinstance(extra, str) and isinstance(attribute, str) and _ATTRIBUTE.fullmatch(attribute)
+        for extra, attribute in value.items()
+    ):
+        raise WrapperError(f"{path}: [{name}] {key} must map extra keys to attribute names")
+    return dict(value)
 
 
 def site_name(module: str) -> str:
@@ -531,7 +546,7 @@ def _answer(result: RawResult, allowlist: Mapping[str, Module]) -> tuple[str, _A
         raise _SubjectFailed(f"not a result: {json.dumps(result)[:200]}")
     modules = {site_name(module): module for module in allowlist}
     if site not in modules:
-        raise _SubjectFailed(f"a result from {site!r}, which isn't on the allowlist")
+        raise _SubjectFailed(f"a result from {site!r}, which isn't on the module allowlist")
     return email, _Answer(modules[site], str(status), reason, extra)
 
 
@@ -565,7 +580,7 @@ def _records(
                 "type": "has_account_on",
                 "source": {"id": subject.id},
                 "target": {"ref": platforms[module.platform]},
-                "attributes": _hints(answer, module),
+                "attributes": _hints(answer, module) | _flags(answer, module),
             }
             account = _account(answer, module)
             if account is None:
@@ -597,16 +612,31 @@ def _hints(answer: _Answer, module: Module) -> dict[str, object]:
         value = answer.extra.get(key)
         if value is None:
             continue
-        if (
-            isinstance(value, str)
-            and value.strip()
-            and len(value.strip()) <= _MAX_HINT_LENGTH
-            and value.isprintable()
-        ):
+        if isinstance(value, str) and _is_masked(value.strip()):
             hints[attribute] = value.strip()
         else:
             _note(f"left out {answer.module}'s {key!r}: not a masked hint vante keeps")
     return hints
+
+
+def _is_masked(hint: str) -> bool:
+    """Whether `hint` looks masked: short, printable, and hiding part of its value.
+
+    A module whose hint turns out to be the full value, such as a whole phone number, must not
+    have it recorded as a masked one."""
+    return (
+        0 < len(hint) <= _MAX_HINT_LENGTH
+        and hint.isprintable()
+        and any(ch in _MASKS for ch in hint)
+        and _UNMASKED_DIGITS.search(hint) is None
+    )
+
+
+def _flags(answer: _Answer, module: Module) -> dict[str, object]:
+    """The flags a registered answer sets, by their attribute names; an unset one is left out."""
+    return {
+        attribute: True for key, attribute in module.flags.items() if answer.extra.get(key) is True
+    }
 
 
 def _account(answer: _Answer, module: Module) -> str | None:

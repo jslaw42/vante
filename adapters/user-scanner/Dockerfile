@@ -8,16 +8,15 @@
 # renovate: datasource=pypi depName=user-scanner
 ARG TOOL_VERSION=1.5.2.7
 
-# user-scanner and its dependencies are installed from wheels into a virtual environment on the
-# same base as the final stage, so the environment copies over as is. brotli and zstandard let
-# httpx decode the compressed responses some modules ask for (X's, for one), which it can't
-# without them.
+# user-scanner and its dependencies, pinned in requirements.txt, are installed from wheels into a
+# virtual environment on the same base as the final stage, so the environment copies over as is.
 FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS tool
 ARG TOOL_VERSION
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
+COPY requirements.txt /tmp/requirements.txt
 RUN python3 -m venv /opt/user-scanner \
  && /opt/user-scanner/bin/pip install --only-binary=:all: \
-      "user-scanner==${TOOL_VERSION}" brotli zstandard \
+      -r /tmp/requirements.txt "user-scanner==${TOOL_VERSION}" \
  # The read-only image can't cache bytecode at run time, so compile it now.
  && /opt/user-scanner/bin/python -m compileall -q /opt/user-scanner \
  && mkdir /out \

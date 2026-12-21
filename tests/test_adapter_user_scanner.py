@@ -142,9 +142,8 @@ class FakeScanner:
         argv = list(argv)
         self.calls.append((argv, dict(env), timeout))
         # Files the wrapper passes by path only exist during the call.
-        for flag in ("-P",):
-            if flag in argv:
-                self.files[flag] = Path(argv[argv.index(flag) + 1]).read_text()
+        if "-P" in argv:
+            self.files["-P"] = Path(argv[argv.index("-P") + 1]).read_text()
         self.files["config"] = Path(env["USER_SCANNER_CONFIG"]).read_text()
         [email] = [arg.removeprefix("--email=") for arg in argv if arg.startswith("--email=")]
         if self.timed_out(email):
@@ -286,7 +285,7 @@ def test_each_registered_platform_is_a_platform_the_email_has_an_account_on(
         ("e1", "github", {}),
         ("e1", "gravatar", {}),
         ("e1", "dropbox", {}),
-        ("e1", "tatacliq", {"masked_phone": "******4321"}),
+        ("e1", "tatadigital", {"masked_phone": "******4321"}),
         ("e1", "allen", {"masked_phone": "+91******4321"}),
     ]
 
@@ -371,7 +370,7 @@ async def test_the_records_pass_ingest_into_a_store(store: Store, tmp_path: Path
             if r.type is RelationType.HAS_ACCOUNT_ON
         ]
     )
-    assert on == ["allen", "dropbox", "github", "gravatar", "tatacliq"]
+    assert on == ["allen", "dropbox", "github", "gravatar", "tatadigital"]
     [account] = [r for r in relations if r.type is RelationType.REGISTERED]
     assert (await store.get_entity(account.target)).value == "github:9919991"
 
@@ -440,6 +439,7 @@ def test_the_allowlist_names_each_module_with_a_platform_vante_takes() -> None:
         assert normalize_platform(module.platform) == module.platform
     assert allowlist["x"].platform == "twitter"
     assert allowlist["github"].account_id == "user_id"
+    assert allowlist["dropbox"].flags == {"exists_as_recovery_email": "recovery_address"}
 
 
 def test_every_allowlist_entry_says_it_awaits_the_inbox_check() -> None:
@@ -458,6 +458,7 @@ def test_every_allowlist_entry_says_it_awaits_the_inbox_check() -> None:
         ('["../x"]\nplatform = "x"\n', "module"),
         ('[github]\nplatform = "github"\nsecret = true\n', "secret"),
         ('[github]\nplatform = "github"\nhints = { phone = 3 }\n', "hints"),
+        ('[github]\nplatform = "github"\nflags = { found = "Not An Attribute" }\n', "flags"),
         ("not toml [", "TOML"),
     ],
 )
@@ -590,6 +591,64 @@ def test_an_account_id_vante_couldnt_take_is_left_out(
     assert registered(records) == []
     if account_id is not None:
         assert "left out github's account ID" in capsys.readouterr().err
+
+
+def test_an_address_that_is_only_a_recovery_address_is_marked_on_the_relation(
+    tmp_path: Path,
+) -> None:
+    # Dropbox reports an address that is only some account's recovery address as registered.
+    def dropbox(email: str, modules: list[str]) -> list[dict[str, object]]:
+        extra: dict[str, object] = (
+            {"exists_as_recovery_email": True}
+            if email == NOBODY
+            else {"exists_as_recovery_email": False, "has_passkey": True}
+        )
+        return [
+            result(m, email, "Registered", extra=extra) if m == "dropbox" else result(m, email)
+            for m in modules
+        ]
+
+    records = run_wrapper(
+        adapter_input(("e1", JANE), ("e2", NOBODY)), tmp_path, FakeScanner(dropbox)
+    )
+
+    assert accounts_on(records) == [
+        ("e1", "dropbox", {}),
+        ("e2", "dropbox", {"recovery_address": True}),
+    ]
+
+
+@pytest.mark.parametrize("phone", ["+919876543210", "9876543210", "unknown", "*" * 65, 4321])
+def test_a_hint_that_isnt_masked_is_left_out(
+    tmp_path: Path, phone: object, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def allen(email: str, modules: list[str]) -> list[dict[str, object]]:
+        return [
+            result(m, email, "Registered", extra={"phone": phone})
+            if m == "allen"
+            else result(m, email)
+            for m in modules
+        ]
+
+    records = run_wrapper(adapter_input(("e1", JANE)), tmp_path, FakeScanner(allen))
+
+    assert accounts_on(records) == [("e1", "allen", {})]
+    assert "left out allen's 'phone'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("phone", ["+91******4321", "98XXXXXX21", "98\u2022\u2022\u2022\u202221"])
+def test_a_masked_hint_is_kept(tmp_path: Path, phone: str) -> None:
+    def allen(email: str, modules: list[str]) -> list[dict[str, object]]:
+        return [
+            result(m, email, "Registered", extra={"phone": phone})
+            if m == "allen"
+            else result(m, email)
+            for m in modules
+        ]
+
+    records = run_wrapper(adapter_input(("e1", JANE)), tmp_path, FakeScanner(allen))
+
+    assert accounts_on(records) == [("e1", "allen", {"masked_phone": phone})]
 
 
 def test_a_platform_found_for_two_emails_is_one_platform_entity(tmp_path: Path) -> None:
