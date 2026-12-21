@@ -806,15 +806,13 @@ class Session:
             count = len(finished.proposals)
             noun = "proposal" if count == 1 else "proposals"
             suffix = f" · {count} {noun}" if count else "."
-            self._notice(f"⎿ Lead {lead.id} ({lead.specialist}) done{suffix}", style="dim")
+            self._notice(f"⎿ Lead {lead.id} ({lead.specialist}) done{suffix}")
         else:
             detail = lead.error or "failed"
             self._notice(f"⎿ Lead {lead.id} ({lead.specialist}) failed: {detail}", style="red")
         if lead.started_at is not None and lead.finished_at is not None:
             elapsed = max(0, int((lead.finished_at - lead.started_at).total_seconds()))
-            self._notice(
-                f"  Worked for {elapsed}s · {lead.finished_at.astimezone():%H:%M}", style="dim"
-            )
+            self._notice(f"  Worked for {elapsed}s · {lead.finished_at.astimezone():%H:%M}")
         for claim in finished.claims:
             self._announce_claim(claim)
         self._show_proposals(finished.proposals)
@@ -870,7 +868,7 @@ class Session:
         self._panel.thinking(source, delta)
         if delta is None:
             prefix = "" if source == "lead" else f"{source} · "
-            self._notice(f"{prefix}✻ Thought for {seconds}s", style="dim")
+            self._notice(f"{prefix}✻ Thought for {seconds}s")
 
     def _reporting(self, ids: tuple[VanteId, ...]) -> None:
         self._begin("Reporting on " + ", ".join(map(str, ids)))
@@ -970,8 +968,8 @@ class Session:
 
     def _completed(self) -> None:
         elapsed = int(time.monotonic() - self._started)
-        line = f"✻ Worked for {elapsed}s · {time.strftime('%H:%M')}"
-        self.transcript.turn_timing(_line(line, "dim"))
+        line = f"  Worked for {elapsed}s · {time.strftime('%H:%M')}"
+        self.transcript.turn_timing(_line(line, None))
         self._clear_activity()
 
     def _clear_activity(self) -> None:
@@ -1001,7 +999,7 @@ class Session:
                     self._notice_now(f"error: {error}", style="red")
 
     async def _run_chat(self, text: str) -> None:
-        self.transcript.analyst_message(Text(_redact(text)), command=False)
+        self.transcript.analyst_message(Text(_redact(text)))
         self._begin("Thinking", interruptible=True)
         self._chat = asyncio.create_task(self.handle_chat(text))
         try:
@@ -2102,7 +2100,7 @@ class Session:
                 # A search leaves no entry, so the next one doesn't find it.
                 if line.strip().startswith("/") and line.split()[0].lower() != "/find":
                     # The panel erases the input, so keep the analyst's line in the transcript.
-                    self.transcript.analyst_message(Text(_redact(line.strip())), command=True)
+                    self.transcript.analyst_message(Text(_redact(line.strip())))
                 try:
                     should_continue = await self.handle_line(line)
                 except Exception as error:

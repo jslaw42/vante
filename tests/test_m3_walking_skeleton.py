@@ -46,9 +46,9 @@ def session(monkeypatch: pytest.MonkeyPatch, commands: str) -> str:
         @override
         def write(self, text: str, /) -> int:
             written = super().write(text)
-            if text.strip() == f"● {SUMMARY}":
+            if text.strip() == f"• {SUMMARY}":
                 pipe.send_text(f"{QUESTION}\n")
-            if text.lstrip().startswith("✻ Worked for") and any(
+            if text.lstrip().startswith("Worked for") and any(
                 reply in self.getvalue()
                 for reply in (ANSWER, "We left l2 proposed.", "Starting from the brief.")
             ):
@@ -167,8 +167,8 @@ def supervised_loop(
     )
     out = session(monkeypatch, "/leads\n/approve l1\n")
     assert containers.pulls == [SUBFINDER]
-    assert f"● {ANSWER}" in out.splitlines()
-    assert f"● {SUMMARY}" in out.splitlines()
+    assert f"• {ANSWER}" in out.splitlines()
+    assert f"• {SUMMARY}" in out.splitlines()
     result = agent.calls[-1].messages[-1]
     assert result.type == "tool"
     assert graph_result(result)["entities"][0] == {

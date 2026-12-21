@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
@@ -11,7 +12,8 @@ from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.completion import Completer
 from prompt_toolkit.document import Document
 from prompt_toolkit.history import History
-from rich.cells import chop_cells
+from rich.cells import cell_len, chop_cells
+from rich.style import Style
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
@@ -22,9 +24,15 @@ from textual.widgets import Static
 
 from vante.completions import CompletionMenu
 from vante.progress import JobProgress
-from vante.transcript import TranscriptSearch, TranscriptView
+from vante.transcript import INPUT_GRAY, TranscriptSearch, TranscriptView
 
 _FOOTER_ROWS = 2
+
+_PROMPT = "❯ "
+_SEARCH_PROMPT = "find: "
+_PLACEHOLDER = "Ask about this investigation, or type / for commands"
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+_CURSOR = Style(color="#2c2c2c", bgcolor="#acb1aa")
 
 _SHORTCUTS = (
     "/ for commands · @ for entities · $ for leads · option/shift-drag to select\n"
@@ -47,6 +55,26 @@ def format_tokens(count: int) -> str:
     return f"{count / 1_000_000:.1f}M"
 
 
+def _wrap(text: str, width: int) -> list[str]:
+    """Break `text` into rows between words, keeping every character so a cursor can sit on it.
+
+    Words leave the last column free for the space or cursor after them. Only further spaces
+    make a row longer than `width`.
+    """
+    rows = [""]
+    for part in re.findall(r"\S+|\s+", text):
+        if part.isspace():
+            rows[-1] += part
+            continue
+        if rows[-1] and cell_len(rows[-1] + part) >= width:
+            rows.append("")
+        if cell_len(part) >= width:
+            rows[-1:] = chop_cells(part, max(1, width - 1))
+        else:
+            rows[-1] += part
+    return rows
+
+
 class SessionScreen(Screen[None], inherit_bindings=False):
     """Leave Ctrl-C to the editor even when transcript text is selected."""
 
@@ -56,11 +84,13 @@ class SessionApp(App[None], inherit_bindings=False):
 
     CSS = """
     Screen { background: ansi_default; color: ansi_default; }
-    TranscriptView { height: 1fr; scrollbar-size: 1 1; }
-    .analyst { background: #243040; color: #eef4fa; }
+    TranscriptView { height: 1fr; margin-bottom: 1; scrollbar-size: 1 1; }
+    .analyst { background: #363636; color: #ffffff; padding: 1 0; }
+    .reply { color: #ffffff; }
+    .notice { color: #888888; }
     #editor {
         text-wrap: nowrap; text-overflow: fold;
-        background: #243040; color: #eef4fa;
+        background: #2c2c2c; color: #ffffff;
         max-height: 50%; overflow-y: auto;
         padding: 1 0;
     }
@@ -173,7 +203,8 @@ class SessionApp(App[None], inherit_bindings=False):
         if self._search is not None:
             # Entries rewrap on the next layout, so count matches after it.
             self.call_after_refresh(self._relayout_search)
-        self.redraw()
+        # Textual stores the new size only after this handler.
+        self.call_later(self.redraw)
 
     def _relayout_search(self) -> None:
         if self._search is not None:
@@ -248,25 +279,44 @@ class SessionApp(App[None], inherit_bindings=False):
         return self.size.height < 8
 
     def _input_line(self) -> Text:
+        # Reverse video marks the cursor where colours can't.
+        cursor_style = "reverse" if self.no_color else _CURSOR
+        if self._question and self._search is None:
+            line = Text(self._question)
+            cursor = len(line) + self._answer.cursor_position
+            line.append(self._answer.text + " ")
+            line.stylize(cursor_style, cursor, cursor + 1)
+            return line
         if self._search is not None:
-            buf, line = self._query, Text("find: ", "bold cyan")
-        elif self._question:
-            buf, line = self._answer, Text(self._question)
+            buf, prompt = self._query, _SEARCH_PROMPT
         else:
-            buf, line = self._editor, Text("❯ ", "bold cyan")
-        cursor = len(line) + buf.cursor_position
-        line.append(buf.text + " ")
-        line.stylize("reverse", cursor, cursor + 1)
+            buf, prompt = self._editor, _PROMPT
+        mark = f"bold {INPUT_GRAY}"
+        width = max(2, self.size.width - len(prompt))
+        if buf is self._editor and not buf.text:
+            hint = Text(_PLACEHOLDER, "dim" if self.no_color else INPUT_GRAY)
+            hint.truncate(width, overflow="ellipsis")
+            hint.stylize(cursor_style, 0, 1)
+            return Text.assemble((prompt, mark), hint)
+        # One space per control character, tabs included, keeps the cursor's offset.
+        wrapped = _wrap(_CONTROL.sub(" ", buf.text) + " ", width)
+        cursor, cursor_row = buf.cursor_position, 0
+        while cursor >= len(wrapped[cursor_row]):
+            cursor -= len(wrapped[cursor_row])
+            cursor_row += 1
+        rows: list[Text] = []
+        for index, content in enumerate(wrapped):
+            row = Text(content)
+            row.truncate(width, overflow="crop")
+            if index == cursor_row:
+                # On spaces past the edge, the cursor waits in the last column.
+                column = min(cursor, len(row) - 1)
+                row.stylize(cursor_style, column, column + 1)
+            rows.append(Text.assemble((" " * len(prompt) if index else prompt, mark), row))
         # Keep the cursor in view even when a paste exceeds half the screen.
-        width = max(1, self.size.width)
         height = max(1, self.size.height // 2 - (0 if self._compact else 2))
-        if buf is self._editor and line.cell_len > width * height:
-            rows = chop_cells(line.plain, width)
-            cursor_row = len(chop_cells(line.plain[: cursor + 1], width)) - 1
-            first = max(0, cursor_row - height + 1)
-            offset = sum(map(len, rows[:first]))
-            return line[offset : offset + sum(map(len, rows[first : first + height]))]
-        return line
+        first = max(0, cursor_row - height + 1)
+        return Text("\n").join(rows[first : first + height])
 
     def _hints(self) -> Text:
         if self._search is not None:
@@ -280,10 +330,11 @@ class SessionApp(App[None], inherit_bindings=False):
         """The completions, never more than fit between the top and a wrapped input."""
         if self._question or self._search is not None:
             return Text()
-        width = max(1, self.size.width)
-        input_rows = len(chop_cells(input_line.plain, width))
+        input_rows = input_line.plain.count("\n") + 1
         padding = 0 if self._compact else 2
-        return self._menu.render(width, self.size.height - input_rows - padding - _FOOTER_ROWS)
+        return self._menu.render(
+            max(1, self.size.width), self.size.height - input_rows - padding - _FOOTER_ROWS
+        )
 
     @property
     def tokens(self) -> int:
@@ -373,7 +424,11 @@ class SessionApp(App[None], inherit_bindings=False):
             if drop_typeahead:
                 # The provider disclosure or merge preview must accompany the question.
                 self.transcript.follow()
-            await self.wait_for_refresh()
+            # `App.wait_for_refresh` asserts here because `run_async` leaves the app's task unset,
+            # and the screen's own can return before the question is painted.
+            painted = asyncio.Event()
+            self.call_after_refresh(painted.set)
+            await painted.wait()
             # Key events may still be in Textual's event queue when consent becomes visible.
             since = time.monotonic() if default or drop_typeahead else 0
             result = await self._read_line(self._answer, since=since)

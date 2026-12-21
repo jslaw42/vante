@@ -265,7 +265,7 @@ class _Analyst:
     async def _carry_out(self, session: Session, decision: Decision) -> None:
         self._tried[decision.subject] = self._tried.get(decision.subject, 0) + 1
         self.run.reasons[decision.subject] = decision.reason
-        session.transcript.analyst_message(Text(decision.command), command=True)
+        session.transcript.analyst_message(Text(decision.command))
         await session.handle_line(decision.command)
 
 

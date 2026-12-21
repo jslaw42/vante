@@ -64,8 +64,8 @@ class RecordingTranscript:
     def header(self, banner: RenderableType) -> None:
         self.entries.append(("header", banner))
 
-    def analyst_message(self, message: Text, *, command: bool) -> None:
-        self.entries.append(("command" if command else "analyst message", message.plain))
+    def analyst_message(self, message: Text) -> None:
+        self.entries.append(("analyst message", message.plain))
 
     def reply_block(self, block: Markdown, *, first: bool) -> bool:
         self.entries.append(("reply", (block.markup, first)))
@@ -100,12 +100,12 @@ async def test_reference_links_can_cross_blocks(definition_first: bool) -> None:
     parts = ["[source][1]\n\n", "[1]: https://example.org\n\n"]
     if definition_first:
         parts.reverse()
-    assert await render(*parts) == "● source (https://example.org)\n"
+    assert await render(*parts) == "• source (https://example.org)\n"
 
 
 async def test_paragraph_spacing_is_independent_of_chunk_boundaries() -> None:
     text = "first\n\nsecond\n\nthird"
-    assert await render(text) == await render(*text) == "● first\n  \n  second\n  \n  third\n"
+    assert await render(text) == await render(*text) == "• first\n  \n  second\n  \n  third\n"
 
 
 async def test_invisible_response_does_not_consume_the_marker() -> None:
@@ -119,7 +119,7 @@ async def test_invisible_response_does_not_consume_the_marker() -> None:
         entry = app.transcript.query_one(Static)
         output = io.StringIO()
         Console(file=output).print(entry.content)
-        assert output.getvalue() == "● Visible\n"
+        assert output.getvalue() == "• Visible\n"
 
 
 def test_session_header_places_logo_left_of_version_and_project_model() -> None:

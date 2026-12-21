@@ -1,11 +1,15 @@
 """Headless session tests (ADR-0036)."""
 
 import asyncio
+import time
 from collections.abc import Callable
+from functools import partial
+from types import SimpleNamespace
 
 import pytest
 from prompt_toolkit.history import InMemoryHistory
 from rich.console import RenderableType
+from rich.segment import Segment
 from rich.text import Text
 from textual import events
 from textual.pilot import Pilot
@@ -13,7 +17,7 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Static
 
-from vante.panel import SessionApp, format_tokens
+from vante.panel import SessionApp, format_tokens, run_app
 from vante.progress import JobProgress
 from vante.schema import VanteId
 from vante.session import CompletionSnapshot, VanteCompleter
@@ -70,10 +74,10 @@ async def test_turn_timing_sits_one_blank_row_below_the_turn(reply: bool) -> Non
     app = panel()
     async with app.run_test(size=(80, 16)) as pilot, asyncio.timeout(5):
         view = app.transcript
-        view.analyst_message(Text("question"), command=False)
+        view.analyst_message(Text("question"))
         if reply:
             view.reply_block(reply_markdown("Done"), first=True)
-        view.turn_timing(Text("✻ Worked for 3s · 12:00"))
+        view.turn_timing(Text("  Worked for 3s · 12:00"))
         await pilot.pause()
         above, timing = view.children[-2], view.children[-1]
         assert timing.region.y == above.region.bottom + 1
@@ -205,7 +209,11 @@ async def test_filled_input_aligned_footer_jobs_and_shortcuts() -> None:
     async with app.run_test(size=(80, 40)) as pilot, asyncio.timeout(5):
         reading = asyncio.create_task(app.read())
         await pilot.pause()
-        assert rows(app, "editor").split("\n") == ["", "❯", ""]
+        assert rows(app, "editor").split("\n") == [
+            "",
+            "❯ Ask about this investigation, or type / for commands",
+            "",
+        ]
         assert rows(app, "footer").splitlines() == [
             "  sonnet · acme · auto: off · 12.4k tokens",
             "  0 running · 0 queued · 3 proposed leads · ? for shortcuts",
@@ -567,12 +575,65 @@ async def test_answers(keys: list[str], default: bool, answer: bool) -> None:
         assert await asking is answer
 
 
+async def test_a_question_is_answered_outside_textuals_test_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `run_test` sets the app's own task, which `run_async` never does (Textual 8.2.8).
+    app = panel()
+    monkeypatch.setattr(app, "run_async", partial(app.run_async, headless=True, size=(80, 24)))
+    answers: list[bool] = []
+
+    async def start() -> None:
+        asking = asyncio.create_task(app.ask("Go on? ", default=False))
+        app.post_message(events.Key("y", "y"))
+        app.post_message(events.Key("enter", "\r"))
+        answers.append(await asking)
+
+    async with asyncio.timeout(5):
+        await run_app(app, start)
+    assert answers == [True]
+
+
+async def test_an_answer_counts_only_once_the_question_is_painted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = panel()
+    monkeypatch.setattr(app, "run_async", partial(app.run_async, headless=True, size=(80, 24)))
+    log: list[str] = []
+
+    def accept_from_now() -> float:
+        log.append("accepts answers")
+        return time.monotonic()
+
+    async def start() -> None:
+        display = app._display
+
+        def record(screen: Screen[object], renderable: RenderableType | None) -> None:
+            if renderable is not None and "Pull?" in str(app.query_one("#editor", Static).content):
+                log.append("painted")
+            display(screen, renderable)
+
+        monkeypatch.setattr(app, "_display", record)
+        monkeypatch.setattr("vante.panel.time", SimpleNamespace(monotonic=accept_from_now))
+        # Work already waiting on the screen must not make it report a refresh early.
+        app.screen.call_later(lambda: None)
+        asking = asyncio.create_task(app.ask("Pull? [Y/n] ", default=True))
+        while "accepts answers" not in log:
+            await asyncio.sleep(0)
+        app.post_message(events.Key("enter", "\r"))
+        assert await asking
+
+    async with asyncio.timeout(5):
+        await run_app(app, start)
+    assert log[0] == "painted"
+
+
 async def test_turn_progress_precedes_the_streamed_reply() -> None:
     activity = ""
     app = panel(status=lambda: activity)
     async with app.run_test() as pilot:
         view = app.transcript
-        view.analyst_message(Text("hello"), command=False)
+        view.analyst_message(Text("hello"))
         activity = "✻ Thinking… 1s"
         app.thinking("lead", "temporary")
         view.reply_block(reply_markdown("answer"), first=True)
@@ -620,7 +681,7 @@ async def test_narrow_terminal_and_thinking() -> None:
         app.thinking("l1", None)
         app.post_message(events.Paste("a" * 30))
         await pilot.pause()
-        assert rows(app, "editor") == "\n❯ " + "a" * 18 + "\n" + "a" * 12 + "\n"
+        assert rows(app, "editor") == "\n❯ " + "a" * 17 + "\n  " + "a" * 13 + "\n"
         assert "tokens" not in rows(app, "footer")
         assert len(rows(app, "footer").splitlines()) == 2
         app.pause()
@@ -638,10 +699,7 @@ def backgrounds(widget: Widget) -> set[str]:
     colours: set[str] = set()
     for strip in widget.render_lines(widget.region.reset_offset):
         assert strip.cell_length == widget.region.width
-        for segment in strip:
-            assert segment.style is not None
-            assert segment.style.bgcolor is not None
-            colours.add(segment.style.bgcolor.name)
+        colours.update(background(segment) for segment in strip)
     return colours
 
 
@@ -650,14 +708,16 @@ async def test_shading_and_palette(monkeypatch: pytest.MonkeyPatch, no_color: st
     monkeypatch.setenv("NO_COLOR", no_color)
     app = panel()
     async with app.run_test() as pilot:
-        app.transcript.analyst_message(Text("hello"), command=False)
+        app.transcript.analyst_message(Text("hello"))
         reading = asyncio.create_task(app.read())
         await pilot.pause()
         assert app.native_ansi_color
         assert app.no_color == bool(no_color)
-        shade = {"default" if no_color else "#243040"}
-        assert backgrounds(app.query_one(".analyst")) == shade
+        message = {"default" if no_color else "#363636"}
+        shade = {"default"} if no_color else {"#2c2c2c", CURSOR}
+        assert backgrounds(app.query_one(".analyst")) == message
         assert backgrounds(app.query_one("#editor")) == shade
+        assert marked(app.query_one("#editor"), "reverse") == (["A"] if no_color else [])
         if no_color:
             assert "─" * 80 in rows(app, "editor")
         else:
@@ -673,12 +733,201 @@ async def test_shading_and_palette(monkeypatch: pytest.MonkeyPatch, no_color: st
         assert not await asking
 
 
+CURSOR = "#acb1aa"
+
+
+def background(segment: Segment) -> str:
+    assert segment.style is not None
+    assert segment.style.bgcolor is not None
+    return segment.style.bgcolor.name
+
+
+def colours(widget: Widget, y: int) -> list[tuple[str, str]]:
+    """Each run of text on row `y` of `widget` with its foreground colour, blanks left out."""
+    runs: list[tuple[str, str]] = []
+    for segment in widget.render_lines(widget.region.reset_offset)[y]:
+        if segment.text.strip():
+            assert segment.style is not None
+            assert segment.style.color is not None
+            runs.append((segment.text.strip(), segment.style.color.name))
+    return runs
+
+
+async def test_transcript_entries_use_the_gray_palette() -> None:
+    app = panel()
+    async with app.run_test() as pilot, asyncio.timeout(5):
+        view = app.transcript
+        view.analyst_message(Text("hello"))
+        view.reply_block(reply_markdown("Found `e1` here"), first=True)
+        view.notice(Text("Proposed c7 for review"))
+        view.notice(Text("careful", style="yellow"))
+        view.turn_timing(Text("  Worked for 3s · 12:00"))
+        await pilot.pause()
+        message, reply, notice, warning, timing = view.entries
+        assert message.region.height == 3
+        assert backgrounds(message) == {"#363636"}
+        assert colours(message, 1) == [("›", "#969696"), ("hello", "#ffffff")]
+        assert colours(reply, 0) == [
+            ("•", "#888888"),
+            ("Found", "#ffffff"),
+            ("e1", "#ffffff"),
+            ("here", "#ffffff"),
+        ]
+        assert colours(notice, 0) == [("Proposed c7 for review", "#888888")]
+        assert colours(warning, 0) == [("careful", "#ffff00")]
+        assert colours(timing, 0) == [("Worked for 3s · 12:00", "#888888")]
+
+
+async def test_empty_input_shows_a_placeholder_until_the_analyst_types() -> None:
+    app = panel()
+    async with app.run_test() as pilot, asyncio.timeout(5):
+        reading = asyncio.create_task(app.read())
+        await pilot.pause()
+        editor = app.query_one("#editor")
+        assert rows(app, "editor").strip() == (
+            "❯ Ask about this investigation, or type / for commands"
+        )
+        assert backgrounds(editor) == {"#2c2c2c", CURSOR}
+        assert colours(editor, 1) == [
+            ("❯", "#969696"),
+            ("A", "#2c2c2c"),
+            ("sk about this investigation, or type / for commands", "#969696"),
+        ]
+        await pilot.press("h", "i")
+        assert colours(editor, 1) == [("❯", "#969696"), ("hi", "#ffffff")]
+        await pilot.press("backspace", "backspace")
+        assert "Ask about" in rows(app, "editor")
+        await pilot.resize_terminal(20, 24)
+        await pilot.pause()
+        assert rows(app, "editor").split("\n") == ["", "❯ Ask about this in…", ""]
+        await pilot.press("enter")
+        assert await reading == ""
+
+
+async def test_wrapped_rows_line_up_with_the_text_after_the_prompt() -> None:
+    app = panel()
+    async with app.run_test(size=(24, 40)) as pilot, asyncio.timeout(5):
+        reading = asyncio.create_task(app.read())
+        app.post_message(events.Paste("Stet clita kasd gubergren rebum " + "x" * 30))
+        await pilot.pause()
+        assert rows(app, "editor").split("\n") == [
+            "",
+            "❯ Stet clita kasd",
+            "  gubergren rebum",
+            "  " + "x" * 21,
+            "  " + "x" * 9,
+            "",
+        ]
+        await pilot.press("enter")
+        app.transcript.analyst_message(Text(await reading or ""))
+        await pilot.pause()
+        message = app.transcript.entries[-1]
+        strips = message.render_lines(message.region.reset_offset)
+        assert [strip.text.rstrip() for strip in strips] == [
+            "",
+            "› Stet clita kasd",
+            "  gubergren rebum",
+            "  " + "x" * 22,
+            "  " + "x" * 8,
+            "",
+        ]
+
+
+@pytest.mark.parametrize(
+    ("draft", "shown"),
+    [
+        ("page one\x0cpage two\x07 end", ["❯ page one page two", "  end"]),
+        ("a\tb\tc\td\te\tf\tg\th\ti\tj", ["❯ a b c d e f g h i", "  j"]),
+        ("aaaaaaaaa bbbbbb.  Next one", ["❯ aaaaaaaaa bbbbbb.", "  Next one"]),
+        ("x" * 17, ["❯ " + "x" * 17]),
+    ],
+    ids=["control characters", "tabs", "two spaces at a wrap", "a full last row"],
+)
+async def test_unusual_drafts_stay_aligned_and_arrive_unchanged(
+    draft: str, shown: list[str]
+) -> None:
+    app = panel()
+    async with app.run_test(size=(20, 30)) as pilot, asyncio.timeout(5):
+        reading = asyncio.create_task(app.read())
+        app.post_message(events.Paste(draft))
+        await pilot.pause()
+        assert rows(app, "editor").split("\n") == ["", *shown, ""]
+        await pilot.press("enter")
+        assert await reading == draft
+
+
+async def test_the_cursor_stays_visible_everywhere_in_a_wrapped_draft() -> None:
+    draft = "ab  cd" + " " * 25 + "日本語" * 5 + " end "
+    app = panel()
+    async with app.run_test(size=(16, 40)) as pilot, asyncio.timeout(20):
+        reading = asyncio.create_task(app.read())
+        app.post_message(events.Paste(draft))
+        await pilot.pause()
+        under_cursor = ""
+        for _ in range(len(draft) + 1):
+            editor = app.query_one("#editor")
+            under_cursor += "".join(
+                segment.text
+                for strip in editor.render_lines(editor.region.reset_offset)
+                for segment in strip
+                if background(segment) == CURSOR
+            )
+            app.post_message(events.Key("left", None))
+            await asyncio.sleep(0.02)
+        assert under_cursor == (draft + " ")[::-1]
+        await pilot.press("enter")
+        assert await reading == draft
+
+
+async def test_a_phrase_wrapped_in_a_message_is_found() -> None:
+    app = panel()
+    async with app.run_test(size=(20, 14)) as pilot, asyncio.timeout(5):
+        app.transcript.analyst_message(Text("x" * 14 + " Jane " + "y" * 30))
+        reading = asyncio.create_task(app.read())
+        await pilot.press("ctrl+f")
+        app.post_message(events.Paste("jane " + "y" * 30))
+        await pilot.pause()
+        assert "match 1 of 1" in rows(app, "footer")
+        await pilot.press("escape")
+        app.pause()
+        assert await reading is None
+
+
+async def test_a_blank_row_separates_the_transcript_from_the_input() -> None:
+    app = panel()
+    async with app.run_test(size=(40, 20)) as pilot, asyncio.timeout(5):
+        view = app.transcript
+        reading = asyncio.create_task(app.read())
+        view.notice(Text("line\n" * 40 + "last"))
+        await pilot.pause()
+        editor = app.query_one("#editor")
+        assert view.entries[-1].region.bottom == editor.region.y - 1
+        await pilot.press("pageup")
+        assert view.region.bottom == editor.region.y - 1
+        await pilot.resize_terminal(40, 6)
+        await pilot.pause()
+        assert view.region.bottom == editor.region.y - 1
+        app.pause()
+        assert await reading is None
+
+
+async def test_a_command_result_sits_one_blank_row_below_the_command() -> None:
+    app = panel()
+    async with app.run_test() as pilot, asyncio.timeout(5):
+        view = app.transcript
+        view.analyst_message(Text("/claims"))
+        view.command_output(Text("c7  proposed"))
+        await pilot.pause()
+        command, result = view.entries
+        assert result.region.y == command.region.bottom + 1
+
+
 async def test_short_terminal_drops_padding() -> None:
     app = panel()
     async with app.run_test(size=(40, 7)) as pilot, asyncio.timeout(3):
         reading = asyncio.create_task(app.read())
         await pilot.pause()
-        assert rows(app, "editor") == "❯"
+        assert rows(app, "editor") == "❯ Ask about this investigation, or type…"
         app.pause()
         assert await reading is None
 
