@@ -121,7 +121,9 @@ def test_the_wheel_ships_the_builtin_specialist_files(wheel: Path) -> None:
             if n.startswith("vante/specialists/") and n.endswith(".md")
         )
 
-    assert shipped == ["vante/specialists/infra-mapper.md", "vante/specialists/page-reader.md"]
+    assert shipped == sorted(
+        f"vante/specialists/{path.name}" for path in (ROOT / "src/vante/specialists").glob("*.md")
+    )
 
 
 def test_the_installed_wheel_loads_its_builtin_specialists(wheel: Path, tmp_path: Path) -> None:
@@ -142,7 +144,8 @@ def test_the_installed_wheel_loads_its_builtin_specialists(wheel: Path, tmp_path
         check=True,
     ).stdout
 
-    assert loaded == (
-        "[('infra-mapper', ['domain', 'ip'], ('dns', 'subfinder', 'crtsh', 'rdap')), "
-        "('page-reader', ['url'], ('archive-page', 'fetch-page'))]\n"
+    assert "('infra-mapper', ['domain', 'ip'], ('dns', 'subfinder', 'crtsh', 'rdap'))" in loaded
+    assert "('page-reader', ['url'], ('archive-page', 'fetch-page'))" in loaded
+    assert (
+        "('org-profiler', ['organization'], ('gleif', 'companies-house', 'web-search'))" in loaded
     )

@@ -1181,7 +1181,7 @@ async def test_doctor_reports_enabled_specialists_without_extra_docker_calls(
 ) -> None:
     containers = FakeContainerCli()
     catalog = {
-        **bundled_specialists(pinned),
+        "infra-mapper": bundled_specialists(pinned)["infra-mapper"],
         "sub-only": _specialist("sub-only", {EntityType.DOMAIN}, "subfinder"),
     }
 

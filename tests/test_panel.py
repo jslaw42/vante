@@ -13,14 +13,16 @@ from textual.widgets import Static
 from vante.panel import SessionApp, format_tokens
 from vante.progress import JobProgress
 from vante.schema import VanteId
-from vante.session import VanteCompleter
+from vante.session import CompletionSnapshot, VanteCompleter
 from vante.transcript import Reply, reply_markdown
 
 
-def panel(progress: JobProgress | None = None) -> SessionApp:
+def panel(
+    progress: JobProgress | None = None, snapshot: CompletionSnapshot | None = None
+) -> SessionApp:
     return SessionApp(
         history=InMemoryHistory(),
-        completer=VanteCompleter(),
+        completer=VanteCompleter(snapshot),
         model="sonnet",
         investigation="acme",
         policy=lambda: "off",
@@ -53,6 +55,21 @@ async def test_transcript_reflows_and_follows_only_at_bottom() -> None:
         view.notice(Text("last"))
         await pilot.pause()
         assert view.scroll_y == view.max_scroll_y
+
+
+@pytest.mark.parametrize("reply", [True, False])
+async def test_turn_timing_sits_one_blank_row_below_the_turn(reply: bool) -> None:
+    app = panel()
+    async with app.run_test(size=(80, 16)) as pilot, asyncio.timeout(5):
+        view = app.transcript
+        view.analyst_message(Text("question"), command=False)
+        if reply:
+            view.reply_block(reply_markdown("Done"), first=True)
+        view.turn_timing(Text("✻ Worked for 3s · 12:00"))
+        await pilot.pause()
+        above, timing = view.children[-2], view.children[-1]
+        assert timing.region.y == above.region.bottom + 1
+        assert timing.region.height == 1
 
 
 async def test_new_entries_below_a_held_view_are_counted_until_the_analyst_returns() -> None:
@@ -204,12 +221,76 @@ async def test_filled_input_aligned_footer_jobs_and_shortcuts() -> None:
         assert await reading == "d"
 
 
+@pytest.mark.parametrize(
+    ("prefix", "key", "entry", "summary"),
+    [
+        ("/", "a", "/approve", "Approve one or more leads"),
+        ("/auto ", "p", "passive", "passive leads"),
+        ("e", "1", "e1", "example.org"),
+    ],
+)
+async def test_completion_overlays_transcript_above_fixed_input(
+    prefix: str, key: str, entry: str, summary: str
+) -> None:
+    app = panel(snapshot=CompletionSnapshot(entity_ids=(("e1", "example.org"),)))
+    async with app.run_test() as pilot, asyncio.timeout(5):
+        reading = asyncio.create_task(app.read())
+        await pilot.pause()
+        editor = app.query_one("#editor")
+        footer = app.query_one("#footer")
+        menu = app.query_one("#completions")
+        editor_region = editor.region
+        footer_region = footer.region
+        footer_text = rows(app, "footer")
+        transcript_region = app.transcript.region
+
+        def assert_fixed() -> None:
+            assert editor.region == editor_region
+            assert footer.region == footer_region
+            assert rows(app, "footer") == footer_text
+            assert app.transcript.region == transcript_region
+
+        for keys in (prefix, key):
+            await pilot.press(*keys)
+            assert_fixed()
+            assert menu.region.bottom == editor.region.y
+            assert app.get_widget_at(2, menu.region.y)[0] is menu
+            assert any(
+                line.strip().startswith(entry) and summary in line
+                for line in rows(app, "completions").splitlines()
+            )
+        await pilot.press("x")
+        assert not menu.display
+        assert_fixed()
+        await pilot.press("enter")
+        assert await reading == prefix + key + "x"
+
+
+@pytest.mark.parametrize("height", [12, 6])
+async def test_completions_fit_above_a_wrapped_draft(height: int) -> None:
+    entities = tuple((f"e{n}", f"host{n}.example.org") for n in range(1, 10))
+    app = panel(snapshot=CompletionSnapshot(entity_ids=entities))
+    async with app.run_test(size=(20, height)) as pilot, asyncio.timeout(5):
+        reading = asyncio.create_task(app.read())
+        await pilot.press(*"word " * 8, "e")
+        await pilot.pause()
+        editor = app.query_one("#editor")
+        menu = app.query_one("#completions")
+        assert editor.region.height > (1 if height < 8 else 3)
+        assert menu.display
+        assert menu.region.y >= 0
+        assert menu.region.bottom == editor.region.y
+        assert rows(app, "completions").splitlines()[0].strip().startswith("e1")
+        await pilot.press("escape", "ctrl+u", "enter")
+        reading.cancel()
+
+
 async def test_draft_completion_and_consent() -> None:
     app = panel()
     async with app.run_test() as pilot, asyncio.timeout(5):
         reading = asyncio.create_task(app.read())
         await pilot.press("/", "a", "p")
-        assert rows(app, "footer").startswith("  /approve")
+        assert rows(app, "completions").startswith("  /approve")
         app.pause()
         assert await reading is None
         await pilot.press("y", "enter")

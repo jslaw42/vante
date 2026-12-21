@@ -68,6 +68,10 @@ class Transcript(Protocol):
         """Show what a slash command printed."""
         ...
 
+    def turn_timing(self, line: RenderableType) -> None:
+        """Close a lead agent turn with how long it took, one blank line below the turn."""
+        ...
+
 
 @dataclass(frozen=True)
 class ClaimNotice:
@@ -192,6 +196,12 @@ class TranscriptView(VerticalScroll, can_focus=False):
 
     def command_output(self, renderable: RenderableType) -> None:
         self._append(Static(renderable, markup=False))
+
+    def turn_timing(self, line: RenderableType) -> None:
+        entry = Static(line, markup=False)
+        # A margin rather than a blank row collapses against the entry above it.
+        entry.styles.margin = (1, 0, 0, 0)
+        self._append(entry)
 
 
 def session_header(
