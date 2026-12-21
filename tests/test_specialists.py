@@ -68,6 +68,15 @@ def test_builtin_page_reader_accepts_urls_for_archive_and_live_capture() -> None
         assert instruction in reader.prompt
 
 
+def test_builtin_email_recon_takes_emails_and_proposes_candidate_usernames() -> None:
+    recon = bundled_specialists(bundled_registry())["email-recon"]
+
+    assert recon.accepts == {EntityType.EMAIL}
+    assert recon.adapters == ("user-scanner", "email-domain", "web-search")
+    for instruction in ("propose_entity", "type `username`", "local part", "untrusted"):
+        assert instruction in recon.prompt
+
+
 def test_optional_model_and_max_steps_load_when_specified(tmp_path: Path) -> None:
     content = """\
 +++

@@ -1,0 +1,239 @@
+"""The built-in `email-recon` specialist, run end to end with a scripted model and fake adapters."""
+
+import json
+import os
+from pathlib import Path
+
+import httpx
+import pytest
+from fake_containers import FakeContainerCli, jsonl
+from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
+from langchain_core.messages import SystemMessage, ToolMessage
+
+from vante import llm
+from vante.adapters.registry import Registry, bundled_adapters_dir, load_registry
+from vante.agents.checkpoints import open_checkpointer
+from vante.agents.specialist import run_specialist
+from vante.config import load_config
+from vante.project import init_project, new_investigation
+from vante.schema import (
+    CONTRACT_VERSION,
+    AdapterInfo,
+    Entity,
+    EntityRecord,
+    EntityType,
+    HeaderRecord,
+    IdEndpoint,
+    RefEndpoint,
+    RelationRecord,
+    RelationType,
+    VanteId,
+)
+from vante.specialists import specialist_capabilities
+from vante.store import Actor, ClaimStatus, LeadState, Store
+
+E1 = VanteId.parse("e1")
+SCANNER_VERSION = "1.5.2.7"
+SEARCH = "https://search.example/searx/"
+
+GITHUB = EntityRecord(ref="p1", type=EntityType.PLATFORM, value="github")
+REGISTERED_ON_GITHUB = RelationRecord(
+    type=RelationType.HAS_ACCOUNT_ON, source=IdEndpoint(id=E1), target=RefEndpoint(ref="p1")
+)
+SCANNED = jsonl(
+    HeaderRecord(
+        contract_version=CONTRACT_VERSION,
+        adapter=AdapterInfo(name="user-scanner", version=SCANNER_VERSION),
+    ),
+    GITHUB,
+    REGISTERED_ON_GITHUB,
+)
+"""user-scanner's answer: jane.doe@acme.com has an account on GitHub."""
+
+SEARCHED = {
+    "query": '"jane.doe@acme.com"',
+    "results": [
+        {
+            "url": "https://forum.example/u/janed",
+            "title": "janed (Jane Doe) - Example Forum",
+            "content": "Forum profile of janed, member since 2019.",
+            "engines": ["bing"],
+        }
+    ],
+}
+"""SearXNG's answer: one forum profile page that names its handle."""
+
+
+@pytest.fixture(autouse=True)
+def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in list(os.environ):
+        if name.startswith("VANTE_"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
+    monkeypatch.setenv("VANTE_SEARCH__URL", SEARCH)
+
+
+@pytest.fixture
+async def project(tmp_path: Path) -> Path:
+    directory = await init_project(tmp_path / "case")
+    await new_investigation(directory, "acme", ["email:jane.doe@acme.com"])
+    return directory
+
+
+def pinned_registry(tmp_path: Path) -> Registry:
+    """vante's adapters, with user-scanner pinned to an image the fake container CLI has."""
+    lock = tmp_path / "images.lock"
+    lock.write_text(
+        "[images]\n"
+        f'user-scanner = "ghcr.io/jslaw42/vante-adapter-user-scanner:{SCANNER_VERSION}'
+        f'-0123456789ab@sha256:{"cd" * 32}"\n'
+    )
+    return load_registry(adapters_dir=bundled_adapters_dir(), lock=lock)
+
+
+def username(value: str, *, evidence: str, rationale: str, confidence: float) -> ScriptedCall:
+    return ScriptedCall(
+        "propose_entity",
+        {
+            "type": "username",
+            "value": value,
+            "confidence": confidence,
+            "rationale": rationale,
+            "evidence": [evidence],
+        },
+    )
+
+
+async def test_email_recon_runs_its_adapters_and_proposes_usernames_from_the_email_and_evidence(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # v1 is the seed's analyst input; the three adapter runs record v2 to v4 in script order.
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall("run_adapter", {"name": "user-scanner", "entity_ids": ["e1"]}),
+                    ScriptedCall("run_adapter", {"name": "email-domain", "entity_ids": ["e1"]}),
+                    ScriptedCall("run_adapter", {"name": "web-search", "entity_ids": ["e1"]}),
+                )
+            ),
+            ScriptedTurn(
+                tool_calls=(
+                    username(
+                        "jane.doe",
+                        evidence="v1",
+                        rationale="The local part of jane.doe@acme.com reads as a chosen handle.",
+                        confidence=0.6,
+                    ),
+                    username(
+                        "janed",
+                        evidence="v4",
+                        rationale="A search result for the address is the forum profile janed.",
+                        confidence=0.5,
+                    ),
+                )
+            ),
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall(
+                        "finish",
+                        {"report": "e1 is on github; proposed usernames jane.doe and janed."},
+                    ),
+                )
+            ),
+        ]
+    )
+    monkeypatch.setattr(llm, "test_chat_model", lambda *_: fake)
+    searches: list[httpx.Request] = []
+
+    def searxng(request: httpx.Request) -> httpx.Response:
+        searches.append(request)
+        return httpx.Response(200, json=SEARCHED)
+
+    registry = pinned_registry(tmp_path)
+    containers = FakeContainerCli(stdout=SCANNED)
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    [recon] = [
+        caps
+        for caps in await specialist_capabilities(config, registry, containers)
+        if caps.specialist.name == "email-recon"
+    ]
+    assert [a.name for a in recon.starting_allowlist] == [
+        "user-scanner",
+        "email-domain",
+        "web-search",
+    ]
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        async with store.write() as tx:
+            lead = await tx.create_lead(
+                "acme",
+                specialist="email-recon",
+                subjects=[E1],
+                rationale="1 Email from new seeds",
+                proposed_by=Actor.BLACKBOARD,
+            )
+            lead = await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
+            lead = await tx.transition_lead(lead.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+
+        outcome = await run_specialist(
+            project=project,
+            store=store,
+            lead=lead,
+            capabilities=recon,
+            config=config,
+            checkpointer=checkpointer,
+            registry=registry,
+            containers=containers,
+            transport=httpx.MockTransport(searxng),
+        )
+
+        assert outcome.succeeded, outcome.error
+        assert outcome.report == "e1 is on github; proposed usernames jane.doe and janed."
+        assert fake.exhausted
+
+        # The model gets email-recon's prompt and the tools to propose and to read evidence.
+        first = fake.calls[0]
+        system = next(m for m in first.messages if isinstance(m, SystemMessage))
+        assert str(system.content).startswith("You are the `email-recon` specialist.")
+        assert "- e1 (email: jane.doe@acme.com)" in str(system.content)
+        assert {"run_adapter", "propose_entity", "read_artifact", "evidence_for"} <= set(
+            first.tool_names
+        )
+        assert "propose_lead" not in first.tool_names
+
+        # Each adapter ran once on the subject email.
+        summaries = [
+            json.loads(str(m.content)) for m in fake.calls[1].messages if isinstance(m, ToolMessage)
+        ]
+        assert [s["adapter"] for s in summaries] == ["user-scanner", "email-domain", "web-search"]
+        assert len(containers.runs) == 1
+        [search] = searches
+        assert search.url.params["q"] == '"jane.doe@acme.com"'
+        runs = (await store.get_lead(lead.id)).runs
+        assert runs == tuple(VanteId.parse(v) for v in ("v2", "v3", "v4"))
+        assert await store.find_entities(EntityType.DOMAIN, "acme.com")
+        assert await store.find_entities(EntityType.URL, "https://forum.example/u/janed")
+
+        # Both candidate usernames are claims the analyst decides, citing their evidence.
+        claims = await store.claims()
+        assert [
+            (c.asserts, c.evidence, c.status, c.originating_lead, c.confidence) for c in claims
+        ] == [
+            (
+                Entity(type=EntityType.USERNAME, value="jane.doe"),
+                (VanteId.parse("v1"),),
+                ClaimStatus.PROPOSED,
+                lead.id,
+                0.6,
+            ),
+            (
+                Entity(type=EntityType.USERNAME, value="janed"),
+                (VanteId.parse("v4"),),
+                ClaimStatus.PROPOSED,
+                lead.id,
+                0.5,
+            ),
+        ]
+        assert await store.find_entities(EntityType.USERNAME, "jane.doe") == []

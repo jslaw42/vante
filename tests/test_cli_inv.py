@@ -451,9 +451,9 @@ def test_inv_new_purpose_stores_and_audits_purpose_and_seeds(project: Path) -> N
 
     stored_seeds = seeds(project, "acme")
     entries = read_store(project, lambda s: s.audit_log("acme"))
-    assert len(entries) == 4
+    assert len(entries) == 5
 
-    created, first_seed, second_seed, proposed = entries
+    created, first_seed, second_seed, *proposed = entries
     assert created.actor is Actor.ANALYST
     assert created.action == "investigation_created"
     assert created.subject is None
@@ -471,8 +471,10 @@ def test_inv_new_purpose_stores_and_audits_purpose_and_seeds(project: Path) -> N
     assert second_seed.details["type"] == "email"
     assert second_seed.details["seed"] == "email:jane@acme.com"
 
-    assert proposed.actor is Actor.BLACKBOARD
-    assert proposed.action == "lead_proposed"
+    assert [(entry.actor, entry.action) for entry in proposed] == [
+        (Actor.BLACKBOARD, "lead_proposed"),
+        (Actor.BLACKBOARD, "lead_proposed"),
+    ]
 
 
 def test_inv_new_without_purpose_stores_empty_purpose_and_audits_creation(project: Path) -> None:
@@ -493,27 +495,31 @@ def leads(project: Path, investigation: str) -> list[Lead]:
     return read_store(project, lambda store: store.list_leads(investigation))
 
 
-def test_inv_new_with_a_domain_seed_proposes_an_infra_mapper_lead(project: Path) -> None:
+def test_inv_new_proposes_a_lead_per_specialist_for_the_seeds_it_accepts(project: Path) -> None:
     result = runner.invoke(
         app, ["inv", "new", "acme", "--seed", "domain:example.com", "--seed", "email:j@x.com"]
     )
 
     assert result.exit_code == 0, result.output
     assert result.output.endswith(
-        "Proposed leads:\nl1  infra-mapper  proposed  1 Domain from new seeds\n"
+        "Proposed leads:\n"
+        "l1  email-recon   proposed  1 Email from new seeds\n"
+        "l2  infra-mapper  proposed  1 Domain from new seeds\n"
     )
-    (lead,) = leads(project, "acme")
-    assert lead.specialist == "infra-mapper"
-    assert lead.subjects == (VanteId(IdKind.ENTITY, 1),)
-    assert lead.depth == 0
-    assert lead.scope is Scope.PASSIVE
-    assert lead.proposed_by is Actor.BLACKBOARD
-    assert lead.state is LeadState.PROPOSED
+    recon, mapper = leads(project, "acme")
+    assert (recon.specialist, recon.subjects) == ("email-recon", (VanteId(IdKind.ENTITY, 2),))
+    assert (mapper.specialist, mapper.subjects) == ("infra-mapper", (VanteId(IdKind.ENTITY, 1),))
+    for lead in (recon, mapper):
+        assert lead.depth == 0
+        assert lead.scope is Scope.PASSIVE
+        assert lead.proposed_by is Actor.BLACKBOARD
+        assert lead.state is LeadState.PROPOSED
     log = read_store(project, lambda store: store.audit_log("acme"))
     assert [(e.actor, e.action) for e in log] == [
         (Actor.ANALYST, "investigation_created"),
         (Actor.ANALYST, "seed_added"),
         (Actor.ANALYST, "seed_added"),
+        (Actor.BLACKBOARD, "lead_proposed"),
         (Actor.BLACKBOARD, "lead_proposed"),
     ]
 

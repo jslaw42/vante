@@ -29,7 +29,7 @@ def wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
         ROOT / "src", source / "src", ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
     )
     shutil.copytree(FIXTURES / "adapters", source / "adapters")
-    for name in ("archive-page", "fetch-page"):
+    for name in ("archive-page", "fetch-page", "user-scanner"):
         directory = source / "adapters" / name
         directory.mkdir()
         shutil.copy(ROOT / "adapters" / name / "manifest.toml", directory)
@@ -54,6 +54,7 @@ def test_the_wheel_ships_each_manifest_and_nothing_else_from_adapters(wheel: Pat
         "vante/_adapters/fetch-page/manifest.toml",
         "vante/_adapters/holehe/manifest.toml",
         "vante/_adapters/subfinder/manifest.toml",
+        "vante/_adapters/user-scanner/manifest.toml",
     ]
 
 
@@ -80,7 +81,7 @@ def test_the_installed_wheel_lists_its_container_adapters(wheel: Path, tmp_path:
         "('dns', 'native', True), ('email-domain', 'native', True), "
         "('fetch-page', 'container', False), ('gleif', 'native', True), "
         "('holehe', 'container', False), ('subfinder', 'container', True), "
-        "('web-search', 'native', True)]\n"
+        "('user-scanner', 'container', False), ('web-search', 'native', True)]\n"
         "2.6.7\n"
     )
 
@@ -120,7 +121,11 @@ def test_the_wheel_ships_the_builtin_specialist_files(wheel: Path) -> None:
             if n.startswith("vante/specialists/") and n.endswith(".md")
         )
 
-    assert shipped == ["vante/specialists/infra-mapper.md", "vante/specialists/page-reader.md"]
+    assert shipped == [
+        "vante/specialists/email-recon.md",
+        "vante/specialists/infra-mapper.md",
+        "vante/specialists/page-reader.md",
+    ]
 
 
 def test_the_installed_wheel_loads_its_builtin_specialists(wheel: Path, tmp_path: Path) -> None:
@@ -142,6 +147,7 @@ def test_the_installed_wheel_loads_its_builtin_specialists(wheel: Path, tmp_path
     ).stdout
 
     assert loaded == (
-        "[('infra-mapper', ['domain'], ('dns', 'subfinder')), "
+        "[('email-recon', ['email'], ('user-scanner', 'email-domain', 'web-search')), "
+        "('infra-mapper', ['domain'], ('dns', 'subfinder')), "
         "('page-reader', ['url'], ('archive-page', 'fetch-page'))]\n"
     )
