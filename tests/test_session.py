@@ -45,7 +45,7 @@ from vante.schema import (
     Scope,
     VanteId,
 )
-from vante.session import run_session
+from vante.session import SAVED_TRANSCRIPT_NAME, run_session
 from vante.specialists import Specialist, specialist_capabilities
 from vante.store import Actor, LeadState, Store
 
@@ -93,6 +93,10 @@ def install_model(
 ) -> None:
     monkeypatch.setattr(llm, "test_chat_model", factory)
     monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
+
+
+def saved_transcript(project: Path, investigation: str = "acme") -> Path:
+    return project / INVESTIGATIONS_DIR / investigation / SAVED_TRANSCRIPT_NAME
 
 
 def capture_console() -> tuple[Console, io.StringIO]:
@@ -783,6 +787,7 @@ async def test_quit_and_ctrl_d_with_running_job_ask_first_and_cancel_on_confirm(
     # The summary reads the backlog after the cancelled lead went back to approved.
     assert capsys.readouterr().out == (
         "acme · 15 session tokens · 0 proposed leads · 0 proposed claims in the project\n"
+        f"Transcript saved to {saved_transcript(project)}\n"
     )
 
     # WAL is checkpointed and confirmation answers didn't pollute REPL history.
@@ -2584,12 +2589,15 @@ async def test_an_error_after_startup_still_prints_the_redacted_session_summary(
             driver=Script().drive(PanelOutput(), console),
         )
 
-    summary = capsys.readouterr().out
-    assert api_key not in summary
+    summary, saved = capsys.readouterr().out.splitlines()
+    assert api_key not in summary + saved
     assert summary.startswith("[REDACTED:")
     assert summary.endswith(
-        " · 0 session tokens · 1 proposed lead · 0 proposed claims in the project\n"
+        " · 0 session tokens · 1 proposed lead · 0 proposed claims in the project"
     )
+    assert saved.startswith("Transcript saved to ")
+    assert saved.endswith("/transcript.txt")
+    assert f"/{INVESTIGATIONS_DIR}/[REDACTED:" in saved
 
 
 async def test_no_session_summary_when_the_session_never_started(

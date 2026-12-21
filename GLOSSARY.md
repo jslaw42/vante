@@ -207,12 +207,16 @@ An analyst's temporary change to a setting that expires when the session ends.
 The scrollable record of the analyst's messages, replies from the **lead agent**, command output and notices. It starts at the session header on the alternate screen, rewraps on resize and keeps only its most recent entries.
 _Avoid_: Prompt history, thread
 
+**Saved transcript**:
+The plain-text copy of the **transcript** that each session appends to its investigation's `transcript.txt`, redacted and without reasoning text. A dated line marks where each session starts.
+_Avoid_: Log, session log, chat history
+
 **Bottom panel**:
 The area pinned below the **transcript** on the alternate screen where the analyst types, answers questions and follows **jobs**.
 _Avoid_: Status bar, dashboard
 
 **Session summary**:
-The redacted line printed on the normal screen when a session ends: the investigation, the session's tokens across all roles and the counts of the investigation's proposed leads and the project's proposed claims still awaiting the analyst.
+The redacted line printed on the normal screen when a session ends: the investigation, the session's tokens across all roles and the counts of the investigation's proposed leads and the project's proposed claims still awaiting the analyst, followed by the path of the **saved transcript**.
 _Avoid_: Exit report, brief
 
 ## Agents

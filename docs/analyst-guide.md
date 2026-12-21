@@ -162,6 +162,8 @@ Type plain text to talk to the lead agent. You can keep typing while jobs run. D
 | `/usage [models\|adapters\|<lead-id>]`, `/status` | Token and adapter usage and the investigation's state |
 | `/quit` | Exit after confirming cancellation of any running jobs |
 
+When you quit, vante prints a one-line summary and the path of the saved transcript, `investigations/<name>/transcript.txt` in your project. Every session appends its transcript there as plain text, with a dated `=== Session opened … ===` line between sessions, so you can read or share it after the session screen is gone. Configured secrets are redacted, and the model's reasoning is never saved, only how long it took.
+
 `/graph` and `/report` are planned for M6 and say so if you type them. `vante graph` and `vante export --format graphml` already show the confirmed graph from the command line. See [What's planned](#whats-planned).
 
 ## From chat to claims
