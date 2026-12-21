@@ -14,7 +14,7 @@ from fake_containers import FakeContainerCli
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
 from test_session import FOUND_WWW, environment, fixture_registry, install_model
 
-from evals.north_star.drive import INVESTIGATION, NEXT_STEPS, TRANSCRIPT_NAME, EvalError, World
+from evals.north_star.drive import INVESTIGATION, NEXT_STEPS, EvalError, World
 from evals.north_star.run import run_eval
 from vante.config import ModelRole
 from vante.store import ClaimStatus, LeadState, Store
@@ -123,10 +123,9 @@ async def test_a_dry_run_scores_what_the_oracle_analyst_let_the_session_find(
     assert data["run"]["max_depth"] == 3
     assert data["run"]["rounds"] == 1
     assert result.markdown.parent == project
-    transcript = (project / TRANSCRIPT_NAME).read_text()
+    transcript = (project / "investigations" / INVESTIGATION / "transcript.txt").read_text()
     assert "/confirm c1" in transcript
     assert "/reject c2 -- not in the ground truth" in transcript
-    assert "(The oracle analyst answers yes to: Merge" in transcript
 
     # Scoring again needs no session and gives the same score.
     again = await run_eval(truth, project, score_only=True, world=world)
@@ -147,3 +146,27 @@ async def test_the_eval_refuses_a_ground_truth_or_project_inside_the_repository(
     with pytest.raises(EvalError, match="project outside the repository"):
         await run_eval(truth, tmp_path / "repo" / "run", repository=tmp_path / "repo")
     assert not (tmp_path / "run").exists()
+
+
+async def test_failed_adapter_and_report_still_produce_a_score(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    truth = tmp_path / "persona.toml"
+    truth.write_text(GROUND_TRUTH)
+    specialist = ScriptedChatModel(
+        script=[
+            turn("run_adapter", name="subfinder", entity_ids=["e1"]),
+            turn("finish", report="Adapter failed."),
+        ]
+    )
+    lead = ScriptedChatModel(script=[RuntimeError("provider unavailable")] * 5)
+    install_model(
+        monkeypatch, lambda role, *_: specialist if role is ModelRole.SPECIALIST else lead
+    )
+    world = World(registry=fixture_registry(), containers=FakeContainerCli(exit_status=1))
+    async with asyncio.timeout(12):
+        result = await run_eval(truth, tmp_path / "run", world=world)
+    data = json.loads(result.json.read_text())
+    assert "pending report" in data["run"]["stopped"]
+    assert data["adapter_errors"][0]["text"] == "subfinder"
+    assert "subfinder" in result.markdown.read_text()

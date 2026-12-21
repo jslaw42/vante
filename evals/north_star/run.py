@@ -1,10 +1,13 @@
 """One eval run, start to finish: check the paths, run the scenario, score it, write the report."""
 
+import json
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
+
+from langchain_core.messages import AIMessage, ToolMessage
 
 from evals.north_star.drive import (
     INVESTIGATION,
@@ -17,7 +20,8 @@ from evals.north_star.drive import (
 from evals.north_star.ground_truth import load_ground_truth
 from evals.north_star.observation import Observation
 from evals.north_star.report import RunInfo, write_reports
-from evals.north_star.score import Scorecard, score
+from evals.north_star.score import Finding, Scorecard, score
+from vante.agents import open_checkpointer, thread_id
 from vante.config import load_config
 from vante.project import find_project
 from vante.store import Store
@@ -70,6 +74,7 @@ async def run_eval(
     async with await Store.open(project) as store:
         seen = await Observation.read(store, INVESTIGATION)
     card = score(truth, seen, run.reasons)
+    card = replace(card, adapter_errors=await _adapter_errors(project, seen))
     info = RunInfo(
         ground_truth=str(ground_truth),
         started_at=started,
@@ -82,3 +87,40 @@ async def run_eval(
     )
     json_path, markdown_path = write_reports(project, card, info)
     return EvalResult(card, json_path, markdown_path)
+
+
+async def _adapter_errors(project: Path, seen: Observation) -> tuple[Finding, ...]:
+    """Failed calls leave no adapter evidence. Read the redacted specialist tool replies."""
+    errors: list[Finding] = []
+    async with open_checkpointer(project) as saver:
+        for lead in seen.leads:
+            checkpoint = await saver.aget({"configurable": {"thread_id": thread_id(lead.id)}})
+            if checkpoint is None:
+                continue
+            calls: dict[str, str] = {}
+            for message in checkpoint["channel_values"].get("messages", []):
+                if isinstance(message, AIMessage):
+                    for call in message.tool_calls:
+                        if call["name"] == "run_adapter" and call["id"]:
+                            calls[call["id"]] = str(call["args"].get("name", "unknown"))
+                elif isinstance(message, ToolMessage) and message.tool_call_id in calls:
+                    name = calls.pop(message.tool_call_id)
+                    detail = _failure(message)
+                    if detail is not None:
+                        errors.append(Finding(str(lead.id), name, detail))
+    return tuple(errors)
+
+
+def _failure(message: ToolMessage) -> str | None:
+    if message.status == "error":
+        return str(message.content)
+    # A non-batch call can succeed for some subjects before a later run fails.
+    if isinstance(message.content, str):
+        try:
+            payload = json.loads(message.content)
+        except ValueError:
+            return None
+        failed = payload.get("failed") if isinstance(payload, dict) else None
+        if isinstance(failed, dict) and "error" in failed:
+            return str(failed["error"])
+    return None

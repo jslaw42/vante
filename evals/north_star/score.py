@@ -106,6 +106,7 @@ class Scorecard:
     leads: Mapping[str, int]
     adapters: tuple[AdapterUse, ...]
     tokens: tuple[TokenUse, ...]
+    adapter_errors: tuple[Finding, ...] = ()
     summary: Mapping[str, Mapping[str, int]] = field(init=False)
     """Required entities and relations counted by status."""
 
@@ -148,11 +149,22 @@ class _Scoring:
         self.claimed_relations: defaultdict[tuple[str, VanteId, VanteId], set[VanteId]] = (
             defaultdict(set)
         )
+        # Each soft entity starts as its own row. A same_as citation supports the
+        # merge, but cannot demote an adapter-created row to a confirmed claim.
+        merged = Counter(seen.snapshot.redirects.values())
+        confirmed = Counter(
+            seen.current(c.fact)
+            for c in seen.snapshot.claims
+            if isinstance(c.asserts, Entity) and isinstance(c.fact, VanteId)
+        )
         for claim in seen.snapshot.claims:
             if claim.status is not ClaimStatus.CONFIRMED:
                 continue
             if isinstance(claim.fact, VanteId):
-                self.claimed_entities[seen.current(claim.fact)].update(claim.evidence)
+                current = seen.current(claim.fact)
+                if isinstance(claim.asserts, Relation) and confirmed[current] < merged[current] + 1:
+                    continue
+                self.claimed_entities[current].update(claim.evidence)
             elif isinstance(claim.fact, StoredRelation):
                 self.claimed_relations[self._key(claim.fact)].update(claim.evidence)
 
@@ -253,7 +265,8 @@ class _Scoring:
         asserts = claim.asserts
         if isinstance(asserts, Entity):
             return truth_of(self.truth, Named.of(asserts)) is not None
-        source, target = (self.seen.claimed(e) for e in (asserts.source, asserts.target))
+        resolve = self.seen.original if asserts.type is RelationType.SAME_AS else self.seen.claimed
+        source, target = (resolve(e) for e in (asserts.source, asserts.target))
         if source is None or target is None:
             return False
         if asserts.type is RelationType.SAME_AS:
@@ -267,7 +280,11 @@ class _Scoring:
             return str(Named.of(asserts))
         ends = []
         for end in (asserts.source, asserts.target):
-            named = self.seen.claimed(end)
+            named = (
+                self.seen.original(end)
+                if asserts.type is RelationType.SAME_AS
+                else self.seen.claimed(end)
+            )
             ends.append(f"{end} ({named})" if named is not None else str(end))
         return f"{ends[0]} {asserts.type.value} {ends[1]}"
 

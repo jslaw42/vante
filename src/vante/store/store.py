@@ -748,6 +748,10 @@ class Store:
         """LLM token usage records for `investigation`, oldest first, optionally for one `lead`."""
         return await self._read(lambda conn: _rows.list_usage(conn, investigation, lead=lead))
 
+    async def merged_values(self) -> dict[VanteId, str]:
+        """Original values of merged-away entities, for reviewing same_as decisions."""
+        return await self._read(_rows.merged_values)
+
     async def snapshot(self) -> Snapshot:
         """Everything in the knowledge base, read in one consistent snapshot, for export."""
         return await self._read(_rows.snapshot)

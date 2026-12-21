@@ -207,6 +207,7 @@ def _ground_truth(parsed: _File) -> GroundTruth:
         )
         for e in parsed.entities
     ]
+    _check_unique(listed)
     seeds = [_seed(text) for text in parsed.seeds]
     entities: list[TruthEntity] = []
     for seed in seeds:

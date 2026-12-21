@@ -5,16 +5,19 @@ import asyncio
 import sys
 from pathlib import Path
 
-from evals.north_star.drive import EvalError
-from evals.north_star.ground_truth import GroundTruthError
-from evals.north_star.run import run_eval
-from vante.config import ConfigError
-from vante.project import ProjectError
-from vante.specialists import SpecialistError
-from vante.store import StoreError
+from vante.telemetry import apply_process_tracing
 
 
 def main(argv: list[str] | None = None) -> int:
+    apply_process_tracing()
+    from evals.north_star.drive import EvalError
+    from evals.north_star.ground_truth import GroundTruthError
+    from evals.north_star.run import run_eval
+    from vante.config import ConfigError
+    from vante.project import ProjectError
+    from vante.specialists import SpecialistError
+    from vante.store import StoreError
+
     parser = argparse.ArgumentParser(
         prog="python -m evals.north_star",
         description="Run the north-star scenario against the test persona and score it.",

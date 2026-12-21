@@ -555,6 +555,7 @@ class Session:
         self._queue: deque[str] = deque()
         self._ready = asyncio.Event()
         self._reports_ready = False
+        self._delivering_reports = False
         self._chat: asyncio.Task[None] | None = None
         self._started = 0.0
         self._activity = ""
@@ -893,6 +894,11 @@ class Session:
             if self._running:
                 await self.dispatcher.dispatch_approved(self.investigation)
 
+    @property
+    def delivering_reports(self) -> bool:
+        """Whether the session has scheduled or is attempting report delivery."""
+        return self._reports_ready or self._delivering_reports
+
     async def _deliver_reports(self) -> None:
         async with self._guard_turn():
             if not await has_pending_reports(self.store, self.investigation):
@@ -959,7 +965,11 @@ class Session:
                 try:
                     if self._reports_ready:
                         self._reports_ready = False
-                        await self._deliver_reports()
+                        self._delivering_reports = True
+                        try:
+                            await self._deliver_reports()
+                        finally:
+                            self._delivering_reports = False
                     else:
                         await self._run_chat(self._queue.popleft())
                         await self._refresh_panel()

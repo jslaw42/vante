@@ -18,8 +18,8 @@ It works like this:
    - It confirms a claim that matches the ground truth and rejects any other, giving the reason. A claim about another claim waits until that claim is decided.
    - It approves a proposed lead whose subjects are all in the ground truth. It dismisses any other lead, including one the investigation scope doesn't permit.
    - Once it has confirmed claims, it asks the lead agent which leads to follow next, since confirming starts no work.
-4. It stops when nothing is left to decide, after `--max-rounds` rounds of decisions (50 by default), or after `--time-limit` minutes. It then quits the session and cancels any lead still running.
-5. It scores the project against the ground truth and writes the report into the project directory as `north-star-<time>.json` and `north-star-<time>.md`. The session's transcript is in `north-star-transcript.txt`.
+4. It stops when nothing is left to decide, after `--max-rounds` rounds of decisions (50 by default), or after `--time-limit` minutes. If the lead agent leaves a pending report after delivery stops, it scores the partial run and records why it stopped. It then quits the session and cancels any lead still running.
+5. It scores the project against the ground truth and writes the report into the project directory as `north-star-<time>.json` and `north-star-<time>.md`. The session's transcript is in `investigations/north-star/transcript.txt`.
 
 The oracle analyst answers **yes** to every question the session asks. A run approves your configured providers for the eval project, pulls missing adapter images and makes the merges it confirmed. Pull the images first with `vante tools pull` if you want to keep the pulls out of the run's time, and check your setup with `vante doctor`.
 
@@ -122,4 +122,4 @@ The summary counts only required entries. The report also lists:
 - **False claims**: claims, decided or not, that assert what the ground truth doesn't hold. An entity claim is false unless it is exactly one ground-truth entity.
 - **False merges**: confirmed same_as claims whose merged entity isn't exactly one ground-truth entity, and entities that conflate several ground-truth entities, however they merged.
 - **Oracle decisions**: every claim confirmed or rejected and every lead approved or dismissed as the analyst, with the oracle's reason.
-- **Leads by state**, **adapters** with their runs, subjects and the subjects they reported failed or rate limited, and **tokens by role**. A token count is unknown when no call reported it, and partial when some didn't.
+- **Leads by state**, **adapters** with their runs, subjects and the subjects they reported failed or rate limited, and **tokens by role**. The report lists failed or refused adapter calls separately from subject outcomes, using the redacted specialist checkpoints while they are available. A token count is unknown when no call reported it, and partial when some didn't.

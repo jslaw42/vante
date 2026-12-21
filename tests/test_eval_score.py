@@ -288,3 +288,27 @@ async def test_the_report_is_written_as_json_and_markdown_into_the_project(
     assert "person: John \\| Doe" in markdown
     assert "| lead | 1 | unknown | unknown | unknown |" in markdown
     assert "stopped: nothing left to decide" in markdown
+
+
+async def test_merge_preserves_adapter_support_and_original_names(tmp_path: Path) -> None:
+    truth = persona(tmp_path)
+    async with knowledge(tmp_path) as kb:
+        run = await kb.run()
+        jane = await kb.fact(named(PERSON, "Jane Doe"), evidence=run)
+        other = await kb.confirm(await kb.claim(named(PERSON, "Other Person")))
+        merge = await kb.confirm(
+            await kb.claim(Relation(RelationType.SAME_AS, jane.id, other.id), evidence=run)
+        )
+        card = await scored(kb, truth)
+    assert status(card.entities)["person:Jane Doe"] is Status.FACT
+    assert [f.id for f in card.false_merges] == [str(merge.id)]
+
+
+async def test_merge_of_distinct_stored_people_is_false(tmp_path: Path) -> None:
+    truth = persona(tmp_path)
+    async with knowledge(tmp_path) as kb:
+        jane = await kb.fact(named(PERSON, "Jane Doe"))
+        other = await kb.fact(named(PERSON, "Other Person"))
+        merge = await kb.confirm(await kb.claim(Relation(RelationType.SAME_AS, jane.id, other.id)))
+        card = await scored(kb, truth)
+    assert [f.id for f in card.false_merges] == [str(merge.id)]

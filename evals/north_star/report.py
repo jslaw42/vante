@@ -127,6 +127,10 @@ def as_markdown(card: Scorecard, run: RunInfo) -> str:
             ],
         ),
         "",
+        "## Adapter call errors",
+        "",
+        *_findings(card.adapter_errors, ["Lead", "Adapter", "Error"]),
+        "",
         "## Tokens by role",
         "",
         *_table(

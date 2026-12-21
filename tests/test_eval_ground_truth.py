@@ -169,3 +169,11 @@ def test_a_malformed_ground_truth_is_refused_with_its_problem(
 ) -> None:
     with pytest.raises(GroundTruthError, match=problem):
         persona(tmp_path, text)
+
+
+def test_duplicate_listings_of_a_seed_are_refused(tmp_path: Path) -> None:
+    with pytest.raises(GroundTruthError, match="name the same entity"):
+        persona(
+            tmp_path,
+            'seeds = ["person:Jane"]\n' + '[[entities]]\ntype = "person"\nvalue = "Jane"\n' * 2,
+        )

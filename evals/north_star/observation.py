@@ -1,7 +1,7 @@
 """What the store holds after (or during) a run, read in one snapshot for the oracle and scoring."""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from functools import cached_property
 from typing import override
@@ -57,12 +57,14 @@ class Observation:
     leads: tuple[Lead, ...] = ()
     usage: tuple[UsageRecord, ...] = ()
     audit: tuple[AuditEntry, ...] = ()
+    merged_values: Mapping[VanteId, str] = field(default_factory=dict)
 
     @classmethod
     async def read(cls, store: Store, investigation: str) -> "Observation":
         return cls(
             investigation=investigation,
             snapshot=await store.snapshot(),
+            merged_values=await store.merged_values(),
             leads=tuple(await store.list_leads(investigation)),
             usage=tuple(await store.list_usage(investigation)),
             audit=tuple(await store.audit_log(investigation)),
@@ -112,6 +114,18 @@ class Observation:
             return Unresolved.REFUSED
         named = self.claimed(endpoint)
         return Unresolved.REFUSED if named is None else named
+
+    def original(self, endpoint: VanteId) -> Named | None:
+        """A merge must be judged against the names before it redirected both IDs."""
+        claim = self.claims.get(endpoint)
+        if claim is not None and isinstance(claim.asserts, Entity):
+            return Named.of(claim.asserts)
+        entity = self.entity(endpoint)
+        if entity is None:
+            return None
+        if endpoint in self.merged_values:
+            return Named(entity.type, self.merged_values[endpoint])
+        return Named.of(entity)
 
     def claimed(self, endpoint: VanteId) -> Named | None:
         """A claimed relation's endpoint as named so far, decided or not."""

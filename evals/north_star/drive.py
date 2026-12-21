@@ -18,13 +18,11 @@ import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TextIO
 
 import httpcore
 import httpcore2
 import httpx
 import tomlkit
-from rich.console import Console
 from rich.text import Text
 from textual import events
 from textual.widgets import Static
@@ -43,7 +41,6 @@ from vante.schema import VanteId
 from vante.session import Session, run_session
 from vante.specialists import Specialist
 from vante.store import LeadState
-from vante.transcript import BusyIndicator
 
 INVESTIGATION = "north-star"
 POLICY = AutoApprovePolicy.PASSIVE
@@ -53,9 +50,6 @@ NEXT_STEPS = (
     "confirmed? Propose them, or say there are none."
 )
 """What the oracle analyst asks the lead agent after confirming claims."""
-TRANSCRIPT_NAME = "north-star-transcript.txt"
-"""The session's transcript, as it scrolled by, in the project directory."""
-
 _SCREEN = (160, 48)
 _POLL = 0.1
 _IDLE_CHECKS = 5
@@ -140,19 +134,18 @@ async def drive(
     """Open the eval investigation and let the oracle analyst drive it to the end."""
     world = World() if world is None else world
     analyst = _Analyst(Oracle(truth), max_rounds=max_rounds, time_limit=time_limit, log=log)
-    with (project / TRANSCRIPT_NAME).open("a", encoding="utf-8") as transcript:
-        await run_session(
-            project,
-            INVESTIGATION,
-            registry=world.registry,
-            containers=world.containers,
-            specialists=world.specialists,
-            transport=world.transport,
-            network=world.network,
-            llm_network=world.llm_network,
-            driver=analyst.driver(transcript),
-            on_open=analyst.opened,
-        )
+    await run_session(
+        project,
+        INVESTIGATION,
+        registry=world.registry,
+        containers=world.containers,
+        specialists=world.specialists,
+        transport=world.transport,
+        network=world.network,
+        llm_network=world.llm_network,
+        driver=analyst.driver(),
+        on_open=analyst.opened,
+    )
     return analyst.run
 
 
@@ -179,24 +172,24 @@ class _Analyst:
         self._session = session
         self.run.models = tuple(f"{m.reference} for {', '.join(m.users)}" for m in session.models)
 
-    def driver(self, transcript: TextIO) -> SessionDriver:
+    def driver(self) -> SessionDriver:
         async def run(panel: SessionApp, start: Callable[[], Awaitable[None]]) -> None:
             # Textual's headless test harness, as tests/fake_terminal.py uses: unlike a bare
             # `run_async`, it runs the app in a task of its own, which questions wait on.
             async with panel.run_test(size=_SCREEN):
-                await self._attend(panel, start, transcript)
+                await self._attend(panel, start)
 
         return run
 
-    async def _attend(
-        self, panel: SessionApp, start: Callable[[], Awaitable[None]], transcript: TextIO
-    ) -> None:
+    async def _attend(self, panel: SessionApp, start: Callable[[], Awaitable[None]]) -> None:
         """Run the session while watching its screen and deciding as the analyst."""
         session = asyncio.ensure_future(start())
-        watch = asyncio.create_task(_watch(panel, transcript))
+        watch = asyncio.create_task(_answer_questions(panel))
         decide = asyncio.create_task(self._decide_until_done(panel))
         try:
-            await asyncio.wait({session, decide}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({session, decide, watch}, return_when=asyncio.FIRST_COMPLETED)
+            if watch.done():
+                watch.result()
             if decide.done():
                 decide.result()
             await session
@@ -221,6 +214,8 @@ class _Analyst:
         confirmed = False
         while True:
             await _settle(session)
+            if await has_pending_reports(session.store, session.investigation):
+                return "lead agent left a pending report after delivery stopped"
             decisions = await self._round(session)
             if decisions:
                 self.run.rounds += 1
@@ -274,7 +269,7 @@ class _Analyst:
 
 
 async def _settle(session: Session) -> None:
-    """Wait until no lead is queued or running, no turn is under way and no report waits."""
+    """Wait for leads, turns and report delivery to settle."""
     calm = 0
     while calm < _IDLE_CHECKS:
         await asyncio.sleep(_POLL)
@@ -282,7 +277,7 @@ async def _settle(session: Session) -> None:
             not session.dispatcher.active_leads()
             and not session.status()
             and not session.queued()
-            and not await has_pending_reports(session.store, session.investigation)
+            and not session.delivering_reports
         )
         calm = calm + 1 if idle else 0
 
@@ -298,23 +293,13 @@ def _type(panel: SessionApp, line: str) -> None:
     panel.post_message(events.Key("enter", "\r"))
 
 
-async def _watch(panel: SessionApp, transcript: TextIO) -> None:
-    """Copy the transcript to `transcript` as it grows, and answer yes to every question."""
-    console = Console(file=transcript, width=_SCREEN[0], no_color=True, highlight=False)
-    printed: set[Static] = set()
+async def _answer_questions(panel: SessionApp) -> None:
+    """Answer yes to session prompts, including provider approvals and merge previews."""
     answered = 0.0
     while True:
-        # The transcript keeps only its latest entries, so remember the printed ones.
-        for entry in panel.transcript.query(Static):
-            if isinstance(entry, BusyIndicator) or entry in printed:
-                continue
-            console.print(entry.content)
-            printed.add(entry)
-        transcript.flush()
         editor = panel.query_one("#editor", Static)
         if editor.has_class("question") and time.monotonic() - answered > _ANSWER_AGAIN:
             answered = time.monotonic()
-            console.print(f"(The oracle analyst answers yes to: {editor.content})", markup=False)
             panel.post_message(events.Key("y", "y"))
             panel.post_message(events.Key("enter", "\r"))
         await asyncio.sleep(_POLL)

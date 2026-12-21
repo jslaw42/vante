@@ -817,6 +817,13 @@ def list_usage(
     return [_usage_record_from_row(row) for row in conn.execute(sql + " ORDER BY id", params)]
 
 
+def merged_values(conn: sqlite3.Connection) -> dict[VanteId, str]:
+    return {
+        VanteId(IdKind.ENTITY, row["id"]): row["value"]
+        for row in conn.execute("SELECT id, value FROM entities WHERE merged_into IS NOT NULL")
+    }
+
+
 def snapshot(conn: sqlite3.Connection) -> Snapshot:
     def ids(sql: str) -> list[int]:
         return [row[0] for row in conn.execute(sql).fetchall()]
