@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from vante.adapters.registry import Registry, load_registry
 from vante.project import (
     LOCK_NAME,
     ProjectLockedError,
@@ -545,6 +546,17 @@ def test_cli_readonly_commands_keep_leftover_run_dirs_while_writing_command_remo
             monkeypatch.delenv(name)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setattr(cli, "container_cli", FakeContainerCli)
+    # The fixture registry's pinned adapters, so `doctor` doesn't depend on which real
+    # adapters exist and whether images.lock pins them yet.
+    fixtures = Path(__file__).parent / "fixtures" / "registry"
+    fixture_registry = load_registry(
+        adapters_dir=fixtures / "adapters", lock=fixtures / "images.lock"
+    )
+    pinned = Registry(
+        {name: a for name, a in fixture_registry.adapters.items() if a.runnable},
+        fixture_registry.images,
+    )
+    monkeypatch.setattr(cli, "adapter_registry", lambda: pinned)
 
     project = asyncio.run(init_project(tmp_path / "case"))
     asyncio.run(new_investigation(project, "acme", ["domain:example.com"]))

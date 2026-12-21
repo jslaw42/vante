@@ -1,0 +1,14 @@
+# maigret: the platforms a username has an account on, among the top sites of maigret's database.
+accepts = ["username"]
+produces = ["platform", "account"]
+scope = "passive"
+batch = true
+timeout = 900
+proxy = true
+required_keys = []
+
+[resources]
+memory = "1g"
+cpus = 1
+pids = 256
+tmpfs_size = "64m"

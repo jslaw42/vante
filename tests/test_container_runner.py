@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import sys
 import time
@@ -42,6 +43,7 @@ from vante.schema import (
 from vante.store import AdapterRun, ArtifactRef, Snapshot, Store
 
 E1 = VanteId.parse("e1")
+ROOT = Path(__file__).parents[1]
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 DIGEST = "sha256:" + "ab" * 32
 IMAGE = f"ghcr.io/jslaw42/vante-adapter-subfinder@{DIGEST}"
@@ -1719,3 +1721,37 @@ def test_a_daemon_answer_that_is_down_carries_nothing_else() -> None:
         DaemonAnswer(down="Cannot connect", podman=True)
     with pytest.raises(ValueError, match="doesn't answer"):
         DaemonAnswer(down="Cannot connect", info={"ServerVersion": "28.0.0"})
+
+
+async def test_stdin_carries_the_maigret_settings_from_the_config(
+    project: Path, tmp_path: Path
+) -> None:
+    adapters = tmp_path / "adapters"
+    (adapters / "maigret").mkdir(parents=True)
+    shutil.copy(ROOT / "adapters" / "maigret" / "manifest.toml", adapters / "maigret")
+    lock = tmp_path / "images.lock"
+    lock.write_text(
+        f'[images]\nmaigret = "ghcr.io/jslaw42/vante-adapter-maigret:0.6.7-0123456789ab@{DIGEST}"\n'
+    )
+    await new_investigation(project, "people", ["username:blue"])
+    async with await Store.open(project) as store:
+        [blue] = [e.id for e in (await store.snapshot()).entities if e.value == "blue"]
+    with (project / "vante.toml").open("a", encoding="utf-8") as config:
+        config.write("\n[maigret]\ntop_sites = 50\n")
+    header = HeaderRecord(
+        contract_version="1.2", adapter=AdapterInfo(name="maigret", version="0.6.7")
+    )
+    containers = FakeContainerCli(stdout=jsonl(header))
+
+    await run_adapter(
+        project,
+        "maigret",
+        blue,
+        "people",
+        registry=load_registry(adapters_dir=adapters, lock=lock),
+        containers=containers,
+    )
+
+    run, _ = only_run(containers)
+    # The manifest timeout is 900 s; less the 60 s shutdown margin gives 840 s.
+    assert json.loads(run.stdin)["settings"] == {"timeout_seconds": 840, "top_sites": 50}

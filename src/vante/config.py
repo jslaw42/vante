@@ -82,6 +82,13 @@ class DnsSettings(_Section):
     resolver: HttpsUrl = HttpUrl(QUAD9_DOH)
 
 
+class MaigretSettings(_Section):
+    """What the maigret adapter searches a username on."""
+
+    top_sites: PositiveInt = 500
+    """How many of the top-ranked sites in maigret's database it checks."""
+
+
 class TracingSettings(_Section):
     """Off-host tracing, which is off unless vante's own config turns it on (ADR-0010)."""
 
@@ -622,6 +629,7 @@ class _Settings(_Section):
     the effective config holds whole (`ProviderSettings`)."""
 
     dns: DnsSettings = DnsSettings()
+    maigret: MaigretSettings = MaigretSettings()
     tracing: TracingSettings = TracingSettings()
     container: ContainerSettings = ContainerSettings()
     adapters: dict[str, AdapterSettings] = {}
@@ -704,6 +712,7 @@ def model_endpoint(config: Config, model: str) -> str | None:
 
 class _GlobalLayer(_Section):
     dns: DnsSettings = DnsSettings()
+    maigret: MaigretSettings = MaigretSettings()
     tracing: TracingSettings = TracingSettings()
     container: ContainerSettings = ContainerSettings()
     adapters: dict[str, AdapterSettings] = {}
@@ -731,6 +740,7 @@ class _ProjectEgress(_EgressSelection):
 
 class _ProjectLayer(_Section):
     dns: _ProjectDnsSettings = _ProjectDnsSettings()
+    maigret: MaigretSettings = MaigretSettings()
     adapters: dict[str, AdapterSettings] = {}
     egress: _ProjectEgress = _ProjectEgress()
     models: ModelsSettings = ModelsSettings()
@@ -754,6 +764,7 @@ class _OverridesLayer(_Section):
     """Settings CLI flags may override: non-secret settings only (ADR-0014)."""
 
     dns: _ProjectDnsSettings = _ProjectDnsSettings()
+    maigret: MaigretSettings = MaigretSettings()
     tracing: TracingSettings = TracingSettings()
     container: ContainerSettings = ContainerSettings()
     adapters: dict[str, AdapterSettings] = {}

@@ -1498,3 +1498,26 @@ def test_auto_approve_accepts_on(env: dict[str, str], tmp_path: Path) -> None:
     project = write(tmp_path / "project" / "vante.toml", 'auto_approve = "on"\n').parent
 
     assert load_config(project_dir=project, env=env).auto_approve is AutoApprovePolicy.ON
+
+
+def test_maigret_checks_the_top_500_sites_unless_configured(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    assert load_config(env=env).maigret.top_sites == 500
+
+    write(global_config(env), "[maigret]\ntop_sites = 1000\n")
+    project = tmp_path / "project"
+    write(project / "vante.toml", "[maigret]\ntop_sites = 100\n")
+
+    assert load_config(env=env).maigret.top_sites == 1000
+    assert load_config(project_dir=project, env=env).maigret.top_sites == 100
+    assert load_config(env={**env, "VANTE_MAIGRET__TOP_SITES": "50"}).maigret.top_sites == 50
+    assert load_config(env=env, overrides={"maigret.top_sites": 20}).maigret.top_sites == 20
+
+
+@pytest.mark.parametrize("value", ["0", "-5", '"many"'])
+def test_maigret_top_sites_must_be_a_positive_integer(env: dict[str, str], value: str) -> None:
+    write(global_config(env), f"[maigret]\ntop_sites = {value}\n")
+
+    with pytest.raises(ConfigError, match=r"maigret\.top_sites"):
+        load_config(env=env)

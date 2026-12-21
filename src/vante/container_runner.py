@@ -53,7 +53,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any, Protocol
 
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 
 from vante.adapters.base import (
     AdapterManifest,
@@ -385,7 +385,10 @@ async def container_run(
             )
             stdin = AdapterInput(
                 inputs=tuple(inputs),
-                settings={"timeout_seconds": _timeout_budget(limits.timeout)},
+                settings={
+                    "timeout_seconds": _timeout_budget(limits.timeout),
+                    **_adapter_settings(manifest.name, config),
+                },
             )
             with track_step(manifest.name, inputs, egress.label) as outcome:
                 run = await _run(cli, flags, manifest, stdin.model_dump_json().encode(), outcome)
@@ -524,6 +527,13 @@ async def check_mount(cli: ContainerCli, config: Config, project: Path, image: P
             )
     finally:
         await asyncio.to_thread(_remove, run_dir)
+
+
+def _adapter_settings(name: str, config: Config) -> dict[str, JsonValue]:
+    """Only non-secret settings may travel to an adapter on stdin."""
+    if name == "maigret":
+        return {"top_sites": config.maigret.top_sites}
+    return {}
 
 
 def _timeout_budget(timeout: timedelta) -> int:

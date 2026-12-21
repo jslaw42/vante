@@ -1,0 +1,9 @@
+{
+  "replay": "blue.jsonl",
+  "input": {
+    "contract_version": "1.2",
+    "inputs": [{"id": "e1", "type": "username", "value": "blue"}],
+    "settings": {}
+  },
+  "tool": ["/opt/maigret/bin/maigret", "--version"]
+}
