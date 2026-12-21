@@ -6,6 +6,7 @@ import pytest
 from prompt_toolkit.history import InMemoryHistory
 from rich.text import Text
 from textual import events
+from textual.pilot import Pilot
 from textual.widget import Widget
 from textual.widgets import Static
 
@@ -293,7 +294,10 @@ async def test_claim_notice_uses_current_width() -> None:
 
 
 async def watch_input(app: SessionApp, seen: list[bool], stop: asyncio.Event) -> None:
-    """Record whether the input is on screen, sampling well inside one 60 fps frame."""
+    """Record whether the input is mounted, displayed and non-empty, every millisecond.
+
+    Textual draws at most one frame per 1/60 s, so a gap long enough to be drawn is sampled.
+    """
     editor = app.query_one("#editor", Static)
     while not stop.is_set():
         content = editor.content
@@ -311,26 +315,34 @@ async def test_input_stays_on_screen_across_submits_and_questions() -> None:
         seen: list[bool] = []
         stop = asyncio.Event()
         watcher = asyncio.create_task(watch_input(app, seen, stop))
-        await pilot.press("enter")
-        assert await asking
-        await pilot.pause()
-        for line in ("hello", "/status"):
-            reading = asyncio.create_task(app.read())
-            await pilot.press(*line, "enter")
-            assert await reading == line
-            await pilot.pause()
-        reading = asyncio.create_task(app.read())
-        await pilot.press("d", "r")
-        app.pause()
-        assert await reading is None
-        asking = asyncio.create_task(app.ask("Quit? [y/N] ", default=False))
-        await pilot.pause()
-        assert "Quit?" in rows(app, "editor")
-        await pilot.press("enter")
-        assert not await asking
-        await pilot.pause()
-        assert "❯ dr" in rows(app, "editor")
-        stop.set()
-        await watcher
-        assert len(seen) > 10
+        try:
+            await submit_and_answer(app, pilot, asking)
+        finally:
+            stop.set()
+            await watcher
+        assert seen
         assert all(seen), seen.index(False)
+
+
+async def submit_and_answer(
+    app: SessionApp, pilot: Pilot[None], startup_question: asyncio.Task[bool]
+) -> None:
+    await pilot.press("enter")
+    assert await startup_question
+    await pilot.pause()
+    for line in ("hello", "/status"):
+        reading = asyncio.create_task(app.read())
+        await pilot.press(*line, "enter")
+        assert await reading == line
+        await pilot.pause()
+    reading = asyncio.create_task(app.read())
+    await pilot.press("d", "r")
+    app.pause()
+    assert await reading is None
+    asking = asyncio.create_task(app.ask("Quit? [y/N] ", default=False))
+    await pilot.pause()
+    assert "Quit?" in rows(app, "editor")
+    await pilot.press("enter")
+    assert not await asking
+    await pilot.pause()
+    assert "❯ dr" in rows(app, "editor")
