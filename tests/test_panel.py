@@ -408,6 +408,54 @@ async def test_arrows_browse_history_past_a_recalled_command() -> None:
         assert await reading == "/claims"
 
 
+@pytest.mark.parametrize("draft", ["/reject c1", "/cancel l1", "why @e1"])
+async def test_enter_never_swaps_a_typed_id_for_a_longer_one(draft: str) -> None:
+    app = panel(
+        snapshot=CompletionSnapshot(
+            entity_ids=(("e12", "example.org"),),
+            claim_ids=(("c1", "confirmed"), ("c12", "proposed")),
+            active_lead_ids=("l12",),
+        )
+    )
+    async with app.run_test(size=(80, 24)) as pilot, asyncio.timeout(5):
+        reading = asyncio.create_task(app.read())
+        await pilot.press(*draft)
+        assert app.query_one("#completions").display
+        assert highlighted(app) is None
+        await pilot.press("enter")
+        assert await reading == draft
+
+
+async def test_moving_the_cursor_does_not_reopen_closed_completions() -> None:
+    app = panel()
+    async with app.run_test(size=(80, 24)) as pilot, asyncio.timeout(5):
+        reading = asyncio.create_task(app.read())
+        await pilot.press("/", "l", "escape", "left", "right")
+        assert not app.query_one("#completions").display
+        reading.cancel()
+
+
+async def test_chat_text_after_a_leading_space_opens_no_commands() -> None:
+    app = panel()
+    async with app.run_test(size=(80, 24)) as pilot, asyncio.timeout(5):
+        reading = asyncio.create_task(app.read())
+        await pilot.press("space", "h", "i", "home")
+        assert not app.query_one("#completions").display
+        reading.cancel()
+
+
+async def test_confirm_waits_for_a_proposed_claim() -> None:
+    app = panel(
+        snapshot=CompletionSnapshot(claim_ids=(("c1", "confirmed"), ("c2", "proposed"))),
+    )
+    async with app.run_test(size=(80, 24)) as pilot, asyncio.timeout(5):
+        reading = asyncio.create_task(app.read())
+        await pilot.press(*"/conf", "enter")
+        assert rows(app, "completions").split() == ["c2", "proposed"]
+        await pilot.press("down", "enter", "enter")
+        assert await reading == "/confirm c2"
+
+
 async def test_highlight_stays_on_its_lead_when_the_completions_change() -> None:
     completer = VanteCompleter(
         CompletionSnapshot(lead_ids=(("l1", "running"), ("l2", "proposed"), ("l3", "proposed")))

@@ -19,6 +19,9 @@ _SUMMARY = Style(color="#888888")
 _HIGHLIGHT = Style(color="#030431", bgcolor="#73a6f2")
 
 
+type Argument = Literal["none", "optional", "required"]
+
+
 class CommandCompletion(Completion):
     """A slash command, with whether it takes an argument."""
 
@@ -28,10 +31,15 @@ class CommandCompletion(Completion):
         start_position: int,
         *,
         summary: str,
-        argument: Literal["none", "optional", "required"],
+        argument: Argument,
     ) -> None:
         super().__init__(text, start_position, display_meta=summary)
         self.argument = argument
+
+
+def _argument(match: Completion) -> Argument | None:
+    """Whether the completed command takes an argument; `None` for anything but a command."""
+    return match.argument if isinstance(match, CommandCompletion) else None
 
 
 class CompletionMenu:
@@ -50,36 +58,38 @@ class CompletionMenu:
         self._draft = self._buffer.document
         self._closed = True
 
-    def _open(self) -> list[Completion]:
+    def _matches(self) -> list[Completion]:
         """The open completions. A changed draft resets the highlight."""
         document = self._buffer.document
         matches = (
             list(self._buffer.completer.get_completions(document, CompleteEvent()))
-            if document.text.strip() and document.text_after_cursor[:1] in ("", " ")
+            if document.text_before_cursor.strip() and document.text_after_cursor[:1] in ("", " ")
             else []
         )
         if document != self._draft:
+            # Moving the cursor alone leaves closed completions closed.
+            self._closed = self._closed and document.text == self._draft.text
             self._draft = document
             self._highlighted = self._default(matches)
             self._top = 0
-            self._closed = False
         return [] if self._closed else matches
 
     def _default(self, matches: list[Completion]) -> str | None:
         """What Enter takes before an arrow key: nothing until the analyst types part of it."""
-        typed = [m for m in matches if m.start_position < 0]
+        typed = [m.text for m in matches if m.start_position < 0]
         before = self._draft.text_before_cursor.lower()
-        # `l1` typed in full wins over an earlier `l12`.
-        exact = (m for m in typed if before.endswith(m.text))
-        match = next(exact, typed[0] if typed else None)
-        return None if match is None else match.text
+        exact = next((text for text in typed if before.endswith(text)), None)
+        # `c1` is a whole ID: Enter must never turn it into `c12`, even when `c1` isn't offered.
+        if exact is not None or not typed or before[-1].isdigit():
+            return exact
+        return typed[0]
 
     def _index(self, matches: list[Completion]) -> int | None:
         return next((i for i, m in enumerate(matches) if m.text == self._highlighted), None)
 
     def press(self, key: str) -> bool:
         """Handle `key` if the open completions use it. An unhandled Enter sends the input."""
-        matches = self._open()
+        matches = self._matches()
         if not matches:
             return False
         index = self._index(matches)
@@ -88,7 +98,7 @@ class CompletionMenu:
         if key == "tab":
             match = matches[index or 0]
             self._accept(match)
-            if isinstance(match, CommandCompletion) and match.argument != "none":
+            if _argument(match) in ("optional", "required"):
                 self._start_argument()
             return True
         if key == "escape":
@@ -106,15 +116,14 @@ class CompletionMenu:
     def _enter(self, match: Completion) -> bool:
         """Accept `match`. Returns `False` when that completes a line to send."""
         document = self._buffer.document
-        command = isinstance(match, CommandCompletion)
-        needs_argument = isinstance(match, CommandCompletion) and match.argument == "required"
-        if needs_argument and not document.text_after_cursor.strip():
+        argument = _argument(match)
+        if argument == "required" and not document.text_after_cursor.strip():
             self._accept(match)
             self._start_argument()
             return True
         complete = document.text_before_cursor.lower().endswith(match.text)
         self._accept(match)
-        return not (command or complete)
+        return argument is None and not complete
 
     def _accept(self, match: Completion) -> None:
         self._buffer.delete_before_cursor(-match.start_position)
@@ -127,10 +136,11 @@ class CompletionMenu:
             self._buffer.cursor_right()
         else:
             self._buffer.insert_text(" ")
+        self._closed = False
 
     def render(self, width: int, height: int) -> Text:
         """At most eight rows that fit `width` and `height`, scrolled to the highlight."""
-        matches = self._open()
+        matches = self._matches()
         limit = min(_MAX_ROWS, height)
         if not matches or limit <= 0:
             return Text()
