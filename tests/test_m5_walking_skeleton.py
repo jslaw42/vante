@@ -1164,7 +1164,7 @@ async def test_a_passive_investigation_reads_subject_hosts_from_the_archive_only
     assert "active scope isn't permitted in this investigation" in skipped["reason"]
     [fetch_run] = [run for run in world.containers.runs if image_of(run) == "fetch-page"]
     assert inputs_of(fetch_run) == {news: NEWS}
-    assert "acme.com" in json.loads(fetch_run.stdin)["subject_hosts"]
+    assert {"acme.com"} <= set(json.loads(fetch_run.stdin)["subject_hosts"])
     [exchange] = fetch.exchanges
     assert "is on the subject host acme.com, and this run is passive" in str(exchange["refused"])
     # archive-page read both, the subject host's page included.
