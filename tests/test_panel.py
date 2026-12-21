@@ -712,6 +712,30 @@ async def test_current_match_is_reverse_video_and_reflows(
         assert await reading is None
 
 
+@pytest.mark.parametrize("reply", [False, True])
+async def test_search_finds_a_long_id_across_folds_on_resize(reply: bool) -> None:
+    app = panel()
+    identifier = "0123456789abcdef0123456789abcdef"
+    async with app.run_test(size=(16, 16)) as pilot:
+        view = app.transcript
+        if reply:
+            view.reply_block(reply_markdown(identifier), first=True)
+        else:
+            view.notice(Text(identifier))
+        await pilot.pause()
+        reading = asyncio.create_task(app.read())
+        await pilot.press("ctrl+f")
+        app.post_message(events.Paste(identifier))
+        await pilot.pause()
+        for width in (16, 22, 60):
+            await pilot.resize_terminal(width, 16)
+            await pilot.pause()
+            assert "match 1 of 1" in rows(app, "footer")
+            assert "".join(marked(view.entries[0], "reverse")).replace(" ", "") == identifier
+        app.pause()
+        assert await reading is None
+
+
 async def test_a_phrase_matches_across_a_line_wrap() -> None:
     app = panel()
     async with app.run_test(size=(20, 12)) as pilot, asyncio.timeout(5):
@@ -764,9 +788,12 @@ async def test_trimmed_entries_are_reported_as_not_searchable() -> None:
         await pilot.pause()
         reading = asyncio.create_task(app.read())
         await pilot.press("ctrl+f", *"entry 0")
-        assert "no matches · earlier messages were trimmed and are not searchable" in rows(
-            app, "footer"
-        )
+        await pilot.resize_terminal(40, 12)
+        await pilot.pause()
+        footer = rows(app, "footer")
+        assert "no matches" in footer
+        assert "trimmed" in footer
+        assert "not searched" in footer
         app.pause()
         assert await reading is None
 

@@ -1,6 +1,7 @@
 """Append-only session transcript. Callers redact text before showing it."""
 
 import re
+from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -287,8 +288,52 @@ def _lines(console: Console, renderable: RenderableType, options: ConsoleOptions
     return lines
 
 
-def _joined(lines: Sequence[Text]) -> str:
-    return "\n".join(line.plain for line in lines)
+@dataclass
+class _SearchLayout:
+    """Map searchable text offsets back to the rendered rows, including folded words."""
+
+    text: str
+    starts: list[int]
+    indents: list[int]
+
+    def row(self, offset: int) -> int:
+        return bisect_right(self.starts, offset) - 1
+
+
+def _layout_lines(lines: Sequence[Text], renderable: RenderableType) -> _SearchLayout:
+    # Only join fragments that are contiguous in the source. A hard newline or a
+    # space at a word boundary must still separate the words in the search.
+    source = ""
+    if isinstance(renderable, Text):
+        source = renderable.plain
+    elif isinstance(renderable, ReplyBlock):
+        source = renderable.block.markup
+    elif isinstance(renderable, str):
+        source = renderable
+    parts: list[str] = []
+    starts: list[int] = []
+    indents: list[int] = []
+    offset = 0
+    source_end = 0
+    for line in lines:
+        text = line.plain
+        indent = 0
+        if parts:
+            if source_end and text.strip() and source.startswith(text.lstrip(), source_end):
+                indent = len(text) - len(text.lstrip())
+                text = text[indent:]
+            else:
+                parts.append("\n")
+                offset += 1
+        starts.append(offset)
+        indents.append(indent)
+        parts.append(text)
+        offset += len(text)
+        # Reply blocks add a bullet or indentation that is absent from the Markdown.
+        fragment = text.removeprefix("● ").lstrip() if isinstance(renderable, ReplyBlock) else text
+        position = source.find(fragment, source_end) if fragment else -1
+        source_end = position + len(fragment) if position >= 0 else 0
+    return _SearchLayout("".join(parts), starts, indents)
 
 
 @dataclass(frozen=True)
@@ -301,16 +346,14 @@ class _Highlighted:
 
     def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
         lines = _lines(console, self.renderable, options)
-        offsets: list[int] = []
-        offset = 0
-        for line in lines:
-            offsets.append(offset)
-            offset += len(line) + 1
-        for index, match in enumerate(self.pattern.finditer(_joined(lines))):
+        layout = _layout_lines(lines, self.renderable)
+        for index, match in enumerate(self.pattern.finditer(layout.text)):
             style = _CURRENT_MATCH if index == self.current else _OTHER_MATCH
-            # A match across a wrap marks its part of each line.
-            for line, offset in zip(lines, offsets, strict=True):
-                begin = max(0, match.start() - offset)
+            for row in range(layout.row(match.start()), layout.row(match.end() - 1) + 1):
+                line = lines[row]
+                indent = layout.indents[row]
+                offset = layout.starts[row] - indent
+                begin = max(indent, match.start() - offset)
                 end = min(len(line), match.end() - offset)
                 if begin < end:
                     line.stylize(style, begin, end)
@@ -349,7 +392,7 @@ class TranscriptSearch:
         self._current = 0
         self._originals: dict[Static, RenderableType] = {}
         # Entries never change, so each is laid out again only at a new width.
-        self._layouts: dict[Static, tuple[int, str]] = {}
+        self._layouts: dict[Static, tuple[int, _SearchLayout]] = {}
 
     def find(self, query: str) -> None:
         """Search for `query` and make the newest match current."""
@@ -387,16 +430,19 @@ class TranscriptSearch:
         else:
             parts = ["type to search the transcript"]
         if self._view.trimmed:
-            parts.append("earlier messages were trimmed and are not searchable")
-        return " · ".join(parts)
+            parts.append("trimmed entries not searched")
+        return "\n".join(parts)
 
     def end(self) -> None:
         """Remove every highlight, leaving the view where it is."""
-        for entry, original in self._originals.items():
-            if entry.is_attached:
-                entry.update(original)
-        self._originals.clear()
+        for entry in list(self._originals):
+            self._restore(entry)
         self._matches = []
+
+    def _restore(self, entry: Static) -> None:
+        original = self._originals.pop(entry)
+        if entry.is_attached:
+            entry.update(original)
 
     def _index(self, held: _Match | None) -> int | None:
         if held is None:
@@ -412,22 +458,23 @@ class TranscriptSearch:
         if pattern is None:
             return
         for entry in self._view.entries:
-            text = self._layout(entry)
-            for occurrence, match in enumerate(pattern.finditer(text)):
-                self._matches.append(_Match(entry, occurrence, text.count("\n", 0, match.start())))
+            layout = self._layout(entry)
+            for occurrence, match in enumerate(pattern.finditer(layout.text)):
+                self._matches.append(_Match(entry, occurrence, layout.row(match.start())))
 
-    def _layout(self, entry: Static) -> str:
+    def _layout(self, entry: Static) -> _SearchLayout:
         width = max(1, entry.size.width or self._view.size.width or 80)
         cached = self._layouts.get(entry)
         if cached is not None and cached[0] == width:
             return cached[1]
         renderable = self._own(entry)
-        text = ""
+        layout = _SearchLayout("", [], [])
         if renderable is not None:
             console = self._view.app.console
-            text = _joined(_lines(console, renderable, console.options.update_width(width)))
-        self._layouts[entry] = (width, text)
-        return text
+            lines = _lines(console, renderable, console.options.update_width(width))
+            layout = _layout_lines(lines, renderable)
+        self._layouts[entry] = (width, layout)
+        return layout
 
     def _own(self, entry: Static) -> RenderableType | None:
         """The entry's renderable without highlights, or `None` for content Rich can't render."""
@@ -438,9 +485,7 @@ class TranscriptSearch:
         current = self._matches[self._current] if self._matches else None
         matched = {match.entry for match in self._matches}
         for entry in [e for e in self._originals if e not in matched]:
-            if entry.is_attached:
-                entry.update(self._originals[entry])
-            del self._originals[entry]
+            self._restore(entry)
         if self._pattern is None:
             return
         for entry in matched:
