@@ -1,4 +1,4 @@
-"""Look up UK companies and their officers by organization name."""
+"""The native companies-house adapter: UK companies and their officers by organization name."""
 
 import hashlib
 import json
@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import timedelta
 from itertools import count
+from pathlib import Path
 
 from pydantic import AliasPath, BaseModel, Field, JsonValue, ValidationError
 
@@ -23,13 +24,19 @@ from vante.schema import (
     RelationType,
 )
 
-API = "https://api.company-information.service.gov.uk"
+API_URL = "https://api.company-information.service.gov.uk"
+"""The Companies House public data API."""
+
+KEY_NAME = "companies_house"
+"""The adapter key it needs, by its name in the global config."""
+
+_ARTIFACT = "companies-house.json"
 
 
 @dataclass(frozen=True)
-class Lookup:
-    """A run's settings: how many search matches to read, and the key from vante's secret
-    sources (ADR-0014), `None` when none has it."""
+class CompaniesHouseRunSettings:
+    """What one run gets from the effective config: `companies_house.max_matches` and the
+    adapter key, `None` when no secret source has it (ADR-0014)."""
 
     max_matches: int
     key: str | None = field(repr=False)
@@ -45,11 +52,12 @@ class CompaniesHouseAdapter:
     identifiers let reruns reuse the entities instead of adding new ones. Matches aren't
     linked to the subject: whether one is the same organization is the analyst's call.
 
-    Requests go one at a time through a `SourceClient`, under the API's limit of 600 per
-    5 minutes. A match or officer row that can't be read is skipped and the subject reported
-    `failed`, keeping what did arrive; a persistent rate limit reports it and every later
-    subject `rate_limited`. A rejected key fails the whole run. Every response goes into one
-    JSON artifact.
+    Requests go one at a time through a `SourceClient`, which retries a rate limit; nothing
+    else paces them (ADR-0030). A match or officer row that can't be read is skipped and the
+    subject reported `failed`, keeping what did arrive; a persistent rate limit reports it
+    and every later subject `rate_limited`. A company without officers (404) has none to
+    report. A rejected key fails the whole run. Every response, with its status, goes into
+    one JSON artifact.
     """
 
     manifest = AdapterManifest(
@@ -61,26 +69,32 @@ class CompaniesHouseAdapter:
         batch=True,
         timeout=timedelta(hours=2),
         proxy=True,
-        required_keys=frozenset({"companies_house"}),
+        required_keys=frozenset({KEY_NAME}),
     )
 
-    async def run(self, context: RunContext[Lookup]) -> AsyncIterator[ContractRecord]:
-        if context.settings.key in (None, ""):
-            raise AdapterRunError("companies-house requires the companies_house key")
+    async def run(
+        self, context: RunContext[CompaniesHouseRunSettings]
+    ) -> AsyncIterator[ContractRecord]:
+        key = context.settings.key
+        if key is None or key == "":
+            raise AdapterRunError(f"companies-house requires the {KEY_NAME} key")
         yield self.manifest.header()
-        source = _Registry(SourceClient(context.http), context.settings.key)
+        api = _CompaniesHouseApi(SourceClient(context.http), key)
         for subject in context.inputs:
             try:
-                async for record in source.lookup(subject.value, context.settings.max_matches):
+                async for record in api.lookup(subject.value, context.settings.max_matches):
                     yield record
             except SourceError as error:
                 yield error.outcome(subject.id)
-        path = "companies-house.json"
-        content = json.dumps(source.responses, ensure_ascii=False).encode()
-        (context.artifact_dir / path).write_bytes(content)
-        yield ArtifactRecord(
-            path=path, sha256=hashlib.sha256(content).hexdigest(), media_type="application/json"
-        )
+        yield _write_artifact(context.artifact_dir, api.responses)
+
+
+def _write_artifact(artifact_dir: Path, capture: list[dict[str, object]]) -> ArtifactRecord:
+    content = (json.dumps(capture, indent=2, ensure_ascii=False) + "\n").encode()
+    (artifact_dir / _ARTIFACT).write_bytes(content)
+    return ArtifactRecord(
+        sha256=hashlib.sha256(content).hexdigest(), path=_ARTIFACT, media_type="application/json"
+    )
 
 
 class _Match(BaseModel):
@@ -98,7 +112,7 @@ class _Profile(_Match):
 
 
 class _Page(BaseModel):
-    items: list[JsonValue]
+    items: list[JsonValue] = []
     total_results: int | None = None
     start_index: int | None = None
 
@@ -131,8 +145,8 @@ class _Officer(BaseModel):
         )
 
 
-class _Registry:
-    """One run's authenticated requests, raw responses and batch-local refs."""
+class _CompaniesHouseApi:
+    """One run's authenticated requests, the responses they got and batch-local refs."""
 
     def __init__(self, client: SourceClient, key: str) -> None:
         self.client = client
@@ -140,25 +154,33 @@ class _Registry:
         self.responses: list[dict[str, object]] = []
         self.refs = count(1)
 
-    async def get[T: BaseModel](self, model: type[T], path: str, **params: str | int) -> T:
+    async def get[T: BaseModel](self, model: type[T], path: str, **params: str | int) -> T | None:
+        """The answer to a GET of `path`, or `None` when the API has no such record (404)."""
         response = await self.client.send(
-            "GET", API + path, auth=self.auth, params=params, timeout=10
+            "GET", API_URL + path, auth=self.auth, params=params, timeout=10
+        )
+        try:
+            body: object = response.json()
+        except ValueError:
+            body = None
+        self.responses.append(
+            {"path": path, "params": params, "status": response.status_code, "body": body}
         )
         if response.status_code == 401:
-            raise AdapterRunError("Companies House refused the companies_house key")
+            raise AdapterRunError(f"Companies House refused the {KEY_NAME} key")
+        if response.status_code == 404:
+            return None
         if not response.is_success:
-            raise SourceError(f"HTTP {response.status_code}")
+            raise SourceError(f"GET {path} answered {response.status_code}")
         try:
-            body = response.json()
-            self.responses.append({"path": path, "params": params, "body": body})
             return model.model_validate(body)
-        except ValueError:
-            raise SourceError("invalid Companies House response") from None
+        except ValidationError:
+            raise SourceError(f"GET {path} answered something unexpected") from None
 
     async def lookup(self, name: str, limit: int) -> AsyncIterator[ContractRecord]:
         search = await self.get(_Page, "/search/companies", q=name, items_per_page=limit)
         failed = False
-        for item in search.items[:limit]:
+        for item in [] if search is None else search.items[:limit]:
             try:
                 number = _Match.model_validate(item).company_number
                 async for record in self.company(number):
@@ -173,6 +195,8 @@ class _Registry:
     async def company(self, number: str) -> AsyncIterator[ContractRecord]:
         path = f"/company/{number}"
         profile = await self.get(_Profile, path)
+        if profile is None:
+            raise SourceError(f"no profile for the match {number}")
         if profile.company_number != number:
             raise SourceError("profile for another company")
         company = f"company-{next(self.refs)}"
@@ -189,6 +213,10 @@ class _Registry:
         failed = False
         while True:
             page = await self.get(_Page, path + "/officers", start_index=start, items_per_page=100)
+            if page is None:
+                if start:  # a later page vanished
+                    raise SourceError("incomplete officer list")
+                break  # no officers on record
             if page.start_index is not None and page.start_index != start:
                 raise SourceError("unexpected officer page")
             for row in page.items:

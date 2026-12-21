@@ -1532,6 +1532,16 @@ def test_companies_house_keeps_the_top_5_matches_unless_configured(
     assert overridden.companies_house.max_matches == 1
 
 
+@pytest.mark.parametrize("value", ["0", "101", '"many"'])
+def test_companies_house_max_matches_must_fit_one_search_page(
+    env: dict[str, str], value: str
+) -> None:
+    write(global_config(env), f"[companies_house]\nmax_matches = {value}\n")
+
+    with pytest.raises(ConfigError, match="max_matches"):
+        load_config(env=env)
+
+
 def test_the_companies_house_key_is_refused_in_a_project_config(
     env: dict[str, str], tmp_path: Path
 ) -> None:

@@ -79,8 +79,9 @@ class _Section(BaseModel):
 class CompaniesHouseSettings(_Section):
     """How many UK companies to look up per organization name."""
 
-    max_matches: PositiveInt = 5
-    """How many of the search's top matches it reads profiles and officers for."""
+    max_matches: int = Field(default=5, ge=1, le=100)
+    """How many of the search's top matches it reads profiles and officers for; the API
+    returns at most 100 per search page."""
 
 
 class DnsSettings(_Section):
