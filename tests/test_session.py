@@ -1869,8 +1869,8 @@ async def test_questions_that_arrive_together_each_wait_for_their_own_answer(
     async def start(session: Any, text: str) -> None:
         answers.extend(
             await asyncio.gather(
-                session._ask("First? [Y/n] ", default=True),
-                session._ask("Second? [Y/n] ", default=True),
+                session._ask("First? [y/N] ", default=False),
+                session._ask("Second? [y/N] ", default=False),
             )
         )
 
@@ -2599,7 +2599,7 @@ async def test_seed_adds_a_fact_once_per_investigation_under_the_session_policy(
         )
     )
     pipe.send_text(
-        "/seed e1\n/seed e1\n/seed domain:EXAMPLE.com\n/seed c1\n/seed v1\n/seed\n"
+        "/seed e1\n/seed e1\n/seed domain:EXAMPLE.com\n/seed c1\n/seed v1\n/seed\n\n"
         "/seed person:Jane Doe\n/auto passive\n/seed domain:example.org\n"
     )
     await asyncio.wait_for(finished.wait(), timeout=5.0)

@@ -83,6 +83,7 @@ from vante.claim_review import (
     origin,
     rejected_endpoints,
 )
+from vante.completions import Argument, CommandCompletion
 from vante.config import (
     AutoApprovePolicy,
     Config,
@@ -267,6 +268,14 @@ class CompletionSnapshot:
     specialists: tuple[str, ...] = ()
 
 
+def _command_argument(name: str, usage: str) -> Argument:
+    """Read a command's usage: `<ids>` is a required argument and `[state]` an optional one."""
+    argument = usage.removeprefix(name).strip()
+    if not argument:
+        return "none"
+    return "required" if argument.startswith("<") else "optional"
+
+
 class VanteCompleter(Completer):
     """Tab-completes slash commands, their arguments and vante IDs from a `CompletionSnapshot`."""
 
@@ -282,9 +291,14 @@ class VanteCompleter(Completer):
 
         if not stripped or (stripped.startswith("/") and " " not in stripped):
             prefix = stripped.lower()
-            for name, _usage, summary in _COMMAND_HELP:
+            for name, usage, summary in _COMMAND_HELP:
                 if name.startswith(prefix):
-                    yield Completion(name, start_position=-len(stripped), display_meta=summary)
+                    yield CommandCompletion(
+                        name,
+                        start_position=-len(stripped),
+                        summary=summary,
+                        argument=_command_argument(name, usage),
+                    )
             return
 
         if stripped.startswith("/"):
@@ -354,11 +368,11 @@ class VanteCompleter(Completer):
                     )
             yield from self._complete_ids(word, include_entities=False, include_leads=True)
 
-        if (command == "/claims" and arg_index == 0) or (
+        if (command in ("/claims", "/confirm") and arg_index == 0) or (
             command == "/reject" and all(_is_id_token(t) for t in parts[1 : 1 + arg_index])
         ):
             for cid, status in self.snapshot.claim_ids:
-                if command == "/reject" and status != ClaimStatus.PROPOSED.value:
+                if command != "/claims" and status != ClaimStatus.PROPOSED.value:
                     continue
                 if cid.startswith(word.lower()):
                     yield Completion(cid, start_position=-len(word), display_meta=status)
