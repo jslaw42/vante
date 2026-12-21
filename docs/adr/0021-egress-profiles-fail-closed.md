@@ -18,7 +18,7 @@ A profile URL that points at `127.0.0.1` or `localhost` is rewritten to `host.do
 
 ## Amendment (2026-12-20): adapters without network
 
-An adapter that sends no network traffic, such as `email-domain`, which reads an address's domain from the address itself, says so in its manifest (`network = false`, native adapters only). Its runs take the built-in egress `none` instead of a profile: a pin or selection doesn't apply, an unreachable proxy or a proxy variable doesn't refuse it, and its HTTP client refuses every request, so a bug can't send traffic past the egress. The evidence records `none`, which is true of what the run did. `none` is reserved like `direct`: no config can define, select or pin it. `vante doctor` reports such an adapter as able to run without network, and `vante tools info` shows its egress as `none`.
+A native adapter that works entirely from its inputs declares `network = false` in its manifest. For example, `email-domain` reads the domain from an email address. These runs ignore proxy variables, profile selections and pins. Their HTTP client refuses every request. Evidence records `none` and `vante tools info` and `vante doctor` report that the adapter runs without network access. Existing proxy profiles named `none` retain their meaning and record the scheme in evidence as usual.
 
 ## Considered Options
 

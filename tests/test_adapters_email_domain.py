@@ -191,8 +191,9 @@ async def test_the_artifact_names_the_lists_that_decided(tmp_path: Path) -> None
     ]
 
 
-async def test_an_address_without_a_domain_fails_only_its_subject(tmp_path: Path) -> None:
-    records = await run_email_domain(tmp_path, "not-an-address", "jane@acme.com")
+@pytest.mark.parametrize("invalid", ["not-an-address", "a@b@acme.com", "a b@acme.com"])
+async def test_an_invalid_address_fails_only_its_subject(tmp_path: Path, invalid: str) -> None:
+    records = await run_email_domain(tmp_path, invalid, "jane@acme.com")
 
     assert of_kind(records, "outcome") == [{"kind": "outcome", "subject": "e1", "status": "failed"}]
     assert [r["source"] for r in of_kind(records, "relation")] == [{"id": "e2"}]

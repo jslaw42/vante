@@ -29,7 +29,7 @@ from vante.schema import (
     RelationRecord,
     RelationType,
     SubjectOutcomeRecord,
-    normalize_domain,
+    normalize_email,
 )
 
 SHARED_MAIL_DOMAINS = Path(__file__).parent / "shared_mail_domains"
@@ -100,9 +100,9 @@ def load_shared_mail_domains() -> SharedMailDomains:
 class EmailDomainAdapter:
     """Records each input address's domain with `in_domain`, unless it is a shared mail domain.
 
-    Addresses at one domain share its entity. Every address, skipped or not, is listed in one
+    Addresses at one domain share its entity. Every valid address, skipped or not, is listed in one
     JSON artifact together with the lists that decided, so the run names what it skipped. An
-    address without a domain fails only its own subject.
+    invalid address fails only its own subject.
     """
 
     manifest = AdapterManifest(
@@ -140,11 +140,8 @@ def _records(
             raise ValueError(
                 f"the email-domain adapter accepts only emails, got {entity.type} {entity.id}"
             )
-        local, at, domain = entity.value.rpartition("@")
         try:
-            if not (local and at):
-                raise InvalidIdentifierError(f"not an email address: {entity.value!r}")
-            key = normalize_domain(domain)
+            key = normalize_email(entity.value).partition("@")[2]
         except InvalidIdentifierError:
             outcomes.append(SubjectOutcomeRecord(subject=entity.id, status="failed"))
             continue

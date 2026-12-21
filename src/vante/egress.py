@@ -30,7 +30,7 @@ import httpx
 from pydantic import AnyUrl
 
 from vante.adapters.base import AdapterManifest, redact_url
-from vante.config import DIRECT, NO_NETWORK, Config
+from vante.config import DIRECT, Config
 from vante.redaction import RedactingFilter
 
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
@@ -96,9 +96,11 @@ class Egress:
     """The egress profile one adapter run takes."""
 
     profile: str
-    """The profile's name: ``direct`` or a proxy profile from the global config."""
+    """The profile name, or the evidence label ``none`` for an offline run."""
     proxy: AnyUrl | None = field(default=None, repr=False)
-    """The proxy, credentials included; `None` for ``direct``. Kept out of the repr."""
+    """The proxy, credentials included. Kept out of the repr."""
+    network: bool = True
+    """Whether the run may send traffic. A proxy profile can itself be named ``none``."""
 
     @property
     def label(self) -> str:
@@ -107,11 +109,6 @@ class Egress:
         For example ``tor (socks5h)``. Never the proxy's host, port or credentials (ADR-0021).
         """
         return self.profile if self.proxy is None else f"{self.profile} ({self.proxy.scheme})"
-
-    @property
-    def network(self) -> bool:
-        """Whether the run may send traffic at all: false only for `NO_EGRESS`."""
-        return self.profile != NO_NETWORK
 
     def redact(self, text: str) -> str:
         """`text`, such as an error message, without the proxy's credentials."""
@@ -124,7 +121,7 @@ class Egress:
         return text
 
 
-NO_EGRESS = Egress(profile=NO_NETWORK)
+NO_EGRESS = Egress(profile="none", network=False)
 """The egress of an adapter whose manifest says it sends no network traffic.
 
 Evidence records it as ``none``. No egress profile, pin or proxy variable concerns it, and its
@@ -295,7 +292,7 @@ class _NoNetworkTransport(httpx.AsyncBaseTransport):
     @override
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError(
-            f"the egress {NO_NETWORK} sends no traffic, so this run can't request "
+            "the egress none sends no traffic, so this run can't request "
             f"{redact_url(str(request.url))}",
             request=request,
         )

@@ -152,6 +152,21 @@ def test_an_adapter_without_network_takes_no_egress_whatever_is_selected_or_pinn
     assert not egress.network
 
 
+def test_a_proxy_named_none_still_routes_network_adapters(tmp_path: Path) -> None:
+    config = load_config(
+        env={
+            "XDG_CONFIG_HOME": str(tmp_path),
+            "VANTE_EGRESS__PROFILE": "none",
+            "VANTE_EGRESS__PROFILES__NONE__URL": "http://proxy.example:3128",
+        }
+    )
+
+    route = resolve_egress(config, "dns")
+    assert route.network
+    assert route.label == "none (http)"
+    assert resolve_egress(config, "email-domain", network=False) == NO_EGRESS
+
+
 def test_no_egress_ignores_proxy_variables_in_the_environment() -> None:
     refuse_environment_proxy(NO_EGRESS, {"HTTPS_PROXY": "http://corp-proxy:3128"})
 
