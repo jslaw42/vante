@@ -216,7 +216,7 @@ The area pinned below the **transcript** on the alternate screen where the analy
 _Avoid_: Status bar, dashboard
 
 **Session summary**:
-The redacted line printed on the normal screen when a session ends: the investigation, the session's tokens across all roles and the counts of the investigation's proposed leads and the project's proposed claims still awaiting the analyst, followed by the path of the **saved transcript**.
+The redacted lines printed on the normal screen when a session ends: the investigation, the session's tokens across all roles and the counts of the investigation's proposed leads and the project's proposed claims still awaiting the analyst, followed by the path of the **saved transcript**.
 _Avoid_: Exit report, brief
 
 ## Agents

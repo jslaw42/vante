@@ -278,8 +278,16 @@ class SavedTranscript:
         )
 
     def _render(self, renderable: RenderableType) -> list[str]:
+        lines = self._capture(renderable, soft_wrap=False)
+        joined = "".join(line.strip() for line in lines)
+        if _redact(joined) != joined:
+            # A secret can straddle a wrapped line, so render this entry unwrapped to redact it.
+            lines = self._capture(renderable, soft_wrap=True)
+        return lines
+
+    def _capture(self, renderable: RenderableType, *, soft_wrap: bool) -> list[str]:
         with self._console.capture() as capture:
-            self._console.print(renderable)
+            self._console.print(renderable, soft_wrap=soft_wrap)
         return [line.rstrip() for line in capture.get().splitlines()]
 
     def _write(self, lines: list[str], *, gap_above: bool = False, gap_below: bool = False) -> None:

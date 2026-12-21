@@ -170,3 +170,26 @@ async def test_a_failed_write_stops_saving_but_never_ends_the_session(
     assert out.count(stopped) == 1
     assert "Auto-approve policy: off" in out
     assert capsys.readouterr().out.splitlines()[1] == stopped
+
+
+@pytest.mark.parametrize("prefix", ["", "x" * 92])
+def test_the_file_redacts_text_it_is_handed_even_across_a_wrapped_line(
+    tmp_path: Path, prefix: str
+) -> None:
+    from rich.text import Text
+
+    from vante.redaction import register_secret
+    from vante.transcript import SavedTranscript
+
+    secret = "sk0123456789abcdef"
+    register_secret("keys.test", secret)
+    path = tmp_path / "transcript.txt"
+    transcript = SavedTranscript(path)
+    transcript.command_output(Text(prefix + secret + " tail"))
+    transcript.notice(Text(f"notice {secret}"))
+
+    text = path.read_text(encoding="utf-8")
+    assert secret not in text
+    assert secret not in text.replace("\n", "")
+    assert text.count("[REDACTED:") == 2
+    assert "tail" in text
