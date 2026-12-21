@@ -418,9 +418,9 @@ def _records(raw: bytes, inputs: Mapping[str, str]) -> Iterator[Record]:
                 "asserts": relation,
                 "confidence": MEDIUM_CONFIDENCE,
                 "rationale": (
-                    f"maigret rated the {profile.site} profile at {profile.url} medium "
-                    "confidence: the page matched a profile marker, but the check can't rule "
-                    "out a page every username gets."
+                    f"The maigret adapter rated the {profile.site} profile at {profile.url} "
+                    "medium confidence. The result does not rule out a generic page shown "
+                    "for any username."
                 ),
             }
     for number, (subject, account) in enumerate(accounts, start=1):

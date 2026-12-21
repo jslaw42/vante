@@ -283,7 +283,9 @@ def test_a_medium_confidence_profile_is_the_same_relation_as_a_claim_at_0_6(
 
     assert claims(records) == {platform: ("e1", url, 0.6) for platform, url in MEDIUM.items()}
     assert all(
-        r.rationale.startswith("maigret rated") for r in records if isinstance(r, ClaimRecord)
+        r.rationale.startswith("The maigret adapter rated")
+        for r in records
+        if isinstance(r, ClaimRecord)
     )
 
 
