@@ -1990,6 +1990,7 @@ class Session:
             awaiting(len(leads), "lead"),
             " · ",
             awaiting(claims, "claim"),
+            " in the project",
         )
 
     async def _refresh_panel(self) -> None:
@@ -2244,8 +2245,8 @@ async def run_session(
             try:
                 await (driver or run_app)(panel, start)
             except BaseException:
-                # The session's own error matters more than a summary that fails too.
-                with suppress(Exception):
+                # The session's own error matters more than a summary that fails or is cancelled.
+                with suppress(BaseException):
                     await print_summary()
                 raise
             await print_summary()

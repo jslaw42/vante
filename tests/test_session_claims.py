@@ -241,7 +241,7 @@ async def test_quitting_prints_a_session_summary_with_proposed_leads_and_project
     await mixed_claims(project)
     await review(project, "/quit\n")
     assert capsys.readouterr().out == (
-        "acme · 0 session tokens · 1 proposed lead · 2 proposed claims\n"
+        "acme · 0 session tokens · 1 proposed lead · 2 proposed claims in the project\n"
     )
 
 
@@ -260,9 +260,11 @@ async def test_the_session_summary_marks_proposals_in_colour_unless_no_color(
     await review(project, "/quit\n")
     out = capsys.readouterr().out
     if no_color:
-        assert out == "acme · 0 session tokens · 1 proposed lead · 2 proposed claims\n"
+        assert (
+            out == "acme · 0 session tokens · 1 proposed lead · 2 proposed claims in the project\n"
+        )
     else:
         assert out == (
             "acme · 0 session tokens · \x1b[33m1 proposed lead\x1b[0m"
-            " · \x1b[33m2 proposed claims\x1b[0m\n"
+            " · \x1b[33m2 proposed claims\x1b[0m in the project\n"
         )

@@ -781,7 +781,7 @@ async def test_quit_and_ctrl_d_with_running_job_ask_first_and_cancel_on_confirm(
     assert len(containers.kills) >= 1
     # The summary reads the backlog after the cancelled lead went back to approved.
     assert capsys.readouterr().out == (
-        "acme · 15 session tokens · 0 proposed leads · 0 proposed claims\n"
+        "acme · 15 session tokens · 0 proposed leads · 0 proposed claims in the project\n"
     )
 
     # WAL is checkpointed and confirmation answers didn't pollute REPL history.
@@ -2568,7 +2568,9 @@ async def test_an_error_after_startup_still_prints_the_redacted_session_summary(
     summary = capsys.readouterr().out
     assert api_key not in summary
     assert summary.startswith("[REDACTED:")
-    assert summary.endswith(" · 0 session tokens · 1 proposed lead · 0 proposed claims\n")
+    assert summary.endswith(
+        " · 0 session tokens · 1 proposed lead · 0 proposed claims in the project\n"
+    )
 
 
 async def test_no_session_summary_when_the_session_never_started(
