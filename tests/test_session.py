@@ -2270,7 +2270,7 @@ async def test_reply_appends_complete_markdown_blocks_once_after_redaction(
 
 
 @pytest.mark.parametrize("end", ["answer", "error", "interrupt"])
-async def test_thinking_lives_only_in_panel(
+async def test_thinking_disappears_from_the_transcript_after_the_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, end: str
 ) -> None:
     monkeypatch.setenv("VANTE_THINKING__LEAD", "medium")

@@ -120,6 +120,10 @@ class ReplyBlock:
             yield output
 
 
+class TurnProgress(Static):
+    """Ephemeral status and reasoning, excluded from retained transcript entries."""
+
+
 class TranscriptView(VerticalScroll, can_focus=False):
     """One reflowable widget per entry, following new output unless the analyst scrolled up."""
 
@@ -128,6 +132,8 @@ class TranscriptView(VerticalScroll, can_focus=False):
 
     def __init__(self) -> None:
         super().__init__()
+        self._progress: TurnProgress | None = None
+        self._has_activity = False
         self.unseen = 0
         self._trimmed = Static(Text("earlier messages trimmed", style="dim"))
 
@@ -167,9 +173,35 @@ class TranscriptView(VerticalScroll, can_focus=False):
         else:
             self._set_unseen(self.unseen + 1)
 
+    def show_progress(self, activity: str, thoughts: str) -> None:
+        """Keep live output at the start of the turn, even as reply blocks arrive."""
+        if self._progress is not None and (
+            not (activity or thoughts) or bool(activity) != self._has_activity
+        ):
+            self._progress.update(Text())
+            self._progress.remove()
+            self._progress = None
+        if not (activity or thoughts):
+            return
+        text = Text(activity)
+        if thoughts:
+            if activity:
+                text.append("\n")
+            text.append(thoughts, style="dim")
+        if self._progress is None:
+            self._has_activity = bool(activity)
+            self._progress = TurnProgress(text)
+            self.mount(self._progress)
+        elif self._progress.content != text:
+            self._progress.update(text)
+
     def _trim(self) -> None:
         """Drop the oldest entries, but never from under a held reading position."""
-        entries = [child for child in self.children if child is not self._trimmed]
+        entries = [
+            child
+            for child in self.children
+            if child is not self._trimmed and not isinstance(child, TurnProgress)
+        ]
         excess = len(entries) - _MOUNTED_ENTRIES
         if excess <= 0:
             return

@@ -276,7 +276,7 @@ The **analyst**'s consent, remembered outside the **project**, that one project 
 _Avoid_: Allowlist, permission, grant
 
 **Thinking**:
-A **model role**'s requested reasoning effort, `off` by default. Reasoning text a **provider** returns is shown in the **bottom panel** for the length of one model call and never stored or sent back.
+A **model role**'s requested reasoning effort, `off` by default. Reasoning text a **provider** returns is shown temporarily in the **transcript** for the length of one model call and never stored or sent back.
 _Avoid_: Reasoning mode, chain of thought, thinking budget
 
 **Connection check**:
