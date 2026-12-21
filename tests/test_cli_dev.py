@@ -73,7 +73,7 @@ def test_dev_run_prints_the_evidence_and_the_new_entities(project: Path) -> None
         "e5  domain  ns1.example.com\n"
         "e6  domain  ns2.example.com\n"
         "Proposed leads:\n"
-        "l2  infra-mapper  proposed  3 new Domains from dns run v2\n"
+        "l2  infra-mapper  proposed  2 new IPs and 3 new Domains from dns run v2\n"
     )
 
 
@@ -94,10 +94,10 @@ def test_dev_run_proposes_one_lead_per_run_for_the_entities_it_created(project: 
     seed_lead, run_lead = leads(project)
     assert seed_lead.subjects == (VanteId(IdKind.ENTITY, 1),)
     assert run_lead.specialist == "infra-mapper"
-    assert run_lead.subjects == tuple(VanteId(IdKind.ENTITY, n) for n in (4, 5, 6))
+    assert run_lead.subjects == tuple(VanteId(IdKind.ENTITY, n) for n in (2, 3, 4, 5, 6))
     assert run_lead.depth == 0
     assert run_lead.proposed_by is Actor.BLACKBOARD
-    assert run_lead.rationale == "3 new Domains from dns run v2"
+    assert run_lead.rationale == "2 new IPs and 3 new Domains from dns run v2"
 
 
 def test_rerunning_the_same_output_proposes_nothing(project: Path) -> None:
@@ -119,7 +119,9 @@ def test_under_passive_a_dev_runs_lead_is_auto_approved(project: Path) -> None:
     result = runner.invoke(app, ["dev", "run", "dns", "e1"])
 
     assert result.exit_code == 0, result.output
-    assert "l2  infra-mapper  approved  3 new Domains from dns run v2\n" in result.output
+    assert (
+        "l2  infra-mapper  approved  2 new IPs and 3 new Domains from dns run v2\n" in result.output
+    )
     assert [lead.state for lead in leads(project)] == [LeadState.APPROVED] * 2
 
 
@@ -198,7 +200,7 @@ def test_without_investigations_it_says_how_to_create_one(project: Path) -> None
         (
             ["whois", "e1"],
             "no adapter named 'whois'; known adapters: "
-            "companies-house, crtsh, dns, email-domain, gleif, holehe, subfinder, web-search",
+            "companies-house, crtsh, dns, email-domain, gleif, holehe, rdap, subfinder, web-search",
         ),
         (["dns", "e99"], "no entity e99"),
         (["dns", "e2"], "the dns adapter accepts domain entities, not email (e2)"),

@@ -62,9 +62,9 @@ def test_dev_specialists_lists_infra_mapper_when_all_adapters_are_runnable(
     assert cells(result.stdout, "infra-mapper") == [
         "infra-mapper",
         "enabled",
-        "domain",
-        "dns, subfinder",
-        "dns, subfinder",
+        "domain, ip",
+        "dns, subfinder, crtsh, rdap",
+        "dns, subfinder, crtsh, rdap",
         "-",
     ]
     assert containers.pulls == []
@@ -81,9 +81,9 @@ def test_dev_specialists_marks_pullable_adapter_as_not_pulled_on_proposing_and_o
     assert cells(result.stdout, "infra-mapper") == [
         "infra-mapper",
         "enabled",
-        "domain",
-        "dns, subfinder (not pulled)",
-        "dns",
+        "domain, ip",
+        "dns, subfinder (not pulled), crtsh, rdap",
+        "dns, crtsh, rdap",
         "-",
     ]
     assert containers.pulls == []

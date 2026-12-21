@@ -1,0 +1,54 @@
+{
+  "rdapConformance": ["rdap_level_0", "icann_rdap_response_profile_1", "redacted"],
+  "objectClassName": "domain",
+  "handle": "D503300001183710118-IDENTITY",
+  "ldhName": "acme-widgets.io",
+  "unicodeName": "acme-widgets.io",
+  "status": ["active"],
+  "events": [
+    {"eventAction": "registration", "eventDate": "2019-03-02T11:20:05Z"},
+    {"eventAction": "expiration", "eventDate": "2027-03-02T11:20:05Z"}
+  ],
+  "nameservers": [
+    {"objectClassName": "nameserver", "ldhName": "ns1.acme-widgets.io"},
+    {"objectClassName": "nameserver", "ldhName": "not a host name"}
+  ],
+  "entities": [
+    {
+      "objectClassName": "entity",
+      "roles": ["registrar"],
+      "vcardArray": ["vcard", [["version", {}, "text", "4.0"], ["fn", {}, "text", "Gandi SAS"]]],
+      "publicIds": [{"type": "IANA Registrar ID", "identifier": "81"}]
+    },
+    {
+      "objectClassName": "entity",
+      "handle": "C123456-IDENTITY",
+      "roles": ["registrant", "administrative"],
+      "vcardArray": [
+        "vcard",
+        [
+          ["version", {}, "text", "4.0"],
+          ["fn", {}, "text", "Jane Doe"],
+          ["org", {}, "text", "Acme Widgets Ltd"],
+          ["kind", {}, "text", "individual"],
+          ["adr", {"cc": "GB"}, "text", ["", "", "1 Example Street", "London", "", "EC1A 1AA", "GB"]],
+          ["email", {}, "text", "Jane.Doe@Acme-Widgets.io"],
+          ["tel", {"type": ["voice"]}, "uri", "tel:+44.2079460000;ext=12"],
+          ["tel", {"type": ["fax"]}, "uri", "tel:+44.2079460001"]
+        ]
+      ]
+    },
+    {
+      "objectClassName": "entity",
+      "roles": ["billing"],
+      "vcardArray": ["vcard", [["version", {}, "text", "4.0"], ["fn", {}, "text", "Billing Person"]]]
+    }
+  ],
+  "redacted": [
+    {
+      "name": {"type": "Registrant Fax"},
+      "method": "removal",
+      "reason": {"type": "Server policy"}
+    }
+  ]
+}

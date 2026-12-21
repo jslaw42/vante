@@ -149,7 +149,7 @@ async def test_dispatcher_runs_approved_lead_finishes_atomically_and_proposes_fo
         assert finished.lead.result_summary == "Mapped example.com."
         assert len(finished.lead.runs) == 2
 
-        # Blackboard proposed one follow-up lead for the newly discovered domains, auto-approved.
+        # The blackboard grouped the new domains and IPs in one auto-approved lead.
         assert len(finished.proposals) == 1
         followup = finished.proposals[0]
         assert followup.specialist == "infra-mapper"
@@ -157,6 +157,8 @@ async def test_dispatcher_runs_approved_lead_finishes_atomically_and_proposes_fo
         assert followup.state is LeadState.APPROVED
         followup_values = sorted([(await store.get_entity(eid)).value for eid in followup.subjects])
         assert followup_values == [
+            "192.0.2.1",
+            "2001:db8::1",
             "mail.example.com",
             "ns1.example.com",
             "ns2.example.com",

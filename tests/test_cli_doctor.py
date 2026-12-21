@@ -108,7 +108,7 @@ def test_doctor_says_what_can_run_section_by_section_and_exits_0(
         "✓ dns can run",
         "✓ subfinder can run",
         "Specialists",
-        "✓ infra-mapper enabled (adapters: dns, subfinder)",
+        "✓ infra-mapper enabled (adapters: dns, subfinder, crtsh, rdap)",
         "Everything selected can run.",
     ):
         assert line in shown, line
@@ -532,7 +532,8 @@ def test_doctor_reports_disabled_container_only_specialist_when_runtime_is_unava
     shown = lines(result.stdout)
     assert "Specialists" in shown
     assert (
-        f"! infra-mapper enabled (adapters: dns; unavailable: subfinder: {expected_reason})"
+        "! infra-mapper enabled (adapters: dns, crtsh, rdap; "
+        f"unavailable: subfinder: {expected_reason})"
     ) in shown
     assert (
         "! sub-only disabled, proposes nothing: no runnable or pullable adapters "
@@ -551,7 +552,7 @@ def test_doctor_reports_container_only_specialist_enabled_when_runtime_is_runnin
     assert result.exit_code == 0, result.output
     shown = lines(result.stdout)
     assert "Specialists" in shown
-    assert "✓ infra-mapper enabled (adapters: dns, subfinder)" in shown
+    assert "✓ infra-mapper enabled (adapters: dns, subfinder, crtsh, rdap)" in shown
     assert "✓ sub-only enabled (adapters: subfinder)" in shown
     assert "Everything selected can run." in shown
 
@@ -571,7 +572,7 @@ def test_doctor_honors_project_specialists_config_and_fails_on_unknown_specialis
 
     assert ok.exit_code == 0, ok.output
     shown = lines(ok.stdout)
-    assert "✓ infra-mapper enabled (adapters: dns, subfinder)" in shown
+    assert "✓ infra-mapper enabled (adapters: dns, subfinder, crtsh, rdap)" in shown
     assert (
         f"- sub-only disabled: not selected by specialists in project config {project_toml}"
     ) in shown

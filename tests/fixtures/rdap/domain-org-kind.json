@@ -1,0 +1,22 @@
+{
+  "objectClassName": "domain",
+  "ldhName": "example.net",
+  "events": [{"eventAction": "registration", "eventDate": "1995-03-14T05:00:00Z"}],
+  "entities": [
+    {
+      "objectClassName": "entity",
+      "roles": ["registrant"],
+      "vcardArray": [
+        "vcard",
+        [
+          ["version", {}, "text", "4.0"],
+          ["fn", {}, "text", "Example Networks Inc."],
+          ["org", {}, "text", "Example Networks Inc."],
+          ["kind", {}, "text", "org"],
+          ["email", {}, "text", "REDACTED FOR PRIVACY"],
+          ["tel", {"type": "voice"}, "uri", "tel:Redacted"]
+        ]
+      ]
+    }
+  ]
+}
