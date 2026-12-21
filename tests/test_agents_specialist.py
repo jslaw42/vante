@@ -52,7 +52,7 @@ from vante.schema import (
     RelationType,
     VanteId,
 )
-from vante.specialists import Specialist, specialist_capabilities
+from vante.specialists import Specialist, SpecialistCapabilities, specialist_capabilities
 from vante.store import Actor, AnalystInput, Lead, LeadState, Store
 
 E1 = VanteId.parse("e1")
@@ -92,6 +92,13 @@ def fixture_registry() -> Registry:
         adapters_dir=REGISTRY_FIXTURES / "adapters",
         lock=REGISTRY_FIXTURES / "images.lock",
     )
+
+
+async def mapper_capabilities(
+    config: Config, reg: Registry, containers: FakeContainerCli
+) -> SpecialistCapabilities:
+    caps = await specialist_capabilities(config, reg, containers)
+    return next(c for c in caps if c.specialist.name == "infra-mapper")
 
 
 def dns_transport() -> httpx.MockTransport:
@@ -165,7 +172,7 @@ async def test_specialist_runs_dns_and_subfinder_queries_graph_and_finishes_with
     reg = fixture_registry()
     containers = FakeContainerCli(stdout=FOUND_WWW)
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
-    [caps] = await specialist_capabilities(config, reg, containers)
+    caps = await mapper_capabilities(config, reg, containers)
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
@@ -297,7 +304,7 @@ async def test_run_adapter_refuses_out_of_allowlist_and_pullable_adapters_back_t
     # subfinder image is missing locally -> pullable, NOT on starting_allowlist outside a session.
     containers = FakeContainerCli(stdout=FOUND_WWW, missing_images={SUBFINDER_IMAGE})
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
-    [caps] = await specialist_capabilities(config, reg, containers)
+    caps = await mapper_capabilities(config, reg, containers)
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
@@ -344,7 +351,7 @@ async def test_run_adapter_refuses_entities_outside_subjects_including_newly_fou
     reg = fixture_registry()
     containers = FakeContainerCli(stdout=FOUND_WWW)
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
-    [caps] = await specialist_capabilities(config, reg, containers)
+    caps = await mapper_capabilities(config, reg, containers)
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
@@ -414,7 +421,7 @@ async def test_run_adapter_skips_subjects_of_unsupported_type_and_names_them(
         config = load_config(
             project_dir=project, investigation_dir=project / "investigations" / "acme"
         )
-        [caps] = await specialist_capabilities(config, reg, containers)
+        caps = await mapper_capabilities(config, reg, containers)
 
         async with open_checkpointer(project) as checkpointer:
             outcome = await run_specialist(
@@ -522,7 +529,7 @@ async def test_run_adapter_reports_completed_failed_and_unattempted_subjects(
     )
     reg = Registry(adapters={**fixture_registry().adapters, "dns": adapter})
     containers = FakeContainerCli()
-    [caps] = await specialist_capabilities(config, reg, containers)
+    caps = await mapper_capabilities(config, reg, containers)
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         subjects = [E1]
         async with store.write() as tx:
@@ -591,7 +598,7 @@ async def test_adapter_failure_redacts_secrets_and_giving_up_fails_lead(
         stderr=f"fatal: bad token {sentinel_value}\n".encode(),
         exit_status=2,
     )
-    [caps] = await specialist_capabilities(config, reg, containers)
+    caps = await mapper_capabilities(config, reg, containers)
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
@@ -635,7 +642,7 @@ async def test_interrupted_thread_resumes_from_newest_checkpoint_without_danglin
     reg = fixture_registry()
     hanging_containers = FakeContainerCli(stdout=FOUND_WWW, hangs=True)
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
-    [caps] = await specialist_capabilities(config, reg, hanging_containers)
+    caps = await mapper_capabilities(config, reg, hanging_containers)
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
@@ -678,7 +685,7 @@ async def test_interrupted_thread_resumes_from_newest_checkpoint_without_danglin
         )
         install_model(monkeypatch, lambda *_: second_model)
         healthy_containers = FakeContainerCli(stdout=FOUND_WWW)
-        [caps2] = await specialist_capabilities(config, reg, healthy_containers)
+        caps2 = await mapper_capabilities(config, reg, healthy_containers)
 
         outcome = await run_specialist(
             project=project,
@@ -734,7 +741,7 @@ async def test_usage_records_configured_and_returned_model_and_unknown_counts(
     reg = fixture_registry()
     containers = FakeContainerCli(stdout=FOUND_WWW)
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
-    [caps] = await specialist_capabilities(config, reg, containers)
+    caps = await mapper_capabilities(config, reg, containers)
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
@@ -769,7 +776,6 @@ async def _run_with(
     reg = fixture_registry()
     containers = FakeContainerCli(stdout=FOUND_WWW)
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
-    specialists = None
     if max_steps is not None:
         specialists = {
             "infra-mapper": Specialist(
@@ -781,7 +787,9 @@ async def _run_with(
                 prompt="Short leash.",
             )
         }
-    [caps] = await specialist_capabilities(config, reg, containers, specialists=specialists)
+        [caps] = await specialist_capabilities(config, reg, containers, specialists=specialists)
+    else:
+        caps = await mapper_capabilities(config, reg, containers)
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
         outcome = await run_specialist(
@@ -933,7 +941,7 @@ async def test_interrupted_corrective_turn_resumes_with_the_rejected_reply_answe
     reg = fixture_registry()
     containers = FakeContainerCli(stdout=FOUND_WWW)
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
-    [caps] = await specialist_capabilities(config, reg, containers)
+    caps = await mapper_capabilities(config, reg, containers)
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
@@ -1040,7 +1048,7 @@ async def _run_against(
     reg = fixture_registry()
     containers = FakeContainerCli(stdout=FOUND_WWW)
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
-    [caps] = await specialist_capabilities(config, reg, containers)
+    caps = await mapper_capabilities(config, reg, containers)
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
         outcome = await run_specialist(
@@ -1239,7 +1247,7 @@ async def test_a_rate_limited_adapter_is_cut_off_for_the_rest_of_the_lead_and_th
     reg = limited_dns(batch=True)
     containers = FakeContainerCli(stdout=FOUND_WWW)
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
-    [caps] = await specialist_capabilities(config, reg, containers)
+    caps = await mapper_capabilities(config, reg, containers)
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         b, a = await add_domains(store, "b.example.com", "a.example.com")
         lead = await create_running_lead(store, subjects=[E1, b, a])
@@ -1298,7 +1306,7 @@ async def test_a_rate_limit_stops_a_one_subject_adapter_before_the_next_subject(
     attempted: list[str] = []
     reg = limited_dns(batch=False)
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
-    [caps] = await specialist_capabilities(config, reg, FakeContainerCli())
+    caps = await mapper_capabilities(config, reg, FakeContainerCli())
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         [a] = await add_domains(store, "a.example.com")
         lead = await create_running_lead(store, subjects=[a, E1])
@@ -1339,7 +1347,7 @@ async def test_a_resumed_lead_remembers_which_adapters_were_rate_limited(
     attempted: list[str] = []
     reg = limited_dns(batch=True)
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
-    [caps] = await specialist_capabilities(config, reg, FakeContainerCli())
+    caps = await mapper_capabilities(config, reg, FakeContainerCli())
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         [a] = await add_domains(store, "a.example.com")
         lead = await create_running_lead(store, subjects=[a, E1])
@@ -1381,3 +1389,57 @@ async def test_a_resumed_lead_remembers_which_adapters_were_rate_limited(
     [refused] = tool_results(fake)
     assert refused.status == "error"
     assert f"reported {a} rate limited in {earlier.summary.evidence}" in str(refused.content)
+
+
+async def test_username_hunter_runs_both_adapters_on_the_subject(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VANTE_SEARCH__URL", "https://search.example")
+    project = await init_project(tmp_path / "case")
+    await new_investigation(project, "acme", ["username:blue"])
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(ScriptedCall("run_adapter", {"name": name, "entity_ids": ["e1"]}),)
+            )
+            for name in ("maigret", "web-search")
+        ]
+        + [ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Checked e1."}),))]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    reg = fixture_registry()
+    containers = FakeContainerCli(
+        stdout=jsonl(
+            HeaderRecord(
+                contract_version="1.2", adapter=AdapterInfo(name="maigret", version="0.6.7")
+            )
+        )
+    )
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    caps = await specialist_capabilities(config, reg, containers)
+    hunter = next(c for c in caps if c.specialist.name == "username-hunter")
+
+    def search(request: httpx.Request) -> httpx.Response:
+        assert request.url.params["q"] == '"blue"'
+        return httpx.Response(200, json={"results": []})
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_running_lead(store, specialist="username-hunter")
+        outcome = await run_specialist(
+            project=project,
+            store=store,
+            lead=lead,
+            capabilities=hunter,
+            config=config,
+            checkpointer=checkpointer,
+            registry=reg,
+            containers=containers,
+            transport=httpx.MockTransport(search),
+        )
+        assert outcome.succeeded
+        assert outcome.report == "Checked e1."
+        assert len((await store.get_lead(lead.id)).runs) == 2
+    replies = [
+        json.loads(str(m.content)) for m in fake.calls[-1].messages if isinstance(m, ToolMessage)
+    ]
+    assert [reply["adapter"] for reply in replies] == ["maigret", "web-search"]

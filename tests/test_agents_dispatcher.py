@@ -13,6 +13,7 @@ import httpx
 import pytest
 from fake_containers import FakeContainerCli, jsonl
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_registry import active_subfinder_registry
 from fake_scope import per_host_reader
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from test_adapters_dns import RESOLVER, replay_fixtures
@@ -1144,17 +1145,6 @@ async def test_finishing_lead_cannot_propose_a_specialist_declined_while_it_ran(
         assert [(p.specialist, p.state) for p in finished.proposals] == [
             ("dns-only", LeadState.APPROVED)
         ]
-
-
-def active_subfinder_registry(tmp_path: Path) -> Registry:
-    """The fixture registry, but with subfinder active instead of passive."""
-    adapters_dir = tmp_path / "active-adapters"
-    (adapters_dir / "subfinder").mkdir(parents=True)
-    manifest = (REGISTRY_FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
-    (adapters_dir / "subfinder" / "manifest.toml").write_text(
-        manifest.replace('scope = "passive"', 'scope = "active"')
-    )
-    return load_registry(adapters_dir=adapters_dir, lock=REGISTRY_FIXTURES / "images.lock")
 
 
 def allow_active(project: Path, allowed: bool) -> None:

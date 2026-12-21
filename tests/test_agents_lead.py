@@ -13,6 +13,7 @@ from fake_containers import FakeContainerCli
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn, graph_result
 from fake_provider import FakeEndpoint, Reply, Status
 from fake_provider import ToolCall as ProviderToolCall
+from fake_registry import active_subfinder_registry
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
 from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import (
@@ -2052,17 +2053,6 @@ async def test_with_thinking_off_returned_reasoning_is_neither_shown_nor_saved(
     assert "".join(shown) == "Answer"
     assert "reasoning_effort" not in endpoint.bodies()[0]
     assert b"private" not in (project / CHECKPOINTS_NAME).read_bytes()
-
-
-def active_subfinder_registry(tmp_path: Path) -> Registry:
-    """The fixture registry, but with subfinder active instead of passive."""
-    adapters_dir = tmp_path / "active-adapters"
-    (adapters_dir / "subfinder").mkdir(parents=True)
-    manifest = (REGISTRY_FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
-    (adapters_dir / "subfinder" / "manifest.toml").write_text(
-        manifest.replace('scope = "passive"', 'scope = "active"')
-    )
-    return load_registry(adapters_dir=adapters_dir, lock=REGISTRY_FIXTURES / "images.lock")
 
 
 @pytest.mark.parametrize("allow_active", [False, True])

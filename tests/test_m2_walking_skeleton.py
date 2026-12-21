@@ -215,7 +215,7 @@ def test_the_m2_walking_skeleton_under_a_proxy_profile_goes_through_the_egress_f
     document = json.loads(exported)
 
     assert sorted(containers.pulls) == [FORWARDER, SUBFINDER]
-    assert pulled.endswith("2 images, 200.0 MB in total\n")
+    assert pulled.endswith("3 images, 300.0 MB in total\n")
     [container_run] = containers.runs
     token = container_run.args[container_run.args.index("--name") + 1].removeprefix("vante-")
     network = f"vante-egress-{token}"

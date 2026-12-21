@@ -15,12 +15,12 @@ from typing import Any, override
 import pytest
 from fake_containers import FakeContainerCli
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_registry import active_subfinder_registry
 from fake_terminal import PanelOutput, Script
 from langchain_core.messages import ToolMessage
 from rich.console import Console
 from test_session import (
     FOUND_WWW,
-    active_subfinder_registry,
     dns_transport,
     environment,
     fixture_registry,

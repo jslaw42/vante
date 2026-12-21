@@ -1,0 +1,14 @@
+# A pinned container adapter for usernames.
+accepts = ["username"]
+produces = ["platform", "account"]
+scope = "passive"
+batch = true
+timeout = 900
+proxy = true
+required_keys = []
+
+[resources]
+memory = "1g"
+cpus = 1
+pids = 256
+tmpfs_size = "64m"

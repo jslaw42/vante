@@ -47,7 +47,7 @@ def write_specialist(tmp_path: Path, filename: str, content: str) -> Path:
 def test_builtin_infra_mapper_loads_with_expected_metadata_and_prompt() -> None:
     specialists = bundled_specialists(bundled_registry())
 
-    assert list(specialists) == ["infra-mapper"]
+    assert list(specialists) == ["infra-mapper", "username-hunter"]
     mapper = specialists["infra-mapper"]
     assert mapper.name == "infra-mapper"
     assert mapper.description

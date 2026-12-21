@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 from fake_containers import FakeContainerCli
+from fake_registry import KNOWN_ADAPTERS
 from test_adapters_dns import RESOLVER, replay_fixtures
 from test_container_runner import FOUND_WWW
 from typer.testing import CliRunner
@@ -197,8 +198,7 @@ def test_without_investigations_it_says_how_to_create_one(project: Path) -> None
     [
         (
             ["whois", "e1"],
-            "no adapter named 'whois'; known adapters: "
-            "companies-house, crtsh, dns, email-domain, gleif, holehe, subfinder, web-search",
+            f"no adapter named 'whois'; known adapters: {KNOWN_ADAPTERS}",
         ),
         (["dns", "e99"], "no entity e99"),
         (["dns", "e2"], "the dns adapter accepts domain entities, not email (e2)"),

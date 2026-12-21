@@ -48,6 +48,7 @@ def test_the_wheel_ships_each_manifest_and_nothing_else_from_adapters(wheel: Pat
 
     assert shipped == [
         "vante/_adapters/holehe/manifest.toml",
+        "vante/_adapters/maigret/manifest.toml",
         "vante/_adapters/subfinder/manifest.toml",
     ]
 
@@ -73,7 +74,8 @@ def test_the_installed_wheel_lists_its_container_adapters(wheel: Path, tmp_path:
         "[('companies-house', 'native', True), ('crtsh', 'native', True), "
         "('dns', 'native', True), ('email-domain', 'native', True), "
         "('gleif', 'native', True), "
-        "('holehe', 'container', False), ('subfinder', 'container', True), "
+        "('holehe', 'container', False), ('maigret', 'container', True), "
+        "('subfinder', 'container', True), "
         "('web-search', 'native', True)]\n"
         "2.6.7\n"
     )
@@ -114,7 +116,7 @@ def test_the_wheel_ships_the_builtin_specialist_files(wheel: Path) -> None:
             if n.startswith("vante/specialists/") and n.endswith(".md")
         )
 
-    assert shipped == ["vante/specialists/infra-mapper.md"]
+    assert shipped == ["vante/specialists/infra-mapper.md", "vante/specialists/username-hunter.md"]
 
 
 def test_the_installed_wheel_loads_its_builtin_specialists(wheel: Path, tmp_path: Path) -> None:
@@ -135,4 +137,7 @@ def test_the_installed_wheel_loads_its_builtin_specialists(wheel: Path, tmp_path
         check=True,
     ).stdout
 
-    assert loaded == "[('infra-mapper', ['domain'], ('dns', 'subfinder'))]\n"
+    assert loaded == (
+        "[('infra-mapper', ['domain'], ('dns', 'subfinder')), "
+        "('username-hunter', ['username'], ('maigret', 'web-search'))]\n"
+    )
