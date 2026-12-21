@@ -637,6 +637,29 @@ async def test_wrapped_rows_line_up_with_the_text_after_the_prompt() -> None:
         ]
 
 
+@pytest.mark.parametrize(
+    ("draft", "shown"),
+    [
+        ("page one\x0cpage two\x07 end", ["❯ page one page two", "  end"]),
+        ("a\tb\tc\td\te\tf\tg\th\ti\tj", ["❯ a b c d e f g h i", "  j"]),
+        ("aaaaaaaaa bbbbbb.  Next one", ["❯ aaaaaaaaa bbbbbb.", "  Next one"]),
+        ("x" * 17, ["❯ " + "x" * 17]),
+    ],
+    ids=["control characters", "tabs", "two spaces at a wrap", "a full last row"],
+)
+async def test_unusual_drafts_stay_aligned_and_arrive_unchanged(
+    draft: str, shown: list[str]
+) -> None:
+    app = panel()
+    async with app.run_test(size=(20, 30)) as pilot, asyncio.timeout(5):
+        reading = asyncio.create_task(app.read())
+        app.post_message(events.Paste(draft))
+        await pilot.pause()
+        assert rows(app, "editor").split("\n") == ["", *shown, ""]
+        await pilot.press("enter")
+        assert await reading == draft
+
+
 async def test_the_cursor_stays_visible_everywhere_in_a_wrapped_draft() -> None:
     draft = "ab  cd" + " " * 25 + "日本語" * 5 + " end "
     app = panel()
@@ -685,9 +708,9 @@ async def test_a_blank_row_separates_the_transcript_from_the_input() -> None:
         assert view.entries[-1].region.bottom == editor.region.y - 1
         await pilot.press("pageup")
         assert view.region.bottom == editor.region.y - 1
-        await pilot.resize_terminal(40, 7)
+        await pilot.resize_terminal(40, 6)
         await pilot.pause()
-        assert view.region.bottom == editor.region.y
+        assert view.region.bottom == editor.region.y - 1
         app.pause()
         assert await reading is None
 

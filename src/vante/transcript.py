@@ -25,8 +25,8 @@ from textual.widgets import Static
 
 from vante.redaction import process_redactor
 
-# What the analyst types or sent, and the marks in front of it.
-INPUT_MARK = "#969696"
+# The marks in front of the input and the analyst's messages, and the input's placeholder.
+INPUT_GRAY = "#969696"
 _REPLY_MARK = Style(color="#888888")
 _ANALYST_PREFIX = "› "
 _REPLY_PREFIX = "• "
@@ -118,7 +118,7 @@ class AnalystMessage:
         width = max(1, options.max_width - len(_ANALYST_PREFIX))
         for index, row in enumerate(self.message.wrap(console, width)):
             prefix = " " * len(_ANALYST_PREFIX) if index else _ANALYST_PREFIX
-            yield Text.assemble((prefix, INPUT_MARK), row)
+            yield Text.assemble((prefix, INPUT_GRAY), row)
 
 
 @dataclass
@@ -281,13 +281,13 @@ class TranscriptView(VerticalScroll, can_focus=False):
         return True
 
     def notice(self, line: RenderableType) -> None:
-        self._append(Static(line, markup=False, classes="info"))
+        self._append(Static(line, markup=False, classes="notice"))
 
     def command_output(self, renderable: RenderableType) -> None:
         self._append(Static(renderable, markup=False))
 
     def turn_timing(self, line: RenderableType) -> None:
-        entry = Static(line, markup=False, classes="info")
+        entry = Static(line, markup=False, classes="notice")
         # A margin rather than a blank row collapses against the entry above it.
         entry.styles.margin = (1, 0, 0, 0)
         self._append(entry)

@@ -23,7 +23,7 @@ from textual.screen import Screen
 from textual.widgets import Static
 
 from vante.progress import JobProgress
-from vante.transcript import INPUT_MARK, TranscriptSearch, TranscriptView
+from vante.transcript import INPUT_GRAY, TranscriptSearch, TranscriptView
 
 _FOOTER_ROWS = 2
 # Keeps the summary column steady while Tab scrolls, without one long entry pushing it away.
@@ -32,6 +32,7 @@ _COMPLETION_WIDTH = 24
 _PROMPT = "❯ "
 _SEARCH_PROMPT = "find: "
 _PLACEHOLDER = "Ask about this investigation, or type / for commands"
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _CURSOR = Style(color="#2c2c2c", bgcolor="#acb1aa")
 
 _SHORTCUTS = (
@@ -58,20 +59,20 @@ def format_tokens(count: int) -> str:
 def _wrap(text: str, width: int) -> list[str]:
     """Break `text` into rows between words, keeping every character so a cursor can sit on it.
 
-    Words leave the last column free, so the space or cursor after a full row stays on it.
+    Words leave the last column free for the space or cursor after them. Only further spaces
+    make a row longer than `width`.
     """
     rows = [""]
-    for word, spaces in re.findall(r"(\S*)(\s*)", text):
-        if rows[-1] and cell_len(rows[-1] + word) >= width:
+    for part in re.findall(r"\S+|\s+", text):
+        if part.isspace():
+            rows[-1] += part
+            continue
+        if rows[-1] and cell_len(rows[-1] + part) >= width:
             rows.append("")
-        if cell_len(word) >= width:
-            rows[-1:] = chop_cells(word, max(1, width - 1))
+        if cell_len(part) >= width:
+            rows[-1:] = chop_cells(part, max(1, width - 1))
         else:
-            rows[-1] += word
-        for space in spaces:
-            if cell_len(rows[-1]) >= width:
-                rows.append("")
-            rows[-1] += space
+            rows[-1] += part
     return rows
 
 
@@ -85,10 +86,9 @@ class SessionApp(App[None], inherit_bindings=False):
     CSS = """
     Screen { background: ansi_default; color: ansi_default; }
     TranscriptView { height: 1fr; margin-bottom: 1; scrollbar-size: 1 1; }
-    TranscriptView.compact { margin-bottom: 0; }
     .analyst { background: #363636; color: #ffffff; padding: 1 0; }
     .reply { color: #ffffff; }
-    .info { color: #888888; }
+    .notice { color: #888888; }
     #editor {
         text-wrap: nowrap; text-overflow: fold;
         background: #2c2c2c; color: #ffffff;
@@ -261,7 +261,6 @@ class SessionApp(App[None], inherit_bindings=False):
         editor.set_class(bool(self._question), "question")
         editor.set_class(self.no_color, "no-color")
         editor.set_class(self._compact, "compact")
-        self.transcript.set_class(self._compact, "compact")
         line = self._input_line()
         self._show("editor", line if visible else Text())
         self._show("completions", self._completions(line) if visible else Text())
@@ -276,7 +275,7 @@ class SessionApp(App[None], inherit_bindings=False):
 
     @property
     def _compact(self) -> bool:
-        """Short terminals drop the blank rows or rules around the input to save rows."""
+        """Short terminals drop the input's padding or rules to save rows."""
         return self.size.height < 8
 
     def _input_line(self) -> Text:
@@ -292,23 +291,28 @@ class SessionApp(App[None], inherit_bindings=False):
             buf, prompt = self._query, _SEARCH_PROMPT
         else:
             buf, prompt = self._editor, _PROMPT
-        mark = f"bold {INPUT_MARK}"
+        mark = f"bold {INPUT_GRAY}"
         width = max(2, self.size.width - len(prompt))
         if buf is self._editor and not buf.text:
-            hint = Text(_PLACEHOLDER, "dim" if self.no_color else INPUT_MARK)
+            hint = Text(_PLACEHOLDER, "dim" if self.no_color else INPUT_GRAY)
             hint.truncate(width, overflow="ellipsis")
             hint.stylize(cursor_style, 0, 1)
             return Text.assemble((prompt, mark), hint)
-        rows = [Text(row) for row in _wrap(buf.text + " ", width)]
+        # One space per control character, tabs included, keeps the cursor's offset.
+        wrapped = _wrap(_CONTROL.sub(" ", buf.text) + " ", width)
         cursor, cursor_row = buf.cursor_position, 0
-        while cursor >= len(rows[cursor_row]):
-            cursor -= len(rows[cursor_row])
+        while cursor >= len(wrapped[cursor_row]):
+            cursor -= len(wrapped[cursor_row])
             cursor_row += 1
-        rows[cursor_row].stylize(cursor_style, cursor, cursor + 1)
-        rows = [
-            Text.assemble((" " * len(prompt) if index else prompt, mark), row)
-            for index, row in enumerate(rows)
-        ]
+        rows: list[Text] = []
+        for index, content in enumerate(wrapped):
+            row = Text(content)
+            row.truncate(width, overflow="crop")
+            if index == cursor_row:
+                # On spaces past the edge, the cursor waits in the last column.
+                column = min(cursor, len(row) - 1)
+                row.stylize(cursor_style, column, column + 1)
+            rows.append(Text.assemble((" " * len(prompt) if index else prompt, mark), row))
         # Keep the cursor in view even when a paste exceeds half the screen.
         height = max(1, self.size.height // 2 - (0 if self._compact else 2))
         first = max(0, cursor_row - height + 1)
