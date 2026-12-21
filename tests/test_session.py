@@ -1760,7 +1760,7 @@ async def test_auto_approved_lead_asks_before_pulling_and_runs_without_recording
     )
     assert "subfinder's image isn't pulled (≈34.5 MB). Pull it now? [Y/n]" in output.text
     if answer == "no":
-        assert states == [("dns",), ("dns", "subfinder")]
+        assert states == [("dns", "crtsh", "rdap"), ("dns", "subfinder", "crtsh", "rdap")]
         assert not cli.pulls
         assert not cli.runs
     else:

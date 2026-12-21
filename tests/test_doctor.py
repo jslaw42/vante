@@ -90,6 +90,7 @@ async def test_with_a_working_docker_every_pinned_adapter_can_run_direct(
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
         "crtsh": Status.OK,
+        "rdap": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
@@ -620,6 +621,7 @@ async def test_a_proxy_profile_is_checked_from_the_host_and_through_the_egress_f
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
         "crtsh": Status.OK,
+        "rdap": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
@@ -742,6 +744,7 @@ async def test_a_profile_only_native_adapters_use_only_warns_when_containers_can
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
         "crtsh": Status.OK,
+        "rdap": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
@@ -765,6 +768,7 @@ async def test_a_missing_forwarder_doesnt_fail_a_profile_no_container_adapter_us
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
         "crtsh": Status.OK,
+        "rdap": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
@@ -785,6 +789,7 @@ async def test_a_selected_profile_no_adapter_runs_under_only_warns_when_it_doesn
         "dns": "direct",
         "companies-house": "direct",
         "crtsh": "direct",
+        "rdap": "direct",
     }
     data["egress"]["adapters"] = {adapter.name: "direct" for adapter in pinned if adapter.network}
 
@@ -1080,6 +1085,7 @@ async def test_doctor_fails_when_llm_egress_proxy_is_unreachable(
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
         "crtsh": Status.OK,
+        "rdap": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
@@ -1107,6 +1113,7 @@ async def test_doctor_fails_direct_llm_egress_when_https_proxy_env_is_set_even_f
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
         "crtsh": Status.OK,
+        "rdap": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
@@ -1185,7 +1192,11 @@ async def test_doctor_reports_enabled_specialists_without_extra_docker_calls(
     )
 
     assert report.specialists == (
-        Check(name="infra-mapper", status=Status.OK, detail="enabled (adapters: dns, subfinder)"),
+        Check(
+            name="infra-mapper",
+            status=Status.OK,
+            detail="enabled (adapters: dns, subfinder, crtsh, rdap)",
+        ),
         Check(name="sub-only", status=Status.OK, detail="enabled (adapters: subfinder)"),
     )
     assert report.ok
@@ -1238,7 +1249,10 @@ async def test_doctor_reports_disabled_container_only_specialist_when_runtime_is
     )
     mapper = check(report.specialists, "infra-mapper")
     assert mapper.status is Status.WARNING
-    assert mapper.detail == f"enabled (adapters: dns; unavailable: subfinder: {expected_reason})"
+    assert (
+        mapper.detail
+        == f"enabled (adapters: dns, crtsh, rdap; unavailable: subfinder: {expected_reason})"
+    )
     assert not report.ok
     assert sum(1 for call in containers.log if call[0] == "info") == expected_info_calls
     assert containers.inspected == []
@@ -1263,7 +1277,7 @@ async def test_doctor_reports_pullable_container_only_specialist_as_enabled_not_
     assert check(report.specialists, "infra-mapper") == Check(
         name="infra-mapper",
         status=Status.WARNING,
-        detail="enabled (adapters: dns, subfinder (not pulled))",
+        detail="enabled (adapters: dns, subfinder (not pulled), crtsh, rdap)",
     )
 
 
@@ -1306,7 +1320,9 @@ async def test_doctor_marks_config_deselected_specialist_skipped_without_failing
     )
 
     assert check(report.specialists, "infra-mapper") == Check(
-        name="infra-mapper", status=Status.OK, detail="enabled (adapters: dns, subfinder)"
+        name="infra-mapper",
+        status=Status.OK,
+        detail="enabled (adapters: dns, subfinder, crtsh, rdap)",
     )
     assert check(report.specialists, "sub-only") == Check(
         name="sub-only",

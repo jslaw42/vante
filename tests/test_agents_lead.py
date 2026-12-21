@@ -304,9 +304,11 @@ async def test_propose_lead_returns_tool_errors_for_invalid_specialist_or_subjec
 ) -> None:
     async with await Store.open(project) as store:
         async with store.write() as tx:
-            ev = await tx.record_evidence(AnalystInput(investigation="acme", description="add ip"))
-            ip_entity = await tx.upsert_entity(
-                Entity(type=EntityType.IP, value="192.0.2.10"), evidence=ev
+            ev = await tx.record_evidence(
+                AnalystInput(investigation="acme", description="add email")
+            )
+            email_entity = await tx.upsert_entity(
+                Entity(type=EntityType.EMAIL, value="user@example.com"), evidence=ev
             )
 
         fake = ScriptedChatModel(
@@ -325,7 +327,7 @@ async def test_propose_lead_returns_tool_errors_for_invalid_specialist_or_subjec
                             "propose_lead",
                             {
                                 "specialist": "infra-mapper",
-                                "subjects": [str(ip_entity.id)],
+                                "subjects": [str(email_entity.id)],
                                 "rationale": "wrong type",
                             },
                         ),
@@ -365,7 +367,7 @@ async def test_propose_lead_returns_tool_errors_for_invalid_specialist_or_subjec
     tool_msgs = [m for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
     assert len(tool_msgs) == 3
     assert "unknown-spec" in str(tool_msgs[0].content)
-    assert "ip" in str(tool_msgs[1].content).lower()
+    assert "email" in str(tool_msgs[1].content).lower()
     assert "e999" in str(tool_msgs[2].content)
 
 

@@ -50,8 +50,8 @@ def test_builtin_infra_mapper_loads_with_expected_metadata_and_prompt() -> None:
     mapper = specialists["infra-mapper"]
     assert mapper.name == "infra-mapper"
     assert mapper.description
-    assert mapper.accepts == frozenset({EntityType.DOMAIN})
-    assert mapper.adapters == ("dns", "subfinder")
+    assert mapper.accepts == frozenset({EntityType.DOMAIN, EntityType.IP})
+    assert mapper.adapters == ("dns", "subfinder", "crtsh", "rdap")
     assert mapper.model is None
     assert mapper.max_steps == DEFAULT_MAX_STEPS == 20
     prompt_lower = mapper.prompt.lower()

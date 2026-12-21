@@ -102,19 +102,25 @@ async def test_all_adapters_runnable_when_images_are_pulled() -> None:
     assert [(a.name, a.state) for a in mapper.adapters] == [
         ("dns", AdapterState.RUNNABLE),
         ("subfinder", AdapterState.RUNNABLE),
+        ("crtsh", AdapterState.RUNNABLE),
+        ("rdap", AdapterState.RUNNABLE),
     ]
     assert [a.name for a in mapper.proposing_allowlist] == [
         "dns",
         "subfinder",
+        "crtsh",
+        "rdap",
     ]
     assert [a.name for a in mapper.starting_allowlist] == [
         "dns",
         "subfinder",
+        "crtsh",
+        "rdap",
     ]
     [in_session] = await specialist_capabilities(
         Config(), registry, cli, specialists=specialists, session=SessionPulls()
     )
-    assert [a.name for a in in_session.starting_allowlist] == ["dns", "subfinder"]
+    assert [a.name for a in in_session.starting_allowlist] == ["dns", "subfinder", "crtsh", "rdap"]
 
 
 async def test_missing_pinned_image_is_pullable_on_proposing_and_off_outside_session() -> None:
@@ -128,21 +134,25 @@ async def test_missing_pinned_image_is_pullable_on_proposing_and_off_outside_ses
     assert [(a.name, a.state) for a in mapper.adapters] == [
         ("dns", AdapterState.RUNNABLE),
         ("subfinder", AdapterState.PULLABLE),
+        ("crtsh", AdapterState.RUNNABLE),
+        ("rdap", AdapterState.RUNNABLE),
     ]
 
     proposing = mapper.proposing_allowlist
     assert [(a.name, a.state, a.pullable) for a in proposing] == [
         ("dns", AdapterState.RUNNABLE, False),
         ("subfinder", AdapterState.PULLABLE, True),
+        ("crtsh", AdapterState.RUNNABLE, False),
+        ("rdap", AdapterState.RUNNABLE, False),
     ]
 
     outside = mapper.starting_allowlist
-    assert [a.name for a in outside] == ["dns"]
+    assert [a.name for a in outside] == ["dns", "crtsh", "rdap"]
 
     [unapproved] = await specialist_capabilities(
         Config(), registry, cli, specialists=specialists, session=SessionPulls()
     )
-    assert [a.name for a in unapproved.starting_allowlist] == ["dns"]
+    assert [a.name for a in unapproved.starting_allowlist] == ["dns", "crtsh", "rdap"]
 
     [approved] = await specialist_capabilities(
         Config(),
@@ -154,6 +164,8 @@ async def test_missing_pinned_image_is_pullable_on_proposing_and_off_outside_ses
     assert [(a.name, a.state) for a in approved.starting_allowlist] == [
         ("dns", AdapterState.RUNNABLE),
         ("subfinder", AdapterState.PULLABLE),
+        ("crtsh", AdapterState.RUNNABLE),
+        ("rdap", AdapterState.RUNNABLE),
     ]
     assert cli.pulls == []
 
@@ -170,8 +182,8 @@ async def test_declined_pullable_adapter_is_unavailable_until_pulled() -> None:
     by_name = {a.name: a for a in declined_cap.adapters}
     assert by_name["subfinder"].state is AdapterState.UNAVAILABLE
     assert by_name["subfinder"].reason == "the analyst declined to pull it this session"
-    assert [a.name for a in declined_cap.proposing_allowlist] == ["dns"]
-    assert [a.name for a in declined_cap.starting_allowlist] == ["dns"]
+    assert [a.name for a in declined_cap.proposing_allowlist] == ["dns", "crtsh", "rdap"]
+    assert [a.name for a in declined_cap.starting_allowlist] == ["dns", "crtsh", "rdap"]
 
     # If the image was pulled meanwhile (e.g. via `vante tools pull`), a fresh check sees it
     # as runnable.
@@ -221,8 +233,8 @@ async def test_unpinned_container_adapter_is_unavailable(tmp_path: Path) -> None
     assert by_name["subfinder"].state is AdapterState.UNAVAILABLE
     assert by_name["subfinder"].reason is not None
     assert "images.lock" in by_name["subfinder"].reason
-    assert [a.name for a in mapper.proposing_allowlist] == ["dns"]
-    assert [a.name for a in mapper.starting_allowlist] == ["dns"]
+    assert [a.name for a in mapper.proposing_allowlist] == ["dns", "crtsh", "rdap"]
+    assert [a.name for a in mapper.starting_allowlist] == ["dns", "crtsh", "rdap"]
 
 
 async def test_specialist_with_no_runnable_or_pullable_adapters_is_disabled_with_reason(
@@ -453,6 +465,8 @@ async def test_a_specialists_scope_is_passive_when_every_adapter_for_proposing_i
     assert [(a.name, a.scope) for a in mapper.adapters] == [
         ("dns", AdapterScope.PASSIVE),
         ("subfinder", AdapterScope.PASSIVE),
+        ("crtsh", AdapterScope.PASSIVE),
+        ("rdap", AdapterScope.PASSIVE),
     ]
     assert mapper.scope is AdapterScope.PASSIVE
 
@@ -536,7 +550,7 @@ async def test_dead_container_daemon_makes_container_adapters_unavailable_not_pu
         "docker's daemon doesn't answer: Cannot connect to the Docker daemon at "
         "unix:///var/run/docker.sock. Is the docker daemon running?"
     )
-    assert [a.name for a in mapper.proposing_allowlist] == ["dns"]
+    assert [a.name for a in mapper.proposing_allowlist] == ["dns", "crtsh", "rdap"]
 
 
 async def test_a_daemon_that_doesnt_answer_in_time_makes_container_adapters_unavailable(
@@ -556,7 +570,7 @@ async def test_a_daemon_that_doesnt_answer_in_time_makes_container_adapters_unav
     assert by_name["subfinder"].reason == (
         "docker's daemon doesn't answer: `docker info` took longer than 0.05 s"
     )
-    assert [a.name for a in mapper.proposing_allowlist] == ["dns"]
+    assert [a.name for a in mapper.proposing_allowlist] == ["dns", "crtsh", "rdap"]
 
 
 async def test_https_proxy_makes_container_adapters_unavailable_but_keeps_native() -> None:
@@ -631,6 +645,8 @@ async def test_proxy_variable_under_direct_egress_makes_every_adapter_unavailabl
     assert [(a.name, a.state, a.reason) for a in mapper.adapters] == [
         ("dns", AdapterState.UNAVAILABLE, refusal),
         ("subfinder", AdapterState.UNAVAILABLE, refusal),
+        ("crtsh", AdapterState.UNAVAILABLE, refusal),
+        ("rdap", AdapterState.UNAVAILABLE, refusal),
     ]
     assert mapper.enabled is False
 
@@ -638,7 +654,7 @@ async def test_proxy_variable_under_direct_egress_makes_every_adapter_unavailabl
     [proxied] = await specialist_capabilities(
         proxied_config(), registry, FakeContainerCli(), specialists=specialists, env=env
     )
-    assert [a.state for a in proxied.adapters] == [AdapterState.RUNNABLE] * 2
+    assert [a.state for a in proxied.adapters] == [AdapterState.RUNNABLE] * 4
 
 
 @pytest.mark.parametrize(
@@ -672,6 +688,8 @@ async def test_running_as_root_makes_container_adapters_unavailable_but_keeps_na
             AdapterState.UNAVAILABLE,
             "vante won't run the subfinder container as root (UID 0); run vante as your own user",
         ),
+        ("crtsh", AdapterState.RUNNABLE, None),
+        ("rdap", AdapterState.RUNNABLE, None),
     ]
 
 
@@ -701,6 +719,8 @@ async def test_daemon_errors_in_docker_info_make_container_adapters_unavailable(
     assert [(a.name, a.state, a.reason) for a in mapper.adapters] == [
         ("dns", AdapterState.RUNNABLE, None),
         ("subfinder", AdapterState.UNAVAILABLE, reason),
+        ("crtsh", AdapterState.RUNNABLE, None),
+        ("rdap", AdapterState.RUNNABLE, None),
     ]
 
 
@@ -792,8 +812,10 @@ async def test_container_only_specialist_is_disabled_without_runtime(
     assert [(a.name, a.state) for a in mapper.adapters] == [
         ("dns", AdapterState.RUNNABLE),
         ("subfinder", AdapterState.UNAVAILABLE),
+        ("crtsh", AdapterState.RUNNABLE),
+        ("rdap", AdapterState.RUNNABLE),
     ]
-    assert [a.name for a in mapper.proposing_allowlist] == ["dns"]
+    assert [a.name for a in mapper.proposing_allowlist] == ["dns", "crtsh", "rdap"]
 
 
 async def test_web_search_is_unavailable_without_a_search_instance() -> None:

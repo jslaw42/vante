@@ -199,7 +199,7 @@ def supervised_loop(
     document = json.loads(invoke("export", "--format", "json"))
     values = {entity["id"]: entity["value"] for entity in document["entities"]}
     assert sorted(values[str(subject)] for subject in follow_up.subjects) == sorted(
-        [*FOUND_UNDER_EXAMPLE_COM, "ns1.example.com", "ns2.example.com"]
+        ["192.0.2.1", "2001:db8::1", *FOUND_UNDER_EXAMPLE_COM, "ns1.example.com", "ns2.example.com"]
     )
     runs = [ev for ev in document["evidence"] if ev["kind"] == "adapter_run"]
     assert [ev["adapter"] for ev in runs] == ["dns", "subfinder"]

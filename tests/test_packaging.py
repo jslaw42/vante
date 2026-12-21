@@ -81,6 +81,7 @@ def test_the_installed_wheel_lists_its_container_adapters(wheel: Path, tmp_path:
         "('dns', 'native', True), ('email-domain', 'native', True), "
         "('fetch-page', 'container', False), ('gleif', 'native', True), "
         "('holehe', 'container', False), ('maigret', 'container', True), "
+        "('rdap', 'native', True), "
         "('subfinder', 'container', True), "
         "('web-search', 'native', True)]\n"
         "2.6.7\n"
@@ -145,7 +146,7 @@ def test_the_installed_wheel_loads_its_builtin_specialists(wheel: Path, tmp_path
         check=True,
     ).stdout
 
-    assert "('infra-mapper', ['domain'], ('dns', 'subfinder'))" in loaded
+    assert "('infra-mapper', ['domain', 'ip'], ('dns', 'subfinder', 'crtsh', 'rdap'))" in loaded
     assert "('page-reader', ['url'], ('archive-page', 'fetch-page'))" in loaded
     assert (
         "('org-profiler', ['organization'], ('gleif', 'companies-house', 'web-search'))" in loaded

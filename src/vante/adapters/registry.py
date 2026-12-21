@@ -26,8 +26,9 @@ from vante.adapters.email_domain import EmailDomainAdapter
 from vante.adapters.gleif import LEI_RECORDS, GleifAdapter
 from vante.adapters.images import ADAPTER_NAME, PinnedImage, read_images_lock
 from vante.adapters.manifest import MANIFEST_FILE, ManifestError, ManifestFile, read_manifest_file
+from vante.adapters.rdap import RdapAdapter, RdapRunSettings
 from vante.adapters.web_search import WebSearchAdapter, WebSearchOptions, search_refusal
-from vante.config import Config, CrtshSettings, DnsSettings, GleifSettings
+from vante.config import Config, CrtshSettings, DnsSettings, GleifSettings, user_cache_dir
 from vante.schema import AdapterScope, EntityType
 
 
@@ -167,6 +168,15 @@ def _gleif_endpoint(settings: GleifSettings) -> str:
     return LEI_RECORDS
 
 
+def _rdap_settings(config: Config) -> RdapRunSettings:
+    return RdapRunSettings(user_cache_dir() / "rdap")
+
+
+def _rdap_endpoint(settings: RdapRunSettings) -> None:
+    # A batch may query several registries. Its endpoints.json artifact maps subjects to URLs.
+    return None
+
+
 def _no_settings(config: Config) -> None:
     return None
 
@@ -195,6 +205,7 @@ NATIVE_ADAPTERS: Mapping[str, NativeAdapter[Any]] = {
     "gleif": NativeAdapter(
         adapter=GleifAdapter(), settings=_gleif_settings, endpoint=_gleif_endpoint
     ),
+    "rdap": NativeAdapter(adapter=RdapAdapter(), settings=_rdap_settings, endpoint=_rdap_endpoint),
     "web-search": NativeAdapter(
         adapter=WebSearchAdapter(),
         settings=WebSearchOptions.from_config,

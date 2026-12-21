@@ -134,8 +134,10 @@ def test_dev_lead_runs_dns_and_subfinder_prints_report_links_evidence_and_propos
             assert l2.specialist == "infra-mapper"
             assert l2.depth == 1
             assert l2.proposed_by is Actor.BLACKBOARD
-            domains = sorted([(await store.get_entity(e)).value for e in l2.subjects])
-            assert domains == [
+            subjects = sorted([(await store.get_entity(e)).value for e in l2.subjects])
+            assert subjects == [
+                "192.0.2.1",
+                "2001:db8::1",
                 "mail.example.com",
                 "ns1.example.com",
                 "ns2.example.com",
