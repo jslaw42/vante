@@ -22,7 +22,9 @@ runner = CliRunner()
 
 
 @pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
+) -> None:
     for name in list(os.environ):
         if name.startswith("VANTE_"):
             monkeypatch.delenv(name)

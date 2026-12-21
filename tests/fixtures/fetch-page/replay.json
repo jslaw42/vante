@@ -1,0 +1,48 @@
+{
+  "addresses": {
+    "example.com": ["104.20.23.154", "172.66.147.243"],
+    "iana.org": ["192.0.43.8"],
+    "www.iana.org": ["104.18.24.232", "104.18.25.232"]
+  },
+  "trafilatura": {
+    "25ddf2c883e0d1958ea971d279a7e4f0fd446724ee3db7db19dadabd4a62e484": "trafilatura-example.com.json",
+    "3d7a25ce0bd5fc90429b74a2f6e73a069ad1dec98e0ef968b99269e93e463952": "trafilatura-www.iana.org.json"
+  },
+  "exchanges": [
+    {
+      "url": "https://example.com/",
+      "status": 200,
+      "headers": {
+        "Date": "Mon, 21 Dec 2026 09:52:37 GMT",
+        "Content-Type": "text/html; charset=utf-8",
+        "Server": "cloudflare",
+        "Last-Modified": "Fri, 18 Dec 2026 04:09:45 GMT",
+        "Content-Encoding": "gzip"
+      },
+      "body": "example.com.html.gz"
+    },
+    {
+      "url": "http://iana.org/",
+      "status": 301,
+      "headers": {
+        "Date": "Mon, 21 Dec 2026 09:52:37 GMT",
+        "Server": "Apache",
+        "Location": "https://www.iana.org/",
+        "Content-Length": "229",
+        "Content-Type": "text/html; charset=iso-8859-1"
+      }
+    },
+    {
+      "url": "https://www.iana.org/",
+      "status": 200,
+      "headers": {
+        "Date": "Mon, 21 Dec 2026 09:52:42 GMT",
+        "Content-Type": "text/html; charset=UTF-8",
+        "Server": "cloudflare",
+        "Last-Modified": "Mon, 14 Dec 2026 18:05:42 GMT",
+        "Content-Encoding": "gzip"
+      },
+      "body": "www.iana.org.html.gz"
+    }
+  ]
+}

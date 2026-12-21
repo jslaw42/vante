@@ -19,7 +19,6 @@ from vante import cli
 from vante.adapters.registry import Registry, load_registry
 from vante.cli import app
 from vante.container_runner import Completed
-from vante.specialists import bundled_specialists_dir
 
 runner = CliRunner()
 
@@ -48,7 +47,9 @@ def pinned_registry() -> Registry:
 
 
 @pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
+) -> None:
     """No real global config or `VANTE_*` variables, the fixture registry and a wide table."""
     for name in list(os.environ):
         if name.startswith(("VANTE_", "OPENAI_", "AZURE_OPENAI_")):
@@ -483,7 +484,7 @@ def specialists_with_container_only(tmp_path: Path) -> Path:
     """A specialists directory with built-in infra-mapper and a container-only specialist."""
     directory = tmp_path / "specialists"
     directory.mkdir()
-    for path in bundled_specialists_dir().glob("*.md"):
+    for path in (REGISTRY_FIXTURES / "specialists").glob("*.md"):
         (directory / path.name).write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
     (directory / "sub-only.md").write_text(
         "+++\n"

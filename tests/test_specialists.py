@@ -47,7 +47,6 @@ def write_specialist(tmp_path: Path, filename: str, content: str) -> Path:
 def test_builtin_infra_mapper_loads_with_expected_metadata_and_prompt() -> None:
     specialists = bundled_specialists(bundled_registry())
 
-    assert list(specialists) == ["infra-mapper"]
     mapper = specialists["infra-mapper"]
     assert mapper.name == "infra-mapper"
     assert mapper.description
@@ -59,6 +58,14 @@ def test_builtin_infra_mapper_loads_with_expected_metadata_and_prompt() -> None:
     assert "adapter" in prompt_lower
     assert "report" in prompt_lower
     assert "fact" in prompt_lower
+
+
+def test_builtin_page_reader_accepts_urls_for_archive_and_live_capture() -> None:
+    reader = bundled_specialists(bundled_registry())["page-reader"]
+    assert reader.accepts == {EntityType.URL}
+    assert reader.adapters == ("archive-page", "fetch-page")
+    for instruction in ("read_artifact", "untrusted", "propose_entity", "propose_relation"):
+        assert instruction in reader.prompt
 
 
 def test_optional_model_and_max_steps_load_when_specified(tmp_path: Path) -> None:

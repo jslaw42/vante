@@ -49,6 +49,8 @@ from vante.store import (
     Store,
 )
 
+pytestmark = pytest.mark.usefixtures("registry_specialists")
+
 __all__ = ["environment"]
 
 MESSAGE = "Jane Doe works at Acme Corp"
