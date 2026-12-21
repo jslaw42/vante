@@ -263,11 +263,11 @@ async def test_usage_adapters_marks_subjects_of_runs_recorded_before_they_were_k
 ) -> None:
     project = await setup_project(tmp_path)
     await record_run(project, "acme", "dns", ["e1"])
-    await record_run(project, "acme", "dns", [])
+    await record_run(project, "acme", "dns", [], rate_limited=("e2",))
 
     out = await scripted_session(project, "/usage adapters\n")
 
-    assert row(out, "dns")[1:] == ["2", "1 (partial)", "0", "0"]
+    assert row(out, "dns")[1:] == ["2", "2 (partial)", "0", "1"]
     assert "partial: some runs were recorded before vante kept their subjects" in out
 
 

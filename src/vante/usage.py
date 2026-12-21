@@ -10,11 +10,11 @@ services are limited in their own dashboards.
 """
 
 from collections.abc import Callable, Hashable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import override
 
 from vante.config import ModelRole
-from vante.schema import SubjectStatus, VanteId
+from vante.schema import VanteId
 from vante.store import AdapterRun, UsageRecord
 
 UNKNOWN_ENDPOINT = "unknown endpoint"
@@ -148,7 +148,7 @@ def _group[K: Hashable](
     return {name: totals(group) for name, group in groups.items()}
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class AdapterUsage:
     """One adapter's runs in an investigation and the subjects they were about.
 
@@ -158,9 +158,9 @@ class AdapterUsage:
     """
 
     runs: int = 0
-    subjects: frozenset[VanteId] = frozenset()
-    failed: frozenset[VanteId] = frozenset()
-    rate_limited: frozenset[VanteId] = frozenset()
+    subjects: set[VanteId] = field(default_factory=set)
+    failed: set[VanteId] = field(default_factory=set)
+    rate_limited: set[VanteId] = field(default_factory=set)
     subjects_unknown: bool = False
     """Whether some runs were recorded before vante kept their subjects."""
 
@@ -170,24 +170,23 @@ class AdapterUsage:
         count = f"{len(self.subjects):,}"
         return f"{count} (partial)" if self.subjects_unknown else count
 
-    def with_run(self, run: AdapterRun) -> "AdapterUsage":
-        """This usage with one more of the adapter's runs counted."""
-
-        def reported(status: SubjectStatus) -> frozenset[VanteId]:
-            return frozenset(o.subject for o in run.outcomes if o.status == status)
-
-        return AdapterUsage(
-            runs=self.runs + 1,
-            subjects=self.subjects.union(run.subjects),
-            failed=self.failed | reported("failed"),
-            rate_limited=self.rate_limited | reported("rate_limited"),
-            subjects_unknown=self.subjects_unknown or not run.subjects,
-        )
+    def add_run(self, run: AdapterRun) -> None:
+        """Count a run, including subjects known only from pre-migration outcomes."""
+        self.runs += 1
+        self.subjects.update(run.subjects)
+        if not run.subjects:
+            self.subjects_unknown = True
+        for outcome in run.outcomes:
+            self.subjects.add(outcome.subject)
+            if outcome.status == "failed":
+                self.failed.add(outcome.subject)
+            else:
+                self.rate_limited.add(outcome.subject)
 
 
 def by_adapter(runs: Iterable[AdapterRun]) -> list[tuple[str, AdapterUsage]]:
     """Usage per adapter, sorted by the adapter's name."""
     usage: dict[str, AdapterUsage] = {}
     for run in runs:
-        usage[run.adapter] = usage.get(run.adapter, AdapterUsage()).with_run(run)
+        usage.setdefault(run.adapter, AdapterUsage()).add_run(run)
     return sorted(usage.items())

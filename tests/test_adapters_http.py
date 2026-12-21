@@ -64,7 +64,7 @@ async def test_a_status_that_isnt_retried_is_returned_for_the_adapter_to_judge(
     assert backoff_waits == []
 
 
-@pytest.mark.parametrize("code", [429, 500, 502, 503, 504])
+@pytest.mark.parametrize("code", [429, 500, 501, 502, 503, 504, 599])
 async def test_rate_limits_and_server_errors_are_retried_with_backoff(
     code: int, backoff_waits: list[float]
 ) -> None:

@@ -17,15 +17,16 @@ subject's outcome record:
             continue
         if response.status_code == 404:  # any status `send` doesn't retry is the adapter's
             continue
-        response.raise_for_status()
+        if not response.is_success:
+            yield SubjectOutcomeRecord(subject=subject.id, status="failed")
+            continue
         ...
 
 A source's rate limit covers every request of the run, so once the client has given up on a
 429, each later `send` raises `RateLimitedError` at once without sending: the remaining
-subjects are reported rate limited without waiting out the limit again. An adapter that
-can't go on without the source raises `AdapterRunError` from the `SourceError` instead.
-Either way the run reports the limit rather than waiting it out: vante adds no budget or
-quota of its own (ADR-0030).
+subjects are reported rate limited without waiting out the limit again. Keep the outcome even if no
+subject succeeded so the specialist can see the limit. vante adds no budget or quota of
+its own (ADR-0030).
 
 **Timing.** Each retry waits `waits[i]`, or the `Retry-After` in its place, so the waits for
 one request add up to at most `len(waits) * max(max(waits), max_retry_after)`, 90 s by
@@ -34,9 +35,9 @@ manifest's timeout, which also ends the run and discards everything it found, so
 shorter `timeout=` to `send` for a slow source, and keep the manifest's timeout above what
 all of a run's requests can take.
 
-**Methods.** The retried statuses are retried whatever the method. A request that isn't safe
-to send twice, such as a POST that creates something, should use a policy that retries only
-429, and leave `timeouts` off.
+**Methods.** The retried statuses are retried whatever the method. For a request that is unsafe
+to repeat, use `RetryPolicy(waits=())`. Retried bodies must be replayable, such as bytes
+or JSON, because each attempt uses the same request arguments.
 
 Errors name the URL without credentials (`redact_url`) and don't chain the httpx error,
 whose text would show it in full.
@@ -45,7 +46,7 @@ whose text would show it in full.
 import asyncio
 from collections.abc import Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -55,7 +56,7 @@ import httpx
 from vante.adapters.base import redact_url
 from vante.schema import SubjectOutcomeRecord, SubjectStatus, VanteId
 
-RETRIED_STATUSES = frozenset({429, 500, 502, 503, 504})
+RETRIED_STATUSES = frozenset({429, *range(500, 600)})
 """Rate limited, or a server error that may go away: the statuses retried by default."""
 
 
@@ -68,7 +69,7 @@ class RetryPolicy:
     """Seconds to wait before each retry, one entry per retry: at most three by default."""
     max_retry_after: float = 30.0
     """The longest a `Retry-After` may ask the client to wait; a longer one gives up at once."""
-    statuses: frozenset[int] = field(default=RETRIED_STATUSES)
+    statuses: frozenset[int] = RETRIED_STATUSES
     """The response statuses that are retried."""
     timeouts: bool = False
     """Whether a timed-out request is sent again. Set it only for requests safe to repeat."""
@@ -113,7 +114,7 @@ class SourceClient:
     def __init__(self, http: httpx.AsyncClient, *, policy: RetryPolicy = DEFAULT_RETRY) -> None:
         self._http = http
         self._policy = policy
-        self._limited: RateLimitedError | None = None
+        self._limited: str | None = None
 
     @property
     def rate_limited(self) -> bool:
@@ -135,7 +136,7 @@ class SourceClient:
         try:
             return await self._send(method, url, request)
         except RateLimitedError as error:
-            self._limited = error
+            self._limited = self._limited or str(error)
             raise
 
     async def _send(self, method: str, url: str, request: dict[str, Any]) -> httpx.Response:
