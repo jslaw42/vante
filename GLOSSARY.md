@@ -227,6 +227,14 @@ _Avoid_: Log, session log, chat history
 The area pinned below the **transcript** on the alternate screen where the analyst types, answers questions and follows **jobs**.
 _Avoid_: Status bar, dashboard
 
+**Agent tabs**:
+The line in the **bottom panel** with one tab for the **lead agent** and one per **job**, queued, running or finished but not yet reported on by the lead agent. The lead agent's tab shows the **transcript**, a job's tab its **agent view**.
+_Avoid_: Job list, tab bar
+
+**Agent view**:
+One **job** in full, drawn over the **transcript**: its lead's subjects and rationale, its **job steps**, the specialist's live reasoning and the outcome.
+_Avoid_: Job detail, focus view
+
 **Session summary**:
 The redacted lines printed on the normal screen when a session ends: the investigation, the session's tokens across all roles and the counts of the investigation's proposed leads and the project's proposed claims still awaiting the analyst, followed by the path of the **saved transcript**.
 _Avoid_: Exit report, brief

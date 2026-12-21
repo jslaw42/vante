@@ -231,12 +231,8 @@ async def test_filled_input_aligned_footer_jobs_and_shortcuts() -> None:
         for number in range(1, 6):
             progress.queue(VanteId.parse(f"l{number}"))
         await pilot.pause()
-        assert "+2 more" in rows(app, "jobs")
-        assert "l4" not in rows(app, "jobs")
         assert "5 queued" in rows(app, "footer")
-        await pilot.press("ctrl+j")
-        assert "l5" in rows(app, "jobs")
-        await pilot.press("ctrl+j", "ctrl+q", "enter")
+        await pilot.press("ctrl+q", "enter")
         assert await reading == "d"
 
 
@@ -452,37 +448,21 @@ async def test_turn_progress_precedes_the_streamed_reply() -> None:
         assert len(view.children) == 2
 
 
-async def test_specialist_thinking_between_turns_stays_below_new_entries() -> None:
-    app = panel()
-    async with app.run_test(size=(80, 16)) as pilot, asyncio.timeout(5):
-        view = app.transcript
-        view.notice(Text("first"))
-        app.thinking("l1", "checking hosts")
-        await pilot.pause()
-        view.notice(Text("⎿ Lead l2 done"))
-        await pilot.pause()
-        assert isinstance(view.children[-1], BusyIndicator)
-        newest = view.children[-2]
-        assert isinstance(newest, Static)
-        assert str(newest.content) == "⎿ Lead l2 done"
-        app.thinking("l1", None)
-        await pilot.pause()
-        assert not view.query(BusyIndicator)
-
-
 async def test_narrow_terminal_and_thinking() -> None:
-    app = panel()
+    activity = "✻ Thinking… 1s"
+    app = panel(status=lambda: activity)
     async with app.run_test(size=(20, 28)) as pilot, asyncio.timeout(5):
         reading = asyncio.create_task(app.read())
         app.thinking("l1", "job one")
         app.thinking("lead", "old\nfirst\nsecond\nthird")
         await pilot.pause()
-        assert str(app.transcript.query_one(BusyIndicator).content) == "first\nsecond\nthird"
+        busy = str(app.transcript.query_one(BusyIndicator).content)
+        assert busy == "✻ Thinking… 1s\nfirst\nsecond\nthird"
         app.thinking("lead", None)
+        activity = ""
         await pilot.press("?")
         assert "ctrl+d" in rows(app, "footer")
-        assert str(app.transcript.query_one(BusyIndicator).content) == "l1 · job one"
-        app.thinking("l1", None)
+        assert not app.transcript.query(BusyIndicator)
         app.post_message(events.Paste("a" * 30))
         await pilot.pause()
         assert rows(app, "editor") == "\n❯ " + "a" * 17 + "\n  " + "a" * 13 + "\n"
@@ -789,7 +769,7 @@ async def test_long_draft_follows_cursor_and_tab_cycles() -> None:
         assert await reading == "/approve"
 
 
-async def test_expanded_jobs_and_disclosures_are_visible() -> None:
+async def test_disclosures_are_visible_beside_many_jobs() -> None:
     progress = JobProgress()
     app = panel(progress)
     async with app.run_test() as pilot, asyncio.timeout(4):
@@ -797,8 +777,6 @@ async def test_expanded_jobs_and_disclosures_are_visible() -> None:
         for n in range(1, 11):
             progress.queue(VanteId.parse(f"l{n}"))
         app.transcript.header(Text("header\n" * 50))
-        await pilot.press("ctrl+j")
-        assert "l10" in rows(app, "jobs")
         await pilot.press("pageup")
         app.pause()
         assert await reading is None

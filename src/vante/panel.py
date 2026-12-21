@@ -5,7 +5,6 @@ import os
 import re
 import time
 from collections.abc import Awaitable, Callable
-from datetime import UTC, datetime
 from typing import override
 
 from prompt_toolkit.buffer import Buffer, CompletionState
@@ -17,12 +16,13 @@ from rich.style import Style
 from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
-from textual.containers import VerticalScroll
+from textual.containers import Container
 from textual.filter import NoColor
 from textual.screen import Screen
 from textual.widgets import Static
 
-from vante.progress import JobProgress
+from vante.agent_tabs import SPINNER_INTERVAL, AgentView, tab_strip
+from vante.progress import Job, JobProgress
 from vante.transcript import INPUT_GRAY, TranscriptSearch, TranscriptView
 
 _FOOTER_ROWS = 2
@@ -37,7 +37,7 @@ _CURSOR = Style(color="#2c2c2c", bgcolor="#acb1aa")
 
 _SHORTCUTS = (
     "/ for commands · @ for entities · $ for leads · option/shift-drag to select\n"
-    "tab to complete · ↑/↓ for history · ctrl+j to toggle jobs · ctrl+d to quit\n"
+    "tab to complete · ↑/↓ for history · ←/→ or ctrl+j for agents · ctrl+d to quit\n"
     "ctrl+c to clear input · esc or ctrl+c to discard chat · ctrl+f to find"
 )
 _SEARCH_HINTS = "↑ or enter for previous · ↓ for next · esc to end search"
@@ -85,7 +85,9 @@ class SessionApp(App[None], inherit_bindings=False):
 
     CSS = """
     Screen { background: ansi_default; color: ansi_default; }
-    TranscriptView { height: 1fr; margin-bottom: 1; scrollbar-size: 1 1; }
+    #stage { height: 1fr; margin-bottom: 1; layers: transcript agent; }
+    TranscriptView, AgentView { height: 1fr; scrollbar-size: 1 1; }
+    AgentView { layer: agent; background: ansi_default; }
     .analyst { background: #363636; color: #ffffff; padding: 1 0; }
     .reply { color: #ffffff; }
     .notice { color: #888888; }
@@ -100,14 +102,13 @@ class SessionApp(App[None], inherit_bindings=False):
         border-top: solid ansi_default; border-bottom: solid ansi_default;
     }
     #editor.compact { padding: 0; border: none; }
-    #footer, #jobs, #queued, #unseen { text-wrap: nowrap; text-overflow: clip; }
+    #footer, #agents, #queued, #unseen { text-wrap: nowrap; text-overflow: clip; }
     #footer, #completions { padding-left: 2; }
     #completions {
         overlay: screen; offset: 0 -100%;
         background: ansi_default; text-wrap: nowrap; text-overflow: clip;
     }
     #footer.shortcuts { text-wrap: wrap; text-overflow: fold; }
-    #job-list { height: auto; max-height: 55%; }
     #editor.question { text-wrap: wrap; }
     """
     AUTO_FOCUS = None
@@ -142,7 +143,8 @@ class SessionApp(App[None], inherit_bindings=False):
         self._tokens = 0
         self._progress = progress
         self._thoughts: dict[str, str] = {}
-        self._expanded = False
+        # The job in the agent view, or `None` while the lead agent's transcript shows.
+        self._opened: Job | None = None
         self._proposed = 0
         self._reading = False
         self._showing_shortcuts = False
@@ -167,13 +169,14 @@ class SessionApp(App[None], inherit_bindings=False):
         self._query = Buffer(multiline=False)
         self._search: TranscriptSearch | None = None
         self.transcript = TranscriptView()
+        self._agent_view = AgentView()
         self._keys: asyncio.Queue[events.Key | events.Paste | None] = asyncio.Queue()
         self._slots = {
             name: Static(id=name)
             for name in (
                 "unseen",
                 "queued",
-                "jobs",
+                "agents",
                 "completions",
                 "editor",
                 "footer",
@@ -184,16 +187,13 @@ class SessionApp(App[None], inherit_bindings=False):
 
     @override
     def compose(self) -> ComposeResult:
-        yield self.transcript
-        for name, slot in self._slots.items():
-            if name == "jobs":
-                yield VerticalScroll(slot, id="job-list", can_focus=False)
-            else:
-                yield slot
+        yield Container(self.transcript, self._agent_view, id="stage")
+        yield from self._slots.values()
 
     def on_mount(self) -> None:
         self._unsubscribe = self._progress.subscribe(self.redraw)
         self.set_interval(0.5, self.redraw)
+        self.set_interval(SPINNER_INTERVAL, self._spin)
         self.redraw()
 
     def on_unmount(self) -> None:
@@ -215,11 +215,12 @@ class SessionApp(App[None], inherit_bindings=False):
         self.redraw()
 
     def on_key(self, event: events.Key) -> None:
+        view = self.transcript if self._opened is None else self._agent_view
         if event.key == "pageup":
-            self.transcript.scroll_page_up(animate=False)
+            view.scroll_page_up(animate=False)
         elif event.key == "pagedown":
-            if self.transcript.scroll_y < self.transcript.max_scroll_y:
-                self.transcript.scroll_page_down(animate=False)
+            if view.scroll_y < view.max_scroll_y:
+                view.scroll_page_down(animate=False)
         else:
             self._keys.put_nowait(event)
 
@@ -236,27 +237,60 @@ class SessionApp(App[None], inherit_bindings=False):
         self.redraw()
 
     def _thinking_rows(self) -> str:
-        if not self._thoughts:
-            return ""
-        source = "lead" if "lead" in self._thoughts else next(iter(self._thoughts))
-        prefix = "" if source == "lead" else f"{source} · "
-        width = max(1, self.transcript.scrollable_content_region.width - len(prefix))
-        rows = [
-            prefix + row
-            for line in self._thoughts[source].splitlines()[-3:]
-            for row in chop_cells(line, width)
-        ]
-        return "\n".join(rows[-3:])
+        """The end of the lead agent's reasoning. A specialist's shows in its agent view."""
+        width = max(1, self.transcript.scrollable_content_region.width)
+        lines = self._thoughts.get("lead", "").splitlines()[-3:]
+        return "\n".join([row for line in lines for row in chop_cells(line, width)][-3:])
+
+    def _tabs(self) -> list[Job]:
+        """The jobs with a tab, which also brings the open one up to date.
+
+        A finished job stays open after the lead agent reported on it, until the analyst leaves
+        it. One that ended early goes back to the lead agent.
+        """
+        jobs = list(self._progress.recent())
+        if self._opened is not None:
+            current = next((j for j in jobs if j.lead_id == self._opened.lead_id), None)
+            if current is not None:
+                self._opened = current
+            elif self._opened.finished_at is not None:
+                jobs.insert(0, self._opened)
+            else:
+                self._opened = None
+        return jobs
+
+    def _switch_agent(self, step: int) -> None:
+        tabs = [None, *self._tabs()]
+        self._opened = tabs[(tabs.index(self._opened) + step) % len(tabs)]
+
+    def _draw_agents(self) -> None:
+        jobs = self._tabs()
+        opened = self._opened
+        strip = tab_strip(
+            jobs if self._input_shown else [],
+            None if opened is None else opened.lead_id,
+            lead_busy=bool(self._status()),
+            width=self.size.width,
+        )
+        self._show("agents", strip)
+        thought = "" if opened is None else self._thoughts.get(str(opened.lead_id), "")
+        self._agent_view.show(opened, thought)
+
+    def _spin(self) -> None:
+        if any(job.started_at is not None for job in self._progress.jobs()):
+            self._draw_agents()
 
     def redraw(self) -> None:
         if not self.transcript.is_mounted:
             return
+        self._draw_agents()
         unseen = self.transcript.unseen
-        self._show("unseen", Text(f"↓ {unseen} new" if unseen else "", style="dim"))
+        # The count belongs to the transcript, which the agent view covers.
+        show_unseen = unseen and self._opened is None
+        self._show("unseen", Text(f"↓ {unseen} new" if show_unseen else "", style="dim"))
         self.transcript.show_busy(self._status(), self._thinking_rows())
         visible = self._input_shown
         self._show("queued", Text(self._queued() if visible else "", style="dim", no_wrap=True))
-        self._show("jobs", Text(self._jobs() if visible else "", no_wrap=True))
         editor = self._slots["editor"]
         editor.set_class(bool(self._question), "question")
         editor.set_class(self.no_color, "no-color")
@@ -365,18 +399,6 @@ class SessionApp(App[None], inherit_bindings=False):
         self._proposed = count
         self.redraw()
 
-    def _jobs(self) -> str:
-        rows = self._progress.rows(datetime.now(UTC))
-        visible = rows if self._expanded else rows[:3]
-        lines = [f"⎿ {row}" for row in visible]
-        if len(rows) > 3:
-            lines.append(
-                "ctrl+j to collapse"
-                if self._expanded
-                else f"+{len(rows) - 3} more · ctrl+j to expand"
-            )
-        return "\n".join(lines)
-
     def _matches(self) -> list[Completion]:
         return list(self._editor.completer.get_completions(self._editor.document, CompleteEvent()))
 
@@ -392,6 +414,7 @@ class SessionApp(App[None], inherit_bindings=False):
         finally:
             self._reading = self._showing_shortcuts = False
         if line is not None and line.strip():
+            self._opened = None
             self.transcript.follow()
         return line
 
@@ -406,6 +429,7 @@ class SessionApp(App[None], inherit_bindings=False):
     async def _find(self, query: str) -> bool:
         """Search until Esc or Ctrl-C. Returns `False` when a question paused the input."""
         search = self._search = TranscriptSearch(self.transcript)
+        self._opened = None
         self._query.reset(Document(query))
         search.find(query)
         try:
@@ -435,6 +459,8 @@ class SessionApp(App[None], inherit_bindings=False):
     async def ask(self, question: str, *, default: bool, drop_typeahead: bool = False) -> bool:
         self._question = question
         self._input_shown = True
+        # What led to the question is in the transcript.
+        self._opened = None
         self._answer.reset()
         try:
             self.redraw()
@@ -484,9 +510,12 @@ class SessionApp(App[None], inherit_bindings=False):
                 return None
             if key == "ctrl+d" and (self._question or not buf.text):
                 raise EOFError
-            if key == "ctrl+j":
-                if len(self._progress.jobs()) > 3:
-                    self._expanded = not self._expanded
+            if buf is self._editor and (
+                key == "ctrl+j" or (key in ("left", "right") and not buf.text)
+            ):
+                self._switch_agent(-1 if key == "left" else 1)
+            elif key == "escape" and self._opened is not None:
+                self._opened = None
             elif key == "escape":
                 if not self._question and not buf.text and self._interrupt:
                     self._interrupt()

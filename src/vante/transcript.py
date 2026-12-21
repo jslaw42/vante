@@ -157,24 +157,8 @@ class BusyIndicator(Static):
     """The temporary busy indicator and reasoning rows, never a retained transcript entry."""
 
 
-class TranscriptView(VerticalScroll, can_focus=False):
-    """One reflowable widget per entry, following new output unless the analyst scrolled up."""
-
-    class Unseen(Message):
-        """The number of entries below the analyst's reading position changed."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self._busy: BusyIndicator | None = None
-        self._has_activity = False
-        self.unseen = 0
-        self._trimmed = Static(Text("earlier messages trimmed", style="dim"))
-
-    @property
-    def following(self) -> bool:
-        """Whether new output scrolls into view, which stops once the analyst scrolls up."""
-        # Textual releases the anchor on scrolling and restores it at the bottom.
-        return not self._anchor_released
+class FollowingScroll(VerticalScroll):
+    """Stays at the newest content at the bottom unless the analyst scrolled up."""
 
     def on_mount(self) -> None:
         self.anchor()
@@ -186,6 +170,25 @@ class TranscriptView(VerticalScroll, can_focus=False):
         if reactive in (Widget.scroll_y, Widget.scroll_target_y) and cast(float, value) < 0:
             value = cast(T, 0)
         super().set_reactive(reactive, value)
+
+
+class TranscriptView(FollowingScroll, can_focus=False):
+    """One reflowable widget per entry, following new output unless the analyst scrolled up."""
+
+    class Unseen(Message):
+        """The number of entries below the analyst's reading position changed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._busy: BusyIndicator | None = None
+        self.unseen = 0
+        self._trimmed = Static(Text("earlier messages trimmed", style="dim"))
+
+    @property
+    def following(self) -> bool:
+        """Whether new output scrolls into view, which stops once the analyst scrolls up."""
+        # Textual releases the anchor on scrolling and restores it at the bottom.
+        return not self._anchor_released
 
     def follow(self) -> None:
         """Jump to the newest entry and follow new output again."""
@@ -208,33 +211,28 @@ class TranscriptView(VerticalScroll, can_focus=False):
         # Scrolling a transcript that still fits releases the anchor without leaving the bottom.
         if not self.following and (self.scroll_y >= self.max_scroll_y or not self.max_scroll_y):
             self.scroll_end(animate=False)
-        # Reasoning without a turn, from a specialist between turns, stays below newer entries.
-        idle_thinking = self._busy is not None and not self._has_activity
-        self.mount(entry, before=self._busy if idle_thinking else None)
+        self.mount(entry)
         if self.following:
             self._trim()
         else:
             self._set_unseen(self.unseen + 1)
 
     def show_busy(self, activity: str, thoughts: str) -> None:
-        """Keep live output at the start of the turn, even as reply blocks arrive."""
-        # A turn starting or ending remounts the indicator at the end, below the newest entry.
-        if self._busy is not None and (
-            not (activity or thoughts) or bool(activity) != self._has_activity
-        ):
-            # Removal finishes on a later frame; blank it so nothing reads stale rows meanwhile.
-            self._busy.update(Text())
-            self._busy.remove()
-            self._busy = None
-        if not (activity or thoughts):
+        """Keep live output at the start of the turn, even as reply blocks arrive.
+
+        `thoughts` is the reasoning behind `activity` and never shows without it.
+        """
+        if not activity:
+            if self._busy is not None:
+                # Removal finishes on a later frame; blank it so nothing reads stale rows meanwhile.
+                self._busy.update(Text())
+                self._busy.remove()
+                self._busy = None
             return
         text = Text(activity)
         if thoughts:
-            if activity:
-                text.append("\n")
-            text.append(thoughts, style="dim")
+            text.append(f"\n{thoughts}", style="dim")
         if self._busy is None:
-            self._has_activity = bool(activity)
             self._busy = BusyIndicator(text)
             self.mount(self._busy)
         elif self._busy.content != text:

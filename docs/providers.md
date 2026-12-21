@@ -92,7 +92,7 @@ lead = "medium"      # "off" (default), "low", "medium" or "high"
 specialist = "low"
 ```
 
-Any config layer can set `[thinking]` per role, as can `VANTE_THINKING__LEAD`. A level other than `off` adds `reasoning_effort` to each request, and vante shows reasoning text in the bottom panel when the endpoint returns it in a `reasoning_content` or `reasoning` field. Both are extensions to the OpenAI API, so support depends on the endpoint and the model: some honour the effort, some ignore it, and some reject the request, so set the role back to `off` if requests start failing. Many models return no reasoning text at all. With `off`, vante sends no reasoning setting and discards any reasoning it receives.
+Any config layer can set `[thinking]` per role, as can `VANTE_THINKING__LEAD`. A level other than `off` adds `reasoning_effort` to each request, and vante shows reasoning text in the session when the endpoint returns it in a `reasoning_content` or `reasoning` field. Both are extensions to the OpenAI API, so support depends on the endpoint and the model: some honour the effort, some ignore it, and some reject the request, so set the role back to `off` if requests start failing. Many models return no reasoning text at all. With `off`, vante sends no reasoning setting and discards any reasoning it receives.
 
 Reasoning is redacted like everything else vante shows, never sent back to the provider and never stored. See [the design](design.md#thinking).
 

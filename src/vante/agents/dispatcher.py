@@ -16,6 +16,7 @@ auto-approvals and every audit entry in one transaction).
 
 import asyncio
 import inspect
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -54,6 +55,8 @@ from vante.specialists import (
 )
 from vante.store import Actor, Lead, LeadState, Store, UnknownIdError
 from vante.tools import SettingSource, pull_image
+
+_log = logging.getLogger(__name__)
 
 type OnLeadFinished = Callable[[FinishedLead], Awaitable[None] | None]
 type OnLeadError = Callable[[VanteId, BaseException], None]
@@ -125,7 +128,7 @@ class LeadDispatcher:
             else provider_gate
         )
         self._specialist_semaphore = asyncio.Semaphore(project_config.concurrency.specialists)
-        # Queued and running jobs with their steps, for the session's bottom panel and /jobs.
+        # The jobs with their steps, for the session's agent tabs and /jobs.
         self.progress = JobProgress()
         self._tasks: dict[VanteId, asyncio.Task[FinishedLead]] = {}
 
@@ -253,7 +256,16 @@ class LeadDispatcher:
             if pulls is self._session_pulls:
                 return current
 
+    async def _describe(self, lead_id: VanteId) -> None:
+        """Show what the queued job will do. A failure here never stops the job."""
+        try:
+            lead = await self._store.get_lead(lead_id)
+            self.progress.describe(lead, await resolve_lead_subjects(self._store, lead))
+        except Exception:
+            _log.debug("Couldn't describe the queued job of %s", lead_id, exc_info=True)
+
     async def _run_one(self, lead_id: VanteId) -> FinishedLead:
+        await self._describe(lead_id)
         async with self._specialist_semaphore:
             try:
                 lead = await self._store.get_lead(lead_id)
@@ -322,8 +334,10 @@ class LeadDispatcher:
             except BaseException:
                 await self._reset_to_approved(lead.id, reason="dispatcher error")
                 raise
-            # Drop the job before the finish callback, so it no longer shows as running.
-            self.progress.remove(lead.id)
+            # Before the finish callback, so the job no longer shows as running.
+            self.progress.finish(
+                finished.lead, proposals=len(finished.proposals), claims=len(finished.claims)
+            )
             if self._on_finish is not None:
                 callback_result = self._on_finish(finished)
                 if inspect.isawaitable(callback_result):

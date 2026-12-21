@@ -1,8 +1,8 @@
 """In-memory progress of the lead dispatcher's jobs (ADR-0036).
 
-Each lead dispatcher owns one `JobProgress`: the jobs it has queued or is running, and
-the job steps of each running job. Nothing here is persisted. A finished lead's adapter
-runs come from its evidence instead.
+Each lead dispatcher owns one `JobProgress`: the jobs it has queued or is running, their
+job steps, and the finished jobs the lead agent hasn't reported on yet. Nothing here is
+persisted. `/jobs` reads a finished lead's adapter runs from its evidence instead.
 
 The specialist and the adapter runners report job steps through `track_step` without
 a reference to the dispatcher: `JobProgress.running` binds the running lead to the
@@ -41,7 +41,11 @@ class JobStep:
 
 @dataclass(frozen=True)
 class Job:
-    """A snapshot of one job. `started_at` is `None` while the job is queued."""
+    """A snapshot of one job.
+
+    `started_at` is `None` while the job is queued, `finished_at` until its lead is done or
+    failed. A job that just queued has only its `lead_id`, until `JobProgress.describe`.
+    """
 
     lead_id: VanteId
     specialist: str = ""
@@ -49,6 +53,12 @@ class Job:
     started_at: datetime | None = None
     steps: tuple[JobStep, ...] = ()
     previous_runs: tuple[VanteId, ...] = ()
+    rationale: str = ""
+    finished_at: datetime | None = None
+    error: str | None = None
+    """Why the lead failed; `None` otherwise."""
+    proposals: int = 0
+    claims: int = 0
 
 
 @dataclass
@@ -59,31 +69,14 @@ class StepOutcome:
     failed: bool = False
 
 
-def format_job(job: Job, now: datetime) -> str:
-    """The job as one line for the bottom panel, elapsed against `now`."""
-    if job.started_at is None:
-        return f"{job.lead_id} · queued"
-    current = next((s for s in reversed(job.steps) if s.finished_at is None), None)
-    parts = [f"{job.lead_id} {job.specialist}"]
-    if job.subjects:
-        first = _one_line(job.subjects[0])
-        more = len(job.subjects) - 1
-        parts.append(f"{first} +{more}" if more else first)
-    if current is not None and current.name == "model_call":
-        parts.append(f"✻ Thinking… {_elapsed(current.started_at, now)}")
-    else:
-        action = current.name.replace("_", " ") if current is not None else "running"
-        parts += [_elapsed(job.started_at, now), action]
-    return " · ".join(parts)
-
-
 class JobProgress:
     """The jobs of one lead dispatcher, as immutable snapshots.
 
-    A job is queued from the dispatcher's `start` until its lead is `running`, and leaves
-    as soon as the lead is finished or the job ends early. Listeners are called with no
-    arguments after every change and read `jobs()` or `rows()`. A failing listener is
-    logged and never affects the job.
+    A job is queued from the dispatcher's `start` until its lead is `running`. Once the lead
+    is finished, `jobs()` drops it and `recent()` keeps it until the lead agent has reported
+    on it. A job that ends early leaves both. Listeners are called with no arguments after
+    every change and read `jobs()` or `recent()`. A failing listener is logged and never
+    affects the job.
     """
 
     def __init__(self) -> None:
@@ -92,14 +85,16 @@ class JobProgress:
 
     def jobs(self) -> tuple[Job, ...]:
         """Every queued or running job, in the order the dispatcher started them."""
+        return tuple(job for job in self._jobs.values() if job.finished_at is None)
+
+    def recent(self) -> tuple[Job, ...]:
+        """`jobs()` and the finished jobs awaiting the lead agent's report, in the same order."""
         return tuple(self._jobs.values())
 
     def job(self, lead_id: VanteId) -> Job | None:
-        return self._jobs.get(lead_id)
-
-    def rows(self, now: datetime) -> tuple[str, ...]:
-        """One `format_job` line per job."""
-        return tuple(format_job(job, now) for job in self._jobs.values())
+        """The queued or running job of `lead_id`."""
+        job = self._jobs.get(lead_id)
+        return job if job is not None and job.finished_at is None else None
 
     def subscribe(self, listener: Callable[[], None]) -> Callable[[], None]:
         """Call `listener` after every change until the returned function is called."""
@@ -115,9 +110,46 @@ class JobProgress:
         """Track `lead_id` as queued: the dispatcher has a task for it that hasn't started."""
         self._update(Job(lead_id))
 
+    def describe(self, lead: Lead, subjects: Sequence[StoredEntity]) -> None:
+        """Tell what the queued job of `lead` will do, unless it started or ended meanwhile."""
+        job = self.job(lead.id)
+        if job is not None and job.started_at is None:
+            self._update(
+                replace(
+                    job,
+                    specialist=lead.specialist,
+                    subjects=_values(subjects),
+                    rationale=process_redactor().redact_text(lead.rationale),
+                )
+            )
+
+    def finish(self, lead: Lead, *, proposals: int = 0, claims: int = 0) -> None:
+        """Keep the job of the done or failed `lead` in `recent()`, with what it led to."""
+        job = self.job(lead.id)
+        if job is not None:
+            error = None if lead.error is None else process_redactor().redact_text(lead.error)
+            self._update(
+                replace(
+                    job,
+                    finished_at=lead.finished_at or datetime.now(UTC),
+                    error=error,
+                    proposals=proposals,
+                    claims=claims,
+                )
+            )
+
+    def reported(self, lead_ids: Sequence[VanteId]) -> None:
+        """Drop the finished jobs of `lead_ids`, which the lead agent has reported on."""
+        done = [i for i in lead_ids if i in self._jobs and self.job(i) is None]
+        for lead_id in done:
+            del self._jobs[lead_id]
+        if done:
+            self._notify()
+
     def remove(self, lead_id: VanteId) -> None:
-        """Stop tracking `lead_id`, if it is tracked."""
-        if self._jobs.pop(lead_id, None) is not None:
+        """Stop tracking the queued or running job of `lead_id`, if there is one."""
+        if self.job(lead_id) is not None:
+            del self._jobs[lead_id]
             self._notify()
 
     @contextmanager
@@ -131,6 +163,7 @@ class JobProgress:
                 _values(subjects),
                 lead.started_at,
                 previous_runs=lead.runs,
+                rationale=process_redactor().redact_text(lead.rationale),
             )
         )
         token = _current.set((self, lead.id))
@@ -202,11 +235,13 @@ def _values(entities: Sequence[StoredEntity | InputEntity]) -> tuple[str, ...]:
     return tuple(process_redactor().redact_text(entity.value) for entity in entities)
 
 
-def _one_line(text: str) -> str:
+def one_line(text: str) -> str:
+    """`text` with every run of whitespace as one space."""
     return " ".join(text.split())
 
 
-def _elapsed(start: datetime, end: datetime) -> str:
+def format_elapsed(start: datetime, end: datetime) -> str:
+    """The time between compactly: `42s`, `3m 07s`, `1h 04m`."""
     seconds = max(0, int((end - start).total_seconds()))
     if seconds < 60:
         return f"{seconds}s"
@@ -224,7 +259,7 @@ async def job_detail(store: Store, lead: Lead, progress: JobProgress) -> str:
     queued = job is not None and job.started_at is None
     elapsed = "-"
     if lead.started_at is not None and not queued:
-        elapsed = _elapsed(lead.started_at, lead.finished_at or datetime.now(UTC))
+        elapsed = format_elapsed(lead.started_at, lead.finished_at or datetime.now(UTC))
     subjects = [f"{eid} ({(await store.get_entity(eid)).value})" for eid in lead.subjects]
     lines = [
         f"{lead.id} · {'queued' if queued else lead.state.value} · {lead.specialist}",
@@ -260,7 +295,7 @@ def _step_line(step: JobStep) -> str:
         status = "failed" if step.failed else "done"
     parts = [step.name]
     if step.subjects:
-        parts.append(", ".join(_one_line(s) for s in step.subjects))
+        parts.append(", ".join(one_line(s) for s in step.subjects))
     parts.append(status)
     if step.egress is not None:
         parts.append(step.egress)

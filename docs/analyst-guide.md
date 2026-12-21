@@ -146,6 +146,8 @@ These settings go in the global config or the project's `vante.toml`. The defaul
 
 `vante open` shows the version, investigation, lead model and purpose, then each model the session may call and how its requests travel. The bottom panel holds the input and a footer with the lead model, the auto-approve policy, the session's token total and job counts.
 
+While specialists work, a line of tabs above the input shows the lead agent and each job. With empty input, press ←/→ to open a job and follow its steps, and Esc to return to the conversation. A finished job keeps its tab until the lead agent has reported on it.
+
 Type plain text to talk to the lead agent. You can keep typing while jobs run. During a turn, slash commands run immediately and chat messages queue for the next turn. `/help` lists them all.
 
 | Command | Does |

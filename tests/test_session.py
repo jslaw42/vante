@@ -617,7 +617,7 @@ async def test_jobs_and_cancel_kill_container_return_lead_to_approved_and_audit(
     )
     pipe.send_text("/approve l1\n")
     await asyncio.wait_for(container_started.wait(), timeout=5.0)
-    await asyncio.wait_for(output.showing("s · subfinder"), timeout=5.0)
+    await asyncio.wait_for(output.showing("l1 infra-mapper"), timeout=5.0)
     pipe.send_text("/jobs\n/jobs l1\n/cancel l1\n/jobs\n/quit\n")
     await asyncio.wait_for(session_task, timeout=5.0)
 
@@ -1549,7 +1549,7 @@ async def test_reports_wait_for_foreground_chat_and_print_once(
         @override
         async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
             await streaming.wait()
-            await output.showing("example.com · ✻ Thinking…")
+            await output.showing("1 running")
             return await super()._agenerate(*args, **kwargs)
 
     class ChatModel(ScriptedChatModel):
@@ -1595,10 +1595,13 @@ async def test_reports_wait_for_foreground_chat_and_print_once(
             await finished.wait()
             await output.showing("0 running · 0 queued")
             assert "Thinking…" in output.screen()
-            assert "⎿ l1" not in output.screen()
+            # The lead agent is still busy with the chat, so it hasn't reported on l1.
+            assert "✓ l1 infra-mapper" in output.screen()
             assert "Lead l1" not in buf.getvalue()
             release.set()
             while buf.getvalue().count("Worked for") < 4:
+                await asyncio.sleep(0.01)
+            while "l1 infra-mapper" in output.screen():
                 await asyncio.sleep(0.01)
     finally:
         pipe.send_text("/quit\n")
@@ -2113,7 +2116,7 @@ async def test_footer_counts_a_finished_job_as_neither_running_nor_queued(
     )
     pipe.send_text("/approve l1\n")
     await asyncio.wait_for(output.showing("1 running · 0 queued"), timeout=5.0)
-    assert "⎿ l1 infra-mapper · example.com" in output.screen()
+    assert "l1 infra-mapper" in output.screen()
     gate.set()
     await asyncio.wait_for(finished.wait(), timeout=5.0)
     await asyncio.wait_for(output.showing("0 running · 0 queued · 0 proposed leads"), 5)
@@ -2121,7 +2124,7 @@ async def test_footer_counts_a_finished_job_as_neither_running_nor_queued(
     pipe.send_text("/quit\n")
     await asyncio.wait_for(session_task, timeout=5.0)
 
-    assert "⎿ l1" not in screen
+    assert "✓ l1 infra-mapper" in screen
 
 
 async def test_jobs_detail_of_an_undispatched_lead_help_and_invalid_ids(tmp_path: Path) -> None:

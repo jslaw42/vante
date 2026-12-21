@@ -1,59 +1,100 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
-from vante.progress import Job, JobProgress, JobStep, format_job
-from vante.schema import VanteId
+import pytest
+
+from vante.progress import JobProgress, format_elapsed, track_step
+from vante.schema import Scope, VanteId
+from vante.store import Actor, Lead, LeadState
 
 START = datetime(2026, 12, 19, tzinfo=UTC)
 L12 = VanteId.parse("l12")
 
 
-def test_queued_job_row() -> None:
-    assert format_job(Job(L12), START) == "l12 · queued"
+@pytest.mark.parametrize(
+    ("elapsed", "text"),
+    [
+        (timedelta(seconds=42), "42s"),
+        (timedelta(minutes=3, seconds=7), "3m 07s"),
+        (timedelta(hours=1, minutes=4), "1h 04m"),
+    ],
+)
+def test_elapsed_time_is_compact(elapsed: timedelta, text: str) -> None:
+    assert format_elapsed(START, START + elapsed) == text
 
 
-def test_running_job_row_shows_the_latest_unfinished_step() -> None:
-    job = Job(
-        L12,
-        "whois",
-        ("example.com",),
-        START,
-        (
-            JobStep("dns_lookup", START),
-            JobStep("neighbors", START, finished_at=START),
-        ),
-    )
-    assert format_job(job, START + timedelta(seconds=42)) == (
-        "l12 whois · example.com · 42s · dns lookup"
-    )
+LEAD = Lead(
+    id=L12,
+    investigation="acme",
+    specialist="infra-mapper",
+    subjects=(),
+    rationale="Map the seed domain",
+    scope=Scope.PASSIVE,
+    proposed_by=Actor.ANALYST,
+    depth=0,
+    state=LeadState.APPROVED,
+    created_at=START,
+    updated_at=START,
+)
+DONE = replace(LEAD, state=LeadState.DONE, started_at=START, finished_at=START)
 
 
-def test_job_row_between_steps_and_after_a_minute() -> None:
-    job = Job(L12, "whois", ("example.com",), START, (JobStep("dns", START, finished_at=START),))
-    assert format_job(job, START + timedelta(minutes=3, seconds=7)) == (
-        "l12 whois · example.com · 3m 07s · running"
-    )
-    assert format_job(job, START + timedelta(hours=1, minutes=4)) == (
-        "l12 whois · example.com · 1h 04m · running"
-    )
-
-
-def test_job_row_stays_on_one_line_and_counts_further_subjects() -> None:
-    job = Job(VanteId.parse("l1"), "mapper", ("a\nb", "c", "d"), START)
-    assert format_job(job, START) == "l1 mapper · a b +2 · 0s · running"
-
-
-def test_job_progress_rows_and_listeners() -> None:
+def test_queued_job_can_be_described_before_it_starts() -> None:
     progress = JobProgress()
-    seen: list[tuple[str, ...]] = []
+    progress.describe(LEAD, ())
+    assert progress.jobs() == ()
+
+    progress.queue(L12)
+    progress.describe(LEAD, ())
+
+    (job,) = progress.jobs()
+    assert (job.specialist, job.rationale) == ("infra-mapper", "Map the seed domain")
+    assert job.started_at is None
+
+
+def test_finished_job_stays_recent_until_the_lead_agent_reported_on_it() -> None:
+    progress = JobProgress()
+    progress.queue(L12)
+    with progress.running(replace(LEAD, started_at=START), ()), track_step("dns_lookup"):
+        pass
+    progress.finish(DONE, proposals=2, claims=1)
+    # The dispatcher untracks the task afterwards.
+    progress.remove(L12)
+
+    assert progress.jobs() == ()
+    assert progress.job(L12) is None
+    (job,) = progress.recent()
+    assert (job.finished_at, job.error, job.proposals, job.claims) == (START, None, 2, 1)
+    assert [step.name for step in job.steps] == ["dns_lookup"]
+
+    progress.reported((L12,))
+    assert progress.recent() == ()
+
+
+def test_report_on_an_earlier_attempt_keeps_the_retried_job() -> None:
+    progress = JobProgress()
+    progress.queue(L12)
+    progress.finish(replace(DONE, state=LeadState.FAILED, error="no adapters"))
+    assert progress.recent()[0].error == "no adapters"
+
+    progress.queue(L12)
+    progress.reported((L12,))
+
+    assert [job.lead_id for job in progress.jobs()] == [L12]
+
+
+def test_listeners_follow_changes_and_a_broken_one_is_harmless() -> None:
+    progress = JobProgress()
+    seen: list[int] = []
 
     def broken() -> None:
         raise RuntimeError("repaint failed")
 
     progress.subscribe(broken)
-    unsubscribe = progress.subscribe(lambda: seen.append(progress.rows(START)))
+    unsubscribe = progress.subscribe(lambda: seen.append(len(progress.jobs())))
     progress.queue(L12)
     unsubscribe()
     progress.remove(L12)
 
-    assert seen == [("l12 · queued",)]
-    assert progress.rows(START) == ()
+    assert seen == [1]
+    assert progress.recent() == ()
