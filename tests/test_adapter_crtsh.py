@@ -8,12 +8,17 @@ names `*.example.org` and `other.test`.
 import hashlib
 import ssl
 from collections.abc import AsyncIterator, Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519
+from cryptography.x509.oid import NameOID
 
+from vante.adapters import crtsh
 from vante.adapters.base import InputEntity, RunContext
 from vante.adapters.registry import NATIVE_ADAPTERS
 from vante.config import Config
@@ -109,8 +114,13 @@ async def test_names_under_the_subject_get_subdomain_of_and_wildcards_their_base
     records = await replay(tmp_path, recorded, "example.org", limit=0)
 
     domains = {r.value: r.attributes for r in entities(records, EntityType.DOMAIN)}
-    # notexample.org and other.test are not under example.org; *.example.org is the subject.
-    assert domains == {"old.example.org": {}, "dev.example.org": {"wildcard": True}}
+    # notexample.org and other.test are not under example.org. *.example.org marks the
+    # subject itself, through a record ingest merges into it.
+    assert domains == {
+        "example.org": {"wildcard": True},
+        "old.example.org": {},
+        "dev.example.org": {"wildcard": True},
+    }
     refs = {r.ref: r.value for r in entities(records, EntityType.DOMAIN)}
     subdomains = relations(records, RelationType.SUBDOMAIN_OF)
     assert sorted(refs[r.source.ref] for r in subdomains if isinstance(r.source, RefEndpoint)) == [
@@ -121,13 +131,25 @@ async def test_names_under_the_subject_get_subdomain_of_and_wildcards_their_base
     assert outcomes(records) == []
 
 
-async def test_an_input_found_under_another_is_linked_by_id(tmp_path: Path) -> None:
-    records = await replay(tmp_path, recorded, "example.org", "dev.example.org", limit=0)
+async def test_an_input_found_under_another_is_linked_by_id_and_shares_downloads(
+    tmp_path: Path,
+) -> None:
+    downloads: list[str] = []
 
-    assert [r.value for r in entities(records, EntityType.DOMAIN)] == ["old.example.org"]
-    assert any(
-        r.source == e(2) and r.target == e(1) for r in relations(records, RelationType.SUBDOMAIN_OF)
-    )
+    def answer(request: httpx.Request) -> httpx.Response:
+        if "d" in request.url.params:
+            downloads.append(request.url.params["d"])
+        return recorded(request)
+
+    records = await replay(tmp_path, answer, "example.org", "dev.example.org", limit=1)
+
+    assert downloads == ["22"]
+    subdomains = relations(records, RelationType.SUBDOMAIN_OF)
+    assert any(r.source == e(2) and r.target == e(1) for r in subdomains)
+    assert not any(isinstance(r.source, IdEndpoint) and r.target == e(2) for r in subdomains)
+    covers = relations(records, RelationType.COVERS)
+    assert {r.target for r in covers} >= {e(1), e(2)}
+    assert len(entities(records, EntityType.CERTIFICATE)) == 1
 
 
 async def test_the_newest_certificate_is_keyed_by_its_der_hash_and_covers_its_names(
@@ -216,6 +238,7 @@ async def test_slow_failing_and_rate_limited_answers_are_retried_then_reported_p
     assert sent == [*["example.org"] * 4, "%.example.org", "22", *["next.test"] * 4]
     assert outcomes(records) == [("e1", "failed"), ("e2", "rate_limited"), ("e3", "rate_limited")]
     assert {r.value for r in entities(records, EntityType.DOMAIN)} == {
+        "example.org",
         "old.example.org",
         "dev.example.org",
     }
@@ -239,6 +262,7 @@ async def test_a_rate_limit_during_downloads_stops_the_rest_of_them(
     assert backoff_waits == []
     assert outcomes(records) == [("e1", "rate_limited"), ("e2", "rate_limited")]
     assert {r.value for r in entities(records, EntityType.DOMAIN)} == {
+        "example.org",
         "old.example.org",
         "dev.example.org",
     }
@@ -261,7 +285,7 @@ async def test_timestamps_with_and_without_offset_sort_together_and_a_bad_downlo
     assert downloads == ["22", "31"]
     assert [r.value for r in entities(records, EntityType.CERTIFICATE)] == [FINGERPRINT]
     assert outcomes(records) == [("e1", "failed")]
-    assert (tmp_path / "e1-31.crt").read_bytes() == b"not a certificate"
+    assert (tmp_path / "31.crt").read_bytes() == b"not a certificate"
 
 
 async def test_an_answer_that_isnt_a_search_result_fails_the_subject(tmp_path: Path) -> None:
@@ -281,7 +305,69 @@ async def test_a_certificate_naming_nothing_under_the_subject_is_left_to_its_art
 
     assert [r for r in records if isinstance(r, EntityRecord | RelationRecord)] == []
     assert outcomes(records) == []
-    assert (tmp_path / "e1-22.crt").read_bytes() == PEM
+    assert (tmp_path / "22.crt").read_bytes() == PEM
+
+
+def certificate(*names: str) -> bytes:
+    """A self-signed PEM certificate for `names`, the first also its common name."""
+    key = ed25519.Ed25519PrivateKey.generate()
+    issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test CA")])
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])])
+    built = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(datetime(2025, 1, 1, tzinfo=UTC))
+        .not_valid_after(datetime(2026, 1, 1, tzinfo=UTC))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(n) for n in names]), False)
+        .sign(key, None)
+    )
+    return built.public_bytes(serialization.Encoding.PEM)
+
+
+async def test_covers_is_wildcard_only_for_names_the_certificate_holds_only_as_wildcards(
+    tmp_path: Path,
+) -> None:
+    pem = certificate("example.org", "*.example.org", "*.api.example.org")
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        if "d" in request.url.params:
+            return httpx.Response(200, content=pem)
+        return httpx.Response(200, content=SEARCH)
+
+    records = await replay(tmp_path, answer, "example.org", limit=1)
+
+    refs = {r.ref: r.value for r in entities(records, EntityType.DOMAIN)}
+    covers = {
+        refs[r.target.ref] if isinstance(r.target, RefEndpoint) else str(r.target.id): r.attributes
+        for r in relations(records, RelationType.COVERS)
+    }
+    assert covers == {"e1": {}, "api.example.org": {"wildcard": True}}
+    domains = {r.value: r.attributes for r in entities(records, EntityType.DOMAIN)}
+    assert domains["api.example.org"] == {"wildcard": True}
+
+
+async def test_a_run_near_its_timeout_sends_nothing_more_and_keeps_what_it_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The run starts at 0 and reads the clock before each request; the third request, the
+    # download for example.org, is the last one sent before the deadline.
+    times = iter([0.0, 0.0, 0.0, 0.0])
+    monkeypatch.setattr(crtsh, "_clock", lambda: next(times, 1e9))
+    sent: list[str] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(request.url.params.get("q") or request.url.params["d"])
+        return recorded(request)
+
+    records = await replay(tmp_path, answer, "example.org", "other.test", limit=1)
+
+    assert sent == ["example.org", "%.example.org", "22"]
+    assert outcomes(records) == [("e2", "failed")]
+    assert len(entities(records, EntityType.CERTIFICATE)) == 1
+    assert timedelta(hours=1) < crtsh.TIMEOUT - crtsh.MARGIN
 
 
 @pytest.fixture
@@ -321,6 +407,8 @@ async def test_the_records_pass_ingest_into_a_store(store: Store, tmp_path: Path
     summary = await ingest(store, run, records, artifact_dir=artifacts)
 
     assert len(summary.new_entities) == 3  # two subdomains and the certificate
+    assert summary.merged_entities == (seeded.id,)
+    assert (await store.get_entity(seeded.id)).attributes == {"wildcard": True}
     stored = await store.relations_of(seeded.id)
     assert sorted(r.type for r in stored) == [
         RelationType.COVERS,
