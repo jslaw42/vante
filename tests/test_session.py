@@ -22,6 +22,7 @@ from vante.adapters.registry import Registry, load_registry
 from vante.blackboard import Blackboard
 from vante.config import Config, ModelRole, load_config
 from vante.container_runner import Completed
+from vante.panel import SessionApp
 from vante.progress import JobProgress, job_detail, track_step
 from vante.project import (
     INVESTIGATIONS_DIR,
@@ -130,6 +131,7 @@ async def test_session_opens_with_compact_header_and_keeps_detail_in_status(
         @override
         async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
             if self.calls:
+                pipe.print_transcript()
                 assert "Looking up domains." in buf.getvalue()
             return await super()._agenerate(*args, **kwargs)
 
@@ -148,7 +150,6 @@ async def test_session_opens_with_compact_header_and_keeps_detail_in_status(
 
     pipe = Script()
     output = PanelOutput()
-    pipe.send_text("Which domains are known?\n")
     task = asyncio.create_task(
         run_session(
             project,
@@ -161,6 +162,9 @@ async def test_session_opens_with_compact_header_and_keeps_detail_in_status(
     )
     try:
         async with asyncio.timeout(5):
+            # The footer shows 0 tokens only until the first model call; ask once it's on screen.
+            await output.showing("auto: off · 0 tokens")
+            pipe.send_text("Which domains are known?\n")
             await output.showing("30 tokens")
             while "Worked for" not in buf.getvalue():
                 await asyncio.sleep(0.01)
@@ -1664,10 +1668,9 @@ async def test_quit_during_report_commit_still_shows_committed_summary(
 class PullAnswer(PanelOutput):
     """Send one answer on the event loop after the question has been rendered."""
 
-    def __init__(self, send: Callable[[str], None], answer: str, *, stray_enter: bool = False):
+    def __init__(self, send: Callable[[str], None], answer: str):
         self.send = send
         self.answer = answer
-        self.stray_enter = stray_enter
         self.text = ""
         self.answered = False
 
@@ -1676,9 +1679,6 @@ class PullAnswer(PanelOutput):
         if self.answered:
             return
         self.text += data
-        if self.stray_enter and "isn't pulled" in self.text:
-            self.send("\n")
-            self.stray_enter = False
         if "[Y/n]" in self.text:
             self.answered = True
             self.after_paint = lambda: self.send(self.answer + "\n")
@@ -1791,7 +1791,27 @@ async def test_extra_enter_after_quit_confirmation_cannot_consent_to_pull(
             if "[y/N]" in self.text and "[y/N]" not in before:
                 pipe.send_text("n\n" if during_render else "n\n\n")
 
-    output = QuitThenPull(pipe.send_text, "n", stray_enter=during_render)
+    output = QuitThenPull(pipe.send_text, "n")
+    if during_render:
+        ask = SessionApp.ask
+
+        async def ask_with_enter_during_render(
+            app: SessionApp, question: str, *, default: bool, drop_typeahead: bool = False
+        ) -> bool:
+            if "isn't pulled" in question:
+                refresh = app.wait_for_refresh
+
+                async def enter_then_refresh() -> bool:
+                    # ask() has set the question but not painted it: press Enter now, before the
+                    # refresh, rather than whenever the driver next polls the screen.
+                    monkeypatch.setattr(app, "wait_for_refresh", refresh)
+                    pipe.send_text("\n")
+                    return await refresh()
+
+                monkeypatch.setattr(app, "wait_for_refresh", enter_then_refresh)
+            return await ask(app, question, default=default, drop_typeahead=drop_typeahead)
+
+        monkeypatch.setattr(SessionApp, "ask", ask_with_enter_during_render)
 
     async def start(session: Any, text: str) -> None:
         await session.dispatch_command("/approve l1")
