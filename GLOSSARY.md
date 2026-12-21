@@ -67,7 +67,7 @@ An online service where people hold accounts, named like an Account's platform p
 _Avoid_: Site, service, website (for this meaning)
 
 **Shared mail domain**:
-A domain whose addresses belong to unrelated people, such as `gmail.com` or the disposable `mailinator.com`, or a subdomain of one. An email at one doesn't pivot to the domain.
+A domain whose addresses belong to unrelated people, such as `gmail.com` or the disposable `mailinator.com`. An email at one doesn't pivot to the domain.
 _Avoid_: Free-mail domain, webmail
 
 **Registry identifier**:

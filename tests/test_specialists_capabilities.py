@@ -618,19 +618,20 @@ async def test_proxy_variable_under_direct_egress_makes_every_adapter_unavailabl
     assert [a.state for a in proxied.adapters] == [AdapterState.RUNNABLE] * 2
 
 
-async def test_an_adapter_without_network_stays_runnable_whatever_the_egress() -> None:
-    registry = fixture_registry()
+@pytest.mark.parametrize(
+    "config", [Config(), proxied_config(pins={"email-domain": "tor"})], ids=["direct", "pinned"]
+)
+async def test_an_adapter_without_network_stays_runnable_whatever_the_egress(
+    config: Config,
+) -> None:
     email = make_specialist("email-recon", {EntityType.EMAIL}, ("email-domain",))
     env = {"HTTPS_PROXY": "http://corp:3128"}
 
-    for config in (Config(), proxied_config(pins={"email-domain": "tor"})):
-        [recon] = await specialist_capabilities(
-            config, registry, FakeContainerCli(), specialists={"email-recon": email}, env=env
-        )
+    [recon] = await specialist_capabilities(
+        config, fixture_registry(), FakeContainerCli(), specialists={"email-recon": email}, env=env
+    )
 
-        assert [(a.name, a.state) for a in recon.adapters] == [
-            ("email-domain", AdapterState.RUNNABLE)
-        ]
+    assert [(a.name, a.state) for a in recon.adapters] == [("email-domain", AdapterState.RUNNABLE)]
 
 
 async def test_running_as_root_makes_container_adapters_unavailable_but_keeps_native() -> None:

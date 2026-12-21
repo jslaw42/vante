@@ -269,7 +269,7 @@ class _GlobalEgress(_EgressSelection):
 
     @field_validator("profiles")
     @classmethod
-    def _refuse_direct(cls, profiles: dict[str, EgressProfile]) -> dict[str, EgressProfile]:
+    def _refuse_built_ins(cls, profiles: dict[str, EgressProfile]) -> dict[str, EgressProfile]:
         for built_in in (DIRECT, NO_NETWORK):
             if built_in in profiles:
                 raise ValueError(f"{built_in} is built in and can't be defined")
@@ -990,6 +990,11 @@ def _unknown_profile(key: str, name: object) -> str:
     if not isinstance(name, str) or not PROFILE_NAME.fullmatch(name):
         # Never echo it: a URL put here by mistake may carry credentials.
         return f"{key} takes a profile name, not a URL; define the proxy under [egress.profiles]"
+    if name == NO_NETWORK:
+        return (
+            f"{key}: {NO_NETWORK} is the egress of adapters that send no network traffic and "
+            f"can't be selected; choose {DIRECT} or a profile defined under [egress.profiles]"
+        )
     return (
         f"{key}: no egress profile is named {name}; define it under "
         f"[egress.profiles.{name}] in the global config, or choose {DIRECT}"

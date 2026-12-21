@@ -60,17 +60,16 @@ class SharedMailDomains:
 
     lists: tuple[SharedMailList, ...]
 
-    def find(self, domain: str) -> tuple[str, str] | None:
-        """The listed domain `domain` is or is under, and the list's name; `None` if neither.
+    def find(self, domain: str) -> SharedMailList | None:
+        """The first list that names `domain`, a normalized domain name; `None` if none does.
 
-        `domain` must be normalized. A subdomain of a shared mail domain is the same provider's.
+        Only the exact name matches, as the lists intend: they name the subdomains they mean,
+        and some list a shared parent such as a dynamic DNS domain whose subdomains each have
+        their own holder.
         """
-        labels = domain.split(".")
-        for start in range(len(labels) - 1):
-            candidate = ".".join(labels[start:])
-            for shared_list in self.lists:
-                if candidate in shared_list.domains:
-                    return candidate, shared_list.name
+        for shared_list in self.lists:
+            if domain in shared_list.domains:
+                return shared_list
         return None
 
 
@@ -151,9 +150,9 @@ def _records(
             continue
         entry: dict[str, object] = {"id": str(entity.id), "email": entity.value, "domain": key}
         addresses.append(entry)
-        found = shared.find(key)
-        if found is not None:
-            entry["skipped"] = {"shared_mail_domain": found[0], "list": found[1]}
+        listed = shared.find(key)
+        if listed is not None:
+            entry["skipped"] = {"shared_mail_domain": key, "list": listed.name}
             continue
         record = domains.get(key)
         if record is None:

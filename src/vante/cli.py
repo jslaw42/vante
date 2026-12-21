@@ -870,7 +870,9 @@ def _echo_tool_info(info: ToolInfo) -> None:
             fields["image"] = "none: images.lock pins no image for it yet, so it can't run"
     else:
         fields["timeout"] = f"{info.timeout.total_seconds():g} s"
-    if info.egress_source is None:
+    if not info.network:
+        fields["egress"] = f"{info.egress}: it sends no network traffic"
+    elif info.egress_source is None:
         fields["egress"] = f"{info.egress}, the default"
     else:
         how = "pinned" if info.egress_pinned else "selected"

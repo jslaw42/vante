@@ -126,22 +126,27 @@ def _latest_commit(repository: str) -> str:
 
 
 def _raw(repository: str, commit: str, path: str) -> bytes:
+    """The file at `path` in `repository` at `commit`."""
     return _get(f"https://raw.githubusercontent.com/{repository}/{commit}/{path}")
 
 
 def main() -> int:
+    """Fetch every list and license first, then write, so a failed fetch changes nothing."""
+    files: dict[str, str] = {}
     licenses: list[tuple[Source, str, str]] = []
     for source in SOURCES:
         commit = _latest_commit(source.repository)
         domains, dropped = normalized(source.domains(_raw(source.repository, commit, source.path)))
-        (SNAPSHOT / f"{source.name}.txt").write_text(render_list(source, commit, domains))
+        files[f"{source.name}.txt"] = render_list(source, commit, domains)
         licenses.append(
             (source, commit, _raw(source.repository, commit, source.license_path).decode())
         )
         print(f"{source.name}: {len(domains)} domains at {commit}")
         for entry in dropped:
             print(f"  left out, not a domain name: {entry!r}", file=sys.stderr)
-    (SNAPSHOT / "NOTICE").write_text(render_notice(licenses))
+    files["NOTICE"] = render_notice(licenses)
+    for name, content in files.items():
+        (SNAPSHOT / name).write_text(content)
     return 0
 
 

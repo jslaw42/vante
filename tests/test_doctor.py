@@ -632,19 +632,27 @@ async def test_a_proxy_the_host_cant_reach_stops_its_adapters_and_starts_no_forw
     assert not report.ok
 
 
+@pytest.mark.parametrize("selected", ["direct", "local"])
 async def test_an_adapter_without_network_can_run_whatever_the_egress(
-    pinned: Registry, project: Path
+    pinned: Registry, project: Path, selected: str
 ) -> None:
+    # Under direct, the proxy variable stops every run that sends traffic; under local, the
+    # unreachable proxy does. Neither concerns email-domain.
     env = {"HTTPS_PROXY": "http://corp-proxy:3128"}
 
-    for config, network in ((Config(), None), (proxied(), proxy(reachable=False))):
-        report = await diagnose(
-            pinned, FakeContainerCli(), config, project=project, network=network, env=env
-        )
+    report = await diagnose(
+        pinned,
+        FakeContainerCli(),
+        proxied(profile=selected),
+        project=project,
+        network=proxy(reachable=False),
+        env=env,
+    )
 
-        assert check(report.adapters, "email-domain") == Check(
-            name="email-domain", status=Status.OK, detail="can run without network"
-        )
+    assert check(report.adapters, "email-domain") == Check(
+        name="email-domain", status=Status.OK, detail="can run without network"
+    )
+    assert check(report.adapters, "dns").status is Status.FAILED
 
 
 async def test_a_proxy_the_forwarder_cant_reach_on_native_linux_gets_the_loopback_advice(

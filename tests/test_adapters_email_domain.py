@@ -127,8 +127,7 @@ async def test_an_internationalized_domain_is_recorded_in_punycode(tmp_path: Pat
         ("jane@gmail.com", "gmail.com", "public-email-providers-domains"),
         ("jane@yahoo.co.uk", "yahoo.co.uk", "public-email-providers-domains"),
         ("jane@mailinator.com", "mailinator.com", "disposable-email-domains"),
-        # A subdomain of a shared mail domain belongs to the same provider.
-        ("jane@eu.mailinator.com", "mailinator.com", "disposable-email-domains"),
+        ("jane@GMAIL.com", "gmail.com", "public-email-providers-domains"),
     ],
 )
 async def test_shared_mail_domains_are_skipped_and_named_in_the_run(
@@ -143,7 +142,7 @@ async def test_shared_mail_domains_are_skipped_and_named_in_the_run(
     assert entry == {
         "id": "e1",
         "email": address,
-        "domain": address.partition("@")[2],
+        "domain": domain,
         "skipped": {"shared_mail_domain": domain, "list": listed},
     }
 
@@ -174,12 +173,13 @@ async def test_only_the_shared_addresses_of_a_batch_are_skipped(tmp_path: Path) 
     ]
 
 
-async def test_a_domain_that_merely_ends_like_a_shared_one_is_not_skipped(
-    tmp_path: Path,
-) -> None:
-    records = await run_email_domain(tmp_path, "jane@notgmail.com")
+@pytest.mark.parametrize("domain", ["notgmail.com", "acme.mailinator.com"])
+async def test_only_a_listed_name_itself_is_skipped(tmp_path: Path, domain: str) -> None:
+    # The lists name the subdomains they mean; a subdomain of a listed dynamic DNS domain,
+    # for example, has its own holder.
+    records = await run_email_domain(tmp_path, f"jane@{domain}")
 
-    assert [e["value"] for e in of_kind(records, "entity")] == ["notgmail.com"]
+    assert [e["value"] for e in of_kind(records, "entity")] == [domain]
 
 
 async def test_the_artifact_names_the_lists_that_decided(tmp_path: Path) -> None:
@@ -218,9 +218,14 @@ def test_the_shipped_snapshot_lists_public_providers_and_disposable_domains() ->
         "public-email-providers-domains",
         "disposable-email-domains",
     ]
-    assert shared.find("gmail.com") == ("gmail.com", "public-email-providers-domains")
-    assert shared.find("outlook.com") == ("outlook.com", "public-email-providers-domains")
-    assert shared.find("mailinator.com") == ("mailinator.com", "disposable-email-domains")
+    for domain, listed in [
+        ("gmail.com", "public-email-providers-domains"),
+        ("outlook.com", "public-email-providers-domains"),
+        ("mailinator.com", "disposable-email-domains"),
+    ]:
+        found = shared.find(domain)
+        assert found is not None
+        assert found.name == listed
     assert shared.find("acme.com") is None
     for shared_list in shared.lists:
         assert len(shared_list.commit) == 40

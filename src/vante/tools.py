@@ -16,6 +16,7 @@ from vante.adapters.images import PinnedImage, download_size
 from vante.adapters.registry import AdapterKind, ContainerAdapter, RegisteredAdapter, Registry
 from vante.config import Config
 from vante.container_runner import ContainerCli, Limits, override_limits
+from vante.egress import resolve_egress
 from vante.schema import EntityType
 
 
@@ -116,7 +117,9 @@ class ToolInfo:
     """Compressed download size in bytes for the host's architecture, or `None` when none is
     known."""
     egress: str
-    """The egress profile its runs take here."""
+    """The egress profile its runs take here, or ``none`` for an adapter without network."""
+    network: bool
+    """Whether its runs send network traffic; without, no profile or pin concerns it."""
     egress_pinned: bool
     """Whether that profile is the adapter's egress pin rather than the selected profile."""
     egress_source: str | None
@@ -129,16 +132,17 @@ class ToolInfo:
 def tool_info(registry: Registry, name: str, config: Config, source: SettingSource) -> ToolInfo:
     """Describe the adapter `name` under `config`; `UnknownAdapterError` if there is none."""
     adapter = registry.get(name)
-    pin = config.egress.adapters.get(name)
+    pin = config.egress.adapters.get(name) if adapter.network else None
     egress_key = f"egress.adapters.{name}" if pin is not None else "egress.profile"
     common = {
         "name": name,
         "scope": adapter.scope,
         "accepts": _sorted(adapter.accepts),
         "produces": _sorted(adapter.produces),
-        "egress": config.egress.profile if pin is None else pin,
+        "egress": resolve_egress(config, name, network=adapter.network).profile,
+        "network": adapter.network,
         "egress_pinned": pin is not None,
-        "egress_source": source(egress_key),
+        "egress_source": source(egress_key) if adapter.network else None,
     }
     if not isinstance(adapter, ContainerAdapter):
         manifest = adapter.manifest

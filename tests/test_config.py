@@ -531,6 +531,22 @@ def test_direct_is_built_in_and_cant_be_defined(env: dict[str, str]) -> None:
     assert "direct is built in" in message
 
 
+@pytest.mark.parametrize(
+    "selection", ['[egress]\nprofile = "none"\n', '[egress.adapters]\ndns = "none"\n']
+)
+def test_none_cant_be_selected_or_pinned(
+    env: dict[str, str], tmp_path: Path, selection: str
+) -> None:
+    project_toml = write(tmp_path / "project" / "vante.toml", selection)
+
+    with pytest.raises(ConfigError) as excinfo:
+        load_config(project_dir=project_toml.parent, env=env)
+
+    message = str(excinfo.value)
+    assert "none is the egress of adapters that send no network traffic" in message
+    assert "define it under" not in message
+
+
 def test_none_is_kept_for_adapters_without_network_and_cant_be_defined(
     env: dict[str, str],
 ) -> None:
