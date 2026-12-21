@@ -2,6 +2,7 @@
 
 import hashlib
 import ipaddress
+import json
 import os
 import tempfile
 import time
@@ -18,7 +19,7 @@ import httpx
 from pydantic import AwareDatetime, BaseModel, Field, JsonValue, ValidationError
 
 from vante import __version__
-from vante.adapters.base import AdapterManifest, AdapterScope, InputEntity, RunContext
+from vante.adapters.base import AdapterManifest, AdapterScope, InputEntity, RunContext, redact_url
 from vante.adapters.http import SourceClient, SourceError
 from vante.schema import (
     ArtifactRecord,
@@ -150,8 +151,8 @@ class RdapAdapter:
     report. One whose lookup can't be completed, because the bootstrap has no server for it,
     the server failed or its answer can't be read, is reported `failed`, or `rate_limited` if
     its server kept rate limiting; the other subjects go on. A persistent rate limit stops further
-    requests in the run. A run starts
-    no lookup after `TIMEOUT - MARGIN` and reports the subjects it didn't reach `failed`.
+    requests in the run. A run starts no lookup after `TIMEOUT - MARGIN` and reports the
+    subjects it didn't reach `failed`.
     """
 
     manifest = AdapterManifest(
@@ -182,11 +183,21 @@ class RdapAdapter:
         bootstraps = _Bootstraps(source, context.settings.cache_dir)
         batch = _Batch(_input_ids(context.inputs))
         for subject in context.inputs:
+            if source.rate_limited:
+                yield SubjectOutcomeRecord(subject=subject.id, status="rate_limited")
+                continue
             if _clock() >= deadline:
                 yield SubjectOutcomeRecord(subject=subject.id, status="failed")
                 continue
             for record in await _look_up(subject, bootstraps, source, batch, context):
                 yield record
+        if batch.endpoints:
+            yield _capture(
+                context.artifact_dir,
+                "endpoints.json",
+                json.dumps(batch.endpoints).encode(),
+                "application/json",
+            )
         for record in batch.records():
             yield record
 
@@ -235,7 +246,8 @@ async def _look_up(
     if answer is None or isinstance(answer, SubjectOutcomeRecord):
         return [] if answer is None else [answer]
     url, body = answer
-    artifact = _capture(context.artifact_dir, f"{subject.id}.json", body)
+    batch.endpoints[str(subject.id)] = redact_url(url)
+    artifact = _capture(context.artifact_dir, f"{subject.id}.json", body, RDAP_MEDIA_TYPE)
     try:
         if subject.type is EntityType.DOMAIN:
             domain = _Domain.model_validate_json(body)
@@ -258,11 +270,9 @@ def _key(entity_type: EntityType, value: str) -> str:
     return key
 
 
-def _capture(directory: Path, path: str, data: bytes) -> ArtifactRecord:
+def _capture(directory: Path, path: str, data: bytes, media_type: str) -> ArtifactRecord:
     (directory / path).write_bytes(data)
-    return ArtifactRecord(
-        path=path, sha256=hashlib.sha256(data).hexdigest(), media_type=RDAP_MEDIA_TYPE
-    )
+    return ArtifactRecord(path=path, sha256=hashlib.sha256(data).hexdigest(), media_type=media_type)
 
 
 def _rir(url: str) -> str | None:
@@ -523,6 +533,9 @@ class _Entity(BaseModel):
 class _Redaction(BaseModel):
     name: dict[str, JsonValue] = {}
 
+    pre_path: str = Field("", alias="prePath")
+    post_path: str = Field("", alias="postPath")
+
     def names(self) -> set[str]:
         """The redacted field's names, as `type` or `description` give them, in lower case."""
         return {
@@ -550,8 +563,17 @@ class _Domain(BaseModel):
 
     def redacted_fields(self) -> set[str]:
         """The registrant's vCard properties the answer says it redacted."""
-        names = {name for redaction in self.redacted for name in redaction.names()}
-        return {field for name, field in _REGISTRANT_FIELDS.items() if name in names}
+        fields = set()
+        for redaction in self.redacted:
+            names = redaction.names()
+            fields.update(field for name, field in _REGISTRANT_FIELDS.items() if name in names)
+            for path in (redaction.pre_path, redaction.post_path):
+                path = path.lower().replace('"', "'")
+                if "registrant" in path or any("registrant" in name for name in names):
+                    fields.update(
+                        field for field in _REGISTRANT_FIELDS.values() if f"'{field}'" in path
+                    )
+        return fields
 
 
 class _Cidr(BaseModel):
@@ -577,16 +599,25 @@ class _Network(BaseModel):
     def cidrs(self) -> list[Network]:
         """The allocation's CIDR blocks: as the cidr0 extension lists them, or else the
         fewest that cover its address range. Raises `ValueError` for an invalid one."""
-        if self.cidrs0:
-            return [
-                ipaddress.ip_network(f"{cidr.v4prefix or cidr.v6prefix}/{cidr.length}")
-                for cidr in self.cidrs0
-            ]
         start = ipaddress.ip_address(self.start_address)
         end = ipaddress.ip_address(self.end_address)
         if start.version != end.version:
             raise ValueError("an address range across IP versions")
-        return list(ipaddress.summarize_address_range(start, end))
+        if not self.cidrs0:
+            return list(ipaddress.summarize_address_range(start, end))
+        blocks = [
+            ipaddress.ip_network(f"{cidr.v4prefix or cidr.v6prefix}/{cidr.length}")
+            for cidr in self.cidrs0
+        ]
+        # The extension must cover the declared range exactly, with no gaps or overlaps.
+        cursor = int(start)
+        for block in sorted(blocks, key=lambda block: int(block.network_address)):
+            if block.version != start.version or int(block.network_address) != cursor:
+                raise ValueError("inconsistent allocation CIDRs")
+            cursor += block.num_addresses
+        if cursor != int(end) + 1:
+            raise ValueError("inconsistent allocation end")
+        return blocks
 
     def attributes(self) -> dict[str, JsonValue]:
         attributes: dict[str, JsonValue] = {
@@ -613,12 +644,12 @@ def _registration(status: list[str], events: list[_Event]) -> dict[str, JsonValu
     attributes: dict[str, JsonValue] = {}
     if status:
         attributes["registration_status"] = list(status)
-    dated: dict[str, JsonValue] = {}
+    dated: dict[str, list[JsonValue]] = {}
     for event in events:
         if event.action.lower() not in _UNCHANGING_EVENTS:
-            dated.setdefault(event.action, event.date)
+            dated.setdefault(event.action, []).append(event.date)
     if dated:
-        attributes["registration_events"] = dated
+        attributes["registration_events"] = dict(dated)
     return attributes
 
 
@@ -653,6 +684,7 @@ class _Batch:
     """
 
     def __init__(self, input_ids: dict[tuple[EntityType, str], VanteId]) -> None:
+        self.endpoints: dict[str, str] = {}
         self._input_ids = input_ids
         self._entities: dict[tuple[EntityType, str], EntityRecord] = {}
         self._relations: dict[tuple[RelationType, Endpoint, Endpoint], RelationRecord] = {}
@@ -711,7 +743,6 @@ class _Batch:
             if owner is not None:
                 for netblock in netblocks:
                     self._relate(RelationType.OWNS, owner, netblock)
-            break
 
     def _registrant(self, entity: _Entity, redacted: set[str]) -> list[Endpoint]:
         """The registrant's unredacted name, organization, emails and phones as entities."""

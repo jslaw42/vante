@@ -1217,29 +1217,27 @@ def _url_password(value: str) -> str | None:
         return None
 
 
+def _xdg_dir(env: Mapping[str, str] | None, variable: str, fallback: str) -> Path:
+    if env is None:
+        env = os.environ
+    xdg = Path(env.get(variable, ""))
+    if not xdg.is_absolute():  # the XDG spec says to ignore an unset, empty or relative value
+        home = env.get("HOME", "")
+        xdg = (Path(home) if home else Path.home()) / fallback
+    return xdg / "vante"
+
+
 def user_cache_dir(env: Mapping[str, str] | None = None) -> Path:
     """vante's user cache directory, ``$XDG_CACHE_HOME/vante`` (``~/.cache/vante``), for
     public data that can be fetched again, such as RDAP bootstrap files; `env` defaults to the
     process environment."""
-    if env is None:
-        env = os.environ
-    xdg = Path(env.get("XDG_CACHE_HOME", ""))
-    if not xdg.is_absolute():  # the XDG spec says to ignore an unset, empty or relative value
-        home = env.get("HOME", "")
-        xdg = (Path(home) if home else Path.home()) / ".cache"
-    return xdg / "vante"
+    return _xdg_dir(env, "XDG_CACHE_HOME", ".cache")
 
 
 def global_config_path(env: Mapping[str, str] | None = None) -> Path:
     """The global config file, ``$XDG_CONFIG_HOME/vante/config.toml``; `env` defaults to the
     process environment."""
-    if env is None:
-        env = os.environ
-    xdg = Path(env.get("XDG_CONFIG_HOME", ""))
-    if not xdg.is_absolute():  # the XDG spec says to ignore an unset, empty or relative value
-        home = env.get("HOME", "")
-        xdg = (Path(home) if home else Path.home()) / ".config"
-    return xdg / "vante" / "config.toml"
+    return _xdg_dir(env, "XDG_CONFIG_HOME", ".config") / "config.toml"
 
 
 def _read_toml(path: Path) -> dict[str, Any]:

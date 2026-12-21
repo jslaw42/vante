@@ -1,6 +1,7 @@
 """Replay registry and IANA responses through the native adapter."""
 
 import ipaddress
+import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,8 +13,10 @@ from vante.adapters import rdap
 from vante.adapters.base import InputEntity, RunContext
 from vante.adapters.registry import NATIVE_ADAPTERS
 from vante.config import Config
+from vante.ingest import AdapterRunMetadata, ingest
 from vante.schema import (
     ContractRecord,
+    Entity,
     EntityRecord,
     EntityType,
     IdEndpoint,
@@ -22,6 +25,7 @@ from vante.schema import (
     SubjectOutcomeRecord,
     VanteId,
 )
+from vante.store import AnalystInput, Store
 
 
 def response(name: str) -> httpx.Response:
@@ -50,11 +54,16 @@ def cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def replay(
-    directory: Path, *values: str, handler: Callable[[httpx.Request], httpx.Response] = recorded
+    directory: Path,
+    *values: str | InputEntity,
+    handler: Callable[[httpx.Request], httpx.Response] = recorded,
 ) -> list[ContractRecord]:
     native = NATIVE_ADAPTERS["rdap"]
     inputs = []
     for i, value in enumerate(values, 1):
+        if isinstance(value, InputEntity):
+            inputs.append(value)
+            continue
         try:
             ipaddress.ip_address(value)
             kind = EntityType.IP
@@ -78,12 +87,15 @@ async def test_redacted_registration(tmp_path: Path) -> None:
         "server delete prohibited",
     ]
     assert domain.attributes["registration_events"] == {
-        "registration": "1995-08-31T04:00:00Z",
-        "expiration": "2027-08-30T04:00:00Z",
-        "last changed": "2026-08-14T07:01:39Z",
+        "registration": ["1995-08-31T04:00:00Z"],
+        "expiration": ["2027-08-30T04:00:00Z"],
+        "last changed": ["2026-08-14T07:01:39Z"],
     }
     assert [s.value for s in servers] == ["a.iana-servers.net", "b.iana-servers.net"]
     assert [r.type for r in records if isinstance(r, RelationRecord)] == ["name_server"] * 2
+    assert json.loads((tmp_path / "endpoints.json").read_bytes()) == {
+        "e1": "https://rdap.publicinterestregistry.org/rdap/domain/example.org"
+    }
     assert (tmp_path / "e1.json").read_bytes() == response("domain-redacted").content
 
 
@@ -169,7 +181,7 @@ async def test_partial_failures(tmp_path: Path, backoff_waits: list[float]) -> N
         "absent.io",
         "example.net",
         "busy.org",
-        "example.org",
+        "unknown.invalid",
         handler=handler,
     )
     assert backoff_waits == [2, 2, 2]
@@ -194,3 +206,80 @@ async def test_unrelated_records_never_become_facts(tmp_path: Path) -> None:
         "failed",
     ]
     assert not any(isinstance(r, (EntityRecord, RelationRecord)) for r in records)
+
+
+async def test_ingest_merges_registration_and_reuses_the_holder(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    async with await Store.open(project) as store:
+        async with store.write() as tx:
+            await tx.add_investigation("acme")
+            evidence = await tx.record_evidence(AnalystInput("acme", "registration subjects"))
+            inputs = []
+            for kind, value in [
+                (EntityType.DOMAIN, "example.org"),
+                (EntityType.IP, "104.16.1.1"),
+                (EntityType.IP, "2606:4700::1"),
+            ]:
+                entity = await tx.upsert_entity(Entity(type=kind, value=value), evidence=evidence)
+                inputs.append(InputEntity(id=entity.id, type=kind, value=value))
+        native = NATIVE_ADAPTERS["rdap"]
+        now = datetime.now(UTC)
+        for i, subjects in enumerate([inputs[:2], inputs[2:]]):
+            directory = tmp_path / f"run-{i}"
+            directory.mkdir()
+            records = await replay(directory, *subjects)
+            run = AdapterRunMetadata(
+                manifest=native.manifest,
+                inputs=subjects,
+                investigation="acme",
+                started_at=now,
+                ended_at=now,
+                command="rdap",
+                egress="direct",
+                endpoint=native.endpoint(native.settings(Config())),
+                image_digest=None,
+                exit_status=0,
+            )
+            summary = await ingest(store, run, records, artifact_dir=directory)
+            if i == 0:
+                assert summary.merged_entities == (inputs[0].id,)
+                assert (await store.get_entity(inputs[0].id)).attributes[
+                    "registrar"
+                ] == "Example Registrar, Inc."
+            else:
+                (holder,) = summary.merged_entities
+                assert (await store.get_entity(holder)).value == "Cloudflare, Inc."
+                assert [r.type for r in await store.relations_of(holder)] == ["owns", "owns"]
+
+
+async def test_redaction_paths_and_repeated_events(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "data.iana.org":
+            return recorded(request)
+        body = response("domain-redacted").json()
+        body["redacted"][-2]["name"] = {"description": "Registrant email address"}
+        body["events"].extend(
+            {"eventAction": "transfer", "eventDate": date} for date in ["2020-01-01", "2021-01-01"]
+        )
+        return httpx.Response(200, json=body)
+
+    records = await replay(tmp_path, "example.org", handler=handler)
+    domain, *others = [r for r in records if isinstance(r, EntityRecord)]
+    assert all(r.type == EntityType.DOMAIN for r in others)
+    events = domain.attributes["registration_events"]
+    assert isinstance(events, dict)
+    assert events["transfer"] == ["2020-01-01", "2021-01-01"]
+
+
+async def test_inconsistent_cidrs_do_not_create_ownership(tmp_path: Path) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "data.iana.org":
+            return recorded(request)
+        body = response("ip-arin").json()
+        body["cidr0_cidrs"].append({"v4prefix": "23.0.0.0", "length": 8})
+        return httpx.Response(200, json=body)
+
+    records = await replay(tmp_path, "104.16.1.1", handler=handler)
+    assert [r.status for r in records if isinstance(r, SubjectOutcomeRecord)] == ["failed"]
+    assert not any(isinstance(r, EntityRecord) for r in records)
