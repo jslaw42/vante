@@ -15,7 +15,7 @@ from vante.panel import SessionApp, format_tokens
 from vante.progress import JobProgress
 from vante.schema import VanteId
 from vante.session import CompletionSnapshot, VanteCompleter
-from vante.transcript import Reply, TurnProgress, reply_markdown
+from vante.transcript import BusyIndicator, Reply, reply_markdown
 
 
 def panel(
@@ -347,6 +347,24 @@ async def test_turn_progress_precedes_the_streamed_reply() -> None:
         assert len(view.children) == 2
 
 
+async def test_specialist_thinking_between_turns_stays_below_new_entries() -> None:
+    app = panel()
+    async with app.run_test(size=(80, 16)) as pilot, asyncio.timeout(5):
+        view = app.transcript
+        view.notice(Text("first"))
+        app.thinking("l1", "checking hosts")
+        await pilot.pause()
+        view.notice(Text("⎿ Lead l2 done"))
+        await pilot.pause()
+        assert isinstance(view.children[-1], BusyIndicator)
+        newest = view.children[-2]
+        assert isinstance(newest, Static)
+        assert str(newest.content) == "⎿ Lead l2 done"
+        app.thinking("l1", None)
+        await pilot.pause()
+        assert not view.query(BusyIndicator)
+
+
 async def test_narrow_terminal_and_thinking() -> None:
     app = panel()
     async with app.run_test(size=(20, 28)) as pilot, asyncio.timeout(5):
@@ -354,11 +372,11 @@ async def test_narrow_terminal_and_thinking() -> None:
         app.thinking("l1", "job one")
         app.thinking("lead", "old\nfirst\nsecond\nthird")
         await pilot.pause()
-        assert str(app.transcript.query_one(TurnProgress).content) == "first\nsecond\nthird"
+        assert str(app.transcript.query_one(BusyIndicator).content) == "first\nsecond\nthird"
         app.thinking("lead", None)
         await pilot.press("?")
         assert "ctrl+d" in rows(app, "footer")
-        assert str(app.transcript.query_one(TurnProgress).content) == "l1 · job one"
+        assert str(app.transcript.query_one(BusyIndicator).content) == "l1 · job one"
         app.thinking("l1", None)
         app.post_message(events.Paste("a" * 30))
         await pilot.pause()

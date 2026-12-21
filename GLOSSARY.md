@@ -208,7 +208,7 @@ The scrollable record of the analyst's messages, replies from the **lead agent**
 _Avoid_: Prompt history, thread
 
 **Bottom panel**:
-The area pinned below the **transcript** on the alternate screen where the analyst types, answers questions and follows **jobs** and the current turn.
+The area pinned below the **transcript** on the alternate screen where the analyst types, answers questions and follows **jobs**.
 _Avoid_: Status bar, dashboard
 
 ## Agents

@@ -210,7 +210,7 @@ class SessionApp(App[None], inherit_bindings=False):
             return
         unseen = self.transcript.unseen
         self._show("unseen", Text(f"↓ {unseen} new" if unseen else "", style="dim"))
-        self.transcript.show_progress(self._status(), self._thinking_rows())
+        self.transcript.show_busy(self._status(), self._thinking_rows())
         visible = self._input_shown
         self._show("queued", Text(self._queued() if visible else "", style="dim", no_wrap=True))
         self._show("jobs", Text(self._jobs() if visible else "", no_wrap=True))

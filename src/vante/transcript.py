@@ -120,8 +120,8 @@ class ReplyBlock:
             yield output
 
 
-class TurnProgress(Static):
-    """Ephemeral status and reasoning, excluded from retained transcript entries."""
+class BusyIndicator(Static):
+    """The temporary busy indicator and reasoning rows, never a retained transcript entry."""
 
 
 class TranscriptView(VerticalScroll, can_focus=False):
@@ -132,7 +132,7 @@ class TranscriptView(VerticalScroll, can_focus=False):
 
     def __init__(self) -> None:
         super().__init__()
-        self._progress: TurnProgress | None = None
+        self._busy: BusyIndicator | None = None
         self._has_activity = False
         self.unseen = 0
         self._trimmed = Static(Text("earlier messages trimmed", style="dim"))
@@ -167,20 +167,24 @@ class TranscriptView(VerticalScroll, can_focus=False):
         # Scrolling a transcript that still fits releases the anchor without leaving the bottom.
         if not self.following and (self.scroll_y >= self.max_scroll_y or not self.max_scroll_y):
             self.scroll_end(animate=False)
-        self.mount(entry)
+        # Reasoning without a turn, from a specialist between turns, stays below newer entries.
+        idle_thinking = self._busy is not None and not self._has_activity
+        self.mount(entry, before=self._busy if idle_thinking else None)
         if self.following:
             self._trim()
         else:
             self._set_unseen(self.unseen + 1)
 
-    def show_progress(self, activity: str, thoughts: str) -> None:
+    def show_busy(self, activity: str, thoughts: str) -> None:
         """Keep live output at the start of the turn, even as reply blocks arrive."""
-        if self._progress is not None and (
+        # A turn starting or ending remounts the indicator at the end, below the newest entry.
+        if self._busy is not None and (
             not (activity or thoughts) or bool(activity) != self._has_activity
         ):
-            self._progress.update(Text())
-            self._progress.remove()
-            self._progress = None
+            # Removal finishes on a later frame; blank it so nothing reads stale rows meanwhile.
+            self._busy.update(Text())
+            self._busy.remove()
+            self._busy = None
         if not (activity or thoughts):
             return
         text = Text(activity)
@@ -188,19 +192,19 @@ class TranscriptView(VerticalScroll, can_focus=False):
             if activity:
                 text.append("\n")
             text.append(thoughts, style="dim")
-        if self._progress is None:
+        if self._busy is None:
             self._has_activity = bool(activity)
-            self._progress = TurnProgress(text)
-            self.mount(self._progress)
-        elif self._progress.content != text:
-            self._progress.update(text)
+            self._busy = BusyIndicator(text)
+            self.mount(self._busy)
+        elif self._busy.content != text:
+            self._busy.update(text)
 
     def _trim(self) -> None:
         """Drop the oldest entries, but never from under a held reading position."""
         entries = [
             child
             for child in self.children
-            if child is not self._trimmed and not isinstance(child, TurnProgress)
+            if child is not self._trimmed and not isinstance(child, BusyIndicator)
         ]
         excess = len(entries) - _MOUNTED_ENTRIES
         if excess <= 0:

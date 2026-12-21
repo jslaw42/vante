@@ -43,7 +43,6 @@ The transcript starts at the top of the terminal with an ASCII banner beside the
 
 From top to bottom, the panel shows:
 
-- A busy indicator with elapsed time for every model call. Report turns name the leads being reported on.
 - Up to three running or queued jobs, updated by in-memory progress events. Ctrl-J expands or collapses the list.
 - The input on a shaded block with a blank row above and below the text, wrapped drafts included. Short terminals drop those rows to save space. With `NO_COLOR`, horizontal rules mark the input instead of the shading. Questions about pulling images or quitting temporarily replace it in the same style, then restore the draft. Once the first prompt or question appears, the input and footer stay on screen, including while a message is sent.
 - A two-line footer, indented to line up with the text after the input's `❯` prompt, with the lead model, investigation, auto-approve policy and session token total across all roles, then counts of running jobs, queued jobs and proposed leads and a shortcut hint. The `?` shortcuts take its place with the same indent. Narrow terminals truncate it.
@@ -52,7 +51,7 @@ Completions for slash commands, their arguments and vante IDs overlay the transc
 
 During a turn, slash commands run immediately and chat messages queue for the next turn. Each claim the lead agent stores appears once in the transcript when stored or, if streaming has begun, after the turn ends, as `Proposed c7 for review: person: Jane Doe` cut to one line. Retries, equivalent claims and claims already decided don't appear again. Claims get no panel rows: `/status` counts the project's proposed claims. With empty input, `?` shows shortcuts and Esc interrupts a chat turn just like Ctrl-C (ADR-0022).
 
-The turn indicator appears in the transcript below the analyst’s message, above the streamed reply. When [thinking](#thinking) is enabled, it shows up to three dim rows of the reasoning the provider returns, after streaming redaction. The lead agent takes priority, followed by the first active specialist’s reasoning, labelled with its lead ID. Each call has a separate buffer. Completion, failure or interruption clears it. Only a timing line such as `✻ Thought for 6s` remains in the transcript. It measures elapsed time from the request to the last reasoning delta.
+A busy indicator with elapsed time for every model call appears in the transcript below the analyst’s message, above the streamed reply. Report turns name the leads being reported on. When [thinking](#thinking) is enabled, the indicator shows up to three dim rows of the reasoning the provider returns, after streaming redaction. The lead agent takes priority, followed by the first active specialist’s reasoning, labelled with its lead ID. Each call has a separate buffer. Completion, failure or interruption clears it. A specialist's reasoning between turns stays below the newest entry. Only a timing line such as `✻ Thought for 6s` remains in the transcript. It measures elapsed time from the request to the last reasoning delta.
 
 The analyst chats with the lead agent in plain text and uses slash commands:
 

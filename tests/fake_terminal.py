@@ -9,7 +9,7 @@ from textual import events
 from textual.widgets import Static
 
 from vante.panel import SessionApp, SessionDriver
-from vante.transcript import TurnProgress
+from vante.transcript import BusyIndicator
 
 
 class PanelOutput:
@@ -75,7 +75,7 @@ class Script:
 
             def print_transcript() -> None:
                 for entry in app.transcript.query(Static):
-                    if isinstance(entry, TurnProgress) or entry in printed:
+                    if isinstance(entry, BusyIndicator) or entry in printed:
                         continue
                     if entry.styles.margin.top:
                         console.line()
@@ -95,7 +95,7 @@ class Script:
                         slots = [
                             w
                             for w in app.screen.query(Static)
-                            if (w.id or isinstance(w, TurnProgress)) and w.display
+                            if (w.id or isinstance(w, BusyIndicator)) and w.display
                         ]
                         screen = "\n".join(
                             w.content.plain for w in slots if isinstance(w.content, Text)
