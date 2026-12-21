@@ -1,0 +1,348 @@
+{
+  "meta": {
+    "goldenCopy": {
+      "publishDate": "2026-12-21T00:00:00Z"
+    },
+    "pagination": {
+      "currentPage": 1,
+      "perPage": 5,
+      "from": 1,
+      "to": 2,
+      "total": 2,
+      "lastPage": 1
+    }
+  },
+  "links": {
+    "first": "https://api.gleif.org/api/v1/lei-records?filter%5Bentity.legalName%5D=Tesco+Personal+Finance&page%5Bnumber%5D=1&page%5Bsize%5D=5",
+    "last": "https://api.gleif.org/api/v1/lei-records?filter%5Bentity.legalName%5D=Tesco+Personal+Finance&page%5Bnumber%5D=1&page%5Bsize%5D=5"
+  },
+  "data": [
+    {
+      "type": "lei-records",
+      "id": "213800J17G8WI3MJ5660",
+      "attributes": {
+        "lei": "213800J17G8WI3MJ5660",
+        "entity": {
+          "legalName": {
+            "name": "TESCO PERSONAL FINANCE LIMITED",
+            "language": "en"
+          },
+          "otherNames": [
+            {
+              "name": "TESCO PERSONAL FINANCE PLC",
+              "language": "en",
+              "type": "PREVIOUS_LEGAL_NAME"
+            }
+          ],
+          "transliteratedOtherNames": [],
+          "legalAddress": {
+            "language": "en",
+            "addressLines": [
+              "2 SOUTH GYLE CRESCENT"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": null,
+            "city": "EDINBURGH",
+            "region": "GB-EDH",
+            "country": "GB",
+            "postalCode": "EH12 9FQ"
+          },
+          "headquartersAddress": {
+            "language": "en",
+            "addressLines": [
+              "2 SOUTH GYLE CRESCENT"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": null,
+            "city": "EDINBURGH",
+            "region": "GB-EDH",
+            "country": "GB",
+            "postalCode": "EH12 9FQ"
+          },
+          "registeredAt": {
+            "id": "RA000587",
+            "other": null
+          },
+          "registeredAs": "SC173199",
+          "jurisdiction": "GB",
+          "category": "GENERAL",
+          "legalForm": {
+            "id": "H0PO",
+            "other": null
+          },
+          "associatedEntity": {
+            "lei": null,
+            "name": null
+          },
+          "status": "ACTIVE",
+          "expiration": {
+            "date": null,
+            "reason": null
+          },
+          "successorEntity": {
+            "lei": null,
+            "name": null
+          },
+          "successorEntities": [],
+          "creationDate": "1997-03-05T00:00:00Z",
+          "subCategory": null,
+          "otherAddresses": [],
+          "eventGroups": [
+            {
+              "groupType": "STANDALONE",
+              "events": [
+                {
+                  "validationDocuments": "ACCOUNTS_FILING",
+                  "effectiveDate": "2024-12-06T00:00:00Z",
+                  "recordedDate": "2024-12-16T12:51:28Z",
+                  "type": "CHANGE_LEGAL_FORM",
+                  "status": "COMPLETED"
+                }
+              ]
+            },
+            {
+              "groupType": "STANDALONE",
+              "events": [
+                {
+                  "validationDocuments": "ACCOUNTS_FILING",
+                  "effectiveDate": "2024-12-06T00:00:00Z",
+                  "recordedDate": "2024-12-16T12:50:37Z",
+                  "type": "CHANGE_LEGAL_NAME",
+                  "status": "COMPLETED"
+                }
+              ]
+            }
+          ]
+        },
+        "registration": {
+          "initialRegistrationDate": "2013-09-30T00:00:00Z",
+          "lastUpdateDate": "2026-12-18T15:23:10Z",
+          "status": "ISSUED",
+          "nextRenewalDate": "2027-08-22T00:00:00Z",
+          "managingLou": "213800WAVVOPS85N2205",
+          "corroborationLevel": "FULLY_CORROBORATED",
+          "validatedAt": {
+            "id": "RA000587",
+            "other": null
+          },
+          "validatedAs": "SC173199",
+          "otherValidationAuthorities": []
+        },
+        "bic": null,
+        "mic": null,
+        "ocid": "gb/SC173199",
+        "qcc": "QGB4FA9Q29",
+        "gem": null,
+        "permid": "4298166952",
+        "openSupplyHub": null,
+        "spglobal": [
+          "5604425"
+        ],
+        "conformityFlag": "CONFORMING"
+      },
+      "relationships": {
+        "managing-lou": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/213800J17G8WI3MJ5660/managing-lou"
+          }
+        },
+        "lei-issuer": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/213800J17G8WI3MJ5660/lei-issuer"
+          }
+        },
+        "field-modifications": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/213800J17G8WI3MJ5660/field-modifications"
+          }
+        },
+        "direct-parent": {
+          "links": {
+            "relationship-record": "https://api.gleif.org/api/v1/lei-records/213800J17G8WI3MJ5660/direct-parent-relationship",
+            "lei-record": "https://api.gleif.org/api/v1/lei-records/213800J17G8WI3MJ5660/direct-parent"
+          }
+        },
+        "ultimate-parent": {
+          "links": {
+            "relationship-record": "https://api.gleif.org/api/v1/lei-records/213800J17G8WI3MJ5660/ultimate-parent-relationship",
+            "lei-record": "https://api.gleif.org/api/v1/lei-records/213800J17G8WI3MJ5660/ultimate-parent"
+          }
+        }
+      },
+      "links": {
+        "self": "https://api.gleif.org/api/v1/lei-records/213800J17G8WI3MJ5660"
+      }
+    },
+    {
+      "type": "lei-records",
+      "id": "213800IZX26LIAH44T95",
+      "attributes": {
+        "lei": "213800IZX26LIAH44T95",
+        "entity": {
+          "legalName": {
+            "name": "TESCO PERSONAL FINANCE GROUP LIMITED",
+            "language": "en"
+          },
+          "otherNames": [
+            {
+              "name": "TESCO PERSONAL FINANCE GROUP PLC",
+              "language": "en",
+              "type": "PREVIOUS_LEGAL_NAME"
+            },
+            {
+              "name": "TESCO PERSONAL FINANCE GROUP LIMITED",
+              "language": "en",
+              "type": "PREVIOUS_LEGAL_NAME"
+            }
+          ],
+          "transliteratedOtherNames": [],
+          "legalAddress": {
+            "language": "en",
+            "addressLines": [
+              "2 SOUTH GYLE CRESCENT"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": null,
+            "city": "EDINBURGH",
+            "region": "GB-EDH",
+            "country": "GB",
+            "postalCode": "EH12 9FQ"
+          },
+          "headquartersAddress": {
+            "language": "en",
+            "addressLines": [
+              "2 SOUTH GYLE CRESCENT"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": null,
+            "city": "EDINBURGH",
+            "region": "GB-EDH",
+            "country": "GB",
+            "postalCode": "EH12 9FQ"
+          },
+          "registeredAt": {
+            "id": "RA000587",
+            "other": null
+          },
+          "registeredAs": "SC173198",
+          "jurisdiction": "GB",
+          "category": "GENERAL",
+          "legalForm": {
+            "id": "H0PO",
+            "other": null
+          },
+          "associatedEntity": {
+            "lei": null,
+            "name": null
+          },
+          "status": "ACTIVE",
+          "expiration": {
+            "date": null,
+            "reason": null
+          },
+          "successorEntity": {
+            "lei": null,
+            "name": null
+          },
+          "successorEntities": [],
+          "creationDate": "1997-03-05T00:00:00Z",
+          "subCategory": null,
+          "otherAddresses": [],
+          "eventGroups": [
+            {
+              "groupType": "STANDALONE",
+              "events": [
+                {
+                  "validationDocuments": "ACCOUNTS_FILING",
+                  "effectiveDate": "2024-12-06T00:00:00Z",
+                  "recordedDate": "2024-12-16T13:00:04Z",
+                  "type": "CHANGE_LEGAL_FORM",
+                  "status": "COMPLETED"
+                }
+              ]
+            },
+            {
+              "groupType": "STANDALONE",
+              "events": [
+                {
+                  "validationDocuments": "ACCOUNTS_FILING",
+                  "effectiveDate": "2024-12-06T00:00:00Z",
+                  "recordedDate": "2024-12-16T12:56:13Z",
+                  "type": "CHANGE_LEGAL_NAME",
+                  "status": "COMPLETED"
+                }
+              ]
+            }
+          ]
+        },
+        "registration": {
+          "initialRegistrationDate": "2014-12-12T00:00:00Z",
+          "lastUpdateDate": "2026-12-18T15:31:50Z",
+          "status": "ISSUED",
+          "nextRenewalDate": "2027-12-22T00:00:00Z",
+          "managingLou": "213800WAVVOPS85N2205",
+          "corroborationLevel": "FULLY_CORROBORATED",
+          "validatedAt": {
+            "id": "RA000587",
+            "other": null
+          },
+          "validatedAs": "SC173198",
+          "otherValidationAuthorities": []
+        },
+        "bic": null,
+        "mic": null,
+        "ocid": "gb/SC173198",
+        "qcc": "QGB61WCCP2",
+        "gem": null,
+        "permid": "4298449008",
+        "openSupplyHub": null,
+        "spglobal": [
+          "143777672"
+        ],
+        "conformityFlag": "CONFORMING"
+      },
+      "relationships": {
+        "managing-lou": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/213800IZX26LIAH44T95/managing-lou"
+          }
+        },
+        "lei-issuer": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/213800IZX26LIAH44T95/lei-issuer"
+          }
+        },
+        "field-modifications": {
+          "links": {
+            "related": "https://api.gleif.org/api/v1/lei-records/213800IZX26LIAH44T95/field-modifications"
+          }
+        },
+        "direct-parent": {
+          "links": {
+            "relationship-record": "https://api.gleif.org/api/v1/lei-records/213800IZX26LIAH44T95/direct-parent-relationship",
+            "lei-record": "https://api.gleif.org/api/v1/lei-records/213800IZX26LIAH44T95/direct-parent"
+          }
+        },
+        "ultimate-parent": {
+          "links": {
+            "relationship-record": "https://api.gleif.org/api/v1/lei-records/213800IZX26LIAH44T95/ultimate-parent-relationship",
+            "lei-record": "https://api.gleif.org/api/v1/lei-records/213800IZX26LIAH44T95/ultimate-parent"
+          }
+        },
+        "direct-children": {
+          "links": {
+            "relationship-records": "https://api.gleif.org/api/v1/lei-records/213800IZX26LIAH44T95/direct-child-relationships",
+            "related": "https://api.gleif.org/api/v1/lei-records/213800IZX26LIAH44T95/direct-children"
+          }
+        }
+      },
+      "links": {
+        "self": "https://api.gleif.org/api/v1/lei-records/213800IZX26LIAH44T95"
+      }
+    }
+  ]
+}

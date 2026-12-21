@@ -1,5 +1,6 @@
 """The native adapters' shared HTTP helper: bounded retries on rate limits and server errors."""
 
+import asyncio
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
@@ -7,9 +8,11 @@ from email.utils import format_datetime
 import httpx
 import pytest
 
+from vante.adapters import http
 from vante.adapters.http import (
     DEFAULT_RETRY,
     RateLimitedError,
+    RequestPace,
     RetryPolicy,
     SourceClient,
     SourceError,
@@ -265,3 +268,73 @@ def test_a_policy_must_allow_at_least_the_first_attempt() -> None:
         RetryPolicy(waits=(-1.0,))
     with pytest.raises(ValueError, match="negative"):
         RetryPolicy(max_retry_after=-1)
+
+
+class Clock:
+    """`http`'s clock, stopped at 100 s until a wait moves it on."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = 100.0
+        monkeypatch.setattr(http, "_now", lambda: self.now)
+        monkeypatch.setattr(http, "_sleep", self.sleep)
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def timed(clock: Clock, *responses: httpx.Response) -> tuple[httpx.AsyncClient, list[float]]:
+    """A client answering `responses` in turn; the list records when each request was sent."""
+    sent: list[float] = []
+    queue = list(responses)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(clock.now)
+        return queue.pop(0)
+
+    return httpx.AsyncClient(transport=httpx.MockTransport(handle)), sent
+
+
+async def test_a_pace_holds_a_request_until_the_period_has_room_for_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = Clock(monkeypatch)
+    client, sent = timed(clock, *[status(200)] * 4)
+    source = SourceClient(client, pace=RequestPace(2, period=60))
+    async with client:
+        for _ in range(4):
+            await source.send("GET", URL)
+            clock.now += 1
+
+    assert sent == [100, 101, 160, 161]
+
+
+async def test_a_pace_counts_every_attempt_and_every_client_sharing_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = Clock(monkeypatch)
+    pace = RequestPace(2, period=60)
+    client, sent = timed(clock, status(429, **{"Retry-After": "0"}), status(200), status(200))
+    async with client:
+        await SourceClient(client, pace=pace).send("GET", URL)
+        await SourceClient(client, pace=pace).send("GET", URL)
+
+    assert sent == [100, 100, 160]
+
+
+async def test_concurrent_requests_each_wait_for_their_own_turn(
+    monkeypatch: pytest.MonkeyPatch, backoff_waits: list[float]
+) -> None:
+    monkeypatch.setattr(http, "_now", lambda: 100.0)
+    client, seen = replies(*[status(200)] * 3)
+    source = SourceClient(client, pace=RequestPace(1, period=10))
+    async with client:
+        await asyncio.gather(*(source.send("GET", URL) for _ in range(3)))
+
+    assert len(seen) == 3
+    assert sorted(backoff_waits) == [10, 20]
+
+
+@pytest.mark.parametrize(("requests", "period"), [(0, 60.0), (1, 0.0)])
+def test_a_pace_allows_some_requests_in_some_time(requests: int, period: float) -> None:
+    with pytest.raises(ValueError, match="pace"):
+        RequestPace(requests, period=period)

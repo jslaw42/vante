@@ -369,6 +369,10 @@ _Avoid_: Search engine, search backend, search provider
 How a **native adapter** retries one HTTP request: the waits before each retry, the longest `Retry-After` it honours and the statuses it retries, 429 and 5xx by default. Giving up reports the subject failed or **rate limited**.
 _Avoid_: Backoff config, retry budget
 
+**Request pace**:
+A source's published rate limit, such as GLEIF's 60 requests a minute, which a **native adapter** keeps to by holding each request, retries included, until the limit has room for it. Every run calling the source in one vante process shares it. It follows the source's own limit and is not a budget of vante's.
+_Avoid_: Throttle, quota, request budget
+
 **Egress**:
 The network route an adapter's traffic takes, for example direct or through a configured proxy. It is recorded with the evidence. An adapter that sends no traffic takes the egress `none`.
 _Avoid_: Network mode, exit

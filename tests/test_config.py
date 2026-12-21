@@ -1672,8 +1672,8 @@ def test_gleif_keeps_5_matches_unless_configured(env: dict[str, str], tmp_path: 
     assert load_config(env=env, overrides={"gleif.max_matches": 1}).gleif.max_matches == 1
 
 
-@pytest.mark.parametrize("value", ["0", "201", '"all"'])
-def test_gleif_max_matches_must_fit_one_page(env: dict[str, str], value: str) -> None:
+@pytest.mark.parametrize("value", ["0", "21", '"all"'])
+def test_gleif_max_matches_is_between_1_and_20(env: dict[str, str], value: str) -> None:
     write(global_config(env), f"[gleif]\nmax_matches = {value}\n")
 
     with pytest.raises(ConfigError, match=r"gleif\.max_matches"):

@@ -101,8 +101,8 @@ class DnsSettings(_Section):
 class GleifSettings(_Section):
     """What the gleif adapter keeps of a search for an Organization's name."""
 
-    max_matches: Annotated[PositiveInt, Field(le=200)] = 5
-    """How many of the best-matching LEI records it keeps; GLEIF returns at most 200 a page."""
+    max_matches: Annotated[PositiveInt, Field(le=20)] = 5
+    """How many of the best-matching LEI records it keeps, at most 20 to bound a run."""
 
 
 class MaigretSettings(_Section):
