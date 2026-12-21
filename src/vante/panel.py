@@ -65,7 +65,11 @@ class SessionApp(App[None], inherit_bindings=False):
     }
     #editor.compact { padding: 0; border: none; }
     #footer, #jobs, #queued, #unseen { text-wrap: nowrap; text-overflow: clip; }
-    #footer { padding-left: 2; }
+    #footer, #completions { padding-left: 2; }
+    #completions {
+        overlay: screen; offset: 0 -100%;
+        background: ansi_default; text-wrap: nowrap; text-overflow: clip;
+    }
     #footer.shortcuts { text-wrap: wrap; text-overflow: fold; }
     #job-list { height: auto; max-height: 55%; }
     #editor.question { text-wrap: wrap; }
@@ -134,6 +138,7 @@ class SessionApp(App[None], inherit_bindings=False):
                 "thinking",
                 "queued",
                 "jobs",
+                "completions",
                 "editor",
                 "footer",
             )
@@ -213,6 +218,7 @@ class SessionApp(App[None], inherit_bindings=False):
         editor.set_class(self.no_color, "no-color")
         editor.set_class(self._compact, "compact")
         self._show("editor", self._input_line() if visible else Text())
+        self._show("completions", self._completions() if visible else Text())
         self._slots["footer"].set_class(self._showing_shortcuts, "shortcuts")
         self._show("footer", self._hints() if visible else Text())
 
@@ -247,20 +253,25 @@ class SessionApp(App[None], inherit_bindings=False):
     def _hints(self) -> Text:
         if self._showing_shortcuts:
             return Text(_SHORTCUTS, style="dim")
-        if not self._question and self._editor.text:
-            state = self._editor.complete_state
-            matches = self._matches() if state is None else state.completions
-            selected = 0 if state is None else state.complete_index or 0
-            start = max(0, selected - 7)
-            if matches:
-                return Text(
-                    "\n".join(
-                        f"{m.text}  {m.display_meta_text}" for m in matches[start : start + 8]
-                    ),
-                    no_wrap=True,
-                    overflow="crop",
-                )
         return Text(self._footer(), no_wrap=True, overflow="crop", style="dim")
+
+    def _completions(self) -> Text:
+        if self._question or not self._editor.text:
+            return Text()
+        state = self._editor.complete_state
+        matches = self._matches() if state is None else state.completions
+        if not matches:
+            return Text()
+        selected = 0 if state is None else state.complete_index or 0
+        limit = min(8, max(1, self.size.height - (3 if self._compact else 5)))
+        start = max(0, selected + 1 - limit)
+        entries = matches[start : start + limit]
+        width = max(len(m.text) for m in entries)
+        return Text(
+            "\n".join(f"{m.text:<{width}}  {m.display_meta_text}" for m in entries),
+            no_wrap=True,
+            overflow="crop",
+        )
 
     def add_tokens(self, count: int) -> None:
         """Add LLM tokens used in this session to the footer total."""

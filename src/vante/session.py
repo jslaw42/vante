@@ -290,13 +290,22 @@ class VanteCompleter(Completer):
             options = [*(s.value for s in _LEAD_STATE_ORDER), "open", "all"]
             for opt in options:
                 if opt.startswith(word.lower()):
-                    yield Completion(opt, start_position=-len(word))
+                    yield Completion(
+                        opt, start_position=-len(word), display_meta=f"Show {opt} leads"
+                    )
             return
 
         if command == "/auto" and arg_index == 0:
+            summaries = {
+                AutoApprovePolicy.OFF: "Require manual approval",
+                AutoApprovePolicy.PASSIVE: "Auto-approve passive leads",
+                AutoApprovePolicy.ON: "Auto-approve all leads in scope",
+            }
             for policy in AutoApprovePolicy:
                 if policy.value.startswith(word.lower()):
-                    yield Completion(policy.value, start_position=-len(word))
+                    yield Completion(
+                        policy.value, start_position=-len(word), display_meta=summaries[policy]
+                    )
             return
 
         if command in ("/approve", "/dismiss") or (command == "/jobs" and arg_index == 0):
@@ -304,16 +313,21 @@ class VanteCompleter(Completer):
             return
 
         if command == "/usage" and arg_index == 0:
-            for opt in ("models", "adapters"):
+            for opt, summary in (
+                ("models", "Show usage by model"),
+                ("adapters", "Show usage by adapter"),
+            ):
                 if opt.startswith(word.lower()):
-                    yield Completion(opt, start_position=-len(word))
+                    yield Completion(opt, start_position=-len(word), display_meta=summary)
             yield from self._complete_ids(word, include_entities=False, include_leads=True)
             return
 
         if command == "/claims" and arg_index == 0:
             for opt in ("all", ClaimStatus.CONFIRMED.value, ClaimStatus.REJECTED.value):
                 if opt.startswith(word.lower()):
-                    yield Completion(opt, start_position=-len(word))
+                    yield Completion(
+                        opt, start_position=-len(word), display_meta=f"Show {opt} claims"
+                    )
             yield from self._complete_ids(word, include_entities=False, include_leads=True)
 
         if (command == "/claims" and arg_index == 0) or (
