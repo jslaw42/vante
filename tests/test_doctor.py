@@ -35,6 +35,7 @@ ACCOUNT = "providers.gateway.api_key@https://gateway.example/v1"
 def provider_key(fake_keyring: MemoryKeyring) -> None:
     """A key in the keychain, so only the tests about the LLM provider find none."""
     fake_keyring.set_password("vante", ACCOUNT, "sk-gw-doctor-test-key")
+    fake_keyring.set_password("vante", "keys.companies_house", "doctor-api-key")
 
 
 @pytest.fixture
@@ -91,6 +92,7 @@ async def test_with_a_working_docker_every_pinned_adapter_can_run_direct(
 
     assert isinstance(report, Report)
     assert statuses(report.adapters) == {
+        "companies-house": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "holehe": Status.FAILED,  # images.lock pins no image for it
@@ -102,6 +104,19 @@ async def test_with_a_working_docker_every_pinned_adapter_can_run_direct(
 def check(checks: Sequence[Check], name: str) -> Check:
     [found] = [c for c in checks if c.name == name]
     return found
+
+
+async def test_a_native_adapter_without_its_key_cant_run_and_says_where_to_put_it(
+    registry: Registry, project: Path, fake_keyring: MemoryKeyring
+) -> None:
+    fake_keyring.delete_password("vante", "keys.companies_house")
+
+    report = await diagnose(registry, FakeContainerCli(), Config(), project=project, env={})
+
+    companies_house = check(report.adapters, "companies-house")
+    assert companies_house.status is Status.FAILED
+    assert "VANTE_KEYS__COMPANIES_HOUSE" in companies_house.detail
+    assert check(report.adapters, "dns").status is Status.OK
 
 
 async def test_a_missing_image_is_reported_and_its_adapter_cant_run_until_it_is_pulled(
@@ -602,6 +617,7 @@ async def test_a_proxy_profile_is_checked_from_the_host_and_through_the_egress_f
         ("network", "rm", egress_network),
     ]
     assert statuses(report.adapters) == {
+        "companies-house": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "subfinder": Status.OK,
@@ -719,6 +735,7 @@ async def test_a_profile_only_native_adapters_use_only_warns_when_containers_can
 
     assert check(report.egress, "local").status is Status.WARNING
     assert statuses(report.adapters) == {
+        "companies-house": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "subfinder": Status.OK,
@@ -737,6 +754,7 @@ async def test_a_missing_forwarder_doesnt_fail_a_profile_no_container_adapter_us
     assert check(report.images, "egress-forwarder").status is Status.WARNING
     assert check(report.egress, "local").status is Status.WARNING
     assert statuses(report.adapters) == {
+        "companies-house": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "subfinder": Status.OK,
@@ -748,7 +766,11 @@ async def test_a_selected_profile_no_adapter_runs_under_only_warns_when_it_doesn
     pinned: Registry, project: Path
 ) -> None:
     data = proxied().model_dump(mode="json")
-    data["egress"]["adapters"] = {"subfinder": "direct", "dns": "direct"}
+    data["egress"]["adapters"] = {
+        "subfinder": "direct",
+        "dns": "direct",
+        "companies-house": "direct",
+    }
 
     report = await diagnose(
         pinned,
@@ -1040,6 +1062,7 @@ async def test_doctor_fails_when_llm_egress_proxy_is_unreachable(
     assert "s3cret-pass" not in llm_egress.detail
     assert check(report.egress, "corp").status is Status.FAILED
     assert statuses(report.adapters) == {
+        "companies-house": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "subfinder": Status.OK,
@@ -1062,6 +1085,7 @@ async def test_doctor_fails_direct_llm_egress_when_https_proxy_env_is_set_even_f
     assert check(report.egress, "direct").status is Status.FAILED
     # Adapters use the `local` profile, which ignores HTTPS_PROXY.
     assert statuses(report.adapters) == {
+        "companies-house": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "subfinder": Status.OK,

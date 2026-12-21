@@ -52,6 +52,7 @@ def test_the_registry_lists_native_and_container_adapters_each_with_its_kind() -
     listed = [(adapter.name, adapter.kind) for adapter in fixture_registry()]
 
     assert listed == [
+        ("companies-house", AdapterKind.NATIVE),
         ("dns", AdapterKind.NATIVE),
         ("email-domain", AdapterKind.NATIVE),
         ("holehe", AdapterKind.CONTAINER),
@@ -91,7 +92,8 @@ def test_looking_up_an_unknown_name_lists_the_known_ones() -> None:
         fixture_registry().get("whois")
 
     assert str(caught.value) == (
-        "no adapter named 'whois'; known adapters: dns, email-domain, holehe, subfinder"
+        "no adapter named 'whois'; known adapters: "
+        "companies-house, dns, email-domain, holehe, subfinder"
     )
 
 

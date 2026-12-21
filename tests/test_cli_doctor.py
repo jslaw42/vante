@@ -36,6 +36,7 @@ GLOBAL = (
 def provider_key(fake_keyring: MemoryKeyring) -> None:
     """A key in the keychain, so only the tests about the LLM provider find none."""
     fake_keyring.set_password("vante", ACCOUNT, "sk-gw-doctor-test-key")
+    fake_keyring.set_password("vante", "keys.companies_house", "doctor-api-key")
 
 
 def pinned_registry() -> Registry:
@@ -103,6 +104,7 @@ def test_doctor_says_what_can_run_section_by_section_and_exits_0(
         "LLM",
         "✓ egress direct: no proxy",
         "Adapters, under the egress profile direct (the default)",
+        "✓ companies-house can run",
         "✓ dns can run",
         "✓ subfinder can run",
         "Specialists",

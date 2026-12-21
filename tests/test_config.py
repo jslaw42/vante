@@ -1515,6 +1515,32 @@ def test_maigret_checks_the_top_500_sites_unless_configured(
     assert load_config(env=env, overrides={"maigret.top_sites": 20}).maigret.top_sites == 20
 
 
+def test_companies_house_keeps_the_top_5_matches_unless_configured(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    assert load_config(env=env).companies_house.max_matches == 5
+
+    write(global_config(env), "[companies_house]\nmax_matches = 10\n")
+    project = tmp_path / "project"
+    write(project / "vante.toml", "[companies_house]\nmax_matches = 2\n")
+
+    assert load_config(env=env).companies_house.max_matches == 10
+    assert load_config(project_dir=project, env=env).companies_house.max_matches == 2
+    variable = {**env, "VANTE_COMPANIES_HOUSE__MAX_MATCHES": "3"}
+    assert load_config(env=variable).companies_house.max_matches == 3
+    overridden = load_config(env=env, overrides={"companies_house.max_matches": 1})
+    assert overridden.companies_house.max_matches == 1
+
+
+def test_the_companies_house_key_is_refused_in_a_project_config(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    project = write(tmp_path / "project" / "vante.toml", '[keys]\ncompanies_house = "leak"\n')
+
+    with pytest.raises(ConfigError):
+        load_config(project_dir=project.parent, env=env)
+
+
 @pytest.mark.parametrize("value", ["0", "-5", '"many"'])
 def test_maigret_top_sites_must_be_a_positive_integer(env: dict[str, str], value: str) -> None:
     write(global_config(env), f"[maigret]\ntop_sites = {value}\n")

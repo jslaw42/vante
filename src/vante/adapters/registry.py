@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from vante.adapters.base import Adapter, AdapterManifest
+from vante.adapters.companies_house import API, CompaniesHouseAdapter, Lookup
 from vante.adapters.dns import DnsAdapter
 from vante.adapters.email_domain import EmailDomainAdapter
 from vante.adapters.images import ADAPTER_NAME, PinnedImage, read_images_lock
@@ -116,6 +117,13 @@ class ContainerAdapter:
 type RegisteredAdapter = NativeAdapter[Any] | ContainerAdapter
 
 
+def _companies_house_settings(config: Config) -> Lookup:
+    # keys imports the registry to discover required keys at startup.
+    from vante.keys import adapter_key
+
+    return Lookup(config.companies_house.max_matches, adapter_key("companies_house", config))
+
+
 def _dns_settings(config: Config) -> DnsSettings:
     return config.dns
 
@@ -133,6 +141,9 @@ def _no_endpoint(settings: None) -> None:
 
 
 NATIVE_ADAPTERS: Mapping[str, NativeAdapter[Any]] = {
+    "companies-house": NativeAdapter(
+        adapter=CompaniesHouseAdapter(), settings=_companies_house_settings, endpoint=lambda _: API
+    ),
     "dns": NativeAdapter(adapter=DnsAdapter(), settings=_dns_settings, endpoint=_dns_endpoint),
     "email-domain": NativeAdapter(
         adapter=EmailDomainAdapter(), settings=_no_settings, endpoint=_no_endpoint

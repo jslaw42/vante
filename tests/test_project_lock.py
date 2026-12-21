@@ -545,6 +545,7 @@ def test_cli_readonly_commands_keep_leftover_run_dirs_while_writing_command_remo
         if name.startswith("VANTE_"):
             monkeypatch.delenv(name)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("VANTE_KEYS__COMPANIES_HOUSE", "doctor-api-key")
     monkeypatch.setattr(cli, "container_cli", FakeContainerCli)
     # The fixture registry's pinned adapters, so `doctor` doesn't depend on which real
     # adapters exist and whether images.lock pins them yet.

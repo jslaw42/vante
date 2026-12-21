@@ -1,0 +1,62 @@
+{
+  "search": {
+    "items": [
+      {
+        "company_number": "01234567",
+        "title": "EXAMPLE LTD"
+      },
+      {
+        "company_number": "SC123456",
+        "title": "EXAMPLE TWO LTD"
+      }
+    ],
+    "total_results": 2
+  },
+  "profile": {
+    "company_number": "01234567",
+    "company_name": "EXAMPLE LIMITED",
+    "company_status": "active",
+    "date_of_creation": "1990-01-01",
+    "type": "ltd",
+    "jurisdiction": "england-wales",
+    "registered_office_address": {
+      "address_line_1": "1 Example Street",
+      "locality": "London",
+      "postal_code": "EC1A 1AA"
+    }
+  },
+  "current": {
+    "start_index": 0,
+    "total_results": 2,
+    "items": [
+      {
+        "name": "SMITH, Lee",
+        "officer_role": "director",
+        "appointed_on": "2011-01-01",
+        "links": {
+          "officer": {
+            "appointments": "/officers/Ab-C_1/appointments"
+          },
+          "self": "/company/01234567/appointments/other-id"
+        }
+      }
+    ]
+  },
+  "resigned": {
+    "start_index": 1,
+    "total_results": 2,
+    "items": [
+      {
+        "name": "SERVICES LTD",
+        "officer_role": "corporate-secretary",
+        "appointed_on": "2003-01-01",
+        "resigned_on": "2010-02-01",
+        "links": {
+          "officer": {
+            "appointments": "/officers/Co2/appointments"
+          }
+        }
+      }
+    ]
+  }
+}

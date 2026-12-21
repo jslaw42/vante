@@ -261,7 +261,7 @@ def test_pulling_an_unknown_name_is_an_error_and_pulls_nothing(
     assert containers.pulls == []
     assert result.stderr == (
         "error: no adapter or image named 'whois'; "
-        "known: dns, egress-forwarder, email-domain, holehe, subfinder\n"
+        "known: companies-house, dns, egress-forwarder, email-domain, holehe, subfinder\n"
     )
 
 
@@ -468,6 +468,6 @@ def test_info_on_an_unknown_name_is_an_error_naming_the_known_adapters() -> None
 
     assert result.exit_code == 1
     assert (
-        result.stderr
-        == "error: no adapter named 'whois'; known adapters: dns, email-domain, holehe, subfinder\n"
+        result.stderr == "error: no adapter named 'whois'; known adapters: "
+        "companies-house, dns, email-domain, holehe, subfinder\n"
     )

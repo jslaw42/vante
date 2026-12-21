@@ -113,7 +113,8 @@ async def test_an_unknown_adapter_is_refused_naming_the_known_ones(project: Path
     message = await refused_with_fixture_registry(project, "whois")
 
     assert (
-        message == "no adapter named 'whois'; known adapters: dns, email-domain, holehe, subfinder"
+        message == "no adapter named 'whois'; known adapters: "
+        "companies-house, dns, email-domain, holehe, subfinder"
     )
 
 

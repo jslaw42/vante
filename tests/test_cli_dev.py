@@ -197,7 +197,8 @@ def test_without_investigations_it_says_how_to_create_one(project: Path) -> None
     [
         (
             ["whois", "e1"],
-            "no adapter named 'whois'; known adapters: dns, email-domain, holehe, subfinder",
+            "no adapter named 'whois'; known adapters: "
+            "companies-house, dns, email-domain, holehe, subfinder",
         ),
         (["dns", "e99"], "no entity e99"),
         (["dns", "e2"], "the dns adapter accepts domain entities, not email (e2)"),
