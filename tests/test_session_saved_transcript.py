@@ -41,7 +41,7 @@ async def test_a_session_saves_its_chat_reply_and_timing_as_plain_text(
     text = saved(project)
     assert "acme · " in text
     assert "Map the perimeter" in text
-    assert "\n› Which domains are known?\n\n● Found one domain.\n\n✻ Worked for " in text
+    assert "\n› Which domains are known?\n\n• Found one domain.\n\n  Worked for " in text
     assert "› /quit" in text
     assert "**" not in text
     assert "\x1b[" not in text
@@ -68,7 +68,7 @@ async def test_text_the_file_cannot_encode_is_replaced_without_ending_the_sessio
 
     assert "Auto-approve policy: off" in out
     text = saved(project)
-    assert "● Broken ? text." in text
+    assert "• Broken ? text." in text
     assert "› /status" in text
 
 
@@ -89,7 +89,7 @@ async def test_each_session_appends_after_a_dated_boundary_and_the_summary_names
     assert "Auto-approve policy: off" in first
     assert "› /leads" in second
     assert "infra-mapper" in second
-    assert first.endswith("› /quit\n\n")
+    assert first.endswith("› /quit\n\n\n")
 
     path = saved_transcript(project)
     summaries = capsys.readouterr().out.splitlines()
@@ -126,7 +126,7 @@ async def test_secrets_in_chat_replies_and_notices_are_redacted_in_the_file(
     text = saved(project)
     assert "sensitive-key" not in text
     assert "› check [REDACTED:" in text
-    assert "● Your key is [REDACTED:" in text
+    assert "• Your key is [REDACTED:" in text
     assert "Lead agent: rejected [REDACTED:" in text
 
 
@@ -152,7 +152,7 @@ async def test_reasoning_never_reaches_the_file_but_its_timing_line_does(
     text = saved(project)
     assert "private reasoning" not in text
     # The notice waits for the streamed reply, as on screen.
-    assert re.search(r"^● Answer\n✻ Thought for \d+s\n\n✻ Worked for \d+s · \d\d:\d\d$", text, re.M)
+    assert re.search(r"^• Answer\n✻ Thought for \d+s\n\n  Worked for \d+s · \d\d:\d\d$", text, re.M)
 
 
 async def test_a_failed_write_stops_saving_but_never_ends_the_session(

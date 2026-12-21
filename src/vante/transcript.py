@@ -25,7 +25,11 @@ from textual.widgets import Static
 
 from vante.redaction import process_redactor
 
-_ACCENT = Style(color="cyan")
+# What the analyst types or sent, and the marks in front of it.
+INPUT_MARK = "#969696"
+_REPLY_MARK = Style(color="#888888")
+_ANALYST_PREFIX = "› "
+_REPLY_PREFIX = "• "
 # Reverse video and underline stay visible without colour, under NO_COLOR too.
 _CURRENT_MATCH = Style(reverse=True, bold=True)
 _OTHER_MATCH = Style(underline=True)
@@ -63,8 +67,8 @@ class Transcript(Protocol):
         """Open the transcript with the session banner."""
         ...
 
-    def analyst_message(self, message: Text, *, command: bool) -> None:
-        """Keep a chat message, or with `command` a slash command, the analyst sent."""
+    def analyst_message(self, message: Text) -> None:
+        """Keep a chat message or slash command the analyst sent, one blank line around it."""
         ...
 
     def reply_block(self, block: Markdown, *, first: bool) -> bool:
@@ -104,6 +108,19 @@ class ClaimNotice:
         yield line
 
 
+@dataclass(frozen=True)
+class AnalystMessage:
+    """Wrap a message at each new width with its rows aligned to the text, not the mark."""
+
+    message: Text
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        width = max(1, options.max_width - len(_ANALYST_PREFIX))
+        for index, row in enumerate(self.message.wrap(console, width)):
+            prefix = " " * len(_ANALYST_PREFIX) if index else _ANALYST_PREFIX
+            yield Text.assemble((prefix, INPUT_MARK), row)
+
+
 @dataclass
 class ReplyBlock:
     """Keep Markdown as source so Rich lays it out again at each new width."""
@@ -119,15 +136,16 @@ class ReplyBlock:
             line = Text()
             for segment in segments:
                 style = segment.style
-                if style is not None and style.color is not None:
-                    style = style.without_color + _ACCENT
+                if style is not None:
+                    # Bold still sets inline code apart from the text around it.
+                    style = style.without_color
                 line.append(segment.text, style)
             line.rstrip()
             if not output and not line:
                 continue
             if output:
                 output.append("\n")
-            output.append("● " if first and not output else "  ", style=_ACCENT)
+            output.append(_REPLY_PREFIX if first and not output else "  ", style=_REPLY_MARK)
             output.append(line)
         if output:
             if not first:
@@ -251,25 +269,25 @@ class TranscriptView(VerticalScroll, can_focus=False):
     def header(self, banner: RenderableType) -> None:
         self._append(Static(banner, markup=False))
 
-    def analyst_message(self, message: Text, *, command: bool) -> None:
-        entry = Static(Text("› ") + message, classes="analyst")
-        entry.styles.margin = (1, 0, 0 if command else 1, 0)
+    def analyst_message(self, message: Text) -> None:
+        entry = Static(AnalystMessage(message), classes="analyst")
+        entry.styles.margin = (1, 0)
         self._append(entry)
 
     def reply_block(self, block: Markdown, *, first: bool) -> bool:
         if not block.parsed:
             return False
-        self._append(Static(ReplyBlock(block, first)))
+        self._append(Static(ReplyBlock(block, first), classes="reply"))
         return True
 
     def notice(self, line: RenderableType) -> None:
-        self._append(Static(line, markup=False))
+        self._append(Static(line, markup=False, classes="info"))
 
     def command_output(self, renderable: RenderableType) -> None:
         self._append(Static(renderable, markup=False))
 
     def turn_timing(self, line: RenderableType) -> None:
-        entry = Static(line, markup=False)
+        entry = Static(line, markup=False, classes="info")
         # A margin rather than a blank row collapses against the entry above it.
         entry.styles.margin = (1, 0, 0, 0)
         self._append(entry)
@@ -313,11 +331,13 @@ class _SearchLayout:
 def _layout_lines(lines: Sequence[Text], renderable: RenderableType) -> _SearchLayout:
     # Only join fragments that are contiguous in the source. A hard newline or a
     # space at a word boundary must still separate the words in the search.
-    source = ""
+    source = prefix = ""
     if isinstance(renderable, Text):
         source = renderable.plain
     elif isinstance(renderable, ReplyBlock):
-        source = renderable.block.markup
+        source, prefix = renderable.block.markup, _REPLY_PREFIX
+    elif isinstance(renderable, AnalystMessage):
+        source, prefix = renderable.message.plain, _ANALYST_PREFIX
     elif isinstance(renderable, str):
         source = renderable
     parts: list[str] = []
@@ -339,8 +359,8 @@ def _layout_lines(lines: Sequence[Text], renderable: RenderableType) -> _SearchL
         indents.append(indent)
         parts.append(text)
         offset += len(text)
-        # Reply blocks add a bullet or indentation that is absent from the Markdown.
-        fragment = text.removeprefix("● ").lstrip() if isinstance(renderable, ReplyBlock) else text
+        # Replies and messages add a mark or indentation that is absent from the source.
+        fragment = text.removeprefix(prefix).lstrip() if prefix else text
         position = source.find(fragment, source_end) if fragment else -1
         source_end = position + len(fragment) if position >= 0 else 0
     return _SearchLayout("".join(parts), starts, indents)
@@ -600,8 +620,8 @@ class SavedTranscript:
     def header(self, banner: RenderableType) -> None:
         self._write(self._render(banner))
 
-    def analyst_message(self, message: Text, *, command: bool) -> None:
-        self._write(self._render(Text("› ") + message), gap_above=True, gap_below=not command)
+    def analyst_message(self, message: Text) -> None:
+        self._write(self._render(Text(_ANALYST_PREFIX) + message), gap_above=True, gap_below=True)
 
     def reply_block(self, block: Markdown, *, first: bool) -> bool:
         if not block.parsed:
@@ -629,9 +649,9 @@ class Transcripts:
         for transcript in self._transcripts:
             transcript.header(banner)
 
-    def analyst_message(self, message: Text, *, command: bool) -> None:
+    def analyst_message(self, message: Text) -> None:
         for transcript in self._transcripts:
-            transcript.analyst_message(message, command=command)
+            transcript.analyst_message(message)
 
     def reply_block(self, block: Markdown, *, first: bool) -> bool:
         shown = [transcript.reply_block(block, first=first) for transcript in self._transcripts]

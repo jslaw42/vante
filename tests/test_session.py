@@ -196,7 +196,7 @@ async def test_session_opens_with_compact_header_and_keeps_detail_in_status(
     assert "1 proposed" in detail
     assert "  Found one domain." in out.splitlines()
     # The header ends with the logo block; the chat message gets a blank line around it.
-    assert "\n\n› Which domains are known?\n\n● Looking up domains." in header
+    assert "\n\n› Which domains are known?\n\n• Looking up domains." in header
     assert model.calls[-1].messages[-1].type == "tool"
     assert "e1" in model.calls[-1].messages[-1].content
 
@@ -1510,7 +1510,7 @@ async def test_reopen_delivers_pending_reports_before_commands_and_resumes_threa
     output = PanelOutput()
     out = await scripted_session(project, "/jobs\nFollow up\n", ("Last answer.", ""), output=output)
     assert "Reporting on l1" in output.text
-    assert out.index("● Retry needed.") < out.index("No jobs running.")
+    assert out.index("• Retry needed.") < out.index("No jobs running.")
     assert "New brief." not in out
     assert "Last answer." in out
     assert "First answer." in [m.content for m in agent.calls[-1].messages]
@@ -1748,7 +1748,7 @@ async def test_quit_during_report_commit_still_shows_committed_summary(
         )
     async with await Store.open(project) as store:
         assert (await store.get_lead(VanteId.parse("l1"))).reported_at is not None
-    assert buf.getvalue().splitlines().count("● Mapping complete.") == 1
+    assert buf.getvalue().splitlines().count("• Mapping complete.") == 1
 
 
 class PullAnswer(PanelOutput):
@@ -2035,7 +2035,7 @@ async def test_pull_question_waits_for_streamed_chat_to_finish(
             on_lead_finished=done,
         )
     assert len(at_question) == 1
-    assert "● First second." in at_question[0].splitlines()
+    assert "• First second." in at_question[0].splitlines()
     assert not cli.pulls
 
 
@@ -2285,7 +2285,7 @@ async def test_quit_cancels_chat_and_drops_unsent_messages(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize("no_color", ["", "1"])
-async def test_analyst_message_redacts_input_and_reply_uses_accent(
+async def test_analyst_message_redacts_input_and_reply_drops_theme_colours(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, no_color: str
 ) -> None:
     monkeypatch.setenv("NO_COLOR", no_color)
@@ -2305,10 +2305,8 @@ async def test_analyst_message_redacts_input_and_reply_uses_accent(
     heading = next(line for line in out.splitlines() if "Findings" in line)
     if no_color:
         assert "\x1b[" not in line
-        assert "36m" not in heading
-    else:
-        assert "35m" not in heading
-        assert "36m" in heading
+    # Rich's Markdown theme draws this heading in magenta.
+    assert "35m" not in heading
 
 
 async def test_reply_appends_complete_markdown_blocks_once_after_redaction(
@@ -2337,15 +2335,15 @@ async def test_reply_appends_complete_markdown_blocks_once_after_redaction(
 
     install_model(monkeypatch, lambda *_: ChatModel(script=[]))
     await scripted_session(project, "Question\n", ("Worked for", ""), capture=(console, buf))
-    assert "● First block" in midway[0]
+    assert "• First block" in midway[0]
     assert "literal" not in midway[0]
     out = buf.getvalue()
     assert out.startswith(midway[0])
-    assert out.count("First block") == out.count("●") == 1
+    assert out.count("First block") == out.count("•") == 1
     assert "literal **stars**" in out
     assert "sensitive-key" not in out
     assert "[REDACTED:" in out
-    assert "Done\n\n✻ Worked for " in out
+    assert "Done\n\n  Worked for " in out
     assert "**Done**" not in out
 
 
@@ -2394,7 +2392,7 @@ async def test_thinking_disappears_from_the_transcript_after_the_call(
             else:
                 release.set()
             marker = {
-                "answer": "● Answer",
+                "answer": "• Answer",
                 "error": "model failed",
                 "interrupt": "Chat turn discarded",
             }[end]

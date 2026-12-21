@@ -769,7 +769,7 @@ async def test_an_email_seed_leads_to_a_confirmed_employer_infrastructure_office
         ),
     )
     await session(
-        project, "acme", world, "/auto on\nWho should we look at next?\n", ("● Done.", "")
+        project, "acme", world, "/auto on\nWho should we look at next?\n", ("• Done.", "")
     )
     proposed = await leads(project)
     hunter = only(proposed, "username-hunter")
@@ -997,7 +997,7 @@ async def test_removing_a_key_the_search_url_an_image_or_the_runtime_leaves_the_
 
     lead_agent = LeadModel(script=[])
     models(monkeypatch, SpecialistModel.of(world.specialists), lead_agent)
-    out = await session(project, "acme", world, "/status\nWhat can you run?\n", ("● Noted.", ""))
+    out = await session(project, "acme", world, "/status\nWhat can you run?\n", ("• Noted.", ""))
     asked = asked_with(lead_agent, "What can you run?")
     assert enabled_specialists(str(asked.messages[0].content)) == removal.told
     disabled = re.findall(r"Disabled specialists?: ([a-z-]+)", out)
@@ -1276,7 +1276,7 @@ async def test_a_page_that_gives_orders_yields_only_claims_and_leads_awaiting_re
     )
     models(monkeypatch, specialists, lead_agent)
     await session(
-        project, "acme", world, f"/auto on\n/run page-reader {story}\n", ("● Done.", ""), finished=1
+        project, "acme", world, f"/auto on\n/run page-reader {story}\n", ("• Done.", ""), finished=1
     )
 
     # The specialist's orders were refused; only a claim came of the page.
