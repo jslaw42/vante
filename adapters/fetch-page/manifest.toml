@@ -1,0 +1,15 @@
+# fetch-page: one URL's page and its text, fetched without JavaScript. Reading a page on a subject
+# host touches the subject's own server, so it is active there and passive elsewhere (ADR-0033).
+accepts = ["url"]
+produces = ["url"]
+scope = "per-host"
+batch = true
+timeout = 600
+proxy = true
+required_keys = []
+
+[resources]
+memory = "512m"
+cpus = 1
+pids = 64
+tmpfs_size = "64m"

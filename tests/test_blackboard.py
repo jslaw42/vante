@@ -38,6 +38,8 @@ from vante.schema import (
 from vante.specialists import Specialist, bundled_specialists
 from vante.store import Actor, AnalystInput, Lead, LeadState, Store, StoredEntity, Transaction
 
+pytestmark = pytest.mark.usefixtures("registry_specialists")
+
 INVESTIGATION = "acme"
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32

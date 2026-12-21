@@ -26,7 +26,9 @@ FORWARDER = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "1" * 64
 
 
 @pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
+) -> None:
     """No real global config or `VANTE_*` variables, the fixture registry and a wide table."""
     for name in list(os.environ):
         if name.startswith("VANTE_"):

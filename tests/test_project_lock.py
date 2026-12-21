@@ -19,6 +19,8 @@ from vante.project import (
 )
 from vante.store import Actor, LeadState, Store, StoreVersionError
 
+pytestmark = pytest.mark.usefixtures("registry_specialists")
+
 
 def _hold_lock_in_subprocess(project: Path) -> subprocess.Popen[str]:
     """Start a child process holding `project_lock(project)` until stdin closes."""

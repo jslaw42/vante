@@ -63,7 +63,9 @@ FOUND_WWW = jsonl(HEADER, WWW, WWW_UNDER_E1)
 
 
 @pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
+) -> None:
     for name in list(os.environ):
         if name.startswith("VANTE_"):
             monkeypatch.delenv(name)
@@ -319,6 +321,10 @@ async def test_scripted_session_leads_approve_runs_in_background_and_proposes_fo
     assert "blackboard" in out
     assert "from new seeds" in out
     assert "⎿ Lead l1 (infra-mapper) done · 1 proposal" in out
+    lines = out.splitlines()
+    done = lines.index("⎿ Lead l1 (infra-mapper) done · 1 proposal")
+    assert lines[done + 1].startswith("  Worked for ")
+    assert "✻" not in lines[done + 1]
     assert "l2" in out
 
     assert "l1 · done · infra-mapper" in out
@@ -2240,7 +2246,7 @@ async def test_reply_appends_complete_markdown_blocks_once_after_redaction(
     assert "literal **stars**" in out
     assert "sensitive-key" not in out
     assert "[REDACTED:" in out
-    assert "Done" in out
+    assert "Done\n\n✻ Worked for " in out
     assert "**Done**" not in out
 
 

@@ -23,7 +23,9 @@ runner = CliRunner()
 
 
 @pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
+) -> None:
     """No real global config or network: the resolver is fake and answers from fixtures."""
     for name in os.environ:
         if name.startswith("VANTE_"):

@@ -34,7 +34,7 @@
       "automerge": true
     },
     {
-      "description": "One PR moves trafilatura in archive-page's Dockerfile (ARG TOOL_VERSION) and its hashed requirements.txt, which must agree",
+      "description": "One PR moves trafilatura in every adapter that ships it: each Dockerfile's ARG TOOL_VERSION and hashed requirements.txt must agree",
       "matchPackageNames": ["trafilatura"],
       "groupName": "trafilatura"
     },

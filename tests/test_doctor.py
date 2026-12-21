@@ -26,6 +26,8 @@ from vante.doctor import Check, Report, Status, diagnose
 from vante.schema import EntityType
 from vante.specialists import Specialist, bundled_specialists
 
+pytestmark = pytest.mark.usefixtures("registry_specialists")
+
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 MAIGRET = "ghcr.io/jslaw42/vante-adapter-maigret@sha256:" + "ef" * 32
 SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32

@@ -2,8 +2,7 @@
 
 The wheel is built in-process with the build backend from `pyproject.toml`, the way `uv build`
 builds it: an sdist first, then the wheel from the unpacked sdist. The source tree is a copy of
-this checkout with the fixture adapters and lock in place of the real ones, so the checks
-don't depend on which adapters exist and what is pinned.
+this checkout with the fixture adapters and lock plus the page manifests required by page-reader.
 """
 
 import shutil
@@ -30,6 +29,10 @@ def wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
         ROOT / "src", source / "src", ignore=shutil.ignore_patterns("__pycache__", "*.pyc")
     )
     shutil.copytree(FIXTURES / "adapters", source / "adapters")
+    for name in ("archive-page", "fetch-page"):
+        directory = source / "adapters" / name
+        directory.mkdir()
+        shutil.copy(ROOT / "adapters" / name / "manifest.toml", directory)
     (source / "adapters" / "subfinder" / "wrapper.py").write_text("print('not shipped')\n")
     (source / "adapters" / "AGENTS.md").write_text("Not shipped either.\n")
     shutil.copy(FIXTURES / "images.lock", source / "src" / "vante" / "images.lock")
@@ -47,6 +50,8 @@ def test_the_wheel_ships_each_manifest_and_nothing_else_from_adapters(wheel: Pat
         shipped = sorted(n for n in archive.namelist() if n.startswith("vante/_adapters/"))
 
     assert shipped == [
+        "vante/_adapters/archive-page/manifest.toml",
+        "vante/_adapters/fetch-page/manifest.toml",
         "vante/_adapters/holehe/manifest.toml",
         "vante/_adapters/maigret/manifest.toml",
         "vante/_adapters/subfinder/manifest.toml",
@@ -71,9 +76,10 @@ def test_the_installed_wheel_lists_its_container_adapters(wheel: Path, tmp_path:
     ).stdout
 
     assert listed == (
-        "[('companies-house', 'native', True), ('crtsh', 'native', True), "
+        "[('archive-page', 'container', False), "
+        "('companies-house', 'native', True), ('crtsh', 'native', True), "
         "('dns', 'native', True), ('email-domain', 'native', True), "
-        "('gleif', 'native', True), "
+        "('fetch-page', 'container', False), ('gleif', 'native', True), "
         "('holehe', 'container', False), ('maigret', 'container', True), "
         "('subfinder', 'container', True), "
         "('web-search', 'native', True)]\n"
@@ -116,7 +122,11 @@ def test_the_wheel_ships_the_builtin_specialist_files(wheel: Path) -> None:
             if n.startswith("vante/specialists/") and n.endswith(".md")
         )
 
-    assert shipped == ["vante/specialists/infra-mapper.md", "vante/specialists/username-hunter.md"]
+    assert shipped == [
+        "vante/specialists/infra-mapper.md",
+        "vante/specialists/page-reader.md",
+        "vante/specialists/username-hunter.md",
+    ]
 
 
 def test_the_installed_wheel_loads_its_builtin_specialists(wheel: Path, tmp_path: Path) -> None:
@@ -139,5 +149,6 @@ def test_the_installed_wheel_loads_its_builtin_specialists(wheel: Path, tmp_path
 
     assert loaded == (
         "[('infra-mapper', ['domain'], ('dns', 'subfinder')), "
+        "('page-reader', ['url'], ('archive-page', 'fetch-page')), "
         "('username-hunter', ['username'], ('maigret', 'web-search'))]\n"
     )

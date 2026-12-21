@@ -48,7 +48,7 @@ def session(monkeypatch: pytest.MonkeyPatch, commands: str) -> str:
             written = super().write(text)
             if text.strip() == f"● {SUMMARY}":
                 pipe.send_text(f"{QUESTION}\n")
-            if text.startswith("Worked for") and any(
+            if text.lstrip().startswith("✻ Worked for") and any(
                 reply in self.getvalue()
                 for reply in (ANSWER, "We left l2 proposed.", "Starting from the brief.")
             ):

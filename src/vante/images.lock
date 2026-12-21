@@ -5,13 +5,33 @@
 # <adapter> = "ghcr.io/jslaw42/vante-adapter-<adapter>:<tool-version>-<tree>@sha256:<digest>"
 
 [images]
+archive-page = "ghcr.io/jslaw42/vante-adapter-archive-page:2.4.0-b821181b992f@sha256:ab4942f335979bd8ca7f0e6047940cb36dc14099ec7f0a1f31fa1c285c1fd066"
 egress-forwarder = "ghcr.io/jslaw42/vante-adapter-egress-forwarder:1.0.0-769d993ef57a@sha256:1554384bfc49dc415961437ab40a778a3db257b2f0dbe513eef951814a111182"
-subfinder = "ghcr.io/jslaw42/vante-adapter-subfinder:v2.17.0-28972e8dfbb6@sha256:612a1762e8c9d11efac0051db83f75b9964a4033b46587a2c90e64fa123137e0"
+fetch-page = "ghcr.io/jslaw42/vante-adapter-fetch-page:2.4.0-069a4968f769@sha256:9263b75827fa53e06803f80e2fdbdd8430151aa897a3caa2748808b3d3b76665"
+maigret = "ghcr.io/jslaw42/vante-adapter-maigret:0.6.7-0ed56a16d5ce@sha256:640fb52c1a89c063af33aa1407e60a759f354e8677593bc1b3daabb892ad7b37"
+subfinder = "ghcr.io/jslaw42/vante-adapter-subfinder:v2.17.0-fcf8b429adfc@sha256:9d25bf5823a61d08952e8d2a7f447aa11ee0c67bd7bb697c408d45398b1eacd8"
+user-scanner = "ghcr.io/jslaw42/vante-adapter-user-scanner:1.5.2.7-ac8ccf690b22@sha256:642b3aaacaa9ee814b6bf2024048a63733a24770918f0639a10401970bf28a3a"
+
+[sizes.archive-page]
+amd64 = 58293727
+arm64 = 58349436
 
 [sizes.egress-forwarder]
 amd64 = 44552302
 arm64 = 44788580
 
+[sizes.fetch-page]
+amd64 = 58298673
+arm64 = 58354230
+
+[sizes.maigret]
+amd64 = 114825493
+arm64 = 113795689
+
 [sizes.subfinder]
-amd64 = 54966220
-arm64 = 54286077
+amd64 = 55065688
+arm64 = 54363046
+
+[sizes.user-scanner]
+amd64 = 78789019
+arm64 = 77941509

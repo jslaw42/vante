@@ -536,6 +536,8 @@ def _adapter_settings(name: str, config: Config) -> dict[str, JsonValue]:
     """Only non-secret settings may travel to an adapter on stdin."""
     if name == "maigret":
         return {"top_sites": config.maigret.top_sites}
+    if name == "fetch-page":
+        return {"user_agent": config.fetch_page.user_agent}
     return {}
 
 
