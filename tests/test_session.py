@@ -2557,7 +2557,7 @@ async def test_seed_adds_a_fact_once_per_investigation_under_the_session_policy(
         )
     )
     pipe.send_text(
-        "/seed e1\n/seed e1\n/seed domain:EXAMPLE.com\n/seed c1\n/seed v1\n/seed\n"
+        "/seed e1\n/seed e1\n/seed domain:EXAMPLE.com\n/seed c1\n/seed v1\n/seed\n\n"
         "/seed person:Jane Doe\n/auto passive\n/seed domain:example.org\n"
     )
     await asyncio.wait_for(finished.wait(), timeout=5.0)

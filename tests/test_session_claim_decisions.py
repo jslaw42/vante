@@ -133,7 +133,7 @@ async def test_confirm_requires_one_id_and_reject_requires_at_least_one(tmp_path
 
     out = await review(
         project,
-        f"/confirm\n/confirm {claims.jane} {claims.acme_corp}\n/confirm e1\n/reject\n"
+        f"/confirm\n\n/confirm {claims.jane} {claims.acme_corp}\n/confirm e1\n/reject\n\n"
         "/reject c99 nope\n/reject l1\n",
     )
 

@@ -83,6 +83,7 @@ from vante.claim_review import (
     origin,
     rejected_endpoints,
 )
+from vante.completions import CommandCompletion
 from vante.config import (
     AutoApprovePolicy,
     Config,
@@ -282,9 +283,19 @@ class VanteCompleter(Completer):
 
         if not stripped or (stripped.startswith("/") and " " not in stripped):
             prefix = stripped.lower()
-            for name, _usage, summary in _COMMAND_HELP:
+            for name, usage, summary in _COMMAND_HELP:
                 if name.startswith(prefix):
-                    yield Completion(name, start_position=-len(stripped), display_meta=summary)
+                    argument = usage.removeprefix(name).strip()
+                    yield CommandCompletion(
+                        name,
+                        start_position=-len(stripped),
+                        summary=summary,
+                        argument="required"
+                        if argument.startswith("<")
+                        else "optional"
+                        if argument
+                        else "none",
+                    )
             return
 
         if stripped.startswith("/"):

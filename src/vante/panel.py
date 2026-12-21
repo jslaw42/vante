@@ -7,8 +7,8 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import override
 
-from prompt_toolkit.buffer import Buffer, CompletionState
-from prompt_toolkit.completion import CompleteEvent, Completer, Completion
+from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.completion import Completer
 from prompt_toolkit.document import Document
 from prompt_toolkit.history import History
 from rich.cells import chop_cells
@@ -20,12 +20,11 @@ from textual.filter import NoColor
 from textual.screen import Screen
 from textual.widgets import Static
 
+from vante.completions import CompletionMenu
 from vante.progress import JobProgress
 from vante.transcript import TranscriptSearch, TranscriptView
 
 _FOOTER_ROWS = 2
-# Keeps the summary column steady while Tab scrolls, without one long entry pushing it away.
-_COMPLETION_WIDTH = 24
 
 _SHORTCUTS = (
     "/ for commands · @ for entities · $ for leads · option/shift-drag to select\n"
@@ -71,7 +70,7 @@ class SessionApp(App[None], inherit_bindings=False):
     }
     #editor.compact { padding: 0; border: none; }
     #footer, #jobs, #queued, #unseen { text-wrap: nowrap; text-overflow: clip; }
-    #footer, #completions { padding-left: 2; }
+    #footer { padding-left: 2; }
     #completions {
         overlay: screen; offset: 0 -100%;
         background: ansi_default; text-wrap: nowrap; text-overflow: clip;
@@ -133,6 +132,7 @@ class SessionApp(App[None], inherit_bindings=False):
         self._footer = footer
         self._queued = queued
         self._editor = Buffer(history=history, completer=completer, multiline=False)
+        self._menu = CompletionMenu(self._editor)
         self._answer = Buffer(multiline=False)
         self._query = Buffer(multiline=False)
         self._search: TranscriptSearch | None = None
@@ -277,28 +277,13 @@ class SessionApp(App[None], inherit_bindings=False):
         return Text(self._footer(), no_wrap=True, overflow="crop", style="dim")
 
     def _completions(self, input_line: Text) -> Text:
-        """Up to eight matches, never more than fit between the top and a wrapped input."""
-        if self._question or self._search is not None or not self._editor.text:
+        """The completions, never more than fit between the top and a wrapped input."""
+        if self._question or self._search is not None:
             return Text()
-        state = self._editor.complete_state
-        matches = self._matches() if state is None else state.completions
-        if not matches:
-            return Text()
-        input_rows = len(chop_cells(input_line.plain, max(1, self.size.width)))
+        width = max(1, self.size.width)
+        input_rows = len(chop_cells(input_line.plain, width))
         padding = 0 if self._compact else 2
-        limit = min(8, self.size.height - input_rows - padding - _FOOTER_ROWS)
-        if limit <= 0:
-            return Text()
-        selected = 0 if state is None else state.complete_index or 0
-        start = max(0, selected + 1 - limit)
-        width = min(_COMPLETION_WIDTH, max(len(m.text) for m in matches))
-        rows = Text(no_wrap=True, overflow="crop")
-        for m in matches[start : start + limit]:
-            if rows:
-                rows.append("\n")
-            rows.append(f"{m.text:<{width}}  ")
-            rows.append(m.display_meta_text, style="dim")
-        return rows
+        return self._menu.render(width, self.size.height - input_rows - padding - _FOOTER_ROWS)
 
     @property
     def tokens(self) -> int:
@@ -326,9 +311,6 @@ class SessionApp(App[None], inherit_bindings=False):
                 else f"+{len(rows) - 3} more · ctrl+j to expand"
             )
         return "\n".join(lines)
-
-    def _matches(self) -> list[Completion]:
-        return list(self._editor.completer.get_completions(self._editor.document, CompleteEvent()))
 
     def pause(self) -> None:
         if self._reading:
@@ -418,6 +400,8 @@ class SessionApp(App[None], inherit_bindings=False):
             key = event.key
             shortcuts = self._showing_shortcuts
             self._showing_shortcuts = False
+            if buf is self._editor and self._menu.press(key):
+                continue
             if key == "enter":
                 result = buf.text
                 buf.reset(append_to_history=not self._question)
@@ -438,23 +422,17 @@ class SessionApp(App[None], inherit_bindings=False):
                     self._interrupt()
             elif event.character == "?" and not self._question and not buf.text:
                 self._showing_shortcuts = not shortcuts
-            elif key in ("tab", "shift+tab") and not self._question:
-                if buf.complete_state is None:
-                    matches = self._matches()
-                    if not matches:
-                        continue
-                    buf.complete_state = CompletionState(buf.document, matches)
-                if key == "tab":
-                    buf.complete_next()
-                else:
-                    buf.complete_previous()
             elif key == "ctrl+f" and buf is self._editor:
                 if not await self._find(""):
                     return None
-            elif key == "up":
-                buf.history_backward()
-            elif key == "down":
-                buf.history_forward()
+            elif key in ("up", "down"):
+                if key == "up":
+                    buf.history_backward()
+                else:
+                    buf.history_forward()
+                if buf is self._editor:
+                    # A recalled command must not open completions that take the next arrow key.
+                    self._menu.close()
             else:
                 self._edit(buf, event)
 
