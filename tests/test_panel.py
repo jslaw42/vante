@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
+from functools import partial
 
 import pytest
 from prompt_toolkit.history import InMemoryHistory
@@ -13,7 +14,7 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Static
 
-from vante.panel import SessionApp, format_tokens
+from vante.panel import SessionApp, format_tokens, run_app
 from vante.progress import JobProgress
 from vante.schema import VanteId
 from vante.session import CompletionSnapshot, VanteCompleter
@@ -369,6 +370,25 @@ async def test_answers(keys: list[str], default: bool, answer: bool) -> None:
         await pilot.pause()
         await pilot.press(*keys)
         assert await asking is answer
+
+
+async def test_a_question_is_answered_outside_textuals_test_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # `run_test` sets the app's own task, which `run_async` never does (Textual 8.2.8).
+    app = panel()
+    monkeypatch.setattr(app, "run_async", partial(app.run_async, headless=True, size=(80, 24)))
+    answers: list[bool] = []
+
+    async def start() -> None:
+        asking = asyncio.create_task(app.ask("Go on? ", default=False))
+        app.post_message(events.Key("y", "y"))
+        app.post_message(events.Key("enter", "\r"))
+        answers.append(await asking)
+
+    async with asyncio.timeout(5):
+        await run_app(app, start)
+    assert answers == [True]
 
 
 async def test_turn_progress_precedes_the_streamed_reply() -> None:

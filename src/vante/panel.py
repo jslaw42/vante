@@ -391,7 +391,8 @@ class SessionApp(App[None], inherit_bindings=False):
             if drop_typeahead:
                 # The provider disclosure or merge preview must accompany the question.
                 self.transcript.follow()
-            await self.wait_for_refresh()
+            # Not the app's own: `run_async` leaves its task unset, so that would assert.
+            await self.screen.wait_for_refresh()
             # Key events may still be in Textual's event queue when consent becomes visible.
             since = time.monotonic() if default or drop_typeahead else 0
             result = await self._read_line(self._answer, since=since)
