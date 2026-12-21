@@ -98,6 +98,13 @@ class DnsSettings(_Section):
     resolver: HttpsUrl = HttpUrl(QUAD9_DOH)
 
 
+class GleifSettings(_Section):
+    """What the gleif adapter keeps of a search for an Organization's name."""
+
+    max_matches: Annotated[PositiveInt, Field(le=200)] = 5
+    """How many of the best-matching LEI records it keeps; GLEIF returns at most 200 a page."""
+
+
 class MaigretSettings(_Section):
     """What the maigret adapter searches a username on."""
 
@@ -678,6 +685,7 @@ class _Settings(_Section):
     companies_house: CompaniesHouseSettings = CompaniesHouseSettings()
     crtsh: CrtshSettings = CrtshSettings()
     dns: DnsSettings = DnsSettings()
+    gleif: GleifSettings = GleifSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
     tracing: TracingSettings = TracingSettings()
@@ -766,6 +774,7 @@ class _GlobalLayer(_Section):
     search: SearchSettings = SearchSettings()
     crtsh: CrtshSettings = CrtshSettings()
     dns: DnsSettings = DnsSettings()
+    gleif: GleifSettings = GleifSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
     tracing: TracingSettings = TracingSettings()
@@ -797,6 +806,7 @@ class _ProjectLayer(_Section):
     companies_house: CompaniesHouseSettings = CompaniesHouseSettings()
     crtsh: CrtshSettings = CrtshSettings()
     dns: _ProjectDnsSettings = _ProjectDnsSettings()
+    gleif: GleifSettings = GleifSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
     adapters: dict[str, AdapterSettings] = {}
@@ -824,6 +834,7 @@ class _OverridesLayer(_Section):
     companies_house: CompaniesHouseSettings = CompaniesHouseSettings()
     crtsh: CrtshSettings = CrtshSettings()
     dns: _ProjectDnsSettings = _ProjectDnsSettings()
+    gleif: GleifSettings = GleifSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
     tracing: TracingSettings = TracingSettings()

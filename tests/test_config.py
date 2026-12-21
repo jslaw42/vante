@@ -1657,3 +1657,24 @@ def test_crtsh_max_certificates_must_not_be_negative(env: dict[str, str], value:
 
     with pytest.raises(ConfigError, match=r"crtsh\.max_certificates"):
         load_config(env=env)
+
+
+def test_gleif_keeps_5_matches_unless_configured(env: dict[str, str], tmp_path: Path) -> None:
+    assert load_config(env=env).gleif.max_matches == 5
+
+    write(global_config(env), "[gleif]\nmax_matches = 10\n")
+    project = tmp_path / "project"
+    write(project / "vante.toml", "[gleif]\nmax_matches = 3\n")
+
+    assert load_config(env=env).gleif.max_matches == 10
+    assert load_config(project_dir=project, env=env).gleif.max_matches == 3
+    assert load_config(env={**env, "VANTE_GLEIF__MAX_MATCHES": "2"}).gleif.max_matches == 2
+    assert load_config(env=env, overrides={"gleif.max_matches": 1}).gleif.max_matches == 1
+
+
+@pytest.mark.parametrize("value", ["0", "201", '"all"'])
+def test_gleif_max_matches_must_fit_one_page(env: dict[str, str], value: str) -> None:
+    write(global_config(env), f"[gleif]\nmax_matches = {value}\n")
+
+    with pytest.raises(ConfigError, match=r"gleif\.max_matches"):
+        load_config(env=env)

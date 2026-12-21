@@ -115,7 +115,7 @@ async def test_an_unknown_adapter_is_refused_naming_the_known_ones(project: Path
 
     assert (
         message == "no adapter named 'whois'; known adapters: "
-        "companies-house, crtsh, dns, email-domain, holehe, subfinder, web-search"
+        "companies-house, crtsh, dns, email-domain, gleif, holehe, subfinder, web-search"
     )
 
 

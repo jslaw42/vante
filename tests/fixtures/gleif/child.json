@@ -1,0 +1,84 @@
+{
+  "data": [
+    {
+      "type": "lei-records",
+      "id": "529900W18LQJJN6SJ336",
+      "attributes": {
+        "lei": "529900W18LQJJN6SJ336",
+        "entity": {
+          "legalName": {
+            "name": "Société Générale Effekten GmbH",
+            "language": null
+          },
+          "otherNames": [],
+          "transliteratedOtherNames": [],
+          "legalAddress": {
+            "language": null,
+            "addressLines": [
+              "Neue Mainzer Straße 46-50"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": null,
+            "city": "Frankfurt am Main",
+            "region": "DE-HE",
+            "country": "DE",
+            "postalCode": "60311"
+          },
+          "headquartersAddress": {
+            "language": null,
+            "addressLines": [
+              "Neue Mainzer Straße 46-50"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": null,
+            "city": "Frankfurt am Main",
+            "region": "DE-HE",
+            "country": "DE",
+            "postalCode": "60311"
+          },
+          "registeredAt": {
+            "id": "RA000242",
+            "other": null
+          },
+          "registeredAs": "HRB 32283",
+          "jurisdiction": "DE",
+          "category": null,
+          "legalForm": {
+            "id": "2HBR",
+            "other": null
+          },
+          "associatedEntity": {
+            "lei": null,
+            "name": null
+          },
+          "status": "ACTIVE",
+          "expiration": {
+            "date": null,
+            "reason": null
+          },
+          "successorEntity": {
+            "lei": null,
+            "name": null
+          },
+          "otherAddresses": []
+        }
+      },
+      "relationships": {
+        "direct-parent": {
+          "links": {
+            "relationship-record": "https://api.gleif.org/api/v1/lei-records/529900W18LQJJN6SJ336/direct-parent-relationship",
+            "lei-record": "https://api.gleif.org/api/v1/lei-records/529900W18LQJJN6SJ336/direct-parent"
+          }
+        },
+        "ultimate-parent": {
+          "links": {
+            "relationship-record": "https://api.gleif.org/api/v1/lei-records/529900W18LQJJN6SJ336/ultimate-parent-relationship",
+            "lei-record": "https://api.gleif.org/api/v1/lei-records/529900W18LQJJN6SJ336/ultimate-parent"
+          }
+        }
+      }
+    }
+  ]
+}

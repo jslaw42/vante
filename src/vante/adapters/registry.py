@@ -23,10 +23,11 @@ from vante.adapters.companies_house import (
 from vante.adapters.crtsh import CRTSH_URL, CrtshAdapter
 from vante.adapters.dns import DnsAdapter
 from vante.adapters.email_domain import EmailDomainAdapter
+from vante.adapters.gleif import LEI_RECORDS, GleifAdapter
 from vante.adapters.images import ADAPTER_NAME, PinnedImage, read_images_lock
 from vante.adapters.manifest import MANIFEST_FILE, ManifestError, ManifestFile, read_manifest_file
 from vante.adapters.web_search import WebSearchAdapter, WebSearchOptions, search_refusal
-from vante.config import Config, CrtshSettings, DnsSettings
+from vante.config import Config, CrtshSettings, DnsSettings, GleifSettings
 from vante.schema import AdapterScope, EntityType
 
 
@@ -158,6 +159,14 @@ def _dns_endpoint(settings: DnsSettings) -> str:
     return str(settings.resolver)
 
 
+def _gleif_settings(config: Config) -> GleifSettings:
+    return config.gleif
+
+
+def _gleif_endpoint(settings: GleifSettings) -> str:
+    return LEI_RECORDS
+
+
 def _no_settings(config: Config) -> None:
     return None
 
@@ -182,6 +191,9 @@ NATIVE_ADAPTERS: Mapping[str, NativeAdapter[Any]] = {
     "dns": NativeAdapter(adapter=DnsAdapter(), settings=_dns_settings, endpoint=_dns_endpoint),
     "email-domain": NativeAdapter(
         adapter=EmailDomainAdapter(), settings=_no_settings, endpoint=_no_endpoint
+    ),
+    "gleif": NativeAdapter(
+        adapter=GleifAdapter(), settings=_gleif_settings, endpoint=_gleif_endpoint
     ),
     "web-search": NativeAdapter(
         adapter=WebSearchAdapter(),

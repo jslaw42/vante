@@ -1,0 +1,163 @@
+{
+  "data": [
+    {
+      "type": "lei-records",
+      "id": "549300VYE1Z8WHRSLA40",
+      "attributes": {
+        "lei": "549300VYE1Z8WHRSLA40",
+        "entity": {
+          "legalName": {
+            "name": "PRODUCT MANIA LTD",
+            "language": null
+          },
+          "otherNames": [],
+          "transliteratedOtherNames": [],
+          "legalAddress": {
+            "language": null,
+            "addressLines": [
+              "157 OAKHURST ROAD"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": null,
+            "city": "BIRMINGHAM",
+            "region": "GB-ENG",
+            "country": "GB",
+            "postalCode": "B27 7PB"
+          },
+          "headquartersAddress": {
+            "language": null,
+            "addressLines": [
+              "Unit 1, Klaxon Tysley Industrial Estate",
+              "Warwick Road",
+              "West Midlands"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": null,
+            "city": "Birmingham",
+            "region": "GB-ENG",
+            "country": "GB",
+            "postalCode": "B11 2HA"
+          },
+          "registeredAt": {
+            "id": "RA000585",
+            "other": null
+          },
+          "registeredAs": "07898985",
+          "jurisdiction": "GB",
+          "category": null,
+          "legalForm": {
+            "id": "H0PO",
+            "other": null
+          },
+          "associatedEntity": {
+            "lei": null,
+            "name": null
+          },
+          "status": "ACTIVE",
+          "expiration": {
+            "date": null,
+            "reason": null
+          },
+          "successorEntity": {
+            "lei": null,
+            "name": null
+          },
+          "otherAddresses": []
+        }
+      },
+      "relationships": {
+        "direct-parent": {
+          "links": {
+            "reporting-exception": "https://api.gleif.org/api/v1/lei-records/549300VYE1Z8WHRSLA40/direct-parent-reporting-exception"
+          }
+        },
+        "ultimate-parent": {
+          "links": {
+            "reporting-exception": "https://api.gleif.org/api/v1/lei-records/549300VYE1Z8WHRSLA40/ultimate-parent-reporting-exception"
+          }
+        }
+      }
+    },
+    {
+      "type": "lei-records",
+      "id": "549300PNBS4E1B43X365",
+      "attributes": {
+        "lei": "549300PNBS4E1B43X365",
+        "entity": {
+          "legalName": {
+            "name": "Yolk Paragon Immobilien GmbH & Co. KG",
+            "language": null
+          },
+          "otherNames": [],
+          "transliteratedOtherNames": [],
+          "legalAddress": {
+            "language": null,
+            "addressLines": [
+              "C/O Geschäftshaus am Gendarmenmarkt GmbH",
+              "Grüneburgweg 58 - 62"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": null,
+            "city": "Frankfurt am Main",
+            "region": "DE-HE",
+            "country": "DE",
+            "postalCode": "60322"
+          },
+          "headquartersAddress": {
+            "language": null,
+            "addressLines": [
+              "Grüneburgweg 58 - 62"
+            ],
+            "addressNumber": null,
+            "addressNumberWithinBuilding": null,
+            "mailRouting": null,
+            "city": "Frankfurt",
+            "region": "DE-HE",
+            "country": "DE",
+            "postalCode": "60322"
+          },
+          "registeredAt": {
+            "id": "RA000242",
+            "other": null
+          },
+          "registeredAs": "HRA 50675",
+          "jurisdiction": "DE",
+          "category": null,
+          "legalForm": {
+            "id": "8Z6G",
+            "other": null
+          },
+          "associatedEntity": {
+            "lei": null,
+            "name": null
+          },
+          "status": "ACTIVE",
+          "expiration": {
+            "date": null,
+            "reason": null
+          },
+          "successorEntity": {
+            "lei": null,
+            "name": null
+          },
+          "otherAddresses": []
+        }
+      },
+      "relationships": {
+        "direct-parent": {
+          "links": {
+            "reporting-exception": "https://api.gleif.org/api/v1/lei-records/549300PNBS4E1B43X365/direct-parent-reporting-exception"
+          }
+        },
+        "ultimate-parent": {
+          "links": {
+            "reporting-exception": "https://api.gleif.org/api/v1/lei-records/549300PNBS4E1B43X365/ultimate-parent-reporting-exception"
+          }
+        }
+      }
+    }
+  ]
+}
