@@ -55,6 +55,21 @@ async def test_transcript_reflows_and_follows_only_at_bottom() -> None:
         assert view.scroll_y == view.max_scroll_y
 
 
+@pytest.mark.parametrize("reply", [True, False])
+async def test_turn_timing_sits_one_blank_row_below_the_turn(reply: bool) -> None:
+    app = panel()
+    async with app.run_test(size=(80, 16)) as pilot, asyncio.timeout(5):
+        view = app.transcript
+        view.analyst_message(Text("question"), command=False)
+        if reply:
+            view.reply_block(reply_markdown("Done"), first=True)
+        view.turn_timing(Text("✻ Worked for 3s · 12:00"))
+        await pilot.pause()
+        above, timing = view.children[-2], view.children[-1]
+        assert timing.region.y == above.region.bottom + 1
+        assert timing.region.height == 1
+
+
 async def test_new_entries_below_a_held_view_are_counted_until_the_analyst_returns() -> None:
     app = panel()
     async with app.run_test(size=(40, 12)) as pilot:

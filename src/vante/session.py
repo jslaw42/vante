@@ -896,7 +896,8 @@ class Session:
 
     def _completed(self) -> None:
         elapsed = int(time.monotonic() - self._started)
-        self._notice_now(f"\n✻ Worked for {elapsed}s · {time.strftime('%H:%M')}", style="dim")
+        line = f"✻ Worked for {elapsed}s · {time.strftime('%H:%M')}"
+        self.transcript.turn_timing(_line(line, "dim"))
         self._clear_activity()
 
     def _clear_activity(self) -> None:

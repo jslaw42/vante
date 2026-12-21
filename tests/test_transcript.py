@@ -77,6 +77,9 @@ class RecordingTranscript:
     def command_output(self, renderable: RenderableType) -> None:
         self.entries.append(("command output", renderable))
 
+    def turn_timing(self, line: RenderableType) -> None:
+        self.entries.append(("turn timing", line))
+
 
 def test_streamed_reply_reaches_the_transcript_as_finished_markdown_blocks() -> None:
     transcript = RecordingTranscript()

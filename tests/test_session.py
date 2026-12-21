@@ -318,6 +318,10 @@ async def test_scripted_session_leads_approve_runs_in_background_and_proposes_fo
     assert "blackboard" in out
     assert "from new seeds" in out
     assert "⎿ Lead l1 (infra-mapper) done · 1 proposal" in out
+    lines = out.splitlines()
+    done = lines.index("⎿ Lead l1 (infra-mapper) done · 1 proposal")
+    assert lines[done + 1].startswith("  Worked for ")
+    assert "✻" not in lines[done + 1]
     assert "l2" in out
 
     assert "l1 · done · infra-mapper" in out
