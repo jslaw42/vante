@@ -53,6 +53,7 @@ def test_the_wheel_ships_each_manifest_and_nothing_else_from_adapters(wheel: Pat
         "vante/_adapters/archive-page/manifest.toml",
         "vante/_adapters/fetch-page/manifest.toml",
         "vante/_adapters/holehe/manifest.toml",
+        "vante/_adapters/maigret/manifest.toml",
         "vante/_adapters/subfinder/manifest.toml",
         "vante/_adapters/user-scanner/manifest.toml",
     ]
@@ -80,7 +81,9 @@ def test_the_installed_wheel_lists_its_container_adapters(wheel: Path, tmp_path:
         "('companies-house', 'native', True), ('crtsh', 'native', True), "
         "('dns', 'native', True), ('email-domain', 'native', True), "
         "('fetch-page', 'container', False), ('gleif', 'native', True), "
-        "('holehe', 'container', False), ('subfinder', 'container', True), "
+        "('holehe', 'container', False), ('maigret', 'container', True), "
+        "('rdap', 'native', True), "
+        "('subfinder', 'container', True), "
         "('user-scanner', 'container', False), ('web-search', 'native', True)]\n"
         "2.6.7\n"
     )
@@ -121,11 +124,9 @@ def test_the_wheel_ships_the_builtin_specialist_files(wheel: Path) -> None:
             if n.startswith("vante/specialists/") and n.endswith(".md")
         )
 
-    assert shipped == [
-        "vante/specialists/email-recon.md",
-        "vante/specialists/infra-mapper.md",
-        "vante/specialists/page-reader.md",
-    ]
+    assert shipped == sorted(
+        f"vante/specialists/{path.name}" for path in (ROOT / "src/vante/specialists").glob("*.md")
+    )
 
 
 def test_the_installed_wheel_loads_its_builtin_specialists(wheel: Path, tmp_path: Path) -> None:
@@ -146,8 +147,10 @@ def test_the_installed_wheel_loads_its_builtin_specialists(wheel: Path, tmp_path
         check=True,
     ).stdout
 
-    assert loaded == (
-        "[('email-recon', ['email'], ('user-scanner', 'email-domain', 'web-search')), "
-        "('infra-mapper', ['domain'], ('dns', 'subfinder')), "
-        "('page-reader', ['url'], ('archive-page', 'fetch-page'))]\n"
+    assert "('email-recon', ['email'], ('user-scanner', 'email-domain', 'web-search'))" in loaded
+    assert "('infra-mapper', ['domain', 'ip'], ('dns', 'subfinder', 'crtsh', 'rdap'))" in loaded
+    assert "('page-reader', ['url'], ('archive-page', 'fetch-page'))" in loaded
+    assert (
+        "('org-profiler', ['organization'], ('gleif', 'companies-house', 'web-search'))" in loaded
     )
+    assert "('username-hunter', ['username'], ('maigret', 'web-search'))" in loaded

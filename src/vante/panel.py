@@ -138,8 +138,6 @@ class SessionApp(App[None], inherit_bindings=False):
             name: Static(id=name)
             for name in (
                 "unseen",
-                "activity",
-                "thinking",
                 "queued",
                 "jobs",
                 "completions",
@@ -199,7 +197,7 @@ class SessionApp(App[None], inherit_bindings=False):
             return ""
         source = "lead" if "lead" in self._thoughts else next(iter(self._thoughts))
         prefix = "" if source == "lead" else f"{source} · "
-        width = max(1, self.size.width - len(prefix))
+        width = max(1, self.transcript.scrollable_content_region.width - len(prefix))
         rows = [
             prefix + row
             for line in self._thoughts[source].splitlines()[-3:]
@@ -212,8 +210,7 @@ class SessionApp(App[None], inherit_bindings=False):
             return
         unseen = self.transcript.unseen
         self._show("unseen", Text(f"↓ {unseen} new" if unseen else "", style="dim"))
-        self._show("activity", Text(self._status()))
-        self._show("thinking", Text(self._thinking_rows(), style="dim"))
+        self.transcript.show_busy(self._status(), self._thinking_rows())
         visible = self._input_shown
         self._show("queued", Text(self._queued() if visible else "", style="dim", no_wrap=True))
         self._show("jobs", Text(self._jobs() if visible else "", no_wrap=True))
@@ -283,6 +280,11 @@ class SessionApp(App[None], inherit_bindings=False):
             rows.append(f"{m.text:<{width}}  ")
             rows.append(m.display_meta_text, style="dim")
         return rows
+
+    @property
+    def tokens(self) -> int:
+        """LLM tokens used in this session across all roles."""
+        return self._tokens
 
     def add_tokens(self, count: int) -> None:
         """Add LLM tokens used in this session to the footer total."""

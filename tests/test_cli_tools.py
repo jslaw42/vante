@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 from fake_containers import FakeContainerCli
+from fake_registry import KNOWN_ADAPTERS
 from typer.testing import CliRunner
 
 import vante
@@ -151,10 +152,11 @@ def test_pull_pulls_every_pinned_image_by_digest_and_shows_sizes(
     assert result.stdout == (
         f"egress-forwarder: pulling {FORWARDER}\n"
         "egress-forwarder: pulled, 12.0 MB\n"
+        "maigret: already pulled, 100.0 MB\n"
         f"subfinder: pulling {SUBFINDER}\n"
         "subfinder: pulled, 42.1 MB\n"
         "holehe: images.lock pins no image for it yet, so there is nothing to pull\n"
-        "2 images, 54.1 MB in total\n"
+        "3 images, 154.1 MB in total\n"
     )
 
 
@@ -210,7 +212,7 @@ def test_pull_leaves_an_image_that_is_already_pulled_alone(
     assert result.exit_code == 0, result.output
     assert containers.pulls == [SUBFINDER]
     assert "egress-forwarder: already pulled, 1.5 GB\n" in result.stdout
-    assert result.stdout.endswith("2 images, 1.6 GB in total\n")
+    assert result.stdout.endswith("3 images, 1.7 GB in total\n")
 
 
 def test_pull_with_names_pulls_only_those(containers: FakeContainerCli) -> None:
@@ -264,7 +266,7 @@ def test_pulling_an_unknown_name_is_an_error_and_pulls_nothing(
     assert result.stderr == (
         "error: no adapter or image named 'whois'; "
         "known: companies-house, crtsh, dns, egress-forwarder, email-domain, gleif, holehe, "
-        "subfinder, "
+        "maigret, rdap, subfinder, "
         "web-search\n"
     )
 
@@ -280,7 +282,7 @@ def test_a_failed_pull_is_reported_and_the_other_images_are_still_pulled(
     assert containers.pulls == [FORWARDER, SUBFINDER]
     assert result.stderr == f"error: egress-forwarder: pulling {FORWARDER} failed with status 1\n"
     assert "subfinder: pulled, 100.0 MB\n" in result.stdout
-    assert result.stdout.endswith("\n1 image, 100.0 MB in total\n")
+    assert result.stdout.endswith("\n2 images, 200.0 MB in total\n")
 
 
 @pytest.fixture
@@ -471,7 +473,4 @@ def test_info_on_an_unknown_name_is_an_error_naming_the_known_adapters() -> None
     result = runner.invoke(app, ["tools", "info", "whois"])
 
     assert result.exit_code == 1
-    assert (
-        result.stderr == "error: no adapter named 'whois'; known adapters: "
-        "companies-house, crtsh, dns, email-domain, gleif, holehe, subfinder, web-search\n"
-    )
+    assert result.stderr == f"error: no adapter named 'whois'; known adapters: {KNOWN_ADAPTERS}\n"

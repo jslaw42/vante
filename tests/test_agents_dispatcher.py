@@ -13,6 +13,7 @@ import httpx
 import pytest
 from fake_containers import FakeContainerCli, jsonl
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_registry import active_subfinder_registry
 from fake_scope import per_host_reader
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from test_adapters_dns import RESOLVER, replay_fixtures
@@ -151,7 +152,7 @@ async def test_dispatcher_runs_approved_lead_finishes_atomically_and_proposes_fo
         assert finished.lead.result_summary == "Mapped example.com."
         assert len(finished.lead.runs) == 2
 
-        # Blackboard proposed one follow-up lead for the newly discovered domains, auto-approved.
+        # The blackboard grouped the new domains and IPs in one auto-approved lead.
         assert len(finished.proposals) == 1
         followup = finished.proposals[0]
         assert followup.specialist == "infra-mapper"
@@ -159,6 +160,8 @@ async def test_dispatcher_runs_approved_lead_finishes_atomically_and_proposes_fo
         assert followup.state is LeadState.APPROVED
         followup_values = sorted([(await store.get_entity(eid)).value for eid in followup.subjects])
         assert followup_values == [
+            "192.0.2.1",
+            "2001:db8::1",
             "mail.example.com",
             "ns1.example.com",
             "ns2.example.com",
@@ -1146,17 +1149,6 @@ async def test_finishing_lead_cannot_propose_a_specialist_declined_while_it_ran(
         assert [(p.specialist, p.state) for p in finished.proposals] == [
             ("dns-only", LeadState.APPROVED)
         ]
-
-
-def active_subfinder_registry(tmp_path: Path) -> Registry:
-    """The fixture registry, but with subfinder active instead of passive."""
-    adapters_dir = tmp_path / "active-adapters"
-    (adapters_dir / "subfinder").mkdir(parents=True)
-    manifest = (REGISTRY_FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
-    (adapters_dir / "subfinder" / "manifest.toml").write_text(
-        manifest.replace('scope = "passive"', 'scope = "active"')
-    )
-    return load_registry(adapters_dir=adapters_dir, lock=REGISTRY_FIXTURES / "images.lock")
 
 
 def allow_active(project: Path, allowed: bool) -> None:

@@ -46,7 +46,7 @@ SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
 
 
 def fixture_registry() -> Registry:
-    """dns (native) and subfinder (container, pinned): infra-mapper's allowlist."""
+    """Native adapters and a pinned subfinder."""
     return load_registry(
         adapters_dir=REGISTRY_FIXTURES / "adapters", lock=REGISTRY_FIXTURES / "images.lock"
     )
@@ -432,14 +432,14 @@ def ip(value: str) -> Entity:
     return Entity(type=EntityType.IP, value=value)
 
 
-async def test_a_finished_lead_proposes_one_lead_for_its_new_domains_and_nothing_for_ips(
+async def test_a_finished_lead_proposes_one_lead_for_its_new_domains_and_ips(
     store: Store, tmp_path: Path
 ) -> None:
     seeds = await add_seeds(store, domain("example.com"))
     lead = await running_lead(store, seeds)
     hosts = [domain(f"host{n}.example.com") for n in range(200)]
     subfinder = await run_in_lead(store, tmp_path, lead, "subfinder", *hosts)
-    await run_in_lead(store, tmp_path, lead, "dns", ip("192.0.2.1"), ip("192.0.2.2"))
+    dns = await run_in_lead(store, tmp_path, lead, "dns", ip("192.0.2.1"), ip("192.0.2.2"))
     assert [lead.id for lead in await store.list_leads(INVESTIGATION)] == [lead.id]
 
     finished = await finish_lead(store, lead.id, await blackboard(), report="Found 200 hosts.")
@@ -448,11 +448,11 @@ async def test_a_finished_lead_proposes_one_lead_for_its_new_domains_and_nothing
     assert finished.lead.result_summary == "Found 200 hosts."
     (proposal,) = finished.proposals
     assert proposal.specialist == "infra-mapper"
-    assert proposal.subjects == subfinder.new_entities
-    assert len(proposal.subjects) == 200
+    assert proposal.subjects == subfinder.new_entities + dns.new_entities
+    assert len(proposal.subjects) == 202
     assert proposal.depth == 1
     assert proposal.proposed_by is Actor.BLACKBOARD
-    assert proposal.rationale == f"200 new Domains from lead {lead.id}"
+    assert proposal.rationale == f"200 new Domains and 2 new IPs from lead {lead.id}"
     assert await store.list_leads(INVESTIGATION) == [finished.lead, proposal]
 
 
@@ -748,6 +748,9 @@ async def test_an_unavailable_passive_adapter_cannot_keep_a_subject_in_a_passive
         DnsAdapter, "manifest", replace(DnsAdapter.manifest, scope=AdapterScope.ACTIVE)
     )
     seeds = await add_seeds(store, domain("example.com"))
-    board = await blackboard(containers=FakeContainerCli(not_installed=True))
+    board = await blackboard(
+        catalog={"mapper": specialist("mapper", "dns", "subfinder")},
+        containers=FakeContainerCli(not_installed=True),
+    )
     async with store.write() as tx:
         assert await board.propose_for_seeds(tx, INVESTIGATION, seeds) == []

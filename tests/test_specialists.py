@@ -50,14 +50,20 @@ def test_builtin_infra_mapper_loads_with_expected_metadata_and_prompt() -> None:
     mapper = specialists["infra-mapper"]
     assert mapper.name == "infra-mapper"
     assert mapper.description
-    assert mapper.accepts == frozenset({EntityType.DOMAIN})
-    assert mapper.adapters == ("dns", "subfinder")
+    assert mapper.accepts == frozenset({EntityType.DOMAIN, EntityType.IP})
+    assert mapper.adapters == ("dns", "subfinder", "crtsh", "rdap")
     assert mapper.model is None
     assert mapper.max_steps == DEFAULT_MAX_STEPS == 20
     prompt_lower = mapper.prompt.lower()
     assert "adapter" in prompt_lower
     assert "report" in prompt_lower
     assert "fact" in prompt_lower
+
+
+def test_builtin_org_profiler_uses_registry_and_search_adapters() -> None:
+    profiler = bundled_specialists(bundled_registry())["org-profiler"]
+    assert profiler.accepts == frozenset({EntityType.ORGANIZATION})
+    assert profiler.adapters == ("gleif", "companies-house", "web-search")
 
 
 def test_builtin_page_reader_accepts_urls_for_archive_and_live_capture() -> None:

@@ -208,8 +208,12 @@ The scrollable record of the analyst's messages, replies from the **lead agent**
 _Avoid_: Prompt history, thread
 
 **Bottom panel**:
-The area pinned below the **transcript** on the alternate screen where the analyst types, answers questions and follows **jobs** and the current turn.
+The area pinned below the **transcript** on the alternate screen where the analyst types, answers questions and follows **jobs**.
 _Avoid_: Status bar, dashboard
+
+**Session summary**:
+The redacted line printed on the normal screen when a session ends: the investigation, the session's tokens across all roles and the counts of the investigation's proposed leads and the project's proposed claims still awaiting the analyst.
+_Avoid_: Exit report, brief
 
 ## Agents
 
@@ -276,7 +280,7 @@ The **analyst**'s consent, remembered outside the **project**, that one project 
 _Avoid_: Allowlist, permission, grant
 
 **Thinking**:
-A **model role**'s requested reasoning effort, `off` by default. Reasoning text a **provider** returns is shown in the **bottom panel** for the length of one model call and never stored or sent back.
+A **model role**'s requested reasoning effort, `off` by default. Reasoning text a **provider** returns is shown temporarily in the **transcript** for the length of one model call and never stored or sent back.
 _Avoid_: Reasoning mode, chain of thought, thinking budget
 
 **Connection check**:

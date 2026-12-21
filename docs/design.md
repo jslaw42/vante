@@ -35,7 +35,7 @@ The scenario crosses all three domains on purpose. The point of the harness is c
 
 ### The session (REPL)
 
-`vante open` requires a terminal on stdin and stdout. Textual runs on the alternate screen and pins the **bottom panel** below the **transcript** ([ADR-0036](adr/0036-textual-session.md)). Quitting restores the shell.
+`vante open` requires a terminal on stdin and stdout. Textual runs on the alternate screen and pins the **bottom panel** below the **transcript** ([ADR-0036](adr/0036-textual-session.md)). Leaving the session, by `/quit`, Ctrl-D, the quit question or an error after startup, restores the shell and prints the **session summary** on the normal screen: the investigation, the session token total across all roles, the investigation's proposed leads and the project's proposed claims, with non-zero proposal counts in yellow. It is redacted and follows `NO_COLOR`.
 
 The mouse wheel and PgUp/PgDn scroll as far up as the session header, or the trimmed-entries line once older entries are dropped. At the bottom, the transcript follows new output. Scrolled up, the view stays where it is and a dim `↓ N new` line above the bottom panel counts the entries that arrived since. Scrolling back to the bottom or sending a message clears it and follows new output again. Only the most recent 500 entries stay in the transcript, never trimmed from under a held view, and a dim `earlier messages trimmed` line marks the top once older ones are dropped. Each entry rewraps on resize. Since the session captures the mouse, selecting text takes the terminal's modifier-drag: Option in iTerm2 and Terminal.app, Shift in most others. ↑/↓ browse input history and Home/End move within the input. The session uses the terminal's palette and background except for the shaded input and analyst messages. A non-empty `NO_COLOR` disables colour.
 
@@ -43,7 +43,6 @@ The transcript starts at the top of the terminal with an ASCII banner beside the
 
 From top to bottom, the panel shows:
 
-- A busy indicator with elapsed time for every model call. Report turns name the leads being reported on.
 - Up to three running or queued jobs, updated by in-memory progress events. Ctrl-J expands or collapses the list.
 - The input on a shaded block with a blank row above and below the text, wrapped drafts included. Short terminals drop those rows to save space. With `NO_COLOR`, horizontal rules mark the input instead of the shading. Questions about pulling images or quitting temporarily replace it in the same style, then restore the draft. Once the first prompt or question appears, the input and footer stay on screen, including while a message is sent.
 - A two-line footer, indented to line up with the text after the input's `❯` prompt, with the lead model, investigation, auto-approve policy and session token total across all roles, then counts of running jobs, queued jobs and proposed leads and a shortcut hint. The `?` shortcuts take its place with the same indent. Narrow terminals truncate it.
@@ -52,7 +51,7 @@ Completions for slash commands, their arguments and vante IDs overlay the transc
 
 During a turn, slash commands run immediately and chat messages queue for the next turn. Each claim the lead agent stores appears once in the transcript when stored or, if streaming has begun, after the turn ends, as `Proposed c7 for review: person: Jane Doe` cut to one line. Retries, equivalent claims and claims already decided don't appear again. Claims get no panel rows: `/status` counts the project's proposed claims. With empty input, `?` shows shortcuts and Esc interrupts a chat turn just like Ctrl-C (ADR-0022).
 
-When [thinking](#thinking) is enabled, the panel shows up to three dim rows of the reasoning the provider returns, after streaming redaction. The lead agent takes priority, followed by the first active specialist’s reasoning, labelled with its lead ID. Each call has a separate buffer. Completion, failure or interruption clears it. Only a timing line such as `✻ Thought for 6s` enters the transcript. It measures elapsed time from the request to the last reasoning delta.
+A busy indicator with elapsed time for every model call appears in the transcript below the analyst’s message, above the streamed reply. Report turns name the leads being reported on. When [thinking](#thinking) is enabled, the indicator shows up to three dim rows of the reasoning the provider returns, after streaming redaction. The lead agent takes priority, followed by the first active specialist’s reasoning, labelled with its lead ID. Each call has a separate buffer. Completion, failure or interruption clears it. A specialist's reasoning between turns stays below the newest entry. Only a timing line such as `✻ Thought for 6s` remains in the transcript. It measures elapsed time from the request to the last reasoning delta.
 
 The analyst chats with the lead agent in plain text and uses slash commands:
 
@@ -254,7 +253,7 @@ report = "off"      # reserved for the report agent (ADR-0025)
 
 With `off`, vante sends no reasoning setting, so the endpoint's default applies, and shows nothing even if the endpoint returns reasoning. With `low`, `medium` or `high`, the Chat Completions request carries that `reasoning_effort`, and vante shows the reasoning text the endpoint returns in a `reasoning_content` or `reasoning` field, streamed or complete. Neither the parameter nor the fields are part of every OpenAI-compatible API: whether an endpoint honours `reasoning_effort`, rejects it or ignores it, and whether it returns reasoning, depends on the endpoint and the model ([providers](providers.md#thinking)). Effort can affect cost and latency, and sets no fixed token budget.
 
-Reasoning lives only for its model call. vante never sends it back to the provider, not even within a tool loop, and checkpoints and the transcript never hold it. Tracing is off for a call with thinking enabled, since the trace would see the reasoning before redaction. Report summaries still print as one Markdown reply.
+Reasoning lives only for its model call. vante never sends it back to the provider, not even within a tool loop, and checkpoints and retained transcript entries never hold it. Tracing is off for a call with thinking enabled, since the trace would see the reasoning before redaction. Report summaries still print as one Markdown reply.
 
 ## 7. Outputs
 

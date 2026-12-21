@@ -176,8 +176,10 @@ async def test_status_shows_cumulative_usage_while_footer_counts_this_session(
 
     install_model(monkeypatch, lambda *_: ScriptedChatModel(script=["Second answer."]))
     output = PanelOutput()
+    # The answer shows before the turn records its usage, and commands don't wait for the turn,
+    # so ask for /status only once the turn has finished.
     out = await scripted_session(
-        project, "Again\n", ("Second answer.", "/status\n"), ("LLM usage:", ""), output=output
+        project, "Again\n", ("Worked for", "/status\n"), ("LLM usage:", ""), output=output
     )
 
     assert "15 tokens" in output.text

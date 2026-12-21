@@ -11,6 +11,7 @@ import httpx
 import pytest
 from fake_containers import DAEMON_DOWN, FakeContainerCli, jsonl
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_registry import active_subfinder_registry
 from fake_terminal import PanelOutput, Script
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
@@ -19,9 +20,11 @@ from test_adapters_dns import RESOLVER, replay_fixtures
 
 from vante import __version__, llm
 from vante.adapters.registry import Registry, load_registry
+from vante.agents import LeadDispatcher
 from vante.blackboard import Blackboard
 from vante.config import Config, ModelRole, load_config
 from vante.container_runner import Completed
+from vante.panel import SessionApp
 from vante.progress import JobProgress, job_detail, track_step
 from vante.project import (
     INVESTIGATIONS_DIR,
@@ -132,6 +135,7 @@ async def test_session_opens_with_compact_header_and_keeps_detail_in_status(
         @override
         async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
             if self.calls:
+                pipe.print_transcript()
                 assert "Looking up domains." in buf.getvalue()
             return await super()._agenerate(*args, **kwargs)
 
@@ -150,7 +154,6 @@ async def test_session_opens_with_compact_header_and_keeps_detail_in_status(
 
     pipe = Script()
     output = PanelOutput()
-    pipe.send_text("Which domains are known?\n")
     task = asyncio.create_task(
         run_session(
             project,
@@ -163,6 +166,9 @@ async def test_session_opens_with_compact_header_and_keeps_detail_in_status(
     )
     try:
         async with asyncio.timeout(5):
+            # The footer shows 0 tokens only until the first model call; ask once it's on screen.
+            await output.showing("auto: off · 0 tokens")
+            pipe.send_text("Which domains are known?\n")
             await output.showing("30 tokens")
             while "Worked for" not in buf.getvalue():
                 await asyncio.sleep(0.01)
@@ -718,7 +724,10 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
 
 @pytest.mark.parametrize("confirm", ["y\n", "\x04"], ids=["yes", "ctrl-d"])
 async def test_quit_and_ctrl_d_with_running_job_ask_first_and_cancel_on_confirm(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirm: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    confirm: str,
 ) -> None:
     """AC #2: /quit (or Ctrl-D) with running job asks, cancels on confirm, lead -> approved."""
     project = await setup_project(tmp_path)
@@ -771,6 +780,10 @@ async def test_quit_and_ctrl_d_with_running_job_ask_first_and_cancel_on_confirm(
     assert "Cancel running jobs and quit? [y/N]" in output.text
     assert "running" in out
     assert len(containers.kills) >= 1
+    # The summary reads the backlog after the cancelled lead went back to approved.
+    assert capsys.readouterr().out == (
+        "acme · 15 session tokens · 0 proposed leads · 0 proposed claims in the project\n"
+    )
 
     # WAL is checkpointed and confirmation answers didn't pollute REPL history.
     wal = project / "vante.db-wal"
@@ -1670,10 +1683,9 @@ async def test_quit_during_report_commit_still_shows_committed_summary(
 class PullAnswer(PanelOutput):
     """Send one answer on the event loop after the question has been rendered."""
 
-    def __init__(self, send: Callable[[str], None], answer: str, *, stray_enter: bool = False):
+    def __init__(self, send: Callable[[str], None], answer: str):
         self.send = send
         self.answer = answer
-        self.stray_enter = stray_enter
         self.text = ""
         self.answered = False
 
@@ -1682,9 +1694,6 @@ class PullAnswer(PanelOutput):
         if self.answered:
             return
         self.text += data
-        if self.stray_enter and "isn't pulled" in self.text:
-            self.send("\n")
-            self.stray_enter = False
         if "[Y/n]" in self.text:
             self.answered = True
             self.after_paint = lambda: self.send(self.answer + "\n")
@@ -1759,7 +1768,7 @@ async def test_auto_approved_lead_asks_before_pulling_and_runs_without_recording
     )
     assert "subfinder's image isn't pulled (≈34.5 MB). Pull it now? [Y/n]" in output.text
     if answer == "no":
-        assert states == [("dns",), ("dns", "subfinder")]
+        assert states == [("dns", "crtsh", "rdap"), ("dns", "subfinder", "crtsh", "rdap")]
         assert not cli.pulls
         assert not cli.runs
     else:
@@ -1797,7 +1806,27 @@ async def test_extra_enter_after_quit_confirmation_cannot_consent_to_pull(
             if "[y/N]" in self.text and "[y/N]" not in before:
                 pipe.send_text("n\n" if during_render else "n\n\n")
 
-    output = QuitThenPull(pipe.send_text, "n", stray_enter=during_render)
+    output = QuitThenPull(pipe.send_text, "n")
+    if during_render:
+        ask = SessionApp.ask
+
+        async def ask_with_enter_during_render(
+            app: SessionApp, question: str, *, default: bool, drop_typeahead: bool = False
+        ) -> bool:
+            if "isn't pulled" in question:
+                refresh = app.wait_for_refresh
+
+                async def enter_then_refresh() -> bool:
+                    # ask() has set the question but not painted it: press Enter now, before the
+                    # refresh, rather than whenever the driver next polls the screen.
+                    monkeypatch.setattr(app, "wait_for_refresh", refresh)
+                    pipe.send_text("\n")
+                    return await refresh()
+
+                monkeypatch.setattr(app, "wait_for_refresh", enter_then_refresh)
+            return await ask(app, question, default=default, drop_typeahead=drop_typeahead)
+
+        monkeypatch.setattr(SessionApp, "ask", ask_with_enter_during_render)
 
     async def start(session: Any, text: str) -> None:
         await session.dispatch_command("/approve l1")
@@ -2250,7 +2279,7 @@ async def test_reply_appends_complete_markdown_blocks_once_after_redaction(
 
 
 @pytest.mark.parametrize("end", ["answer", "error", "interrupt"])
-async def test_thinking_lives_only_in_panel(
+async def test_thinking_disappears_from_the_transcript_after_the_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, end: str
 ) -> None:
     monkeypatch.setenv("VANTE_THINKING__LEAD", "medium")
@@ -2306,17 +2335,6 @@ async def test_thinking_lives_only_in_panel(
         await asyncio.wait_for(task, 5)
     assert "temporary notes" not in buf.getvalue()
     assert buf.getvalue().count("✻ Thought for") == 1
-
-
-def active_subfinder_registry(tmp_path: Path) -> Registry:
-    """The fixture registry, but with subfinder active instead of passive."""
-    adapters_dir = tmp_path / "active-adapters"
-    (adapters_dir / "subfinder").mkdir(parents=True)
-    manifest = (REGISTRY_FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
-    (adapters_dir / "subfinder" / "manifest.toml").write_text(
-        manifest.replace('scope = "passive"', 'scope = "active"')
-    )
-    return load_registry(adapters_dir=adapters_dir, lock=REGISTRY_FIXTURES / "images.lock")
 
 
 async def test_a_passive_investigation_explains_filtered_pairs_in_the_backlog(
@@ -2512,3 +2530,78 @@ async def test_seed_adds_a_fact_once_per_investigation_under_the_session_policy(
             and e.details.get("policy") == "passive"
             for e in audit
         )
+
+
+async def test_an_error_after_startup_still_prints_the_redacted_session_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The investigation's name doubles as the provider key, so the summary must redact it.
+    api_key = "casekey-7f3a9c2e51"
+    project = await setup_project(tmp_path, name=api_key)
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", api_key)
+
+    async def fail(self: LeadDispatcher, investigation: str) -> None:
+        raise RuntimeError("dispatch failed")
+
+    monkeypatch.setattr(LeadDispatcher, "dispatch_approved", fail)
+    console, _ = capture_console()
+    with pytest.raises(RuntimeError, match="dispatch failed"):
+        await run_session(
+            project,
+            api_key,
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            driver=Script().drive(PanelOutput(), console),
+        )
+
+    summary = capsys.readouterr().out
+    assert api_key not in summary
+    assert summary.startswith("[REDACTED:")
+    assert summary.endswith(
+        " · 0 session tokens · 1 proposed lead · 0 proposed claims in the project\n"
+    )
+
+
+async def test_no_session_summary_when_the_session_never_started(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = await setup_project(tmp_path)
+
+    async def fail_to_start(app: Any, start: Any) -> None:
+        raise RuntimeError("no terminal")
+
+    with pytest.raises(RuntimeError, match="no terminal"):
+        await run_session(
+            project,
+            "acme",
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            driver=fail_to_start,
+        )
+    assert capsys.readouterr().out == ""
+
+
+async def test_a_failing_session_summary_never_hides_the_session_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = await setup_project(tmp_path)
+
+    async def fail(self: LeadDispatcher, investigation: str) -> None:
+        raise RuntimeError("dispatch failed")
+
+    async def broken_count(self: Store, status: Any) -> int:
+        raise RuntimeError("store gone")
+
+    monkeypatch.setattr(LeadDispatcher, "dispatch_approved", fail)
+    monkeypatch.setattr(Store, "count_claims", broken_count)
+    console, _ = capture_console()
+    with pytest.raises(RuntimeError, match="dispatch failed"):
+        await run_session(
+            project,
+            "acme",
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            driver=Script().drive(PanelOutput(), console),
+        )
+    assert capsys.readouterr().out == ""

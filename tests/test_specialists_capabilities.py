@@ -6,6 +6,7 @@ from typing import override
 
 import pytest
 from fake_containers import DAEMON_DOWN, FakeContainerCli
+from fake_registry import adapters_with_holehe_keys
 from keyring.backend import KeyringBackend
 from pydantic import SecretStr
 
@@ -48,13 +49,7 @@ def registry_with_lock(tmp_path: Path, lock_text: str) -> Registry:
 
 
 def pinned_holehe_registry(tmp_path: Path, *, required_keys: str = '["hibp"]') -> Registry:
-    adapters_dir = tmp_path / "adapters"
-    for name in ("subfinder", "holehe"):
-        (adapters_dir / name).mkdir(parents=True)
-        text = (REGISTRY_FIXTURES / "adapters" / name / "manifest.toml").read_text()
-        if name == "holehe":
-            text = text.replace('required_keys = ["hibp"]', f"required_keys = {required_keys}")
-        (adapters_dir / name / "manifest.toml").write_text(text)
+    adapters_dir = adapters_with_holehe_keys(tmp_path, required_keys)
     repo = "ghcr.io/jslaw42/vante-adapter"
     lock = tmp_path / "images.lock"
     lock.write_text(
@@ -90,9 +85,13 @@ def make_specialist(name: str, accepts: set[EntityType], adapters: tuple[str, ..
     )
 
 
+def mapper_catalog(registry: Registry) -> dict[str, Specialist]:
+    return {"infra-mapper": bundled_specialists(registry)["infra-mapper"]}
+
+
 async def test_all_adapters_runnable_when_images_are_pulled() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     cli = FakeContainerCli()
 
     [mapper] = await specialist_capabilities(Config(), registry, cli, specialists=specialists)
@@ -103,24 +102,30 @@ async def test_all_adapters_runnable_when_images_are_pulled() -> None:
     assert [(a.name, a.state) for a in mapper.adapters] == [
         ("dns", AdapterState.RUNNABLE),
         ("subfinder", AdapterState.RUNNABLE),
+        ("crtsh", AdapterState.RUNNABLE),
+        ("rdap", AdapterState.RUNNABLE),
     ]
     assert [a.name for a in mapper.proposing_allowlist] == [
         "dns",
         "subfinder",
+        "crtsh",
+        "rdap",
     ]
     assert [a.name for a in mapper.starting_allowlist] == [
         "dns",
         "subfinder",
+        "crtsh",
+        "rdap",
     ]
     [in_session] = await specialist_capabilities(
         Config(), registry, cli, specialists=specialists, session=SessionPulls()
     )
-    assert [a.name for a in in_session.starting_allowlist] == ["dns", "subfinder"]
+    assert [a.name for a in in_session.starting_allowlist] == ["dns", "subfinder", "crtsh", "rdap"]
 
 
 async def test_missing_pinned_image_is_pullable_on_proposing_and_off_outside_session() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     cli = FakeContainerCli(missing_images={SUBFINDER})
 
     [mapper] = await specialist_capabilities(Config(), registry, cli, specialists=specialists)
@@ -129,21 +134,25 @@ async def test_missing_pinned_image_is_pullable_on_proposing_and_off_outside_ses
     assert [(a.name, a.state) for a in mapper.adapters] == [
         ("dns", AdapterState.RUNNABLE),
         ("subfinder", AdapterState.PULLABLE),
+        ("crtsh", AdapterState.RUNNABLE),
+        ("rdap", AdapterState.RUNNABLE),
     ]
 
     proposing = mapper.proposing_allowlist
     assert [(a.name, a.state, a.pullable) for a in proposing] == [
         ("dns", AdapterState.RUNNABLE, False),
         ("subfinder", AdapterState.PULLABLE, True),
+        ("crtsh", AdapterState.RUNNABLE, False),
+        ("rdap", AdapterState.RUNNABLE, False),
     ]
 
     outside = mapper.starting_allowlist
-    assert [a.name for a in outside] == ["dns"]
+    assert [a.name for a in outside] == ["dns", "crtsh", "rdap"]
 
     [unapproved] = await specialist_capabilities(
         Config(), registry, cli, specialists=specialists, session=SessionPulls()
     )
-    assert [a.name for a in unapproved.starting_allowlist] == ["dns"]
+    assert [a.name for a in unapproved.starting_allowlist] == ["dns", "crtsh", "rdap"]
 
     [approved] = await specialist_capabilities(
         Config(),
@@ -155,13 +164,15 @@ async def test_missing_pinned_image_is_pullable_on_proposing_and_off_outside_ses
     assert [(a.name, a.state) for a in approved.starting_allowlist] == [
         ("dns", AdapterState.RUNNABLE),
         ("subfinder", AdapterState.PULLABLE),
+        ("crtsh", AdapterState.RUNNABLE),
+        ("rdap", AdapterState.RUNNABLE),
     ]
     assert cli.pulls == []
 
 
 async def test_declined_pullable_adapter_is_unavailable_until_pulled() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     cli = FakeContainerCli(missing_images={SUBFINDER})
     declined = SessionPulls(declined=frozenset({"subfinder"}))
 
@@ -171,8 +182,8 @@ async def test_declined_pullable_adapter_is_unavailable_until_pulled() -> None:
     by_name = {a.name: a for a in declined_cap.adapters}
     assert by_name["subfinder"].state is AdapterState.UNAVAILABLE
     assert by_name["subfinder"].reason == "the analyst declined to pull it this session"
-    assert [a.name for a in declined_cap.proposing_allowlist] == ["dns"]
-    assert [a.name for a in declined_cap.starting_allowlist] == ["dns"]
+    assert [a.name for a in declined_cap.proposing_allowlist] == ["dns", "crtsh", "rdap"]
+    assert [a.name for a in declined_cap.starting_allowlist] == ["dns", "crtsh", "rdap"]
 
     # If the image was pulled meanwhile (e.g. via `vante tools pull`), a fresh check sees it
     # as runnable.
@@ -212,7 +223,7 @@ def test_session_pulls_refuse_an_adapter_both_approved_and_declined() -> None:
 
 async def test_unpinned_container_adapter_is_unavailable(tmp_path: Path) -> None:
     registry = registry_with_lock(tmp_path, "[images]\n")
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     cli = FakeContainerCli()
 
     [mapper] = await specialist_capabilities(Config(), registry, cli, specialists=specialists)
@@ -222,8 +233,8 @@ async def test_unpinned_container_adapter_is_unavailable(tmp_path: Path) -> None
     assert by_name["subfinder"].state is AdapterState.UNAVAILABLE
     assert by_name["subfinder"].reason is not None
     assert "images.lock" in by_name["subfinder"].reason
-    assert [a.name for a in mapper.proposing_allowlist] == ["dns"]
-    assert [a.name for a in mapper.starting_allowlist] == ["dns"]
+    assert [a.name for a in mapper.proposing_allowlist] == ["dns", "crtsh", "rdap"]
+    assert [a.name for a in mapper.starting_allowlist] == ["dns", "crtsh", "rdap"]
 
 
 async def test_specialist_with_no_runnable_or_pullable_adapters_is_disabled_with_reason(
@@ -320,7 +331,7 @@ async def test_unproxyable_adapter_is_unavailable_behind_proxy_unless_pinned_dir
 
 async def test_proxied_container_adapter_needs_egress_forwarder_image(tmp_path: Path) -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     cli = FakeContainerCli(missing_images={FORWARDER})
 
     [mapper] = await specialist_capabilities(
@@ -350,7 +361,7 @@ async def test_missing_container_cli_makes_container_adapters_unavailable_but_ke
     None
 ):
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     cli = FakeContainerCli(not_installed=True)
 
     [mapper] = await specialist_capabilities(Config(), registry, cli, specialists=specialists)
@@ -396,7 +407,7 @@ async def test_project_config_specialists_list_selects_enabled_specialists() -> 
 
 async def test_unknown_specialists_in_config_are_all_refused_naming_their_source() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
 
     with pytest.raises(UnknownSpecialistError) as caught:
         await specialist_capabilities(
@@ -415,7 +426,7 @@ async def test_unknown_specialists_in_config_are_all_refused_naming_their_source
 
 async def test_deselected_specialist_names_the_config_source_that_left_it_out() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
 
     [mapper] = await specialist_capabilities(
         Config(specialists=()),
@@ -448,11 +459,14 @@ async def test_effective_accepts_narrows_to_types_an_adapter_for_proposing_takes
 async def test_a_specialists_scope_is_passive_when_every_adapter_for_proposing_is(
     tmp_path: Path,
 ) -> None:
-    [mapper] = await specialist_capabilities(Config(), fixture_registry(), FakeContainerCli())
+    caps = await specialist_capabilities(Config(), fixture_registry(), FakeContainerCli())
+    mapper = next(c for c in caps if c.specialist.name == "infra-mapper")
 
     assert [(a.name, a.scope) for a in mapper.adapters] == [
         ("dns", AdapterScope.PASSIVE),
         ("subfinder", AdapterScope.PASSIVE),
+        ("crtsh", AdapterScope.PASSIVE),
+        ("rdap", AdapterScope.PASSIVE),
     ]
     assert mapper.scope is AdapterScope.PASSIVE
 
@@ -517,7 +531,7 @@ def test_capabilities_submodule_stays_importable_as_a_module() -> None:
 
 async def test_dead_container_daemon_makes_container_adapters_unavailable_not_pullable() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     down = Completed(
         exit_status=1,
         stdout="",
@@ -536,7 +550,7 @@ async def test_dead_container_daemon_makes_container_adapters_unavailable_not_pu
         "docker's daemon doesn't answer: Cannot connect to the Docker daemon at "
         "unix:///var/run/docker.sock. Is the docker daemon running?"
     )
-    assert [a.name for a in mapper.proposing_allowlist] == ["dns"]
+    assert [a.name for a in mapper.proposing_allowlist] == ["dns", "crtsh", "rdap"]
 
 
 async def test_a_daemon_that_doesnt_answer_in_time_makes_container_adapters_unavailable(
@@ -548,7 +562,7 @@ async def test_a_daemon_that_doesnt_answer_in_time_makes_container_adapters_unav
     cli = FakeContainerCli(hanging={"info"})
 
     [mapper] = await specialist_capabilities(
-        Config(), registry, cli, specialists=bundled_specialists(registry)
+        Config(), registry, cli, specialists=mapper_catalog(registry)
     )
 
     by_name = {a.name: a for a in mapper.adapters}
@@ -556,12 +570,12 @@ async def test_a_daemon_that_doesnt_answer_in_time_makes_container_adapters_unav
     assert by_name["subfinder"].reason == (
         "docker's daemon doesn't answer: `docker info` took longer than 0.05 s"
     )
-    assert [a.name for a in mapper.proposing_allowlist] == ["dns"]
+    assert [a.name for a in mapper.proposing_allowlist] == ["dns", "crtsh", "rdap"]
 
 
 async def test_https_proxy_makes_container_adapters_unavailable_but_keeps_native() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     config = Config(
         egress=EgressSettings(
             profile="corp", profiles={"corp": EgressProfile(url="https://proxy.example:8443")}
@@ -592,7 +606,7 @@ async def test_proxy_profile_under_podman_makes_container_adapters_unavailable(
     binary: str,
 ) -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     cli = FakeContainerCli(info=PODMAN_INFO)
     proxied = proxied_config().model_copy(
         update={"container": ContainerSettings(cli=binary)}, deep=True
@@ -617,7 +631,7 @@ async def test_proxy_profile_under_podman_makes_container_adapters_unavailable(
 
 async def test_proxy_variable_under_direct_egress_makes_every_adapter_unavailable() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     env = {"HTTPS_PROXY": "http://corp:3128"}
     refusal = (
         "HTTPS_PROXY is set, but the egress is direct: the run would bypass that proxy and "
@@ -631,6 +645,8 @@ async def test_proxy_variable_under_direct_egress_makes_every_adapter_unavailabl
     assert [(a.name, a.state, a.reason) for a in mapper.adapters] == [
         ("dns", AdapterState.UNAVAILABLE, refusal),
         ("subfinder", AdapterState.UNAVAILABLE, refusal),
+        ("crtsh", AdapterState.UNAVAILABLE, refusal),
+        ("rdap", AdapterState.UNAVAILABLE, refusal),
     ]
     assert mapper.enabled is False
 
@@ -638,7 +654,7 @@ async def test_proxy_variable_under_direct_egress_makes_every_adapter_unavailabl
     [proxied] = await specialist_capabilities(
         proxied_config(), registry, FakeContainerCli(), specialists=specialists, env=env
     )
-    assert [a.state for a in proxied.adapters] == [AdapterState.RUNNABLE] * 2
+    assert [a.state for a in proxied.adapters] == [AdapterState.RUNNABLE] * 4
 
 
 @pytest.mark.parametrize(
@@ -659,7 +675,7 @@ async def test_an_adapter_without_network_stays_runnable_whatever_the_egress(
 
 async def test_running_as_root_makes_container_adapters_unavailable_but_keeps_native() -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
 
     [mapper] = await specialist_capabilities(
         Config(), registry, FakeContainerCli(), specialists=specialists, uid=0
@@ -672,6 +688,8 @@ async def test_running_as_root_makes_container_adapters_unavailable_but_keeps_na
             AdapterState.UNAVAILABLE,
             "vante won't run the subfinder container as root (UID 0); run vante as your own user",
         ),
+        ("crtsh", AdapterState.RUNNABLE, None),
+        ("rdap", AdapterState.RUNNABLE, None),
     ]
 
 
@@ -692,7 +710,7 @@ async def test_daemon_errors_in_docker_info_make_container_adapters_unavailable(
     info: dict[str, object], reason: str
 ) -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     # Docker CLIs before 28.1 report a dead daemon inside `info`'s JSON and exit 0.
     cli = FakeContainerCli(info=info, missing_images={SUBFINDER})
 
@@ -701,6 +719,8 @@ async def test_daemon_errors_in_docker_info_make_container_adapters_unavailable(
     assert [(a.name, a.state, a.reason) for a in mapper.adapters] == [
         ("dns", AdapterState.RUNNABLE, None),
         ("subfinder", AdapterState.UNAVAILABLE, reason),
+        ("crtsh", AdapterState.RUNNABLE, None),
+        ("rdap", AdapterState.RUNNABLE, None),
     ]
 
 
@@ -731,7 +751,7 @@ async def test_container_cli_failing_partway_makes_the_rest_unavailable(tmp_path
 @pytest.mark.parametrize("binary", ["podman", "docker"])
 async def test_an_info_that_isnt_json_makes_container_adapters_unavailable(binary: str) -> None:
     registry = fixture_registry()
-    specialists = bundled_specialists(registry)
+    specialists = mapper_catalog(registry)
     cli = FakeContainerCli(results={"info": Completed(exit_status=0, stdout="not json", stderr="")})
     config = Config(container=ContainerSettings(cli=binary))
 
@@ -792,8 +812,10 @@ async def test_container_only_specialist_is_disabled_without_runtime(
     assert [(a.name, a.state) for a in mapper.adapters] == [
         ("dns", AdapterState.RUNNABLE),
         ("subfinder", AdapterState.UNAVAILABLE),
+        ("crtsh", AdapterState.RUNNABLE),
+        ("rdap", AdapterState.RUNNABLE),
     ]
-    assert [a.name for a in mapper.proposing_allowlist] == ["dns"]
+    assert [a.name for a in mapper.proposing_allowlist] == ["dns", "crtsh", "rdap"]
 
 
 async def test_web_search_is_unavailable_without_a_search_instance() -> None:
@@ -820,3 +842,25 @@ async def test_web_search_is_unavailable_without_a_search_instance() -> None:
     configured = Config.model_validate({"search": {"url": "http://localhost:8888"}})
     with_url = await capability(configured)
     assert [a.name for a in with_url.proposing_allowlist] == ["web-search"]
+
+
+@pytest.mark.parametrize(
+    ("runtime", "search", "expected"),
+    [
+        (True, False, ["maigret"]),
+        (False, True, ["web-search"]),
+        (False, False, []),
+    ],
+)
+async def test_username_hunter_uses_only_available_adapters(
+    runtime: bool, search: bool, expected: list[str]
+) -> None:
+    config = Config.model_validate({"search": {"url": "https://search.example"}} if search else {})
+    caps = await specialist_capabilities(
+        config, fixture_registry(), FakeContainerCli(not_installed=not runtime)
+    )
+    hunter = next(c for c in caps if c.specialist.name == "username-hunter")
+    assert hunter.enabled == bool(expected)
+    assert hunter.effective_accepts == ({EntityType.USERNAME} if expected else set())
+    assert [a.name for a in hunter.proposing_allowlist] == expected
+    assert [a.name for a in hunter.starting_allowlist] == expected

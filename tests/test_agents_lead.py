@@ -13,6 +13,7 @@ from fake_containers import FakeContainerCli
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn, graph_result
 from fake_provider import FakeEndpoint, Reply, Status
 from fake_provider import ToolCall as ProviderToolCall
+from fake_registry import active_subfinder_registry
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
 from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import (
@@ -303,9 +304,11 @@ async def test_propose_lead_returns_tool_errors_for_invalid_specialist_or_subjec
 ) -> None:
     async with await Store.open(project) as store:
         async with store.write() as tx:
-            ev = await tx.record_evidence(AnalystInput(investigation="acme", description="add ip"))
-            ip_entity = await tx.upsert_entity(
-                Entity(type=EntityType.IP, value="192.0.2.10"), evidence=ev
+            ev = await tx.record_evidence(
+                AnalystInput(investigation="acme", description="add email")
+            )
+            email_entity = await tx.upsert_entity(
+                Entity(type=EntityType.EMAIL, value="user@example.com"), evidence=ev
             )
 
         fake = ScriptedChatModel(
@@ -324,7 +327,7 @@ async def test_propose_lead_returns_tool_errors_for_invalid_specialist_or_subjec
                             "propose_lead",
                             {
                                 "specialist": "infra-mapper",
-                                "subjects": [str(ip_entity.id)],
+                                "subjects": [str(email_entity.id)],
                                 "rationale": "wrong type",
                             },
                         ),
@@ -364,7 +367,7 @@ async def test_propose_lead_returns_tool_errors_for_invalid_specialist_or_subjec
     tool_msgs = [m for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
     assert len(tool_msgs) == 3
     assert "unknown-spec" in str(tool_msgs[0].content)
-    assert "ip" in str(tool_msgs[1].content).lower()
+    assert "email" in str(tool_msgs[1].content).lower()
     assert "e999" in str(tool_msgs[2].content)
 
 
@@ -2054,17 +2057,6 @@ async def test_with_thinking_off_returned_reasoning_is_neither_shown_nor_saved(
     assert "".join(shown) == "Answer"
     assert "reasoning_effort" not in endpoint.bodies()[0]
     assert b"private" not in (project / CHECKPOINTS_NAME).read_bytes()
-
-
-def active_subfinder_registry(tmp_path: Path) -> Registry:
-    """The fixture registry, but with subfinder active instead of passive."""
-    adapters_dir = tmp_path / "active-adapters"
-    (adapters_dir / "subfinder").mkdir(parents=True)
-    manifest = (REGISTRY_FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
-    (adapters_dir / "subfinder" / "manifest.toml").write_text(
-        manifest.replace('scope = "passive"', 'scope = "active"')
-    )
-    return load_registry(adapters_dir=adapters_dir, lock=REGISTRY_FIXTURES / "images.lock")
 
 
 @pytest.mark.parametrize("allow_active", [False, True])

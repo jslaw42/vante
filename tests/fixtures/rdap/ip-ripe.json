@@ -1,0 +1,40 @@
+{
+  "handle": "193.0.0.0 - 193.0.11.255",
+  "name": "RIPE-NCC",
+  "type": "ASSIGNED PA",
+  "country": "NL",
+  "parentHandle": "193.0.0.0 - 193.0.23.255",
+  "startAddress": "193.0.0.0",
+  "endAddress": "193.0.11.255",
+  "ipVersion": "v4",
+  "objectClassName": "ip network",
+  "links": [
+    {"value": "https://rdap.db.ripe.net/ip/193.0.10.5", "rel": "self", "href": "https://rdap.db.ripe.net/ip/193.0.0.0/20"},
+    {"value": "http://www.ripe.net/data-tools/support/documentation/terms", "rel": "copyright", "href": "http://www.ripe.net/data-tools/support/documentation/terms"}
+  ],
+  "status": ["active"],
+  "entities": [
+    {
+      "handle": "ORG-RIEN1-RIPE",
+      "vcardArray": [
+        "vcard",
+        [
+          ["version", {}, "text", "4.0"],
+          ["fn", {}, "text", "Reseaux IP Europeens Network Coordination Centre (RIPE NCC)"],
+          ["kind", {}, "text", "org"],
+          ["adr", {"label": "P.O. Box 10096\n1001EB\nAmsterdam\nNETHERLANDS"}, "text", null]
+        ]
+      ],
+      "roles": ["registrant"],
+      "objectClassName": "entity"
+    },
+    {
+      "handle": "OPS4-RIPE",
+      "roles": ["administrative", "technical"],
+      "objectClassName": "entity"
+    }
+  ],
+  "events": [{"eventAction": "last changed", "eventDate": "2024-02-14T10:06:14Z"}],
+  "rdapConformance": ["nro_rdap_profile_0", "rdap_level_0", "redacted"],
+  "port43": "whois.ripe.net"
+}

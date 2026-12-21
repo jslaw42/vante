@@ -150,7 +150,7 @@ def test_a_second_run_shows_what_is_done_and_asks_nothing(
     assert result.exit_code == 0, result.output
     shown = lines(result.output)
     for line in (
-        "✓ images all 2 pinned images are pulled",
+        "✓ images all 3 pinned images are pulled",
         "✓ gateway https://gateway.example/v1, remote, through the egress profile direct; key "
         f"from the OS keychain (service vante, account {ACCOUNT})",
         MODELS,

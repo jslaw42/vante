@@ -9,6 +9,7 @@ from textual import events
 from textual.widgets import Static
 
 from vante.panel import SessionApp, SessionDriver
+from vante.transcript import BusyIndicator
 
 
 class PanelOutput:
@@ -54,30 +55,48 @@ _KEYS = {
 class Script:
     def __init__(self) -> None:
         self.pending: list[events.Key] = []
+        self._print_transcript: Callable[[], None] = lambda: None
 
     def send_text(self, text: str) -> None:
         self.pending.extend(events.Key(_KEYS.get(char, char), char) for char in text)
 
+    def print_transcript(self) -> None:
+        """Print entries the session appended since the driver last polled.
+
+        The driver copies the transcript only between polls, so a fake model or container that
+        checks the console mid-turn calls this first to see what the session has shown so far.
+        """
+        self._print_transcript()
+
     def drive(self, output: PanelOutput, console: Console) -> SessionDriver:
         async def run(app: SessionApp, start: Callable[[], Awaitable[None]]) -> None:
+            # Trimming drops the oldest entries, so remember printed ones rather than a count.
+            printed: set[Static] = set()
+
+            def print_transcript() -> None:
+                for entry in app.transcript.query(Static):
+                    if isinstance(entry, BusyIndicator) or entry in printed:
+                        continue
+                    if entry.styles.margin.top:
+                        console.line()
+                    console.print(entry.content)
+                    if entry.styles.margin.bottom:
+                        console.line()
+                    printed.add(entry)
+
+            self._print_transcript = print_transcript
             async with app.run_test(size=(min(console.width, output.columns), 40)) as pilot:
                 task = asyncio.ensure_future(start())
-                # Trimming drops the oldest entries, so remember printed ones rather than a count.
-                printed: set[Static] = set()
                 last = ""
                 try:
                     while True:
                         finished = task.done()
-                        for entry in app.transcript.query(Static):
-                            if entry in printed:
-                                continue
-                            if entry.styles.margin.top:
-                                console.line()
-                            console.print(entry.content)
-                            if entry.styles.margin.bottom:
-                                console.line()
-                            printed.add(entry)
-                        slots = [w for w in app.screen.query(Static) if w.id and w.display]
+                        print_transcript()
+                        slots = [
+                            w
+                            for w in app.screen.query(Static)
+                            if (w.id or isinstance(w, BusyIndicator)) and w.display
+                        ]
                         screen = "\n".join(
                             w.content.plain for w in slots if isinstance(w.content, Text)
                         )

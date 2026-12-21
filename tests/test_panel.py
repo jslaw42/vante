@@ -1,6 +1,7 @@
 """Headless session tests (ADR-0036)."""
 
 import asyncio
+from collections.abc import Callable
 
 import pytest
 from prompt_toolkit.history import InMemoryHistory
@@ -14,11 +15,14 @@ from vante.panel import SessionApp, format_tokens
 from vante.progress import JobProgress
 from vante.schema import VanteId
 from vante.session import CompletionSnapshot, VanteCompleter
-from vante.transcript import Reply, reply_markdown
+from vante.transcript import BusyIndicator, Reply, reply_markdown
 
 
 def panel(
-    progress: JobProgress | None = None, snapshot: CompletionSnapshot | None = None
+    progress: JobProgress | None = None,
+    snapshot: CompletionSnapshot | None = None,
+    *,
+    status: Callable[[], str] = lambda: "",
 ) -> SessionApp:
     return SessionApp(
         history=InMemoryHistory(),
@@ -26,6 +30,7 @@ def panel(
         model="sonnet",
         investigation="acme",
         policy=lambda: "off",
+        status=status,
         progress=progress or JobProgress(),
     )
 
@@ -322,6 +327,44 @@ async def test_answers(keys: list[str], default: bool, answer: bool) -> None:
         assert await asking is answer
 
 
+async def test_turn_progress_precedes_the_streamed_reply() -> None:
+    activity = ""
+    app = panel(status=lambda: activity)
+    async with app.run_test() as pilot:
+        view = app.transcript
+        view.analyst_message(Text("hello"), command=False)
+        activity = "✻ Thinking… 1s"
+        app.thinking("lead", "temporary")
+        view.reply_block(reply_markdown("answer"), first=True)
+        await pilot.pause()
+        assert len(view.children) == 3
+        assert view.children[1].render_line(0).text.strip() == "✻ Thinking… 1s"
+        assert view.children[1].render_line(1).text.strip() == "temporary"
+        assert view.following
+        activity = ""
+        app.thinking("lead", None)
+        await pilot.pause()
+        assert len(view.children) == 2
+
+
+async def test_specialist_thinking_between_turns_stays_below_new_entries() -> None:
+    app = panel()
+    async with app.run_test(size=(80, 16)) as pilot, asyncio.timeout(5):
+        view = app.transcript
+        view.notice(Text("first"))
+        app.thinking("l1", "checking hosts")
+        await pilot.pause()
+        view.notice(Text("⎿ Lead l2 done"))
+        await pilot.pause()
+        assert isinstance(view.children[-1], BusyIndicator)
+        newest = view.children[-2]
+        assert isinstance(newest, Static)
+        assert str(newest.content) == "⎿ Lead l2 done"
+        app.thinking("l1", None)
+        await pilot.pause()
+        assert not view.query(BusyIndicator)
+
+
 async def test_narrow_terminal_and_thinking() -> None:
     app = panel()
     async with app.run_test(size=(20, 28)) as pilot, asyncio.timeout(5):
@@ -329,11 +372,11 @@ async def test_narrow_terminal_and_thinking() -> None:
         app.thinking("l1", "job one")
         app.thinking("lead", "old\nfirst\nsecond\nthird")
         await pilot.pause()
-        assert rows(app, "thinking") == "first\nsecond\nthird"
+        assert str(app.transcript.query_one(BusyIndicator).content) == "first\nsecond\nthird"
         app.thinking("lead", None)
         await pilot.press("?")
         assert "ctrl+d" in rows(app, "footer")
-        assert rows(app, "thinking") == "l1 · job one"
+        assert str(app.transcript.query_one(BusyIndicator).content) == "l1 · job one"
         app.thinking("l1", None)
         app.post_message(events.Paste("a" * 30))
         await pilot.pause()

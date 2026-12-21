@@ -15,6 +15,7 @@ import pytest
 from conftest import MemoryKeyring
 from fake_containers import DAEMON_DOWN, DOCKER_INFO, FakeContainerCli
 from fake_proxy import FakeProxy
+from fake_registry import adapters_with_holehe_keys
 from keyring.backend import KeyringBackend
 
 from vante import container_runner
@@ -28,6 +29,7 @@ from vante.specialists import Specialist, bundled_specialists
 pytestmark = pytest.mark.usefixtures("registry_specialists")
 
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
+MAIGRET = "ghcr.io/jslaw42/vante-adapter-maigret@sha256:" + "ef" * 32
 SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
 FORWARDER = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "1" * 64
 ACCOUNT = "providers.gateway.api_key@https://gateway.example/v1"
@@ -56,15 +58,7 @@ def pinned(registry: Registry) -> Registry:
 
 def pinned_holehe(tmp_path: Path, *, required_keys: str) -> Registry:
     """A registry with holehe (unproxyable), subfinder and the forwarder pinned."""
-    adapters = tmp_path / "adapters"
-    for name in ("subfinder", "holehe"):
-        (adapters / name).mkdir(parents=True)
-        manifest = (REGISTRY_FIXTURES / "adapters" / name / "manifest.toml").read_text()
-        if name == "holehe":
-            manifest = manifest.replace(
-                'required_keys = ["hibp"]', f"required_keys = {required_keys}"
-            )
-        (adapters / name / "manifest.toml").write_text(manifest)
+    adapters = adapters_with_holehe_keys(tmp_path, required_keys)
     repository = "ghcr.io/jslaw42/vante-adapter"
     lock = tmp_path / "images.lock"
     lock.write_text(
@@ -96,11 +90,13 @@ async def test_with_a_working_docker_every_pinned_adapter_can_run_direct(
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
         "crtsh": Status.OK,
+        "rdap": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
         "gleif": Status.OK,
         "holehe": Status.FAILED,  # images.lock pins no image for it
+        "maigret": Status.OK,
         "subfinder": Status.OK,
     }
     assert [check.detail for check in report.adapters if check.name == "subfinder"] == ["can run"]
@@ -188,6 +184,7 @@ async def test_without_the_container_cli_only_native_adapters_can_run(
     assert "isn't installed or isn't on PATH" in cli.detail
     assert statuses(report.images) == {
         "egress-forwarder": Status.SKIPPED,
+        "maigret": Status.SKIPPED,
         "subfinder": Status.SKIPPED,
     }
     assert check(report.adapters, "dns").status is Status.OK
@@ -414,7 +411,7 @@ async def test_outside_a_project_the_mount_check_is_skipped(pinned: Registry) ->
 async def test_without_a_pinned_image_present_the_mount_check_is_skipped(
     pinned: Registry, project: Path
 ) -> None:
-    containers = FakeContainerCli(missing_images={FORWARDER, SUBFINDER})
+    containers = FakeContainerCli(missing_images={FORWARDER, MAIGRET, SUBFINDER})
 
     report = await diagnose(pinned, containers, Config(), project=project, env={})
 
@@ -624,10 +621,12 @@ async def test_a_proxy_profile_is_checked_from_the_host_and_through_the_egress_f
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
         "crtsh": Status.OK,
+        "rdap": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
         "gleif": Status.OK,
+        "maigret": Status.OK,
         "subfinder": Status.OK,
     }
     assert report.ok
@@ -724,17 +723,17 @@ async def test_a_profile_nothing_selects_only_warns_when_it_doesnt_work(
     assert report.ok
 
 
-def pinned_direct(config: Config, adapter: str = "subfinder") -> Config:
-    """`config` with `adapter` pinned to direct, so no container adapter uses its profile."""
+def pinned_direct(config: Config) -> Config:
+    """`config` with all container adapters pinned to direct."""
     data = config.model_dump(mode="json")
-    data["egress"]["adapters"] = {adapter: "direct"}
+    data["egress"]["adapters"] = {"subfinder": "direct", "maigret": "direct"}
     return Config.model_validate(data)
 
 
 async def test_a_profile_only_native_adapters_use_only_warns_when_containers_cant_use_it(
     pinned: Registry, project: Path
 ) -> None:
-    # dns, a native adapter, can use an https proxy; subfinder is pinned to direct.
+    # dns, a native adapter, can use an https proxy; container adapters are pinned to direct.
     config = pinned_direct(proxied(url="https://proxy.corp.example:8443"))
 
     report = await diagnose(
@@ -745,10 +744,12 @@ async def test_a_profile_only_native_adapters_use_only_warns_when_containers_can
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
         "crtsh": Status.OK,
+        "rdap": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
         "gleif": Status.OK,
+        "maigret": Status.OK,
         "subfinder": Status.OK,
     }
     assert report.ok
@@ -767,10 +768,12 @@ async def test_a_missing_forwarder_doesnt_fail_a_profile_no_container_adapter_us
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
         "crtsh": Status.OK,
+        "rdap": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
         "gleif": Status.OK,
+        "maigret": Status.OK,
         "subfinder": Status.OK,
     }
     assert report.ok
@@ -781,10 +784,12 @@ async def test_a_selected_profile_no_adapter_runs_under_only_warns_when_it_doesn
 ) -> None:
     data = proxied().model_dump(mode="json")
     data["egress"]["adapters"] = {
+        "maigret": "direct",
         "subfinder": "direct",
         "dns": "direct",
         "companies-house": "direct",
         "crtsh": "direct",
+        "rdap": "direct",
     }
     data["egress"]["adapters"] = {adapter.name: "direct" for adapter in pinned if adapter.network}
 
@@ -1080,10 +1085,12 @@ async def test_doctor_fails_when_llm_egress_proxy_is_unreachable(
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
         "crtsh": Status.OK,
+        "rdap": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
         "gleif": Status.OK,
+        "maigret": Status.OK,
         "subfinder": Status.OK,
     }
     assert not report.ok
@@ -1106,10 +1113,12 @@ async def test_doctor_fails_direct_llm_egress_when_https_proxy_env_is_set_even_f
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
         "crtsh": Status.OK,
+        "rdap": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
         "gleif": Status.OK,
+        "maigret": Status.OK,
         "subfinder": Status.OK,
     }
     assert not report.ok
@@ -1174,7 +1183,7 @@ async def test_doctor_reports_enabled_specialists_without_extra_docker_calls(
 ) -> None:
     containers = FakeContainerCli()
     catalog = {
-        **bundled_specialists(pinned),
+        "infra-mapper": bundled_specialists(pinned)["infra-mapper"],
         "sub-only": _specialist("sub-only", {EntityType.DOMAIN}, "subfinder"),
     }
 
@@ -1183,7 +1192,11 @@ async def test_doctor_reports_enabled_specialists_without_extra_docker_calls(
     )
 
     assert report.specialists == (
-        Check(name="infra-mapper", status=Status.OK, detail="enabled (adapters: dns, subfinder)"),
+        Check(
+            name="infra-mapper",
+            status=Status.OK,
+            detail="enabled (adapters: dns, subfinder, crtsh, rdap)",
+        ),
         Check(name="sub-only", status=Status.OK, detail="enabled (adapters: subfinder)"),
     )
     assert report.ok
@@ -1236,7 +1249,10 @@ async def test_doctor_reports_disabled_container_only_specialist_when_runtime_is
     )
     mapper = check(report.specialists, "infra-mapper")
     assert mapper.status is Status.WARNING
-    assert mapper.detail == f"enabled (adapters: dns; unavailable: subfinder: {expected_reason})"
+    assert (
+        mapper.detail
+        == f"enabled (adapters: dns, crtsh, rdap; unavailable: subfinder: {expected_reason})"
+    )
     assert not report.ok
     assert sum(1 for call in containers.log if call[0] == "info") == expected_info_calls
     assert containers.inspected == []
@@ -1261,7 +1277,7 @@ async def test_doctor_reports_pullable_container_only_specialist_as_enabled_not_
     assert check(report.specialists, "infra-mapper") == Check(
         name="infra-mapper",
         status=Status.WARNING,
-        detail="enabled (adapters: dns, subfinder (not pulled))",
+        detail="enabled (adapters: dns, subfinder (not pulled), crtsh, rdap)",
     )
 
 
@@ -1304,7 +1320,9 @@ async def test_doctor_marks_config_deselected_specialist_skipped_without_failing
     )
 
     assert check(report.specialists, "infra-mapper") == Check(
-        name="infra-mapper", status=Status.OK, detail="enabled (adapters: dns, subfinder)"
+        name="infra-mapper",
+        status=Status.OK,
+        detail="enabled (adapters: dns, subfinder, crtsh, rdap)",
     )
     assert check(report.specialists, "sub-only") == Check(
         name="sub-only",

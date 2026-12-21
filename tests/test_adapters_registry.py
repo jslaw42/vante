@@ -4,6 +4,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
+from fake_registry import KNOWN_ADAPTERS
 
 from vante.adapters.base import AdapterManifest, AdapterScope, Resources
 from vante.adapters.images import PinnedImage
@@ -58,6 +59,8 @@ def test_the_registry_lists_native_and_container_adapters_each_with_its_kind() -
         ("email-domain", AdapterKind.NATIVE),
         ("gleif", AdapterKind.NATIVE),
         ("holehe", AdapterKind.CONTAINER),
+        ("maigret", AdapterKind.CONTAINER),
+        ("rdap", AdapterKind.NATIVE),
         ("subfinder", AdapterKind.CONTAINER),
         ("web-search", AdapterKind.NATIVE),
     ]
@@ -94,10 +97,7 @@ def test_looking_up_an_unknown_name_lists_the_known_ones() -> None:
     with pytest.raises(UnknownAdapterError) as caught:
         fixture_registry().get("whois")
 
-    assert str(caught.value) == (
-        "no adapter named 'whois'; known adapters: "
-        "companies-house, crtsh, dns, email-domain, gleif, holehe, subfinder, web-search"
-    )
+    assert str(caught.value) == (f"no adapter named 'whois'; known adapters: {KNOWN_ADAPTERS}")
 
 
 def test_a_pinned_image_without_a_manifest_is_not_an_adapter() -> None:
@@ -117,7 +117,7 @@ def test_the_registry_keeps_the_egress_forwarders_pin_apart_from_the_adapters() 
 def test_the_registry_knows_every_pinned_image_adapter_or_not() -> None:
     images = fixture_registry().images
 
-    assert sorted(images) == ["egress-forwarder", "subfinder"]
+    assert sorted(images) == ["egress-forwarder", "maigret", "subfinder"]
     assert images["subfinder"] == SUBFINDER_IMAGE
     assert images["egress-forwarder"] == fixture_registry().egress_forwarder
 
