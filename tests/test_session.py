@@ -860,6 +860,9 @@ def test_chat_text_completes_entities_after_at_and_leads_after_dollar() -> None:
     assert completions("why did $l1") == [("l1", -3), ("l12", -3)]
     assert completions("@l") == []
     assert completions("$e") == []
+    for text in ("mail bob@e1", "mail bob@e1.com", "costs $100", "@@e", "$$l"):
+        assert completions(text) == [], text
+    assert completions("about @E1") == [("e1", -3), ("e12", -3)]
 
 
 async def test_leads_filters_failed_retry_and_chat_seam(

@@ -292,6 +292,7 @@ async def test_completions_fit_above_a_wrapped_draft(height: int) -> None:
         ("ask about @e1", ["tab", "tab"], "ask about e12"),
         ("why did $l", ["tab"], "why did l3"),
         ("ask about @e1", ["shift+tab"], "ask about e12"),
+        ("ask about @e1", [], "ask about @e1"),
     ],
 )
 async def test_accepting_a_sigil_completion_leaves_the_bare_id(

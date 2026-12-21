@@ -27,10 +27,9 @@ _FOOTER_ROWS = 2
 _COMPLETION_WIDTH = 24
 
 _SHORTCUTS = (
-    "/ for commands · @ for entities · $ for leads · tab to complete\n"
-    "↑/↓ for history · ctrl+j to toggle jobs · ctrl+c to clear input\n"
-    "esc or ctrl+c to discard chat · ctrl+d to quit\n"
-    "option-drag or shift-drag to select text"
+    "/ for commands · @ for entities · $ for leads · ctrl+j to toggle jobs\n"
+    "tab to complete · ↑/↓ for history · ctrl+c to clear input · ctrl+d to quit\n"
+    "esc or ctrl+c to discard chat · option-drag or shift-drag to select text"
 )
 
 
