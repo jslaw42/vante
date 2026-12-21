@@ -131,3 +131,16 @@ def backoff_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 
     monkeypatch.setattr(http, "_sleep", record)
     return waits
+
+
+@pytest.fixture
+def registry_specialists(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pair the reduced fixture registry with its matching specialist definitions."""
+    from pathlib import Path
+
+    from vante import cli
+    from vante.specialists import definition
+
+    directory = Path(__file__).parent / "fixtures/registry/specialists"
+    monkeypatch.setattr(definition, "bundled_specialists_dir", lambda: directory)
+    monkeypatch.setattr(cli, "specialists_dir", lambda: directory)

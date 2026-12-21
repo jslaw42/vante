@@ -26,6 +26,8 @@ from vante.specialists import (
     specialist_capabilities,
 )
 
+pytestmark = pytest.mark.usefixtures("registry_specialists")
+
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
 FORWARDER = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "11" * 32
