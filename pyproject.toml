@@ -22,6 +22,7 @@ classifiers = [
     "Topic :: Security",
 ]
 dependencies = [
+    "cryptography>=51.0.1",
     "dnspython>=2.9.2",
     "httpcore2[asyncio,http2,socks]>=2.18.1,<3",
     "httpx[http2,socks]>=0.29.0,<0.30",

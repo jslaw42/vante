@@ -51,6 +51,7 @@ from pydantic import (
     ConfigDict,
     Field,
     HttpUrl,
+    NonNegativeInt,
     PositiveInt,
     SecretStr,
     StrictBool,
@@ -82,6 +83,13 @@ class CompaniesHouseSettings(_Section):
     max_matches: int = Field(default=5, ge=1, le=100)
     """How many of the search's top matches it reads profiles and officers for; the API
     returns at most 100 per search page."""
+
+
+class CrtshSettings(_Section):
+    """What the crtsh adapter downloads from crt.sh."""
+
+    max_certificates: NonNegativeInt = 20
+    """How many of a domain's newest certificates it downloads and records; 0 records names only."""
 
 
 class DnsSettings(_Section):
@@ -668,6 +676,7 @@ class _Settings(_Section):
     the effective config holds whole (`ProviderSettings`)."""
 
     companies_house: CompaniesHouseSettings = CompaniesHouseSettings()
+    crtsh: CrtshSettings = CrtshSettings()
     dns: DnsSettings = DnsSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
@@ -755,6 +764,7 @@ def model_endpoint(config: Config, model: str) -> str | None:
 class _GlobalLayer(_Section):
     companies_house: CompaniesHouseSettings = CompaniesHouseSettings()
     search: SearchSettings = SearchSettings()
+    crtsh: CrtshSettings = CrtshSettings()
     dns: DnsSettings = DnsSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
@@ -785,6 +795,7 @@ class _ProjectEgress(_EgressSelection):
 
 class _ProjectLayer(_Section):
     companies_house: CompaniesHouseSettings = CompaniesHouseSettings()
+    crtsh: CrtshSettings = CrtshSettings()
     dns: _ProjectDnsSettings = _ProjectDnsSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
@@ -811,6 +822,7 @@ class _OverridesLayer(_Section):
     """Settings CLI flags may override: non-secret settings only (ADR-0014)."""
 
     companies_house: CompaniesHouseSettings = CompaniesHouseSettings()
+    crtsh: CrtshSettings = CrtshSettings()
     dns: _ProjectDnsSettings = _ProjectDnsSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()

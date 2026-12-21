@@ -20,12 +20,13 @@ from vante.adapters.companies_house import (
     CompaniesHouseAdapter,
     CompaniesHouseRunSettings,
 )
+from vante.adapters.crtsh import CRTSH_URL, CrtshAdapter
 from vante.adapters.dns import DnsAdapter
 from vante.adapters.email_domain import EmailDomainAdapter
 from vante.adapters.images import ADAPTER_NAME, PinnedImage, read_images_lock
 from vante.adapters.manifest import MANIFEST_FILE, ManifestError, ManifestFile, read_manifest_file
 from vante.adapters.web_search import WebSearchAdapter, WebSearchOptions, search_refusal
-from vante.config import Config, DnsSettings
+from vante.config import Config, CrtshSettings, DnsSettings
 from vante.schema import AdapterScope, EntityType
 
 
@@ -141,6 +142,14 @@ def _companies_house_endpoint(settings: CompaniesHouseRunSettings) -> str:
     return API_URL
 
 
+def _crtsh_settings(config: Config) -> CrtshSettings:
+    return config.crtsh
+
+
+def _crtsh_endpoint(settings: CrtshSettings) -> str:
+    return CRTSH_URL
+
+
 def _dns_settings(config: Config) -> DnsSettings:
     return config.dns
 
@@ -166,6 +175,9 @@ NATIVE_ADAPTERS: Mapping[str, NativeAdapter[Any]] = {
         adapter=CompaniesHouseAdapter(),
         settings=_companies_house_settings,
         endpoint=_companies_house_endpoint,
+    ),
+    "crtsh": NativeAdapter(
+        adapter=CrtshAdapter(), settings=_crtsh_settings, endpoint=_crtsh_endpoint
     ),
     "dns": NativeAdapter(adapter=DnsAdapter(), settings=_dns_settings, endpoint=_dns_endpoint),
     "email-domain": NativeAdapter(

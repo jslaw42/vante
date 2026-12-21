@@ -70,7 +70,7 @@ def test_the_installed_wheel_lists_its_container_adapters(wheel: Path, tmp_path:
     ).stdout
 
     assert listed == (
-        "[('companies-house', 'native', True), "
+        "[('companies-house', 'native', True), ('crtsh', 'native', True), "
         "('dns', 'native', True), ('email-domain', 'native', True), "
         "('holehe', 'container', False), ('subfinder', 'container', True), "
         "('web-search', 'native', True)]\n"
