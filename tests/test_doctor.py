@@ -15,6 +15,7 @@ import pytest
 from conftest import MemoryKeyring
 from fake_containers import DAEMON_DOWN, DOCKER_INFO, FakeContainerCli
 from fake_proxy import FakeProxy
+from fake_registry import adapters_with_holehe_keys
 from keyring.backend import KeyringBackend
 
 from vante import container_runner
@@ -55,15 +56,7 @@ def pinned(registry: Registry) -> Registry:
 
 def pinned_holehe(tmp_path: Path, *, required_keys: str) -> Registry:
     """A registry with holehe (unproxyable), subfinder and the forwarder pinned."""
-    adapters = tmp_path / "adapters"
-    for name in ("subfinder", "holehe", "maigret"):
-        (adapters / name).mkdir(parents=True)
-        manifest = (REGISTRY_FIXTURES / "adapters" / name / "manifest.toml").read_text()
-        if name == "holehe":
-            manifest = manifest.replace(
-                'required_keys = ["hibp"]', f"required_keys = {required_keys}"
-            )
-        (adapters / name / "manifest.toml").write_text(manifest)
+    adapters = adapters_with_holehe_keys(tmp_path, required_keys)
     repository = "ghcr.io/jslaw42/vante-adapter"
     lock = tmp_path / "images.lock"
     lock.write_text(

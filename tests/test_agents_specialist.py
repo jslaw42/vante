@@ -1439,7 +1439,8 @@ async def test_username_hunter_runs_both_adapters_on_the_subject(
         assert outcome.succeeded
         assert outcome.report == "Checked e1."
         assert len((await store.get_lead(lead.id)).runs) == 2
-    replies = [
-        json.loads(str(m.content)) for m in fake.calls[-1].messages if isinstance(m, ToolMessage)
+    replies = [json.loads(str(m.content)) for m in tool_results(fake)]
+    assert [(r["adapter"], r["inputs"]) for r in replies] == [
+        ("maigret", ["e1"]),
+        ("web-search", ["e1"]),
     ]
-    assert [reply["adapter"] for reply in replies] == ["maigret", "web-search"]

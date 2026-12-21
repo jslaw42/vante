@@ -6,6 +6,7 @@ from typing import override
 
 import pytest
 from fake_containers import DAEMON_DOWN, FakeContainerCli
+from fake_registry import adapters_with_holehe_keys
 from keyring.backend import KeyringBackend
 from pydantic import SecretStr
 
@@ -50,13 +51,7 @@ def registry_with_lock(tmp_path: Path, lock_text: str) -> Registry:
 
 
 def pinned_holehe_registry(tmp_path: Path, *, required_keys: str = '["hibp"]') -> Registry:
-    adapters_dir = tmp_path / "adapters"
-    for name in ("subfinder", "holehe", "maigret"):
-        (adapters_dir / name).mkdir(parents=True)
-        text = (REGISTRY_FIXTURES / "adapters" / name / "manifest.toml").read_text()
-        if name == "holehe":
-            text = text.replace('required_keys = ["hibp"]', f"required_keys = {required_keys}")
-        (adapters_dir / name / "manifest.toml").write_text(text)
+    adapters_dir = adapters_with_holehe_keys(tmp_path, required_keys)
     repo = "ghcr.io/jslaw42/vante-adapter"
     lock = tmp_path / "images.lock"
     lock.write_text(
