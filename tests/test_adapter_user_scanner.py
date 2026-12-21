@@ -18,7 +18,7 @@ from typing import override
 import pytest
 from jsonschema import Draft202012Validator
 
-from vante.adapters.base import InputEntity, Scope
+from vante.adapters.base import AdapterScope, InputEntity
 from vante.adapters.images import PinnedImage
 from vante.adapters.manifest import read_manifest_file
 from vante.ingest import AdapterRunMetadata, ingest
@@ -428,7 +428,7 @@ def test_the_manifest_takes_emails_to_platforms_and_accounts_passively_behind_a_
 
     assert manifest.accepts == [EntityType.EMAIL]
     assert manifest.produces == [EntityType.PLATFORM, EntityType.ACCOUNT]
-    assert (manifest.scope, manifest.batch, manifest.proxy) == (Scope.PASSIVE, True, True)
+    assert (manifest.scope, manifest.batch, manifest.proxy) == (AdapterScope.PASSIVE, True, True)
     assert manifest.required_keys == []
 
 
@@ -511,7 +511,7 @@ def test_the_tool_runs_without_update_checks_prompts_or_the_wrappers_environment
     [(_, env, _)] = scanner.calls
     assert json.loads(scanner.files["config"]) == {
         "auto_update_status": False,
-        "auto_hudson_prompt": False,
+        "auto_hudson_prompt": True,
         "auto_loud_single_module_prompt": True,
     }
     assert "ADAPTER_PROXY" not in env

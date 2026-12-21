@@ -55,7 +55,9 @@ MIN_CALL_SECONDS = 30.0
 
 TOOL_CONFIG = {
     "auto_update_status": False,  # no PyPI check and no update prompt
-    "auto_hudson_prompt": False,
+    # True keeps the prompt before a Hudson Rock lookup; False would run it unasked. Only
+    # `--hudson` starts one, which the wrapper never passes, so this is a second guard.
+    "auto_hudson_prompt": True,
     # True keeps user-scanner's guard: a loud module is skipped when nobody can be asked.
     "auto_loud_single_module_prompt": True,
 }
