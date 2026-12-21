@@ -2239,7 +2239,7 @@ async def test_reply_appends_complete_markdown_blocks_once_after_redaction(
     assert "literal **stars**" in out
     assert "sensitive-key" not in out
     assert "[REDACTED:" in out
-    assert "Done" in out
+    assert "Done\n\n✻ Worked for " in out
     assert "**Done**" not in out
 
 
