@@ -2,7 +2,7 @@
 
 vante (from *advantage*) is an open-source agent harness for OSINT work. An analyst starts a project, seeds an investigation, and a lead agent hands collection work to specialists that drive OSINT tools in containers. Everything found lands in a persistent, evidence-backed knowledge base, and the analyst steers the work by approving or dismissing the leads the agents propose.
 
-> **Pre-alpha.** On `main`, you can chat with the lead agent, review claims, merge entities, choose seeds, approve leads and inspect token usage. Planned next: M5 brings the people, web and corporate adapters the north-star scenario needs, then M6 brings interactive graph exploration and reports.
+> **Pre-alpha.** On `main`, you can chat with the lead agent, review claims, merge entities, choose seeds, approve leads and inspect token and adapter usage. Specialists follow an email address to its accounts, usernames, domain, infrastructure, web pages and the company behind it with its officers. Planned next: M6 brings interactive graph exploration and reports.
 
 ## Install
 
@@ -28,17 +28,19 @@ Requires Python 3.12+ on macOS or Linux (Windows via WSL2), plus a container run
 vante setup                                       # once: container runtime, images, an LLM provider
 mkdir acme-review && cd acme-review
 vante init                                        # a project: config, knowledge base, artifacts
-vante inv new acme --seed domain:example.com      # an investigation with a typed seed
+vante inv new acme --seed email:jane@example.com  # an investigation with a typed seed
 vante open acme                                   # chat, review claims, approve leads
 ```
 
 By default, proposed leads wait for your approval and investigations permit only passive collection. The [analyst guide](docs/analyst-guide.md) walks through a session.
 
+Two sources need one more step. Web search queries your own [SearXNG](https://docs.searxng.org/) instance with its JSON format enabled, and the UK company register needs a free [Companies House](https://developer.company-information.service.gov.uk/) API key. The search URL goes in the global config, `~/.config/vante/config.toml`, as `[search] url`. Store the key in the OS keychain or set `VANTE_KEYS__COMPANIES_HOUSE`. The other sources work without them. See [Sources and keys](docs/analyst-guide.md#sources-and-keys).
+
 `vante export --format json --output acme.json` writes the knowledge base with every piece of evidence. vante records the tokens each model call reports but leaves billing and spending limits to your provider or gateway.
 
 ## Documentation
 
-- [Analyst guide](docs/analyst-guide.md): a session from first claim to usage
+- [Analyst guide](docs/analyst-guide.md): sources and keys, a session from first claim to usage, and following an email across domains
 - [Design](docs/design.md): what vante is and how it works
 - [Connecting an LLM provider](docs/providers.md): OpenRouter, Vercel AI Gateway, OpenAI, Ollama, LM Studio and self-hosted endpoints
 - [Architecture decisions](docs/adr/)

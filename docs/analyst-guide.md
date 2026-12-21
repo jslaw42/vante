@@ -1,10 +1,12 @@
 # Analyst guide
 
-Follow a fictional case from the first chat message to a reviewed claim and an investigation seed. The examples use `main`. Your IDs and the claims your model proposes may differ.
+Follow a fictional case from the first chat message to a reviewed claim and an investigation seed, then follow one email address across accounts, infrastructure, web pages and company registries. The examples use `main`. Your IDs and the claims your model proposes may differ.
 
 ## Which version
 
-Run `vante --help` and look for `open`, `providers` and `setup`. Release 0.1.0 predates these commands. It supports projects, investigations, inspection and export.
+Run `vante --help` and look for `open`, `providers` and `setup`. Release 0.1.0 predates these commands. It supports projects, investigations, inspection and export. Release 0.2.0 adds sessions, claims and leads.
+
+The M5 sources, for people, infrastructure, web pages and companies, are on `main` only. Run `vante doctor` and look for `email-recon`, `page-reader` and `org-profiler` under the specialists. If they are missing, your version predates them.
 
 To install the development version, run the following command.
 
@@ -30,6 +32,116 @@ vante open acme
 
 `vante inv new` prints the seeds and the leads the blackboard proposes for them. By default, each proposed lead waits for your approval.
 
+Most sources work without further setup. Web search and the UK company register each need one more step; see [Sources and keys](#sources-and-keys).
+
+## Sources and keys
+
+vante collects through **adapters**. Container adapters run a tool in a hardened container from an image that `vante setup` or `vante tools pull` downloads. Native adapters run inside vante. Every adapter that sends traffic follows the egress profile, as the design describes under [Egress](design.md#egress-adr-0021).
+
+| Adapter | Kind | Looks up | Records | Needs |
+|---|---|---|---|---|
+| `dns` | native | domain | DNS records | nothing |
+| `subfinder` | container | domain | subdomains from passive sources | nothing |
+| `crtsh` | native | domain | subdomains and certificates from certificate transparency logs | nothing |
+| `rdap` | native | domain, IP | registrar, name servers, unredacted registrants, IP allocations and their holders | nothing |
+| `email-domain` | native, no network | email | the address's domain, skipping shared mail domains | nothing |
+| `user-scanner` | container | email | platforms the address is registered on | nothing |
+| `maigret` | container | username | accounts with that handle on the 500 top-ranked platforms in maigret's database | nothing |
+| `web-search` | native | email, username, organization | result URLs with title and snippet | a search instance |
+| `archive-page` | container | URL | the newest Internet Archive capture and its text | nothing |
+| `fetch-page` | container | URL | the live page and its text | nothing |
+| `gleif` | native | organization | LEI records, legal parents | nothing |
+| `companies-house` | native | organization | UK companies and their officers | the `companies_house` key |
+
+`vante tools list` shows every adapter with its scope and pull status. `vante tools info <adapter>` shows its manifest and limits.
+
+### Web search
+
+`web-search` queries your own [SearXNG](https://docs.searxng.org/) instance. vante keeps search results as evidence, which the terms of commercial search APIs don't allow, so web search needs a search instance you run.
+
+1. Run SearXNG somewhere you control, for example on this machine. Follow [SearXNG's installation guide](https://docs.searxng.org/admin/installation.html).
+2. Enable the JSON format in its `settings.yml`. SearXNG answers JSON requests with `403 Forbidden` until you do.
+
+   ```yaml
+   search:
+     formats:
+       - html
+       - json
+   ```
+
+3. Check that it answers, here for an instance on port 8888.
+
+   ```sh
+   curl 'http://127.0.0.1:8888/search?q=test&format=json'
+   ```
+
+4. Add the instance to the global config, `~/.config/vante/config.toml` (`$XDG_CONFIG_HOME/vante/config.toml` if you set that variable). vante appends `/search` itself.
+
+   ```toml
+   [search]
+   url = "http://127.0.0.1:8888"
+   ```
+
+The URL may carry a user name and password, so only the global config or `VANTE_SEARCH__URL` can set it. An instance off the loopback must use `https://` to carry them.
+
+A search follows `web-search`'s egress profile. Under a proxy profile, vante refuses to reach a loopback instance, because `localhost` would mean the proxy's host. Pin `web-search` to `direct` in the project's `vante.toml`.
+
+```toml
+[egress.adapters]
+web-search = "direct"
+```
+
+SearXNG's own requests to search engines follow SearXNG's settings, not vante's egress profile.
+
+### Companies House key
+
+`companies-house` needs a free key for the Companies House public data API.
+
+1. Register on the [Companies House developer hub](https://developer.company-information.service.gov.uk/) and create an application.
+2. Add a **REST** API key to it.
+3. Give vante the key. Like every secret, it never goes in a project's or investigation's `vante.toml`. The OS keychain keeps it out of files: store it under service `vante` and account `keys.companies_house`, for example with `uvx keyring set vante keys.companies_house`.
+
+vante looks for the key in `VANTE_KEYS__COMPANIES_HOUSE` and the global config first, then in the keychain. A key in the global config looks like this.
+
+```toml
+[keys]
+companies_house = "your-key"
+```
+
+### Checking what can run
+
+Run `vante doctor` after setup. It lists each adapter as able to run or not, with the reason, and each specialist with the adapters it can use. Without a search instance or the key, the other adapters keep working. In the following excerpt, neither is set, so `org-profiler` runs with `gleif` only.
+
+```text
+Adapters, under the egress profile direct (the default)
+  …
+  ✗ companies-house can't run: it needs the companies_house key; set [keys] companies_house in the global config or VANTE_KEYS__COMPANIES_HOUSE, or store it in the OS keychain (service vante, account keys.companies_house)
+  …
+  ! web-search      can't run: web-search needs a search instance; set [search] url in the global config or VANTE_SEARCH__URL
+Specialists
+  …
+  ! org-profiler    enabled (adapters: gleif; unavailable: companies-house: …; web-search: …)
+…
+Something selected can't run.
+```
+
+A missing search instance is a warning, because web search is optional. A missing key fails the check, so `vante doctor` exits with an error until you add the key. You can still open sessions without it.
+
+The lead agent is told the same, so it doesn't propose work that can't run. An image that isn't pulled shows `(not pulled)` next to the adapter, and `vante tools pull <adapter>` fetches it. Without a container runtime, the container adapters can't run and `page-reader`, which needs one, is disabled.
+
+### Adapter settings
+
+These settings go in the global config or the project's `vante.toml`. The defaults suit most cases.
+
+| Setting | Default | Does |
+|---|---|---|
+| `[maigret] top_sites` | `500` | How many of maigret's top-ranked sites it checks |
+| `[crtsh] max_certificates` | `20` | How many of a domain's newest certificates it downloads; `0` records names only |
+| `[web_search] results` | `10` | How many results it keeps per search |
+| `[fetch_page] user_agent` | a current desktop browser's | The `User-Agent` fetch-page sends and records |
+| `[gleif] max_matches` | `5` | How many LEI records it keeps per name, at most 20 |
+| `[companies_house] max_matches` | `5` | How many companies it reads officers for per name |
+
 ## The session
 
 `vante open` shows the version, investigation, lead model and purpose, then each model the session may call and how its requests travel. The bottom panel holds the input and a footer with the lead model, the auto-approve policy, the session's token total and job counts.
@@ -43,13 +155,16 @@ Type plain text to talk to the lead agent. You can keep typing while jobs run. D
 | `/run <specialist> <entity…>` | Create and approve a lead yourself |
 | `/jobs [<lead-id>]`, `/cancel <lead-id>` | Show running work or cancel a job |
 | `/entity <e-id>` | Show an entity, its relations and evidence |
-| `/claims [all\|confirmed\|rejected\|<c-id>]` | List or inspect project claims |
-| `/confirm <c-id>`, `/reject <c-id> [reason]` | Decide a claim |
+| `/claims [all\|confirmed\|rejected\|<c-id>\|<l-id>]` | List project claims, inspect one, or list one lead's claims |
+| `/confirm <c-id>` | Confirm one claim |
+| `/reject <ids> [reason]` | Reject one or more claims, for example `/reject c4 c6-c9` |
 | `/seed <type:value\|e-id>` | Add a seed to this investigation |
 | `/usage [models\|adapters\|<lead-id>]`, `/status` | Token and adapter usage and the investigation's state |
 | `/quit` | Exit after confirming cancellation of any running jobs |
 
-`/graph` and `/report` are planned for M6 and say so if you type them. `vante graph` and `vante export --format graphml` already show the confirmed graph from the command line.
+When you quit, vante prints a one-line summary and the path of the saved transcript, `investigations/<name>/transcript.txt` in your project. Every session appends its transcript there as plain text, with a dated `=== Session opened … ===` line between sessions, so you can read or share it after the session screen is gone. Configured secrets are redacted, and the model's reasoning is never saved, only how long it took.
+
+`/graph` and `/report` are planned for M6 and say so if you type them. `vante graph` and `vante export --format graphml` already show the confirmed graph from the command line. See [What's planned](#whats-planned).
 
 ## From chat to claims
 
@@ -66,7 +181,7 @@ A claim awaits your decision. It records the assertion, a confidence score, the 
 
 ## Reviewing claims
 
-Use `/claims` to see proposed claims across the project, oldest first. Use `/claims all` for the full history or filter with `/claims confirmed` and `/claims rejected`.
+Use `/claims` to see proposed claims across the project, oldest first. Use `/claims all` for the full history or filter with `/claims confirmed` and `/claims rejected`. Use `/claims l4` to list the claims lead `l4` proposed.
 
 Inspect the relationship before deciding. The detail view shows the assertion, status, confidence score, rationale, originating investigation, evidence IDs and sources, endpoint states and any decision.
 
@@ -93,6 +208,20 @@ Each confirmation adds analyst evidence. A matching hard identifier, such as a n
 The reason is optional and redacted before storage. The rejected claim keeps its evidence. The relation stays proposed as a **blocked claim**. Inspecting `/claims c3` explains why it cannot be confirmed.
 
 You can review claims from any investigation in the project. The audit log records the **acting investigation** where you decided the claim, which can differ from the **originating investigation** where it was proposed. Decisions are final. Retrying the same tool call returns the original decision. New evidence can support a separate claim.
+
+## Reviewing at volume
+
+Specialists propose claims too, so a single lead can leave many claims for you. Work through them one lead at a time.
+
+```text
+/claims l4
+/claims c12
+/reject c13-c17 c19 Not this person
+```
+
+`/reject` takes several IDs and ranges, as `/approve` does, and applies one reason to all of them. If the reason itself starts with an ID, put `--` before it, as in `/reject c13 -- c12 covers it`. `/confirm` takes one claim at a time, because a confirmation can merge entities.
+
+A claim's detail names the lead that proposed it, for example `Origin: acme · lead l4`.
 
 ## Merging two entities
 
@@ -121,6 +250,36 @@ Typed values follow the same rules as `inv new --seed`. Equal names can refer to
 
 A new seed gets analyst evidence, an audit entry and any eligible blackboard proposals in one transaction. Repeating the same entity, even through a redirected ID, adds nothing. Another investigation can independently add that entity as a seed.
 
+## Following an email across domains
+
+Specialists turn leads into collection. Each one runs its own adapters, and only on its lead's subjects.
+
+| Specialist | Takes | Adapters |
+|---|---|---|
+| `email-recon` | email | user-scanner, email-domain, web-search |
+| `username-hunter` | username | maigret, web-search |
+| `infra-mapper` | domain, IP | dns, subfinder, crtsh, rdap |
+| `page-reader` | URL | archive-page, fetch-page |
+| `org-profiler` | organization | gleif, companies-house, web-search |
+
+What an adapter records is a **fact**, backed by its evidence; maigret's medium-confidence matches are the exception and arrive as claims. What a specialist infers from it, such as a candidate username from an address's local part, a person named on a team page or the registry entry it judges to be the subject's company, is a **claim** for you to decide. When a lead finishes, the transcript shows each new claim once, in the same format as claims from chat.
+
+Here is how a fictional case grows from one email seed.
+
+```sh
+vante inv new acme --seed email:jane@acme.com --purpose "Fictional training case"
+```
+
+1. The blackboard proposes an `email-recon` lead. Approve it. `user-scanner` records the platforms the address is registered on, `email-domain` records `acme.com`, and `web-search` records result URLs. The specialist proposes candidate usernames, such as `jane`.
+2. The new domain and URLs lead to `infra-mapper` and `page-reader` proposals. `infra-mapper` maps the domain's records, subdomains, certificates and registration, and new IPs lead to another `infra-mapper` proposal.
+3. `page-reader` reads result pages and the archived team page and proposes, for example, `Jane Doe`, `Acme Corp` and `Jane Doe employed_by Acme Corp`, citing the capture.
+4. You confirm the claims the evidence supports. Confirming starts no work. Ask the lead agent what to look at next. It can propose `username-hunter` for a confirmed username and `org-profiler` for the confirmed organization, and these leads wait for you.
+5. `org-profiler` records registry matches with their LEIs, company numbers, parents and officers, and proposes `same_as` between the subject and the match it judges to be the same company. Confirming it merges the two. Later runs find the merged organization again through its registry identifiers.
+
+Under `/auto passive`, the blackboard's passive proposals run without waiting. At each step, `/leads` shows the backlog and `/claims l<id>` what a lead proposed. The result is a sourced graph across people, infrastructure and companies, the claims you decided, the ones still open and the leads you haven't run.
+
+Some results stay deliberately weak. A handle on a platform says nothing about who uses it. maigret's low-confidence matches stay in the run's artifact. Since ICANN's 2025 Registration Data Policy, most registrant fields are redacted, and vante never guesses them. Search results record URLs but no relation to what was searched for.
+
 ## Scope and approval
 
 Every lead runs a specialist whose tools are either passive (they query third-party sources) or active (they touch systems the subject owns). The **investigation scope** decides which leads may run at all ([ADR-0031](adr/0031-investigation-scope-and-lead-approval.md)):
@@ -128,6 +287,14 @@ Every lead runs a specialist whose tools are either passive (they query third-pa
 - Every investigation starts passive by default. Only the investigation's own `investigations/<name>/vante.toml` can permit active collection, with `allow_active = true`. A project default, an environment variable, the agents and the auto-approve policy can't.
 - A lead outside the scope stays proposed with a visible reason, and `/approve` and `/run` refuse it. Nothing is called.
 - If a specialist's scope widens after a lead was approved, the lead is **held for review** before anything runs, including when a session resumes.
+
+**Scope per host.** Reading a page on the subject's own web server is active, because their logs see the request. Reading the same page from the Internet Archive isn't ([ADR-0033](adr/0033-scope-per-adapter-and-subject.md)). vante decides scope per adapter and subject:
+
+- A **subject host** is a host that equals or falls under a domain the project holds as a fact or confirmed claim, or an IP the project holds. Hosts such as a mail provider's MX target count too, so vante errs towards active.
+- `fetch-page` is active for a URL on a subject host and passive for any other URL. `archive-page` is always passive.
+- In a passive investigation, a `page-reader` lead on a subject host's URL reads the archived copy only. A subject left with no adapter in scope stays out of the lead, and the proposal says why.
+- A passive fetch that redirects into a subject host is refused and reported, never followed.
+- If you set `allow_active = true` later, or a URL's host becomes a subject host after you approved its lead, the lead is held for review.
 
 The **auto-approve policy** decides which new proposals inside the scope run without your approval:
 
@@ -139,7 +306,19 @@ The **auto-approve policy** decides which new proposals inside the scope run wit
 
 Set a default with `auto_approve` in the project or investigation `vante.toml`. `/auto` shows the current policy and `/auto passive` sets a session override that expires on exit. Changing policy leaves existing proposals untouched. The concurrency, depth and step limits still apply.
 
+**Leads the lead agent proposes always wait for you**, under every policy. The policy applies only to the blackboard's proposals, which follow a fixed rule without an LLM. See [Untrusted text](#untrusted-text) for why.
+
 Provider approvals are separate: no policy approves a provider for you (see the [provider guide](providers.md#approving-providers-for-a-project)).
+
+## Untrusted text
+
+Page text, search snippets, profile bios, registry names and every other free text an adapter returns were written by people vante doesn't know, possibly the subject. A page can contain instructions aimed at the model that reads it. vante labels such text as data in every prompt, but labelling is no boundary, so it limits what the text can cause instead ([ADR-0034](adr/0034-untrusted-text-and-llm-proposed-leads.md)):
+
+- A specialist that reads it can propose claims, which only you decide.
+- It can run its own adapters only on its lead's subjects. It can't approve leads, change scope or reach other entities.
+- Leads the lead agent proposes wait for your approval, whatever the auto-approve policy.
+
+A hostile page can therefore suggest work but never start it. Read a proposal's rationale before approving it, especially when it points away from your case. The lead agent's next turn is told which claims you decided since its last turn, so it can propose the step that follows.
 
 ## Usage and billing
 
@@ -153,11 +332,36 @@ vante records the tokens each LLM call reports. Configure billing, spending limi
 | `/usage adapters` | Adapter runs, their subjects, and the subjects each adapter reported failed or rate limited |
 | `/status` | Cumulative usage and the project's proposed claim count |
 
-**Adapter rate limits.** An adapter backs off and retries when a service answers that it is rate limited or briefly failing, and honours the wait the service asks for. When the limit persists it reports the subject as rate limited, and the specialist stops calling that adapter for the rest of its lead and names what it didn't cover. vante counts adapter usage but sets no budget of its own, so set a request or spending limit in each paid service's dashboard.
+**Adapter rate limits.** An adapter backs off and retries when a service answers that it is rate limited or briefly failing, and honours the wait the service asks for. When the limit persists it reports the subject as rate limited, and the specialist stops calling that adapter for the rest of its lead and names what it didn't cover. `/usage adapters` shows the result per adapter.
+
+```text
+› /usage adapters
+ Adapter         ┃ Runs ┃ Subjects ┃ Failed ┃ Rate limited
+━━━━━━━━━━━━━━━━━╇━━━━━━╇━━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━━━━━
+ companies-house │    2 │        2 │      0 │            1
+ gleif           │    2 │        2 │      0 │            0
+Failed and rate limited count subjects an adapter reported so at least once. Runs that failed as a whole stored nothing and aren't counted.
+```
+
+**Set limits where you pay.** vante counts usage but sets no budget of its own. Set a limit and an alert in the dashboard of each service that charges you.
+
+| Service | What to set |
+|---|---|
+| Your LLM provider or gateway | A monthly spending limit and an alert well below it. Specialists make many more model calls than chat alone. |
+| A proxy service billed by traffic, if your egress profile uses one | A traffic cap |
+| Paid search engines you enable inside SearXNG | That engine's own limit. SearXNG's default engines need no account. |
+
+The M5 sources need no paid plan. Companies House allows 600 requests per 5 minutes per key, and GLEIF 60 a minute. Beyond that they answer that you are rate limited.
 
 Usage is per investigation. When a provider reports no counts, vante shows `unknown` rather than zero and marks totals that leave them out as `(partial)`. Older records without an endpoint appear under `unknown endpoint`. The footer shows only this session's total.
 
 **Upgrading from an earlier `main`.** A config that still has a `[pricing]` table, or `VANTE_PRICING__*` variables, now fails to load with a message telling you to remove it. Your recorded usage is kept.
+
+## What's planned
+
+These work on `main` today: projects and investigations, sessions with the lead agent, claims and merges, leads and scope, every adapter and specialist in this guide, `/usage adapters`, `vante graph` and `vante export`.
+
+M6 adds interactive graph exploration (`/graph`) and the report agent (`/report`). Until then, both commands only say they are planned. Shodan and Have I Been Pwned come later. A person specialist, JavaScript rendering and PDF text extraction are outside M5. OpenCorporates is out, because its free tier is too small and its share-alike licence doesn't fit a private investigation.
 
 ## Working offline
 

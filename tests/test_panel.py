@@ -5,9 +5,11 @@ from collections.abc import Callable
 
 import pytest
 from prompt_toolkit.history import InMemoryHistory
+from rich.console import RenderableType
 from rich.text import Text
 from textual import events
 from textual.pilot import Pilot
+from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Static
 
@@ -563,33 +565,45 @@ async def test_claim_notice_uses_current_width() -> None:
         assert "Proposed c1 for review: organization: Example" in entry.render_line(0).text
 
 
-async def watch_input(app: SessionApp, seen: list[bool], stop: asyncio.Event) -> None:
-    """Record whether the input is mounted, displayed and non-empty, every millisecond.
+def watch_input(app: SessionApp, monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Record whether the input is mounted, displayed and non-empty, now and in each painted frame.
 
-    Textual draws at most one frame per 1/60 s, so a gap long enough to be drawn is sampled.
+    Sampling on paint rather than polling keeps the watcher off the CPU between frames: Pilot
+    waits for the process to go idle after each key, and a busy poller makes those waits run
+    towards their one-second cap.
     """
     editor = app.query_one("#editor", Static)
-    while not stop.is_set():
+    seen: list[bool] = []
+
+    def sample() -> None:
         content = editor.content
         shown = isinstance(content, Text) and bool(content.plain.strip())
         seen.append(editor.is_mounted and editor.display and shown)
-        await asyncio.sleep(0.001)
+
+    display = app._display
+
+    def record(screen: Screen[object], renderable: RenderableType | None) -> None:
+        if renderable is not None:
+            sample()
+        display(screen, renderable)
+
+    # The frame already on screen isn't painted again until something changes.
+    sample()
+    monkeypatch.setattr(app, "_display", record)
+    return seen
 
 
-async def test_input_stays_on_screen_across_submits_and_questions() -> None:
+async def test_input_stays_on_screen_across_submits_and_questions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     app = panel()
     async with app.run_test() as pilot, asyncio.timeout(5):
         # A question before the first read, such as an image pull at startup.
         asking = asyncio.create_task(app.ask("Pull? [Y/n] ", default=True))
         await pilot.pause()
-        seen: list[bool] = []
-        stop = asyncio.Event()
-        watcher = asyncio.create_task(watch_input(app, seen, stop))
-        try:
+        with monkeypatch.context() as patch:
+            seen = watch_input(app, patch)
             await submit_and_answer(app, pilot, asking)
-        finally:
-            stop.set()
-            await watcher
         assert seen
         assert all(seen), seen.index(False)
 

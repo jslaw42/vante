@@ -136,7 +136,15 @@ from vante.store import (
     UsageRecord,
 )
 from vante.tools import format_size
-from vante.transcript import ClaimNotice, Reply, Transcript, reply_markdown, session_header
+from vante.transcript import (
+    ClaimNotice,
+    Reply,
+    SavedTranscript,
+    Transcript,
+    Transcripts,
+    reply_markdown,
+    session_header,
+)
 from vante.usage import (
     PARTIAL_NOTE,
     PARTIAL_SUBJECTS_NOTE,
@@ -149,6 +157,9 @@ from vante.usage import (
 
 HISTORY_NAME = ".history"
 """Per-investigation REPL history filename under `<project>/investigations/<name>/`."""
+
+SAVED_TRANSCRIPT_NAME = "transcript.txt"
+"""Per-investigation saved transcript filename under `<project>/investigations/<name>/`."""
 
 type ChatHandler = Callable[["Session", str], Awaitable[None]]
 type LeadFinishedHandler = Callable[["Session", FinishedLead], Awaitable[None]]
@@ -2083,6 +2094,10 @@ def _alias(model: str) -> str | None:
         return None
 
 
+def _stopped_saving(path: Path, error: OSError) -> str:
+    return f"Stopped saving the transcript to {path}: {error.strerror or error}"
+
+
 def _format_evidence_summary(evidence: Evidence) -> str:
     record = evidence.record
     if isinstance(record, AnalystInput):
@@ -2168,6 +2183,12 @@ async def run_session(
             history = RedactingFileHistory(str(inv_dir / HISTORY_NAME))
             session_ref: list[Session] = []
 
+            def stop_saving(error: OSError) -> None:
+                # Only the view: the file is what failed.
+                panel.transcript.notice(_line(_stopped_saving(saved.path, error), "yellow"))
+
+            saved = SavedTranscript(inv_dir / SAVED_TRANSCRIPT_NAME, on_error=stop_saving)
+
             def current_policy() -> AutoApprovePolicy:
                 return session_ref[0].policy if session_ref else config.auto_approve
 
@@ -2242,7 +2263,7 @@ async def run_session(
                         if cap.enabled and cap.specialist.model is not None
                     },
                 ),
-                transcript=panel.transcript,
+                transcript=Transcripts(panel.transcript, saved),
                 panel=panel,
                 completer=completer,
                 on_chat=on_chat,
@@ -2262,7 +2283,12 @@ async def run_session(
             async def print_summary() -> None:
                 # Textual has left the alternate screen by now, so this lands on the normal one.
                 if started:
-                    Console(highlight=False, soft_wrap=True).print(await session.session_summary())
+                    console = Console(highlight=False, soft_wrap=True)
+                    console.print(await session.session_summary())
+                    if saved.error is None:
+                        console.print(_line(f"Transcript saved to {saved.path}", None))
+                    else:
+                        console.print(_line(_stopped_saving(saved.path, saved.error), "yellow"))
 
             try:
                 await (driver or run_app)(panel, start)

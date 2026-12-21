@@ -35,7 +35,9 @@ The scenario crosses all three domains on purpose. The point of the harness is c
 
 ### The session (REPL)
 
-`vante open` requires a terminal on stdin and stdout. Textual runs on the alternate screen and pins the **bottom panel** below the **transcript** ([ADR-0036](adr/0036-textual-session.md)). Leaving the session, by `/quit`, Ctrl-D, the quit question or an error after startup, restores the shell and prints the **session summary** on the normal screen: the investigation, the session token total across all roles, the investigation's proposed leads and the project's proposed claims, with non-zero proposal counts in yellow. It is redacted and follows `NO_COLOR`.
+`vante open` requires a terminal on stdin and stdout. Textual runs on the alternate screen and pins the **bottom panel** below the **transcript** ([ADR-0036](adr/0036-textual-session.md)). Leaving the session, by `/quit`, Ctrl-D, the quit question or an error after startup, restores the shell and prints the **session summary** on the normal screen: the investigation, the session token total across all roles, the investigation's proposed leads and the project's proposed claims, with non-zero proposal counts in yellow, followed by the path of the **saved transcript**. It is redacted and follows `NO_COLOR`.
+
+Each session appends its transcript to `investigations/<name>/transcript.txt` as plain text without colour, wrapped at 100 columns, below a `=== Session opened 2026-12-21 14:03:00 +0100 ===` line. It holds what the transcript shows, redacted again on the way to disk, including timing lines such as `✻ Thought for 6s`, but never reasoning, which only the busy indicator shows. Entries are written as they appear, so the file survives a crash, and it gets the same permissions as the investigation's other files. If a write fails, saving stops for the rest of the session, a yellow notice in the transcript gives the reason and the summary on quit repeats it in place of the path; the session itself carries on.
 
 The mouse wheel and PgUp/PgDn scroll as far up as the session header, or the trimmed-entries line once older entries are dropped. At the bottom, the transcript follows new output. Scrolled up, the view stays where it is and a dim `↓ N new` line above the bottom panel counts the entries that arrived since. Scrolling back to the bottom or sending a message clears it and follows new output again. Only the most recent 500 entries stay in the transcript, never trimmed from under a held view, and a dim `earlier messages trimmed` line marks the top once older ones are dropped. Each entry rewraps on resize. Since the session captures the mouse, selecting text takes the terminal's modifier-drag: Option in iTerm2 and Terminal.app, Shift in most others. ↑/↓ browse input history and Home/End move within the input. The session uses the terminal's palette and background except for the shaded input and analyst messages. A non-empty `NO_COLOR` disables colour.
 
@@ -98,6 +100,7 @@ A **project** is a case workspace holding several **investigations** that share 
   artifacts/<hash>           # content-addressed captures, stored redacted
   investigations/<name>/
     vante.toml               # investigation config (no secrets)
+    transcript.txt           # saved transcript, appended by each session, redacted
     reports/
     notes/
 ```
