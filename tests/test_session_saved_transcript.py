@@ -181,15 +181,15 @@ def test_the_file_redacts_text_it_is_handed_even_across_a_wrapped_line(
     from vante.redaction import register_secret
     from vante.transcript import SavedTranscript
 
-    secret = "sk0123456789abcdef"
-    register_secret("keys.test", secret)
+    key_value = "sk0123456789abcdef"
+    register_secret("keys.test", key_value)
     path = tmp_path / "transcript.txt"
     transcript = SavedTranscript(path)
-    transcript.command_output(Text(prefix + secret + " tail"))
-    transcript.notice(Text(f"notice {secret}"))
+    transcript.command_output(Text(prefix + key_value + " tail"))
+    transcript.notice(Text(f"notice {key_value}"))
 
     text = path.read_text(encoding="utf-8")
-    assert secret not in text
-    assert secret not in text.replace("\n", "")
+    assert key_value not in text
+    assert key_value not in text.replace("\n", "")
     assert text.count("[REDACTED:") == 2
     assert "tail" in text
