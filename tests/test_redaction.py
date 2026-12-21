@@ -236,7 +236,7 @@ def _registry_needing_keys(*names: str) -> Registry:
     from collections.abc import AsyncIterator
     from datetime import timedelta
 
-    from vante.adapters.base import AdapterManifest, RunContext, Scope
+    from vante.adapters.base import AdapterManifest, AdapterScope, RunContext
     from vante.adapters.registry import NativeAdapter
     from vante.config import Config
     from vante.schema import ContractRecord, EntityType
@@ -247,7 +247,7 @@ def _registry_needing_keys(*names: str) -> Registry:
             version="0.1.0",
             accepts=frozenset({EntityType.DOMAIN}),
             produces=frozenset({EntityType.DOMAIN}),
-            scope=Scope.PASSIVE,
+            scope=AdapterScope.PASSIVE,
             batch=False,
             timeout=timedelta(seconds=30),
             proxy=True,
@@ -595,7 +595,7 @@ async def test_ingest_redacts_artifacts_runner_artifacts_and_records_post_redact
     import hashlib
     from datetime import UTC, datetime, timedelta
 
-    from vante.adapters.base import AdapterManifest, Scope
+    from vante.adapters.base import AdapterManifest, AdapterScope
     from vante.ingest import AdapterRunMetadata, RunnerArtifact, ingest
     from vante.schema import (
         CONTRACT_VERSION,
@@ -628,7 +628,7 @@ async def test_ingest_redacts_artifacts_runner_artifacts_and_records_post_redact
         version="0.1.0",
         accepts=frozenset({EntityType.DOMAIN}),
         produces=frozenset({EntityType.DOMAIN}),
-        scope=Scope.PASSIVE,
+        scope=AdapterScope.PASSIVE,
         batch=False,
         timeout=timedelta(seconds=30),
         proxy=True,
@@ -692,7 +692,7 @@ async def test_ingest_redacts_secrets_in_ingest_error_messages(tmp_path: Path) -
     from collections.abc import AsyncGenerator
     from datetime import UTC, datetime, timedelta
 
-    from vante.adapters.base import AdapterManifest, Scope
+    from vante.adapters.base import AdapterManifest, AdapterScope
     from vante.ingest import AdapterRunMetadata, IngestError, ingest
     from vante.schema import ContractRecord, EntityType
     from vante.store import Store
@@ -704,7 +704,7 @@ async def test_ingest_redacts_secrets_in_ingest_error_messages(tmp_path: Path) -
         version="0.1.0",
         accepts=frozenset({EntityType.DOMAIN}),
         produces=frozenset({EntityType.DOMAIN}),
-        scope=Scope.PASSIVE,
+        scope=AdapterScope.PASSIVE,
         batch=False,
         timeout=timedelta(seconds=30),
         proxy=True,
@@ -748,7 +748,7 @@ def _fake_container_registry(
 ) -> object:
     from datetime import timedelta
 
-    from vante.adapters.base import AdapterManifest, Resources, Scope
+    from vante.adapters.base import AdapterManifest, AdapterScope, Resources
     from vante.adapters.images import PinnedImage
     from vante.adapters.manifest import ManifestFile
     from vante.adapters.registry import ContainerAdapter, Registry
@@ -770,7 +770,7 @@ def _fake_container_registry(
         version="0.1.0",
         accepts=frozenset({EntityType.DOMAIN}),
         produces=frozenset({EntityType.DOMAIN, EntityType.DOCUMENT}),
-        scope=Scope.PASSIVE,
+        scope=AdapterScope.PASSIVE,
         batch=False,
         timeout=timedelta(seconds=30),
         proxy=True,
@@ -947,7 +947,7 @@ async def test_failing_container_and_native_adapters_redact_secrets_from_error_m
     import httpx
     from fake_containers import FakeContainerCli
 
-    from vante.adapters.base import AdapterManifest, AdapterRunError, RunContext, Scope
+    from vante.adapters.base import AdapterManifest, AdapterRunError, AdapterScope, RunContext
     from vante.adapters.registry import NativeAdapter, Registry
     from vante.config import Config
     from vante.project import init_project, new_investigation
@@ -1005,7 +1005,7 @@ async def test_failing_container_and_native_adapters_redact_secrets_from_error_m
             version="0.1.0",
             accepts=frozenset({EntityType.DOMAIN}),
             produces=frozenset({EntityType.DOMAIN}),
-            scope=Scope.PASSIVE,
+            scope=AdapterScope.PASSIVE,
             batch=False,
             timeout=timedelta(seconds=30),
             proxy=True,
@@ -1617,7 +1617,7 @@ async def test_run_adapter_redacts_any_error_it_raises(
     from collections.abc import AsyncIterator
     from datetime import timedelta
 
-    from vante.adapters.base import AdapterManifest, RunContext, Scope
+    from vante.adapters.base import AdapterManifest, AdapterScope, RunContext
     from vante.adapters.registry import NativeAdapter, Registry
     from vante.config import Config
     from vante.project import init_project, new_investigation
@@ -1635,7 +1635,7 @@ async def test_run_adapter_redacts_any_error_it_raises(
             version="0.1.0",
             accepts=frozenset({EntityType.DOMAIN}),
             produces=frozenset({EntityType.DOMAIN}),
-            scope=Scope.PASSIVE,
+            scope=AdapterScope.PASSIVE,
             batch=False,
             timeout=timedelta(seconds=30),
             proxy=True,

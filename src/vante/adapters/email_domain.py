@@ -17,7 +17,7 @@ from functools import cache
 from pathlib import Path
 
 from vante import __version__
-from vante.adapters.base import AdapterManifest, InputEntity, RunContext, Scope
+from vante.adapters.base import AdapterManifest, AdapterScope, InputEntity, RunContext
 from vante.schema import (
     ArtifactRecord,
     ContractRecord,
@@ -110,7 +110,7 @@ class EmailDomainAdapter:
         version=__version__,
         accepts=frozenset({EntityType.EMAIL}),
         produces=frozenset({EntityType.DOMAIN}),
-        scope=Scope.PASSIVE,
+        scope=AdapterScope.PASSIVE,
         batch=True,
         timeout=timedelta(seconds=30),
         proxy=True,

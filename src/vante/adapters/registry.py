@@ -19,7 +19,7 @@ from vante.adapters.email_domain import EmailDomainAdapter
 from vante.adapters.images import ADAPTER_NAME, PinnedImage, read_images_lock
 from vante.adapters.manifest import MANIFEST_FILE, ManifestError, ManifestFile, read_manifest_file
 from vante.config import Config, DnsSettings
-from vante.schema import EntityType, Scope
+from vante.schema import AdapterScope, EntityType
 
 
 class AdapterKind(StrEnum):
@@ -62,7 +62,7 @@ class NativeAdapter[S]:
         return self.manifest.network
 
     @property
-    def scope(self) -> Scope:
+    def scope(self) -> AdapterScope:
         return self.manifest.scope
 
     @property
@@ -98,7 +98,7 @@ class ContainerAdapter:
         return True
 
     @property
-    def scope(self) -> Scope:
+    def scope(self) -> AdapterScope:
         """Its scope, from its manifest file, even before its image is pinned."""
         return self.manifest_file.scope
 

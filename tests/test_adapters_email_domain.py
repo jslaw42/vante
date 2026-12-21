@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 import vante
-from vante.adapters.base import InputEntity, RunContext, Scope
+from vante.adapters.base import AdapterScope, InputEntity, RunContext
 from vante.adapters.email_domain import (
     SHARED_MAIL_DOMAINS,
     EmailDomainAdapter,
@@ -205,7 +205,7 @@ def test_the_manifest_declares_a_passive_batch_adapter_without_network() -> None
     assert manifest.name == "email-domain"
     assert manifest.accepts == frozenset({EntityType.EMAIL})
     assert manifest.produces == frozenset({EntityType.DOMAIN})
-    assert manifest.scope is Scope.PASSIVE
+    assert manifest.scope is AdapterScope.PASSIVE
     assert manifest.batch
     assert not manifest.network
     assert manifest.timeout <= timedelta(minutes=1)

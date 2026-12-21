@@ -12,9 +12,12 @@ The blackboard proposes leads by a fixed rule, with no LLM, at three moments:
 An adapter run inside a lead proposes nothing by itself. Each time, for every enabled
 specialist, the entities of the types it accepts for proposing become **one** lead with them
 as subjects, leaving out entities that are already subjects of a lead of that specialist in
-the investigation, in any state. Nothing is proposed when none are left, or when the lead
-would be deeper than ``blackboard.max_depth``. So a failed lead that is retried proposes only
-what its failed attempt didn't, and a dismissed lead's subjects stay dismissed.
+the investigation, in any state. The lead is classified per adapter and subject
+(`vante.lead_scope`, ADR-0033): in an investigation without active scope, a subject left with
+no adapter stays out too, and the rationale says why. Nothing is proposed when no subject is
+left, or when the lead would be deeper than ``blackboard.max_depth``. So a failed lead that is
+retried proposes only what its failed attempt didn't, and a dismissed lead's subjects stay
+dismissed.
 
 Every lead, whoever proposes it, is created through `propose_lead`, which applies the
 auto-approve policy only to blackboard proposals (ADR-0034).
@@ -27,12 +30,11 @@ from dataclasses import dataclass
 from vante.adapters.registry import Registry
 from vante.config import AutoApprovePolicy, Config
 from vante.container_runner import ContainerCli
+from vante.lead_scope import ALLOW_ACTIVE_HINT, LeadScope, classify_lead
 from vante.schema import EntityType, Scope, VanteId
 from vante.specialists import Specialist, SpecialistCapabilities, specialist_capabilities
 from vante.store import Actor, Claim, Lead, LeadState, Store, StoredEntity, Transaction
 from vante.tools import SettingSource
-
-ALLOW_ACTIVE_HINT = "set allow_active = true in this investigation's vante.toml to permit it"
 
 
 def scope_refusal(scope: Scope, *, allow_active: bool) -> str | None:
@@ -46,22 +48,30 @@ def scope_refusal(scope: Scope, *, allow_active: bool) -> str | None:
     return None
 
 
-def hold_reason(lead: Lead, current: Scope, *, allow_active: bool) -> str | None:
-    """Why an approved `lead` must go back for review before it starts, or `None` to start it.
+def hold_reason(lead: Lead, current: LeadScope, *, allow_active: bool) -> str | None:
+    """Why `lead` must go back for review before it is approved or starts, or `None`.
 
-    `current` is its specialist's scope now. A lead approved as passive whose specialist has
-    since become active is held even when the investigation permits active scope: nobody
-    approved the wider collection (ADR-0031).
+    `current` is the lead classified now, under `allow_active` (ADR-0033). A lead approved as
+    active is held once the investigation no longer permits active scope. A lead approved as
+    passive that is active now, because the analyst enabled active scope, an adapter became
+    active or a URL's host became a subject host, is held even when the investigation
+    permits it: nobody approved the wider collection (ADR-0031). So is a lead with no
+    adapter left for any subject.
     """
-    refusal = scope_refusal(current, allow_active=allow_active)
-    if lead.scope is Scope.PASSIVE and current is Scope.ACTIVE:
+    if lead.scope is Scope.ACTIVE:
+        refusal = scope_refusal(Scope.ACTIVE, allow_active=allow_active)
+        if refusal is not None:
+            return refusal
+    if not current.subjects:
+        return f"no adapter is left for its subjects. {current.explanation()}"
+    if lead.scope is Scope.PASSIVE and current.scope is Scope.ACTIVE:
         since = "approved" if lead.state is LeadState.APPROVED else "proposed"
-        widened = (
-            f"specialist {lead.specialist!r} widened from passive to active scope since "
-            f"{lead.id} was {since}; review it again"
+        return (
+            f"specialist {lead.specialist!r} widened from passive to active scope "
+            f"since {lead.id} was {since} "
+            f"({current.active_pairs()}); review it again"
         )
-        return widened if refusal is None else f"{widened}; {refusal}"
-    return refusal
+    return None
 
 
 def auto_approves(policy: AutoApprovePolicy, scope: Scope, *, allow_active: bool) -> bool:
@@ -187,6 +197,7 @@ class Blackboard:
     ) -> list[Lead]:
         if depth > self.max_depth or not entities:
             return []
+        hosts = await tx.subject_hosts()
         proposed: list[Lead] = []
         for capabilities in self.specialists:
             if not capabilities.enabled:
@@ -197,15 +208,20 @@ class Blackboard:
             subjects = list(
                 {e.id: e for e in entities if e.type in accepts and e.id not in taken}.values()
             )
-            if not subjects:
+            classified = classify_lead(
+                capabilities.adapters, subjects, hosts, allow_active=self.allow_active
+            )
+            if not classified.subjects:
                 continue
+            rationale = _rationale(classified.subjects, origin, entities_new=entities_new)
+            explanation = classified.explanation()
             lead = await propose_lead(
                 tx,
                 investigation,
                 specialist=name,
-                subjects=[e.id for e in subjects],
-                rationale=_rationale(subjects, origin, entities_new=entities_new),
-                scope=capabilities.scope,
+                subjects=[e.id for e in classified.subjects],
+                rationale=rationale if explanation is None else f"{rationale}. {explanation}",
+                scope=classified.scope,
                 proposed_by=Actor.BLACKBOARD,
                 depth=depth,
                 policy=self.policy,

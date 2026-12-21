@@ -2,7 +2,7 @@
 
     accepts = ["domain"]          # entity types, from the closed vocabulary
     produces = ["domain", "ip"]
-    scope = "passive"             # or "active"
+    scope = "passive"             # "active", or "per-host": active on a subject host's URL
     batch = true                  # whether one run takes many input entities
     timeout = 300                 # seconds
     proxy = true                  # whether it can run behind a proxy egress profile
@@ -35,10 +35,10 @@ from pydantic import (
 )
 from pydantic_core import ErrorDetails, PydanticCustomError
 
-from vante.adapters.base import AdapterManifest, Resources, Scope
+from vante.adapters.base import AdapterManifest, Resources
 from vante.adapters.images import PinnedImage
 from vante.config import MAX_TIMEOUT, ByteSize, Cpus, KeyName
-from vante.schema import EntityType
+from vante.schema import AdapterScope, EntityType
 
 MANIFEST_FILE = "manifest.toml"
 
@@ -66,7 +66,7 @@ class ManifestFile(_Model):
 
     accepts: _EntityTypes
     produces: _EntityTypes
-    scope: Annotated[Scope, Strict(False)]
+    scope: Annotated[AdapterScope, Strict(False)]
     batch: bool
     timeout: Annotated[int, Field(gt=0, le=MAX_TIMEOUT.total_seconds())]
     proxy: bool

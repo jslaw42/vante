@@ -2313,7 +2313,7 @@ def active_subfinder_registry(tmp_path: Path) -> Registry:
     return load_registry(adapters_dir=adapters_dir, lock=REGISTRY_FIXTURES / "images.lock")
 
 
-async def test_a_passive_investigation_refuses_active_work_and_on_leaves_the_backlog(
+async def test_a_passive_investigation_explains_filtered_pairs_in_the_backlog(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # l1 was proposed while infra-mapper was passive; subfinder has since become active.
@@ -2325,7 +2325,7 @@ async def test_a_passive_investigation_refuses_active_work_and_on_leaves_the_bac
     console, buf = capture_console()
 
     pipe = Script()
-    pipe.send_text("/auto on\n/approve l1\n/run infra-mapper e1\n/leads\n/status\n/quit\n")
+    pipe.send_text("/auto off\n/seed domain:other.example\n/leads\n/status\n/quit\n")
     await run_session(
         project,
         "acme",
@@ -2336,25 +2336,18 @@ async def test_a_passive_investigation_refuses_active_work_and_on_leaves_the_bac
     )
 
     out = buf.getvalue()
-    assert "Auto-approve policy set to on" in out
-    assert "l1: specialist 'infra-mapper' widened from passive to active" in out
-    assert "allow_active = true" in out
-    assert "Specialist 'infra-mapper' is active" in out
-    assert "not permitted" in out  # /leads explains why l1 waits
+    assert "Auto-approve policy set to off" in out
+    assert "subfinder on e2" in out
     assert "Investigation scope: passive" in out
     assert model.calls == []
     assert containers.runs == []
     assert (project / INVESTIGATIONS_DIR / "acme" / "vante.toml").read_text() == toml_before
 
     async with await Store.open(project) as store:
-        (lead,) = await store.list_leads("acme")
-        audit = await store.audit_log("acme")
-    assert lead.state is LeadState.PROPOSED
-    assert lead.scope is Scope.ACTIVE
-    actions = [e.action for e in audit if e.subject == lead.id]
-    assert actions == ["lead_proposed", "lead_held"]
-    changed = [e for e in audit if e.action == "auto_approve_changed"]
-    assert [(e.details["from"], e.details["to"]) for e in changed] == [("off", "on")]
+        backlog, lead = await store.list_leads("acme")
+    assert backlog.state is lead.state is LeadState.PROPOSED
+    assert lead.scope is Scope.PASSIVE
+    assert "subfinder on e2" in lead.rationale
 
 
 async def test_a_widened_lead_needs_a_fresh_approval_in_an_active_investigation(
@@ -2404,6 +2397,7 @@ async def test_resuming_holds_an_approved_lead_whose_scope_changed_without_any_c
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, left: LeadState
 ) -> None:
     project = await setup_project(tmp_path)
+    (project / INVESTIGATIONS_DIR / "acme" / "vante.toml").write_text("allow_active = true\n")
     async with await Store.open(project) as store, store.write() as tx:
         await tx.transition_lead(VanteId.parse("l1"), LeadState.APPROVED, actor=Actor.ANALYST)
         if left is LeadState.RUNNING:  # a crash left it running

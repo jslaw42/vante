@@ -60,6 +60,7 @@ from vante.agents.langchain_tools import langchain_tools
 from vante.blackboard import propose_lead as blackboard_propose_lead
 from vante.blackboard import scope_refusal
 from vante.config import AutoApprovePolicy, Config, ModelRole, model_endpoint
+from vante.lead_scope import classify_lead
 from vante.llm import chat_model
 from vante.redaction import process_redactor, sync_redactor
 from vante.schema import IdKind, VanteId
@@ -768,18 +769,29 @@ def _build_propose_lead_tool(
             raise _tool_error("subjects must contain at least one entity ID")
 
         resolved = await _resolve_propose_subjects(store, subjects, cap)
-        depth = await _proposal_depth(store, investigation, resolved)
+        prior_leads = await store.list_leads(investigation)
         try:
             async with store.write() as tx:
+                # Per adapter and subject, against the subject hosts now (ADR-0033).
+                classified = classify_lead(
+                    cap.adapters, resolved, await tx.subject_hosts(), allow_active=allow_active
+                )
+                explanation = classified.explanation()
+                if not classified.subjects:
+                    raise _tool_error(f"no subject is left for {specialist!r}. {explanation}")
                 lead = await blackboard_propose_lead(
                     tx,
                     investigation,
                     specialist=specialist,
-                    subjects=[entity.id for entity in resolved],
-                    rationale=cleaned_rationale,
-                    scope=cap.scope,
+                    subjects=[entity.id for entity in classified.subjects],
+                    rationale=(
+                        cleaned_rationale
+                        if explanation is None
+                        else f"{cleaned_rationale} {explanation}"
+                    ),
+                    scope=classified.scope,
                     proposed_by=Actor.LEAD_AGENT,
-                    depth=depth,
+                    depth=_proposal_depth(prior_leads, classified.subjects),
                     allow_active=allow_active,
                 )
         except (StoreError, ValueError) as error:
@@ -798,6 +810,8 @@ def _build_propose_lead_tool(
         held = scope_refusal(lead.scope, allow_active=allow_active)
         if held is not None:
             payload["held"] = held
+        if explanation is not None:
+            payload["left_off"] = explanation
         return redactor.redact_text(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 
     return StructuredTool.from_function(
@@ -848,14 +862,12 @@ async def _resolve_propose_subjects(
     return resolved
 
 
-async def _proposal_depth(
-    store: Store,
-    investigation: str,
+def _proposal_depth(
+    leads: Sequence[Lead],
     subjects: Sequence[StoredEntity],
 ) -> int:
     """Compute hop depth from seeds: 0 for seeds/external entities, or `parent.depth + 1`
     when a subject's earliest evidence came from an existing lead's run (ADR-0023)."""
-    leads = await store.list_leads(investigation)
     run_depth: dict[VanteId, int] = {}
     for lead in leads:
         for ev_id in lead.runs:

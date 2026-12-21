@@ -20,13 +20,14 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from adapters.subfinder import wrapper
-from vante.adapters.base import InputEntity, Scope
+from vante.adapters.base import InputEntity
 from vante.adapters.images import PinnedImage
 from vante.adapters.manifest import read_manifest_file
 from vante.ingest import AdapterRunMetadata, ingest
 from vante.schema import (
     CONTRACT_VERSION,
     AdapterInput,
+    AdapterScope,
     ArtifactRecord,
     ContractRecord,
     Entity,
@@ -275,7 +276,7 @@ def test_the_manifest_takes_domains_to_domains_passively_in_batches_behind_a_pro
     manifest = read_manifest_file(MANIFEST)
 
     assert (manifest.accepts, manifest.produces) == ([EntityType.DOMAIN], [EntityType.DOMAIN])
-    assert (manifest.scope, manifest.batch, manifest.proxy) == (Scope.PASSIVE, True, True)
+    assert (manifest.scope, manifest.batch, manifest.proxy) == (AdapterScope.PASSIVE, True, True)
     assert manifest.required_keys == []
 
 

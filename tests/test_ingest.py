@@ -9,13 +9,14 @@ import httpx
 import pytest
 from test_adapters_dns import RESOLVER, replay_fixtures
 
-from vante.adapters.base import AdapterManifest, AdapterRunError, InputEntity, RunContext, Scope
+from vante.adapters.base import AdapterManifest, AdapterRunError, InputEntity, RunContext
 from vante.adapters.dns import DnsAdapter
 from vante.config import DnsSettings
 from vante.ingest import AdapterRunMetadata, AdapterRunSummary, IngestError, ingest
 from vante.schema import (
     CONTRACT_VERSION,
     AdapterInfo,
+    AdapterScope,
     ArtifactRecord,
     ClaimedRelationRecord,
     ClaimRecord,
@@ -63,7 +64,7 @@ MANIFEST = AdapterManifest(
             EntityType.ORGANIZATION,
         }
     ),
-    scope=Scope.PASSIVE,
+    scope=AdapterScope.PASSIVE,
     batch=True,
     timeout=timedelta(minutes=1),
     proxy=True,

@@ -18,7 +18,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from adapters.maigret import wrapper
-from vante.adapters.base import InputEntity, Scope
+from vante.adapters.base import AdapterScope, InputEntity
 from vante.adapters.images import PinnedImage
 from vante.adapters.manifest import read_manifest_file
 from vante.ingest import AdapterRunMetadata, ingest
@@ -378,7 +378,7 @@ def test_the_manifest_takes_usernames_to_platforms_and_accounts_passively() -> N
 
     assert manifest.accepts == [EntityType.USERNAME]
     assert manifest.produces == [EntityType.PLATFORM, EntityType.ACCOUNT]
-    assert (manifest.scope, manifest.batch, manifest.proxy) == (Scope.PASSIVE, True, True)
+    assert (manifest.scope, manifest.batch, manifest.proxy) == (AdapterScope.PASSIVE, True, True)
     assert manifest.required_keys == []
 
 

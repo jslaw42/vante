@@ -9,8 +9,9 @@ report and the lead agent decides (ADR-0022).
 Refusals from `run_adapter` (an adapter outside the effective allowlist for starting, an
 entity outside the lead's subjects, an adapter cut off by a rate limit, or an adapter failure)
 are returned to the model as tool messages rather than raised, with secrets redacted
-(ADR-0014). Subjects whose type an adapter doesn't accept are skipped and named with the reason
-in the run summary, and so are the subjects an adapter reported failed or rate limited.
+(ADR-0014). Subjects whose type an adapter doesn't accept, subjects the investigation scope
+leaves the adapter off for (ADR-0033), and subjects an adapter reported failed or rate limited
+are skipped and named with the reason in the run summary.
 
 An adapter that reports a subject rate limited is cut off for the rest of the lead: the run
 summary says so, later calls to it are refused with the reason, and a one-subject adapter
@@ -72,6 +73,7 @@ from vante.agents.langchain_tools import langchain_tools
 from vante.config import Config, ModelRole, model_endpoint
 from vante.container_runner import ContainerCli
 from vante.ingest import IngestError
+from vante.lead_scope import LeadScope, classify_lead
 from vante.llm import chat_model
 from vante.progress import track_step
 from vante.redaction import process_redactor, redacting_errors, sync_redactor
@@ -185,6 +187,12 @@ async def run_specialist(
     )
 
     subjects = await resolve_lead_subjects(store, lead)
+    classified = classify_lead(
+        capabilities.adapters,
+        subjects,
+        await store.subject_hosts(),
+        allow_active=config.allow_active,
+    )
     finished_reports: list[str] = []
 
     run_adapter_tool = _build_run_adapter_tool(
@@ -194,6 +202,7 @@ async def run_specialist(
         subjects=subjects,
         cut_off=await _rate_limited_adapters(store, lead),
         capabilities=capabilities,
+        classified=classified,
         config=config,
         registry=effective_registry,
         containers=containers,
@@ -205,7 +214,7 @@ async def run_specialist(
     claims = ClaimProposals(store, lead.investigation, lead=lead.id)
     tools: list[BaseTool] = [run_adapter_tool, *graph_tools, *claims.tools(), finish_tool]
 
-    system_prompt = _build_system_prompt(lead, subjects, capabilities)
+    system_prompt = _build_system_prompt(lead, subjects, capabilities, classified)
     thought_source = str(lead.id) if config.thinking.is_on(ModelRole.SPECIALIST) else None
     model = chat_model(
         ModelRole.SPECIALIST, config, model=specialist.model, network=llm_network
@@ -379,10 +388,12 @@ def _build_system_prompt(
     lead: Lead,
     subjects: Sequence[StoredEntity],
     capabilities: SpecialistCapabilities,
+    classified: LeadScope,
 ) -> str:
     specialist = capabilities.specialist
-    starting = capabilities.starting_allowlist
-    starting_names = {a.name for a in starting}
+    starting_names = {a.name for a in capabilities.starting_allowlist}
+    permitted = {pair.adapter for pair in classified.pairs}
+    starting = [a for a in capabilities.starting_allowlist if a.name in permitted]
     lines = [
         specialist.prompt.strip(),
         "",
@@ -412,6 +423,12 @@ def _build_system_prompt(
         lines.append("## Unavailable adapters")
         for adapter in unavailable:
             lines.append(f"- {adapter.name}: {_unavailable_note(adapter)}")
+
+    if classified.left_off:
+        lines.append("")
+        lines.append("## Left off by the investigation scope (passive only)")
+        for pair in classified.left_off:
+            lines.append(f"- {pair.describe()}: run_adapter skips this subject for it")
 
     lines.extend(
         [
@@ -497,6 +514,7 @@ def _build_run_adapter_tool(
     subjects: Sequence[StoredEntity],
     cut_off: dict[str, str],
     capabilities: SpecialistCapabilities,
+    classified: LeadScope,
     config: Config,
     registry: Registry,
     containers: ContainerCli | None,
@@ -527,17 +545,20 @@ def _build_run_adapter_tool(
         if manifest is None:
             raise ToolException(f"adapter {name!r} has no runnable manifest")
 
-        eligible = [e for e in requested if e.type in manifest.accepts]
-        skipped = [e for e in requested if e.type not in manifest.accepts]
         accepts_label = ", ".join(sorted(t.value for t in manifest.accepts))
-        skipped_entries = [
-            {
-                "id": str(entity.id),
-                "type": entity.type.value,
-                "reason": f"{name} accepts {accepts_label}, not {entity.type.value}",
-            }
-            for entity in skipped
-        ]
+        eligible: list[StoredEntity] = []
+        skipped_entries: list[dict[str, str]] = []
+        for entity in requested:
+            if entity.type not in manifest.accepts:
+                reason = f"{name} accepts {accepts_label}, not {entity.type.value}"
+            elif (pair := classified.left_off_pair(name, entity.id)) is not None:
+                reason = f"active scope isn't permitted in this investigation: {pair.describe()}"
+            else:
+                eligible.append(entity)
+                continue
+            skipped_entries.append(
+                {"id": str(entity.id), "type": entity.type.value, "reason": reason}
+            )
 
         results: list[AdapterRunResult] = []
         attempted = 0
@@ -602,9 +623,10 @@ def _build_run_adapter_tool(
             "Run an allowlisted adapter on one or more of this lead's subject entity IDs. "
             "Stores the run's output through ingest, links the evidence to this lead, and "
             "returns a compact summary (counts and new entity IDs, never raw output). "
-            "Subjects of an unsupported entity type are skipped and named, as are subjects the "
-            "adapter reported failed or rate limited. An adapter that reports a rate limit "
-            "can't be called again in this lead."
+            "Subjects of an unsupported entity type, or that the investigation scope leaves "
+            "the adapter off for, are skipped and named, as are subjects the adapter reported "
+            "failed or rate limited. An adapter that reports a rate limit can't be called "
+            "again in this lead."
         ),
         args_schema=_RunAdapterArgs,
         handle_tool_error=True,

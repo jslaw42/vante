@@ -14,15 +14,15 @@ from vante.adapters.base import RunnerError
 from vante.adapters.registry import Registry, load_registry
 from vante.config import Config, ContainerSettings, EgressProfile, EgressSettings
 from vante.container_runner import Completed
-from vante.schema import EntityType, Scope
+from vante.schema import AdapterScope, EntityType
 from vante.specialists import (
     AdapterState,
     SessionPulls,
     Specialist,
     UnknownSpecialistError,
+    allowlist_manifests,
     bundled_specialists,
     specialist_capabilities,
-    specialist_scope,
 )
 
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
@@ -448,10 +448,10 @@ async def test_a_specialists_scope_is_passive_when_every_adapter_for_proposing_i
     [mapper] = await specialist_capabilities(Config(), fixture_registry(), FakeContainerCli())
 
     assert [(a.name, a.scope) for a in mapper.adapters] == [
-        ("dns", Scope.PASSIVE),
-        ("subfinder", Scope.PASSIVE),
+        ("dns", AdapterScope.PASSIVE),
+        ("subfinder", AdapterScope.PASSIVE),
     ]
-    assert mapper.scope is Scope.PASSIVE
+    assert mapper.scope is AdapterScope.PASSIVE
 
 
 async def test_a_specialists_scope_is_active_when_any_allowlisted_adapter_is_even_unavailable(
@@ -476,13 +476,33 @@ async def test_a_specialists_scope_is_active_when_any_allowlisted_adapter_is_eve
         specialists={"mapper": mapper},
     )
 
-    assert active.scope is Scope.ACTIVE
+    assert active.scope is AdapterScope.ACTIVE
     assert [a.name for a in unavailable.proposing_allowlist] == ["dns"]
-    assert unavailable.scope is Scope.ACTIVE
+    assert unavailable.scope is AdapterScope.ACTIVE
     # Classifying needs no container CLI: the manifests decide.
-    assert specialist_scope(mapper, registry) is Scope.ACTIVE
-    passive = make_specialist("dns-only", {EntityType.DOMAIN}, ("dns",))
-    assert specialist_scope(passive, registry) is Scope.PASSIVE
+    assert [a.scope for a in allowlist_manifests(mapper, registry)] == [
+        AdapterScope.PASSIVE,
+        AdapterScope.ACTIVE,
+    ]
+
+
+async def test_a_specialist_with_a_per_host_adapter_describes_itself_as_per_host(
+    tmp_path: Path,
+) -> None:
+    adapters_dir = tmp_path / "adapters"
+    (adapters_dir / "subfinder").mkdir(parents=True)
+    manifest = (REGISTRY_FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
+    (adapters_dir / "subfinder" / "manifest.toml").write_text(
+        manifest.replace('scope = "passive"', 'scope = "per-host"')
+    )
+    registry = load_registry(adapters_dir=adapters_dir, lock=REGISTRY_FIXTURES / "images.lock")
+    mapper = make_specialist("mapper", {EntityType.DOMAIN}, ("dns", "subfinder"))
+
+    [cap] = await specialist_capabilities(
+        Config(), registry, FakeContainerCli(), specialists={"mapper": mapper}
+    )
+
+    assert cap.scope is AdapterScope.PER_HOST
 
 
 def test_capabilities_submodule_stays_importable_as_a_module() -> None:

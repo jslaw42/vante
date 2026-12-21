@@ -5,8 +5,8 @@ from vante.specialists.capabilities import (
     AdapterState,
     SessionPulls,
     SpecialistCapabilities,
+    allowlist_manifests,
     specialist_capabilities,
-    specialist_scope,
 )
 from vante.specialists.definition import (
     DEFAULT_MAX_STEPS,
@@ -28,10 +28,10 @@ __all__ = [
     "SpecialistCapabilities",
     "SpecialistError",
     "UnknownSpecialistError",
+    "allowlist_manifests",
     "bundled_specialists",
     "bundled_specialists_dir",
     "load_specialists",
     "read_specialist_file",
     "specialist_capabilities",
-    "specialist_scope",
 ]

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from vante.adapters.base import AdapterManifest, Resources, Scope
+from vante.adapters.base import AdapterManifest, AdapterScope, Resources
 from vante.adapters.images import PinnedImage
 from vante.adapters.manifest import ManifestError
 from vante.adapters.registry import (
@@ -38,7 +38,7 @@ def test_a_pinned_container_adapter_has_a_full_manifest_with_the_version_from_it
         version="2.6.7",
         accepts=frozenset({EntityType.DOMAIN}),
         produces=frozenset({EntityType.DOMAIN, EntityType.IP}),
-        scope=Scope.PASSIVE,
+        scope=AdapterScope.PASSIVE,
         batch=True,
         timeout=timedelta(seconds=300),
         proxy=True,

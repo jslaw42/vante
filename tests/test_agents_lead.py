@@ -2102,11 +2102,11 @@ async def test_propose_lead_under_on_holds_an_active_lead_even_when_permitted(
         )
 
     (lead,) = result.proposed_leads
-    assert lead.scope is Scope.ACTIVE
+    assert lead.scope is (Scope.ACTIVE if allow_active else Scope.PASSIVE)
     assert lead.state is LeadState.PROPOSED
     tool_reply = next(m for m in fake.calls[1].messages if isinstance(m, ToolMessage))
     payload = json.loads(str(tool_reply.content))
     if allow_active:
         assert "held" not in payload
     else:
-        assert "allow_active = true" in payload["held"]
+        assert "allow_active = true" in payload["left_off"]

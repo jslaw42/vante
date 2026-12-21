@@ -1182,7 +1182,6 @@ async def approve(store: Store, lead: Lead) -> Lead:
         (Scope.ACTIVE, False, "allow_active = true"),
         # Approved as passive; the specialist gained an active adapter since.
         (Scope.PASSIVE, True, "widened"),
-        (Scope.PASSIVE, False, "widened"),
     ],
 )
 async def test_a_lead_outside_its_scope_is_held_for_review_before_any_call(
@@ -1234,7 +1233,7 @@ async def test_a_lead_outside_its_scope_is_held_for_review_before_any_call(
         log = await store.audit_log("acme")
 
     assert held.state is LeadState.PROPOSED
-    assert held.scope is Scope.ACTIVE
+    assert held.scope is (Scope.ACTIVE if allowed else Scope.PASSIVE)
     assert (log[-1].actor, log[-1].action) == (Actor.SYSTEM, "lead_held")
     assert reason in str(log[-1].details["reason"])
     assert fake.calls == []
@@ -1286,3 +1285,76 @@ async def test_an_active_lead_runs_when_permitted_and_on_approves_its_active_fol
     (follow_up,) = finished.proposals
     assert follow_up.scope is Scope.ACTIVE
     assert follow_up.state is LeadState.APPROVED
+
+
+async def test_a_passive_lead_never_requests_a_pull_for_an_excluded_active_adapter(
+    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = ScriptedChatModel(
+        script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    asked = []
+
+    async def confirm(name: str) -> bool:
+        asked.append(name)
+        return False
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=active_subfinder_registry(tmp_path),
+            containers=FakeContainerCli(missing_images={SUBFINDER_IMAGE}),
+            confirm_pull=confirm,
+        )
+        finished = await dispatcher.run_lead(lead.id)
+    assert finished.lead.state is LeadState.DONE
+    assert asked == []
+
+
+async def test_dispatch_holds_a_passive_url_lead_when_its_host_becomes_a_subject_host(
+    project: Path, tmp_path: Path
+) -> None:
+    adapters = tmp_path / "per-host"
+    (adapters / "subfinder").mkdir(parents=True)
+    manifest = (REGISTRY_FIXTURES / "adapters/subfinder/manifest.toml").read_text()
+    (adapters / "subfinder/manifest.toml").write_text(
+        manifest.replace('["domain"]', '["url"]').replace('"passive"', '"per-host"')
+    )
+    registry = load_registry(adapters_dir=adapters, lock=REGISTRY_FIXTURES / "images.lock")
+    reader = Specialist(
+        name="reader",
+        description="Read pages",
+        accepts=frozenset({EntityType.URL}),
+        adapters=("subfinder",),
+        prompt="Read pages.",
+    )
+    allow_active(project, True)
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        async with store.write() as tx:
+            evidence = await tx.record_evidence(AnalystInput("acme", "pages"))
+            url = await tx.upsert_entity(
+                Entity(type=EntityType.URL, value="https://www.news.org/"), evidence=evidence
+            )
+        lead = await create_approved_lead(store, specialist="reader", subjects=[url.id])
+        async with store.write() as tx:
+            await tx.upsert_entity(
+                Entity(type=EntityType.DOMAIN, value="news.org"), evidence=evidence
+            )
+        containers = FakeContainerCli()
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            specialists={"reader": reader},
+            registry=registry,
+            containers=containers,
+        )
+        with pytest.raises(LeadHeldError, match=r"news\.org is a subject host"):
+            await dispatcher.run_lead(lead.id)
+        held = await store.get_lead(lead.id)
+    assert (held.state, held.scope) == (LeadState.PROPOSED, Scope.ACTIVE)
+    assert not containers.runs

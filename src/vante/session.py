@@ -93,6 +93,7 @@ from vante.config import (
 )
 from vante.container_runner import ContainerCli, DockerCli
 from vante.export import format_timestamp
+from vante.lead_scope import lead_scope
 from vante.panel import SessionApp, SessionDriver, run_app
 from vante.progress import job_detail
 from vante.project import (
@@ -108,6 +109,7 @@ from vante.providers import ModelInUse, model_route, models_in_use, remote_when_
 from vante.redaction import process_redactor, sync_redactor
 from vante.schema import IdKind, RelationType, Scope, VanteId
 from vante.specialists import (
+    AdapterCapability,
     AdapterState,
     Specialist,
     SpecialistCapabilities,
@@ -779,20 +781,24 @@ class Session:
                 if refusal is not None:
                     self._notice(f"    Waits for review: {refusal}", style="yellow")
 
-    def _scope_label(self, lead: Lead) -> str:
-        """A lead's scope, marked when the investigation scope doesn't permit it (ADR-0031)."""
+    async def _scope_label(self, lead: Lead) -> str:
+        """A lead's scope now, marked when the investigation scope doesn't permit it or it
+        widened since it was proposed or approved (ADR-0031, ADR-0033)."""
         waiting = lead.state in (LeadState.PROPOSED, LeadState.APPROVED, LeadState.FAILED)
-        if not waiting:
+        caps = next((c for c in self.capabilities if c.specialist.name == lead.specialist), None)
+        if not waiting or caps is None:
             return lead.scope.value
-        current = next(
-            (c.scope for c in self.capabilities if c.specialist.name == lead.specialist),
-            lead.scope,
+        allow_active = self.config.allow_active
+        if scope_refusal(lead.scope, allow_active=allow_active) is not None:
+            return f"{lead.scope.value} (not permitted)"
+        current = await lead_scope(
+            self.store, caps.adapters, lead.subjects, allow_active=allow_active
         )
-        if scope_refusal(current, allow_active=self.config.allow_active) is not None:
-            return f"{current.value} (not permitted)"
-        if current is Scope.ACTIVE and lead.scope is Scope.PASSIVE:
+        if not current.subjects:
+            return f"{current.scope.value} (no adapter left)"
+        if current.scope is Scope.ACTIVE and lead.scope is Scope.PASSIVE:
             return "active (widened)"
-        return current.value
+        return current.scope.value
 
     def _investigation_scope(self) -> str:
         if self.config.allow_active:
@@ -1065,7 +1071,7 @@ class Session:
                 Text(lead.state.value),
                 Text(lead.specialist),
                 Text(_redact(_format_subjects(lead.subjects, entities))),
-                Text(self._scope_label(lead)),
+                Text(await self._scope_label(lead)),
                 Text(lead.proposed_by.value),
                 Text(_redact(lead.rationale)),
             )
@@ -1086,9 +1092,9 @@ class Session:
 
         approved: list[Lead] = []
         errors: list[str] = []
-        # Approval is checked against the specialists' scope now, not when they were proposed.
-        # Scope comes from the manifests, so the session's snapshot is current.
-        scopes = {c.specialist.name: c.scope for c in self.capabilities}
+        # Approval is checked against the lead's scope now, not when it was proposed. The
+        # adapters' scopes come from the manifests, so the session's snapshot is current.
+        allowlists = {c.specialist.name: c.adapters for c in self.capabilities}
         async with self.store.write() as tx:
             for lead_id in lead_ids:
                 try:
@@ -1100,7 +1106,7 @@ class Session:
                     errors.append(f"{lead_id}: belongs to investigation {lead.investigation!r}")
                     continue
                 if lead.state in (LeadState.PROPOSED, LeadState.FAILED):
-                    refusal = await self._refuse_approval(tx, lead, scopes.get(lead.specialist))
+                    refusal = await self._refuse_approval(tx, lead, allowlists.get(lead.specialist))
                     if refusal is not None:
                         errors.append(f"{lead_id}: {refusal}")
                         continue
@@ -1123,18 +1129,21 @@ class Session:
         return True
 
     async def _refuse_approval(
-        self, tx: Transaction, lead: Lead, current: Scope | None
+        self, tx: Transaction, lead: Lead, adapters: Sequence[AdapterCapability] | None
     ) -> str | None:
-        """Why the analyst can't approve `lead` now, or `None` (ADR-0031).
+        """Why the analyst can't approve `lead` now, or `None` (ADR-0031, ADR-0033).
 
-        A lead whose specialist widened since it was proposed records its new scope and waits
-        for a fresh approval, so no approval given for the narrower scope covers it.
+        `adapters` is its specialist's whole allowlist, `None` for an unknown specialist. A
+        lead whose scope changed since it was proposed records its new scope and waits for a
+        fresh approval, so no approval given for the other scope covers it.
         """
-        if current is None:
-            return scope_refusal(lead.scope, allow_active=self.config.allow_active)
-        reason = hold_reason(lead, current, allow_active=self.config.allow_active)
-        if reason is not None and lead.scope is not current:
-            await tx.hold_lead(lead.id, scope=current, reason=reason)
+        allow_active = self.config.allow_active
+        if adapters is None:
+            return scope_refusal(lead.scope, allow_active=allow_active)
+        current = await lead_scope(tx, adapters, lead.subjects, allow_active=allow_active)
+        reason = hold_reason(lead, current, allow_active=allow_active)
+        if reason is not None and lead.scope is not current.scope:
+            await tx.hold_lead(lead.id, scope=current.scope, reason=reason)
         return reason
 
     async def _cmd_dismiss(self, args: list[str]) -> bool:
@@ -1239,13 +1248,6 @@ class Session:
                 style="red",
             )
             return True
-        refusal = scope_refusal(caps.scope, allow_active=self.config.allow_active)
-        if refusal is not None:
-            self.echo(
-                f"Specialist {specialist_name!r} is {caps.scope.value}: {refusal}.", style="red"
-            )
-            return True
-
         entity_tokens = [
             part.strip() for token in args[1:] for part in token.split(",") if part.strip()
         ]
@@ -1278,14 +1280,26 @@ class Session:
                 seen_ids.add(entity.id)
                 resolved_entities.append(entity)
 
-        subject_ids = [entity.id for entity in resolved_entities]
+        classified = await lead_scope(
+            self.store,
+            caps.adapters,
+            [entity.id for entity in resolved_entities],
+            allow_active=self.config.allow_active,
+        )
+        explanation = classified.explanation()
+        if not classified.subjects:
+            self.echo(f"Nothing for {specialist_name!r} to run. {explanation}", style="red")
+            return True
+        if explanation is not None:
+            self.echo(explanation, style="yellow")
+        rationale = f"Manual run of {specialist_name} requested by analyst"
         async with self.store.write() as tx:
             lead = await tx.create_lead(
                 self.investigation,
                 specialist=specialist_name,
-                subjects=subject_ids,
-                rationale=f"Manual run of {specialist_name} requested by analyst",
-                scope=caps.scope,
+                subjects=[entity.id for entity in classified.subjects],
+                rationale=rationale if explanation is None else f"{rationale}. {explanation}",
+                scope=classified.scope,
                 proposed_by=Actor.ANALYST,
                 depth=0,
             )

@@ -14,6 +14,7 @@ from vante.schema import (
     IdKind,
     RelationType,
     Scope,
+    SubjectHosts,
     SubjectOutcomeRecord,
     VanteId,
     normalized_key,
@@ -641,6 +642,24 @@ def list_leads(
         where += f" AND leads.state IN ({placeholders})"
         params.extend(LeadState(s).value for s in wanted)
     return _leads(conn, where, params)
+
+
+def subject_hosts(conn: sqlite3.Connection) -> SubjectHosts:
+    """Every current Domain and IP in the project, by normalized key (ADR-0033).
+
+    The entities table holds facts and confirmed claims only, so each of them counts.
+    """
+    rows = conn.execute(
+        "SELECT type, normalized_key FROM entities WHERE merged_into IS NULL AND type IN (?, ?)",
+        (EntityType.DOMAIN.value, EntityType.IP.value),
+    ).fetchall()
+    keys = {EntityType.DOMAIN.value: set[str](), EntityType.IP.value: set[str]()}
+    for row in rows:
+        keys[row["type"]].add(row["normalized_key"])
+    return SubjectHosts(
+        domains=frozenset(keys[EntityType.DOMAIN.value]),
+        ips=frozenset(keys[EntityType.IP.value]),
+    )
 
 
 def lead_subjects_of_specialist(

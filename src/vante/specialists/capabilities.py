@@ -21,7 +21,7 @@ A specialist is enabled exactly when its allowlist for proposing isn't empty; it
 the `specialists` setting (default: every built-in) leaves the specialist out.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -37,7 +37,7 @@ from vante.config import DIRECT, Config
 from vante.container_runner import ContainerCli, ask_daemon, refuse_root
 from vante.egress import Egress, EgressError, refuse_environment_proxy, resolve_egress
 from vante.keys import adapter_key
-from vante.schema import EntityType, Scope
+from vante.schema import AdapterScope, EntityType
 from vante.specialists.definition import (
     Specialist,
     UnknownSpecialistError,
@@ -86,8 +86,9 @@ class AdapterCapability:
     """Why the adapter is unavailable; `None` when runnable or pullable."""
     accepts: frozenset[EntityType] = frozenset()
     """Entity types this adapter takes, from its manifest."""
-    scope: Scope = Scope.PASSIVE
-    """Whether the adapter only queries third parties or touches the subject's systems."""
+    scope: AdapterScope = AdapterScope.PASSIVE
+    """Whether the adapter only queries third parties, touches the subject's systems, or
+    does either depending on the subject (`per-host`, ADR-0033)."""
 
     @property
     def runnable(self) -> bool:
@@ -152,25 +153,19 @@ class SpecialistCapabilities:
         return self.specialist.accepts & covered
 
     @property
-    def scope(self) -> Scope:
-        """The scope of a lead for this specialist (ADR-0023, ADR-0031): active if any adapter
-        on its whole allowlist is active, whether or not it can run now, else passive.
-
-        Unavailable adapters count too: one may become available before the lead starts, and
-        an auto-approved passive lead must never get to run an active adapter.
-        """
-        return _scope_of(a.scope for a in self.adapters)
+    def scope(self) -> AdapterScope:
+        """The widest scope of any adapter on its whole allowlist, whether or not it can run
+        now, for describing the specialist. A lead's own scope depends on its subjects too
+        (`vante.lead_scope`, ADR-0033)."""
+        return AdapterScope.widest(a.scope for a in self.adapters)
 
 
-def specialist_scope(specialist: Specialist, registry: Registry) -> Scope:
-    """The scope of a lead for `specialist`, as `SpecialistCapabilities.scope` classifies it,
-    from the manifests alone: no adapter's availability is checked, so no container CLI runs.
-    """
-    return _scope_of(registry.get(name).scope for name in specialist.adapters)
-
-
-def _scope_of(scopes: Iterable[Scope]) -> Scope:
-    return Scope.ACTIVE if any(s is Scope.ACTIVE for s in scopes) else Scope.PASSIVE
+def allowlist_manifests(
+    specialist: Specialist, registry: Registry
+) -> tuple[RegisteredAdapter, ...]:
+    """Every adapter on `specialist`'s allowlist as `registry` describes it, to classify a
+    lead from the manifests alone: no availability is checked, so no container CLI runs."""
+    return tuple(registry.get(name) for name in specialist.adapters)
 
 
 async def specialist_capabilities(

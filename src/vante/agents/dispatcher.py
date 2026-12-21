@@ -39,17 +39,18 @@ from vante.approvals import ProviderGate, provider_use, trusted_providers
 from vante.blackboard import Blackboard, FinishedLead, finish_lead, hold_reason
 from vante.config import AutoApprovePolicy, Config, ModelRole, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli, PullError
+from vante.lead_scope import lead_scope
 from vante.progress import JobProgress
 from vante.project import INVESTIGATIONS_DIR
 from vante.redaction import process_redactor, sync_redactor
-from vante.schema import Scope, VanteId
+from vante.schema import VanteId
 from vante.specialists import (
     SessionPulls,
     Specialist,
     SpecialistCapabilities,
+    allowlist_manifests,
     bundled_specialists,
     specialist_capabilities,
-    specialist_scope,
 )
 from vante.store import Actor, Lead, LeadState, Store, UnknownIdError
 from vante.tools import SettingSource, pull_image
@@ -64,7 +65,7 @@ class LeadDispatchError(Exception):
 
 class LeadHeldError(LeadDispatchError):
     """An approved lead went back to `proposed` before it started, because the investigation
-    scope doesn't permit it or its specialist's scope widened since approval (ADR-0031)."""
+    scope doesn't permit it or its scope widened since approval (ADR-0031, ADR-0033)."""
 
     def __init__(self, lead: VanteId, reason: str) -> None:
         super().__init__(f"held {lead} for review: {reason}")
@@ -210,10 +211,12 @@ class LeadDispatcher:
 
     def _context(self, investigation: str) -> tuple[Config, ContainerCli, SettingSource]:
         inv_dir = self._project / INVESTIGATIONS_DIR / investigation
+        current = load_config(project_dir=self._project, investigation_dir=inv_dir)
+        # Recheck investigation scope at dispatch while retaining session provider choices.
         effective_config = (
-            self._config
-            if self._config is not None
-            else load_config(project_dir=self._project, investigation_dir=inv_dir)
+            current
+            if self._config is None
+            else self._config.model_copy(update={"allow_active": current.allow_active})
         )
         cli = (
             self._containers
@@ -262,9 +265,9 @@ class LeadDispatcher:
             effective_config, cli, source = self._context(lead.investigation)
             sync_redactor(effective_config)
             # Before anything is pulled, asked or run: the scope as it is now (ADR-0031).
-            await self._hold_out_of_scope(lead, effective_config)
+            permitted = await self._hold_out_of_scope(lead, effective_config)
             caps_list, pull_error = await self._prepare_capabilities(
-                lead, effective_config, cli, source
+                lead, effective_config, cli, source, permitted
             )
             if self._on_capabilities is not None:
                 self._on_capabilities(caps_list)
@@ -327,39 +330,39 @@ class LeadDispatcher:
                     await callback_result
             return finished
 
-    async def _hold_out_of_scope(self, lead: Lead, config: Config) -> None:
-        """Hold `lead` for review and raise `LeadHeldError` if it may not start (ADR-0031).
+    async def _hold_out_of_scope(self, lead: Lead, config: Config) -> set[str]:
+        """Return permitted adapter names, or hold the lead and raise `LeadHeldError`.
 
-        The scope comes from the manifests of the specialist's whole allowlist, so classifying
-        it checks no container image.
+        The lead is classified per adapter and subject from the manifests of the specialist's
+        whole allowlist and the project's subject hosts now (ADR-0033), so classifying it
+        checks no container image.
         """
         catalog = (
             bundled_specialists(self._registry) if self._specialists is None else self._specialists
         )
         specialist = catalog.get(lead.specialist)
         if specialist is None:
-            return  # An unknown specialist fails the lead without running anything.
-        current = specialist_scope(specialist, self._registry)
+            return set()  # An unknown specialist fails the lead without running anything.
+        adapters = allowlist_manifests(specialist, self._registry)
         allowed = config.allow_active
-        if current is Scope.ACTIVE and allowed and self._config is not None:
-            # A session snapshot cannot outlive a revocation. Never grant new permissions
-            # or change providers as a side effect of this check.
-            allowed = load_config(
-                project_dir=self._project,
-                investigation_dir=self._project / INVESTIGATIONS_DIR / lead.investigation,
-            ).allow_active
+        current = await lead_scope(self._store, adapters, lead.subjects, allow_active=allowed)
         reason = hold_reason(lead, current, allow_active=allowed)
         if reason is None:
-            return
+            return {pair.adapter for pair in current.pairs}
         async with self._store.write() as tx:
             latest = await tx.get_lead(lead.id)
             if latest.state is not LeadState.APPROVED:
                 raise LeadDispatchError(f"lead {lead.id} is {latest.state.value}, not approved")
-            await tx.hold_lead(lead.id, scope=current, reason=reason)
+            await tx.hold_lead(lead.id, scope=current.scope, reason=reason)
         raise LeadHeldError(lead.id, process_redactor().redact_text(reason))
 
     async def _prepare_capabilities(
-        self, lead: Lead, config: Config, cli: ContainerCli, source: SettingSource
+        self,
+        lead: Lead,
+        config: Config,
+        cli: ContainerCli,
+        source: SettingSource,
+        permitted: set[str],
     ) -> tuple[tuple[SpecialistCapabilities, ...], str | None]:
         """Resolve missing images before starting the lead, returning any pull failure."""
 
@@ -376,7 +379,7 @@ class LeadDispatcher:
                 for caps in capabilities
                 if caps.specialist.name == lead.specialist
                 for a in caps.proposing_allowlist
-                if a.pullable
+                if a.pullable and a.name in permitted
             ]
             for name in missing:
                 if not await self._confirm_pull(name):

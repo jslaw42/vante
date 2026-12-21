@@ -14,10 +14,10 @@ import httpx
 import pytest
 
 import vante
-from vante.adapters.base import Adapter, AdapterRunError, InputEntity, RunContext, Scope
+from vante.adapters.base import Adapter, AdapterRunError, InputEntity, RunContext
 from vante.adapters.dns import MAX_CONCURRENT_QUERIES, DnsAdapter
 from vante.config import DnsSettings
-from vante.schema import EntityType, VanteId, parse_record, serialize_record
+from vante.schema import AdapterScope, EntityType, VanteId, parse_record, serialize_record
 
 FIXTURES = Path(__file__).parent / "fixtures" / "dns"
 RESOLVER = "https://doh.example/dns-query"
@@ -485,7 +485,7 @@ def test_the_manifest_describes_a_passive_batched_domain_lookup() -> None:
 
     assert manifest.name == "dns"
     assert manifest.version == vante.__version__
-    assert manifest.scope is Scope.PASSIVE
+    assert manifest.scope is AdapterScope.PASSIVE
     assert manifest.batch
     assert manifest.accepts == {EntityType.DOMAIN}
     assert manifest.produces == {EntityType.DOMAIN, EntityType.IP}

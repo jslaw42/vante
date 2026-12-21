@@ -14,7 +14,7 @@ from fake_proxy import FakeProxy, Tunnel
 from test_adapters_dns import RESOLVER, replay_fixtures
 
 import vante
-from vante.adapters.base import AdapterManifest, AdapterRunError, RunContext, Scope
+from vante.adapters.base import AdapterManifest, AdapterRunError, AdapterScope, RunContext
 from vante.adapters.registry import NATIVE_ADAPTERS, NativeAdapter, load_registry
 from vante.export import export_json
 from vante.project import init_project, new_investigation
@@ -220,7 +220,7 @@ class _Stalls:
         version="0.0.1",
         accepts=frozenset({EntityType.DOMAIN}),
         produces=frozenset({EntityType.DOMAIN}),
-        scope=Scope.PASSIVE,
+        scope=AdapterScope.PASSIVE,
         batch=False,
         timeout=timedelta(milliseconds=50),
         proxy=True,
@@ -524,7 +524,7 @@ async def test_run_adapter_refuses_batch_for_a_non_batch_adapter(project: Path) 
         manifest = AdapterManifest(
             name="single",
             version="0.1",
-            scope=Scope.PASSIVE,
+            scope=AdapterScope.PASSIVE,
             accepts=frozenset({EntityType.DOMAIN}),
             produces=frozenset({EntityType.DOMAIN}),
             batch=False,
@@ -603,7 +603,7 @@ async def test_run_adapter_links_evidence_to_lead_and_refuses_lead_with_blackboa
 async def test_standalone_run_enforces_investigation_scope(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(_Stalls, "manifest", replace(_Stalls.manifest, scope=Scope.ACTIVE))
+    monkeypatch.setattr(_Stalls, "manifest", replace(_Stalls.manifest, scope=AdapterScope.ACTIVE))
     adapter = NativeAdapter(adapter=_Stalls(), settings=lambda _: None, endpoint=lambda _: None)
     monkeypatch.setitem(NATIVE_ADAPTERS, "stalls", adapter)
     assert "active scope" in await refused(project, "stalls", E1, "acme")

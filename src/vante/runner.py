@@ -18,6 +18,11 @@ container run under a proxy profile goes through the egress forwarder, which
 probes the proxy from inside Docker's network before the tool starts. The
 client speaks HTTP/2, the minimum RFC 8484 recommends for DoH; Quad9, the
 default resolver, answers HTTP/1.1 requests with 505.
+
+Every run is classified against the project's subject hosts as they are now (ADR-0033): an
+active run is refused unless the investigation permits active scope, or when it belongs to a
+lead approved as passive. A passive run receives the subject
+hosts in its input, so it can refuse a redirect into one.
 """
 
 import asyncio
@@ -69,10 +74,11 @@ from vante.ingest import (
     ingest,
 )
 from vante.keys import adapter_key
+from vante.lead_scope import classify_lead
 from vante.progress import track_step
 from vante.project import INVESTIGATIONS_DIR
 from vante.redaction import redacting_errors, sync_redactor
-from vante.schema import ContractRecord, VanteId
+from vante.schema import ContractRecord, Scope, VanteId
 from vante.store import Lead, Store, StoredEntity, Transaction, UnknownIdError
 
 USER_AGENT = f"vante/{__version__}"
@@ -204,6 +210,7 @@ async def _run_adapter(
         # Checked first: the name becomes a path when the investigation's config is read.
         if investigation not in {i.name for i in await active_store.investigations()}:
             raise RunnerError(f"no investigation named {investigation!r}")
+        lead_record = None
         if lead is not None:
             try:
                 lead_record = await active_store.get_lead(lead)
@@ -223,9 +230,24 @@ async def _run_adapter(
                 investigation_dir=project / INVESTIGATIONS_DIR / investigation,
             )
         )
-        refusal = scope_refusal(manifest.scope, allow_active=effective_config.allow_active)
-        if refusal is not None:
-            raise RunnerError(refusal)
+        hosts = await active_store.subject_hosts()
+        classified = classify_lead(
+            [manifest], targets, hosts, allow_active=effective_config.allow_active
+        )
+        if classified.left_off:
+            refusal = scope_refusal(Scope.ACTIVE, allow_active=False)
+            pairs = "; ".join(p.describe() for p in classified.left_off)
+            raise RunnerError(f"{pairs}: {refusal}")
+        if (
+            lead_record is not None
+            and lead_record.scope is Scope.PASSIVE
+            and classified.scope is Scope.ACTIVE
+        ):
+            raise RunnerError(
+                f"lead {lead_record.id} was approved as passive, but this run is active "
+                f"({classified.active_pairs()}); the lead needs a fresh review to run it"
+            )
+        subject_hosts = hosts.values() if classified.scope is Scope.PASSIVE else None
         sync_redactor(effective_config)
         for name in manifest.required_keys:
             # Registers a keychain-only key before the run can echo it.
@@ -274,6 +296,7 @@ async def _run_adapter(
                 egress,
                 transport,
                 after_ingest,
+                subject_hosts,
             )
         else:
             cli = DockerCli(effective_config.container.cli) if containers is None else containers
@@ -289,6 +312,7 @@ async def _run_adapter(
                     egress,
                     registry,
                     after_ingest,
+                    subject_hosts,
                 )
         return AdapterRunResult(
             inputs=targets,
@@ -357,6 +381,7 @@ async def _run_container(
     egress: Egress,
     registry: Registry,
     after: AfterIngest,
+    subject_hosts: tuple[str, ...] | None,
 ) -> AdapterRunSummary:
     async with container_run(
         cli,
@@ -366,6 +391,7 @@ async def _run_container(
         project=project,
         egress=egress,
         forwarder=registry.egress_forwarder,
+        subject_hosts=subject_hosts,
     ) as run:
         metadata = AdapterRunMetadata(
             manifest=manifest,
@@ -398,6 +424,7 @@ async def _run[S](
     egress: Egress,
     transport: httpx.AsyncBaseTransport,
     after: AfterIngest,
+    subject_hosts: tuple[str, ...] | None,
 ) -> AdapterRunSummary:
     manifest = native.adapter.manifest
     settings = native.settings(config)
@@ -412,7 +439,11 @@ async def _run[S](
             headers={"User-Agent": USER_AGENT},
         ) as http:
             context = RunContext(
-                inputs=inputs, artifact_dir=artifact_dir, http=http, settings=settings
+                inputs=inputs,
+                artifact_dir=artifact_dir,
+                http=http,
+                settings=settings,
+                subject_hosts=subject_hosts,
             )
             started_at = datetime.now(UTC)
             with track_step(manifest.name, inputs, egress.label) as outcome:

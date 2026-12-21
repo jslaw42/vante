@@ -39,7 +39,7 @@ from vante.schema.entities import (
 )
 from vante.schema.ids import IdKind, VanteId
 from vante.schema.relations import RelationType, is_allowed_relation
-from vante.schema.scope import Scope
+from vante.schema.scope import AdapterScope, Scope, SubjectHosts
 
 __all__ = [
     "CONTRACT_VERSION",
@@ -47,6 +47,7 @@ __all__ = [
     "AdapterInfo",
     "AdapterInput",
     "AdapterInputEntity",
+    "AdapterScope",
     "ArtifactRecord",
     "ClaimRecord",
     "ClaimedRelationRecord",
@@ -62,6 +63,7 @@ __all__ = [
     "RelationRecord",
     "RelationType",
     "Scope",
+    "SubjectHosts",
     "SubjectOutcomeRecord",
     "SubjectStatus",
     "VanteId",

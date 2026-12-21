@@ -13,7 +13,16 @@ from typing import Self
 from pydantic import JsonValue
 
 from vante.redaction import Redactor, process_redactor
-from vante.schema import Entity, EntityRecord, EntityType, IdKind, RelationType, Scope, VanteId
+from vante.schema import (
+    Entity,
+    EntityRecord,
+    EntityType,
+    IdKind,
+    RelationType,
+    Scope,
+    SubjectHosts,
+    VanteId,
+)
 from vante.store import _rows, _writes
 from vante.store._db import Worker
 from vante.store.artifacts import ArtifactDirectory
@@ -427,6 +436,10 @@ class Transaction:
             lambda conn: _rows.lead_subjects_of_specialist(conn, investigation, specialist)
         )
 
+    async def subject_hosts(self) -> SubjectHosts:
+        """The project's subject hosts as this transaction sees them (ADR-0033)."""
+        return await self._run(_rows.subject_hosts)
+
     async def new_entities_of_lead(self, lead: VanteId) -> list[StoredEntity]:
         """The lead's new entities, oldest first: those whose first evidence (lowest evidence
         ID) is a run from any attempt of the lead (ADR-0023). Merges aren't new."""
@@ -622,6 +635,11 @@ class Store:
     async def investigations(self) -> list[Investigation]:
         """Every investigation in the project, oldest first."""
         return await self._read(_rows.investigations)
+
+    async def subject_hosts(self) -> SubjectHosts:
+        """The project's subject hosts: its Domains and IPs, facts and confirmed claims alike,
+        since only those are entities (ADR-0033)."""
+        return await self._read(_rows.subject_hosts)
 
     async def seeds(self, investigation: str) -> list[StoredEntity]:
         """The investigation's seeds, in the order they were added.

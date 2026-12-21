@@ -11,13 +11,13 @@ from dataclasses import dataclass
 from datetime import timedelta
 from enum import StrEnum
 
-from vante.adapters.base import Resources, Scope
+from vante.adapters.base import Resources
 from vante.adapters.images import PinnedImage, download_size
 from vante.adapters.registry import AdapterKind, ContainerAdapter, RegisteredAdapter, Registry
 from vante.config import Config
 from vante.container_runner import ContainerCli, Limits, override_limits
 from vante.egress import resolve_egress
-from vante.schema import EntityType
+from vante.schema import AdapterScope, EntityType
 
 
 class Pulled(StrEnum):
@@ -37,7 +37,7 @@ class ToolRow:
 
     name: str
     kind: AdapterKind
-    scope: Scope
+    scope: AdapterScope
     accepts: tuple[EntityType, ...]
     produces: tuple[EntityType, ...]
     pulled: Pulled
@@ -105,7 +105,7 @@ class ToolInfo:
     container: bool
     version: str | None
     """`None` for a container adapter whose image isn't pinned: only the tag says it."""
-    scope: Scope
+    scope: AdapterScope
     accepts: tuple[EntityType, ...]
     produces: tuple[EntityType, ...]
     batch: bool

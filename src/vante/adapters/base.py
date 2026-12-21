@@ -23,10 +23,10 @@ from vante.schema import (
     CONTRACT_VERSION,
     AdapterInfo,
     AdapterInputEntity,
+    AdapterScope,
     ContractRecord,
     EntityType,
     HeaderRecord,
-    Scope,
 )
 
 
@@ -55,7 +55,8 @@ class AdapterManifest:
     """The entity types it takes as input."""
     produces: frozenset[EntityType]
     """The entity types it may return."""
-    scope: Scope
+    scope: AdapterScope
+    """Passive, active, or per-host: active on a URL on a subject host only (ADR-0033)."""
     batch: bool
     """Whether one adapter run takes many input entities."""
     timeout: timedelta
@@ -102,6 +103,8 @@ class RunContext[S]:
     http: httpx.AsyncClient
     """The client for all of the run's HTTP traffic, set up with the egress by the runner."""
     settings: S
+    subject_hosts: tuple[str, ...] | None = None
+    """Project domains and IPs to avoid on passive runs, including redirects (ADR-0033)."""
 
 
 class Adapter[S](Protocol):

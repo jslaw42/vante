@@ -388,3 +388,38 @@ async def test_list_evidence_filters_by_investigation_kind_and_limit(store: Stor
         await store.list_evidence(limit=0)
     with pytest.raises(ValueError, match="limit"):
         await store.list_evidence(limit=1.5)  # ty: ignore[invalid-argument-type]
+
+
+async def test_subject_hosts_are_the_projects_domains_and_ips_held_as_facts(
+    store: Store,
+) -> None:
+    evidence = await analyst_input(store)
+    async with store.write() as tx:
+        await tx.upsert_entity(Entity(type=EntityType.DOMAIN, value="Acme.COM."), evidence=evidence)
+        await tx.upsert_entity(Entity(type=EntityType.IP, value="192.0.2.1"), evidence=evidence)
+        await tx.upsert_entity(
+            Entity(type=EntityType.URL, value="https://news.example.org/"), evidence=evidence
+        )
+        confirmed = await tx.propose_claim(
+            Entity(type=EntityType.DOMAIN, value="acme.io"),
+            investigation=INVESTIGATION,
+            confidence=0.8,
+            rationale="named on the team page",
+            evidence=[evidence],
+        )
+        await tx.confirm_claim(confirmed.id, investigation=INVESTIGATION)
+        # A proposed claim isn't held until the analyst confirms it.
+        await tx.propose_claim(
+            Entity(type=EntityType.DOMAIN, value="acme.net"),
+            investigation=INVESTIGATION,
+            confidence=0.5,
+            rationale="a guess",
+            evidence=[evidence],
+        )
+        in_transaction = await tx.subject_hosts()
+
+    hosts = await store.subject_hosts()
+
+    assert hosts == in_transaction
+    assert hosts.domains == {"acme.com", "acme.io"}
+    assert hosts.ips == {"192.0.2.1"}

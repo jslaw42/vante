@@ -584,27 +584,22 @@ async def test_auto_approval_follows_policy_and_scope_and_blocked_work_calls_not
     assert beta["f.example"][1] is LeadState.DONE
     assert len(specialist.calls) == 1
 
-    # acme refuses active work under any policy: proposals wait with a reason, and neither
-    # approval nor a manual run reaches the model or a container.
-    # Reports on the leads that finished earlier still reach the lead agent.
-    nothing = ScriptedChatModel(script=[])
-    models(monkeypatch, nothing, chat)
-    denied = await session(
+    # ADR-0033 leaves subfinder off, so DNS can still run in acme.
+    passive_only = finishing(3)
+    models(monkeypatch, passive_only, chat)
+    filtered = await session(
         project,
         "acme",
         f"/auto on\n/seed domain:g.example\n/approve {acme['a.example'][0]}\n"
         "/run infra-mapper e1\n/leads\n/status\n",
         fakes=Fakes(registry=widened),
+        finished=3,
     )
-    refusal = "active scope isn't permitted in this investigation"
-    assert f"Waits for review: {refusal}" in denied.out
-    assert f"widened from passive to active scope since {acme['a.example'][0]}" in denied.out
-    assert f"Specialist 'infra-mapper' is active: {refusal}" in denied.out
-    assert "active (not permitted)" in denied.out  # /leads
-    assert "Investigation scope: passive" in denied.out
-    assert (await leads_by_subject(project, "acme"))["g.example"][1] is LeadState.PROPOSED
-    assert nothing.calls == []
-    assert denied.containers.runs == []
+    assert "subfinder on" in filtered.out
+    assert "Investigation scope: passive" in filtered.out
+    assert (await leads_by_subject(project, "acme"))["g.example"][1] is LeadState.DONE
+    assert len(passive_only.calls) == 3
+    assert filtered.containers.runs == []
 
     # Quit while an auto-approved lead runs, then resume once infra-mapper has become active:
     # the lead is held for review before anything calls out.
@@ -619,6 +614,8 @@ async def test_auto_approval_follows_policy_and_scope_and_blocked_work_calls_not
     assert "1 job is still running" in gated.out
     (held_id, left) = (await leads_by_subject(project, "acme"))["h.example"]
     assert left is LeadState.APPROVED
+    (project / INVESTIGATIONS_DIR / "acme" / "vante.toml").write_text("allow_active = true\n")
+    nothing = ScriptedChatModel(script=[])
     models(monkeypatch, nothing, chat)
     resumed = await session(
         project,
@@ -638,7 +635,13 @@ async def test_auto_approval_follows_policy_and_scope_and_blocked_work_calls_not
     auto = [
         (e.investigation, e.details.get("policy")) for e in audit if e.actor is Actor.AUTO_APPROVE
     ]
-    assert auto == [("acme", "passive"), ("acme", "on"), ("beta", "on"), ("acme", "passive")]
+    assert auto == [
+        ("acme", "passive"),
+        ("acme", "on"),
+        ("beta", "on"),
+        ("acme", "on"),
+        ("acme", "passive"),
+    ]
 
 
 async def test_usage_adds_up_across_sessions_and_reads_offline(

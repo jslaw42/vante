@@ -335,9 +335,11 @@ async def container_run(
     project: Path,
     egress: Egress,
     forwarder: PinnedImage | None,
+    subject_hosts: Sequence[str] | None = None,
 ) -> AsyncGenerator[ContainerRun]:
     """Run the container adapter `manifest` over `inputs` with `egress`; remove the run
     directory after. `forwarder` is the egress forwarder's image, for a proxied run.
+    `subject_hosts` goes into the input of a passive run (ADR-0033).
 
     Raises `RunnerError` before the container starts when the run would be as root, an image
     isn't present locally, or the egress forwarder can't be set up or can't reach the proxy,
@@ -389,6 +391,7 @@ async def container_run(
                     "timeout_seconds": _timeout_budget(limits.timeout),
                     **_adapter_settings(manifest.name, config),
                 },
+                subject_hosts=None if subject_hosts is None else tuple(subject_hosts),
             )
             with track_step(manifest.name, inputs, egress.label) as outcome:
                 run = await _run(cli, flags, manifest, stdin.model_dump_json().encode(), outcome)

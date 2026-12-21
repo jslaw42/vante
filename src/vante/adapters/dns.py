@@ -29,12 +29,12 @@ from vante.adapters.base import (
     AdapterRunError,
     InputEntity,
     RunContext,
-    Scope,
     redact_url,
 )
 from vante.adapters.http import RateLimitedError, SourceClient, SourceError
 from vante.config import DnsSettings
 from vante.schema import (
+    AdapterScope,
     ArtifactRecord,
     ContractRecord,
     EntityRecord,
@@ -84,7 +84,7 @@ class DnsAdapter:
         version=__version__,
         accepts=frozenset({EntityType.DOMAIN}),
         produces=frozenset({EntityType.DOMAIN, EntityType.IP}),
-        scope=Scope.PASSIVE,
+        scope=AdapterScope.PASSIVE,
         batch=True,
         timeout=timedelta(minutes=2),
         proxy=True,
