@@ -722,6 +722,41 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
     assert "/budget is not implemented yet" not in out
 
 
+async def test_find_searches_the_transcript_until_esc(tmp_path: Path) -> None:
+    project = await setup_project(tmp_path)
+    console, buf = capture_console()
+    output = PanelOutput()
+    pipe = Script()
+    task = asyncio.create_task(
+        run_session(
+            project,
+            "acme",
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            transport=dns_transport(),
+            driver=pipe.drive(output, console),
+        )
+    )
+    try:
+        async with asyncio.timeout(10):
+            pipe.send_text("/help\n/find SHOW AVAILABLE\n")
+            await output.showing("match 1 of 1")
+            assert "find: SHOW AVAILABLE" in output.current
+            # Esc returns to the input, and the next line is a command again.
+            pipe.send_text("\x1b/find don't\n")
+            await output.showing("no matches")
+            assert "Invalid command syntax" not in buf.getvalue()
+            pipe.send_text("\x1b")
+            await output.showing("? for shortcuts")
+    finally:
+        pipe.send_text("/quit\n")
+        await asyncio.wait_for(task, 10)
+    out = buf.getvalue()
+    assert "/find <text>" in out
+    # The search leaves no entry of its own to match the next one.
+    assert "/find" not in out.replace("/find <text>", "")
+
+
 @pytest.mark.parametrize("confirm", ["y\n", "\x04"], ids=["yes", "ctrl-d"])
 async def test_quit_and_ctrl_d_with_running_job_ask_first_and_cancel_on_confirm(
     tmp_path: Path,
@@ -843,6 +878,8 @@ def test_session_completer_completes_commands_arguments_and_vante_ids() -> None:
     assert texts("/reject c1 wrong ") == []
     assert texts("/claims r") == ["rejected"]
     assert texts("tell me about @e") == ["e1", "e2"]
+    assert texts("/fi") == ["/find"]
+    assert texts("/find e") == []
 
 
 def test_chat_text_completes_entities_after_at_and_leads_after_dollar() -> None:

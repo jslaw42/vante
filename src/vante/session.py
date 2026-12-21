@@ -215,6 +215,11 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
         "/status",
         "Show investigation status, models, specialists, leads, usage and proposed claims",
     ),
+    (
+        "/find",
+        "/find <text>",
+        "Search the transcript (also ctrl+f); ↑/↓ step through matches, esc returns",
+    ),
     ("/help", "/help", "Show available commands"),
     ("/quit", "/quit", "Exit the session (asks before cancelling running jobs)"),
 )
@@ -561,6 +566,7 @@ class Session:
             "/reject": self._cmd_reject,
             "/status": self._cmd_status,
             "/usage": self._cmd_usage,
+            "/find": self._cmd_find,
             "/help": self._cmd_help,
             "/quit": self._cmd_quit,
         }
@@ -1026,10 +1032,10 @@ class Session:
     async def dispatch_command(self, line: str) -> bool:
         """Dispatch a slash command. Returns `False` when the session should exit."""
         try:
-            # Rejection reasons are free text. Preserve punctuation and internal
-            # whitespace so the audit log can redact the original input.
+            # Rejection reasons and search text are free text. Preserve punctuation and
+            # internal whitespace, so the audit log can redact the original reason.
             parts = line.split(maxsplit=1)
-            if not parts or parts[0].lower() != "/reject":
+            if not parts or parts[0].lower() not in ("/reject", "/find"):
                 parts = shlex.split(line)
         except ValueError as error:
             self.echo(f"Invalid command syntax: {error}", style="red")
@@ -1911,6 +1917,12 @@ class Session:
         if total.partial:
             self.echo(PARTIAL_NOTE, style="dim")
 
+    async def _cmd_find(self, args: list[str]) -> bool:
+        """Search the transcript until Esc; a question from a background job ends the search."""
+        async with self._terminal:
+            await self._panel.find(args[0] if args else "")
+        return True
+
     async def _cmd_help(self, args: list[str]) -> bool:
         if args:
             self.echo("Usage: /help", style="red")
@@ -2041,7 +2053,8 @@ class Session:
                     continue
                 if line is None:
                     continue
-                if line.strip().startswith("/"):
+                # A search leaves no entry, so the next one doesn't find it.
+                if line.strip().startswith("/") and line.split()[0].lower() != "/find":
                     # The panel erases the input, so keep the analyst's line in the transcript.
                     self.transcript.analyst_message(Text(_redact(line.strip())), command=True)
                 try:

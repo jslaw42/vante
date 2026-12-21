@@ -9,6 +9,7 @@ from typing import override
 
 from prompt_toolkit.buffer import Buffer, CompletionState
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
+from prompt_toolkit.document import Document
 from prompt_toolkit.history import History
 from rich.cells import chop_cells
 from rich.text import Text
@@ -20,17 +21,18 @@ from textual.screen import Screen
 from textual.widgets import Static
 
 from vante.progress import JobProgress
-from vante.transcript import TranscriptView
+from vante.transcript import TranscriptSearch, TranscriptView
 
 _FOOTER_ROWS = 2
 # Keeps the summary column steady while Tab scrolls, without one long entry pushing it away.
 _COMPLETION_WIDTH = 24
 
 _SHORTCUTS = (
-    "/ for commands · @ for entities · $ for leads · ctrl+j to toggle jobs\n"
-    "tab to complete · ↑/↓ for history · ctrl+c to clear input · ctrl+d to quit\n"
-    "esc or ctrl+c to discard chat · option-drag or shift-drag to select text"
+    "/ for commands · @ for entities · $ for leads · option/shift-drag to select\n"
+    "tab to complete · ↑/↓ for history · ctrl+j to toggle jobs · ctrl+d to quit\n"
+    "ctrl+c to clear input · esc or ctrl+c to discard chat · ctrl+f to find"
 )
+_SEARCH_HINTS = "↑ or enter for previous · ↓ for next · esc to end search"
 
 
 def _empty_slot() -> str:
@@ -132,6 +134,8 @@ class SessionApp(App[None], inherit_bindings=False):
         self._queued = queued
         self._editor = Buffer(history=history, completer=completer, multiline=False)
         self._answer = Buffer(multiline=False)
+        self._query = Buffer(multiline=False)
+        self._search: TranscriptSearch | None = None
         self.transcript = TranscriptView()
         self._keys: asyncio.Queue[events.Key | events.Paste | None] = asyncio.Queue()
         self._slots = {
@@ -166,7 +170,15 @@ class SessionApp(App[None], inherit_bindings=False):
         self._unsubscribe()
 
     def on_resize(self) -> None:
+        if self._search is not None:
+            # Entries rewrap on the next layout, so count matches after it.
+            self.call_after_refresh(self._relayout_search)
         self.redraw()
+
+    def _relayout_search(self) -> None:
+        if self._search is not None:
+            self._search.relayout()
+            self.redraw()
 
     def on_transcript_view_unseen(self) -> None:
         self.redraw()
@@ -236,15 +248,19 @@ class SessionApp(App[None], inherit_bindings=False):
         return self.size.height < 8
 
     def _input_line(self) -> Text:
-        buf = self._answer if self._question else self._editor
-        line = Text(self._question) if self._question else Text("❯ ", "bold cyan")
+        if self._search is not None:
+            buf, line = self._query, Text("find: ", "bold cyan")
+        elif self._question:
+            buf, line = self._answer, Text(self._question)
+        else:
+            buf, line = self._editor, Text("❯ ", "bold cyan")
         cursor = len(line) + buf.cursor_position
         line.append(buf.text + " ")
         line.stylize("reverse", cursor, cursor + 1)
         # Keep the cursor in view even when a paste exceeds half the screen.
         width = max(1, self.size.width)
         height = max(1, self.size.height // 2 - (0 if self._compact else 2))
-        if not self._question and line.cell_len > width * height:
+        if buf is self._editor and line.cell_len > width * height:
             rows = chop_cells(line.plain, width)
             cursor_row = len(chop_cells(line.plain[: cursor + 1], width)) - 1
             first = max(0, cursor_row - height + 1)
@@ -253,13 +269,16 @@ class SessionApp(App[None], inherit_bindings=False):
         return line
 
     def _hints(self) -> Text:
+        if self._search is not None:
+            text = f"{self._search.status()}\n{_SEARCH_HINTS}"
+            return Text(text, no_wrap=True, overflow="crop", style="dim")
         if self._showing_shortcuts:
             return Text(_SHORTCUTS, style="dim")
         return Text(self._footer(), no_wrap=True, overflow="crop", style="dim")
 
     def _completions(self, input_line: Text) -> Text:
         """Up to eight matches, never more than fit between the top and a wrapped input."""
-        if self._question or not self._editor.text:
+        if self._question or self._search is not None or not self._editor.text:
             return Text()
         state = self._editor.complete_state
         matches = self._matches() if state is None else state.completions
@@ -325,6 +344,43 @@ class SessionApp(App[None], inherit_bindings=False):
         if line is not None and line.strip():
             self.transcript.follow()
         return line
+
+    async def find(self, query: str) -> None:
+        """Search the transcript for `query` until the analyst presses Esc."""
+        self._input_shown = self._reading = True
+        try:
+            await self._find(query)
+        finally:
+            self._reading = False
+
+    async def _find(self, query: str) -> bool:
+        """Search until Esc or Ctrl-C. Returns `False` when a question paused the input."""
+        search = self._search = TranscriptSearch(self.transcript)
+        self._query.reset(Document(query))
+        search.find(query)
+        try:
+            while True:
+                self.redraw()
+                event = await self._keys.get()
+                if event is None:
+                    return False
+                if isinstance(event, events.Paste):
+                    self._query.insert_text(event.text.replace("\r", "").replace("\n", " "))
+                elif event.key in ("escape", "ctrl+c"):
+                    return True
+                elif event.key in ("up", "enter"):
+                    search.step(-1)
+                elif event.key == "down":
+                    search.step(1)
+                else:
+                    self._edit(self._query, event)
+                if self._query.text != search.query:
+                    search.find(self._query.text)
+        finally:
+            search.end()
+            self._search = None
+            self._showing_shortcuts = False
+            self.redraw()
 
     async def ask(self, question: str, *, default: bool, drop_typeahead: bool = False) -> bool:
         self._question = question
@@ -392,38 +448,45 @@ class SessionApp(App[None], inherit_bindings=False):
                     buf.complete_next()
                 else:
                     buf.complete_previous()
-            elif key == "ctrl+w":
-                buf.delete_before_cursor(
-                    -(buf.document.find_start_of_previous_word(WORD=True) or 0)
-                )
-            elif key == "ctrl+t":
-                buf.swap_characters_before_cursor()
-            elif key == "ctrl+left":
-                buf.cursor_position += buf.document.find_previous_word_beginning() or 0
-            elif key == "ctrl+right":
-                buf.cursor_position += buf.document.find_next_word_ending() or 0
+            elif key == "ctrl+f" and buf is self._editor:
+                if not await self._find(""):
+                    return None
             elif key == "up":
                 buf.history_backward()
             elif key == "down":
                 buf.history_forward()
-            elif key in ("home", "ctrl+a"):
-                buf.cursor_position = 0
-            elif key in ("end", "ctrl+e"):
-                buf.cursor_position = len(buf.text)
-            elif key in ("left", "ctrl+b"):
-                buf.cursor_left()
-            elif key in ("right", "ctrl+f"):
-                buf.cursor_right()
-            elif key in ("delete", "ctrl+d"):
-                buf.delete()
-            elif key == "backspace":
-                buf.delete_before_cursor()
-            elif key == "ctrl+u":
-                buf.delete_before_cursor(buf.cursor_position)
-            elif key == "ctrl+k":
-                buf.delete(len(buf.text))
-            elif event.is_printable and event.character is not None:
-                buf.insert_text(event.character)
+            else:
+                self._edit(buf, event)
+
+    def _edit(self, buf: Buffer, event: events.Key) -> None:
+        """Apply one line-editing key shared by the input, answers and the search query."""
+        key = event.key
+        if key == "ctrl+w":
+            buf.delete_before_cursor(-(buf.document.find_start_of_previous_word(WORD=True) or 0))
+        elif key == "ctrl+t":
+            buf.swap_characters_before_cursor()
+        elif key == "ctrl+left":
+            buf.cursor_position += buf.document.find_previous_word_beginning() or 0
+        elif key == "ctrl+right":
+            buf.cursor_position += buf.document.find_next_word_ending() or 0
+        elif key in ("home", "ctrl+a"):
+            buf.cursor_position = 0
+        elif key in ("end", "ctrl+e"):
+            buf.cursor_position = len(buf.text)
+        elif key in ("left", "ctrl+b"):
+            buf.cursor_left()
+        elif key in ("right", "ctrl+f"):
+            buf.cursor_right()
+        elif key in ("delete", "ctrl+d"):
+            buf.delete()
+        elif key == "backspace":
+            buf.delete_before_cursor()
+        elif key == "ctrl+u":
+            buf.delete_before_cursor(buf.cursor_position)
+        elif key == "ctrl+k":
+            buf.delete(len(buf.text))
+        elif event.is_printable and event.character is not None:
+            buf.insert_text(event.character)
 
 
 type SessionDriver = Callable[[SessionApp, Callable[[], Awaitable[None]]], Awaitable[None]]
