@@ -145,13 +145,14 @@ class SessionApp(App[None], inherit_bindings=False):
         self._thoughts: dict[str, str] = {}
         # The job in the agent view, or `None` while the lead agent's transcript shows.
         self._opened: Job | None = None
+        self._opened_position = 0
         self._proposed = 0
         self._reading = False
         self._showing_shortcuts = False
 
         def footer() -> str:
             jobs = progress.jobs()
-            running = sum(job.started_at is not None for job in jobs)
+            running = sum(job.state == "running" for job in jobs)
             queued = len(jobs) - running
             proposed = self._proposed
             noun = "lead" if proposed == 1 else "leads"
@@ -242,34 +243,35 @@ class SessionApp(App[None], inherit_bindings=False):
         lines = self._thoughts.get("lead", "").splitlines()[-3:]
         return "\n".join([row for line in lines for row in chop_cells(line, width)][-3:])
 
-    def _tabs(self) -> list[Job]:
-        """The jobs with a tab, which also brings the open one up to date.
+    def _refresh_tabs(self) -> list[Job]:
+        """Bring the open job up to date and return the jobs with a tab.
 
         A finished job stays open after the lead agent reported on it, until the analyst leaves
         it. One that ended early goes back to the lead agent.
         """
-        jobs = list(self._progress.recent())
+        jobs = list(self._progress.tracked())
         if self._opened is not None:
             current = next((j for j in jobs if j.lead_id == self._opened.lead_id), None)
             if current is not None:
                 self._opened = current
+                self._opened_position = jobs.index(current)
             elif self._opened.finished_at is not None:
-                jobs.insert(0, self._opened)
+                jobs.insert(self._opened_position, self._opened)
             else:
                 self._opened = None
         return jobs
 
     def _switch_agent(self, step: int) -> None:
-        tabs = [None, *self._tabs()]
+        tabs = [None, *self._refresh_tabs()]
         self._opened = tabs[(tabs.index(self._opened) + step) % len(tabs)]
 
     def _draw_agents(self) -> None:
-        jobs = self._tabs()
+        jobs = self._refresh_tabs()
         opened = self._opened
         strip = tab_strip(
             jobs if self._input_shown else [],
             None if opened is None else opened.lead_id,
-            lead_busy=bool(self._status()),
+            lead_agent_busy=bool(self._status()),
             width=self.size.width,
         )
         self._show("agents", strip)
@@ -277,7 +279,7 @@ class SessionApp(App[None], inherit_bindings=False):
         self._agent_view.show(opened, thought)
 
     def _spin(self) -> None:
-        if any(job.started_at is not None for job in self._progress.jobs()):
+        if any(job.state == "running" for job in self._progress.jobs()):
             self._draw_agents()
 
     def redraw(self) -> None:

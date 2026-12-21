@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from typing import Literal
 
 from vante.adapters.base import InputEntity
 from vante.redaction import process_redactor
@@ -23,6 +24,9 @@ from vante.schema import VanteId
 from vante.store import AdapterRun, Lead, Store, StoredEntity
 
 _log = logging.getLogger(__name__)
+
+
+type JobState = Literal["queued", "running", "done", "failed"]
 
 
 @dataclass(frozen=True)
@@ -60,6 +64,12 @@ class Job:
     proposals: int = 0
     claims: int = 0
 
+    @property
+    def state(self) -> JobState:
+        if self.finished_at is not None:
+            return "done" if self.error is None else "failed"
+        return "queued" if self.started_at is None else "running"
+
 
 @dataclass
 class StepOutcome:
@@ -73,9 +83,9 @@ class JobProgress:
     """The jobs of one lead dispatcher, as immutable snapshots.
 
     A job is queued from the dispatcher's `start` until its lead is `running`. Once the lead
-    is finished, `jobs()` drops it and `recent()` keeps it until the lead agent has reported
+    is finished, `jobs()` drops it and `tracked()` keeps it until the lead agent has reported
     on it. A job that ends early leaves both. Listeners are called with no arguments after
-    every change and read `jobs()` or `recent()`. A failing listener is logged and never
+    every change and read `jobs()` or `tracked()`. A failing listener is logged and never
     affects the job.
     """
 
@@ -87,7 +97,7 @@ class JobProgress:
         """Every queued or running job, in the order the dispatcher started them."""
         return tuple(job for job in self._jobs.values() if job.finished_at is None)
 
-    def recent(self) -> tuple[Job, ...]:
+    def tracked(self) -> tuple[Job, ...]:
         """`jobs()` and the finished jobs awaiting the lead agent's report, in the same order."""
         return tuple(self._jobs.values())
 
@@ -113,7 +123,7 @@ class JobProgress:
     def describe(self, lead: Lead, subjects: Sequence[StoredEntity]) -> None:
         """Tell what the queued job of `lead` will do, unless it started or ended meanwhile."""
         job = self.job(lead.id)
-        if job is not None and job.started_at is None:
+        if job is not None and job.state == "queued":
             self._update(
                 replace(
                     job,
@@ -124,7 +134,7 @@ class JobProgress:
             )
 
     def finish(self, lead: Lead, *, proposals: int = 0, claims: int = 0) -> None:
-        """Keep the job of the done or failed `lead` in `recent()`, with what it led to."""
+        """Keep the job of the done or failed `lead` in `tracked()`, with what it led to."""
         job = self.job(lead.id)
         if job is not None:
             error = None if lead.error is None else process_redactor().redact_text(lead.error)
@@ -138,9 +148,15 @@ class JobProgress:
                 )
             )
 
-    def reported(self, lead_ids: Sequence[VanteId]) -> None:
-        """Drop the finished jobs of `lead_ids`, which the lead agent has reported on."""
-        done = [i for i in lead_ids if i in self._jobs and self.job(i) is None]
+    def finished(self, lead_ids: Sequence[VanteId]) -> tuple[Job, ...]:
+        """The finished jobs of `lead_ids`, to pass to `reported` once their report is out."""
+        jobs = (self._jobs.get(lead_id) for lead_id in lead_ids)
+        return tuple(job for job in jobs if job is not None and job.finished_at is not None)
+
+    def reported(self, jobs: Sequence[Job]) -> None:
+        """Drop the finished `jobs`, which the lead agent has reported on, but not a later
+        attempt at the same lead."""
+        done = [job.lead_id for job in jobs if self._jobs.get(job.lead_id) == job]
         for lead_id in done:
             del self._jobs[lead_id]
         if done:

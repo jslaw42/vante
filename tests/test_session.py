@@ -1857,6 +1857,47 @@ async def test_auto_approved_lead_asks_before_pulling_and_runs_without_recording
     )
 
 
+async def test_questions_that_arrive_together_each_wait_for_their_own_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_model(monkeypatch, lambda *_: ScriptedChatModel(script=[]))
+    project = await setup_project(tmp_path)
+    pipe = Script()
+    output = PanelOutput()
+    answers: list[bool] = []
+
+    async def start(session: Any, text: str) -> None:
+        answers.extend(
+            await asyncio.gather(
+                session._ask("First? [Y/n] ", default=True),
+                session._ask("Second? [Y/n] ", default=True),
+            )
+        )
+
+    task = asyncio.create_task(
+        run_session(
+            project,
+            "acme",
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            driver=pipe.drive(output, capture_console()[0]),
+            on_chat=start,
+        )
+    )
+    pipe.send_text("start\n")
+    async with asyncio.timeout(5):
+        for question in ("First?", "Second?"):
+            await output.drawn(question)
+            await output.showing(question)
+            pipe.send_text("y\n")
+        while not answers:
+            await asyncio.sleep(0.01)
+        pipe.send_text("/quit\n")
+        await task
+
+    assert answers == [True, True]
+
+
 @pytest.mark.parametrize("during_render", [False, True])
 async def test_extra_enter_after_quit_confirmation_cannot_consent_to_pull(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during_render: bool

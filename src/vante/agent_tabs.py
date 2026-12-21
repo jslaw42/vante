@@ -31,28 +31,28 @@ def _spinner() -> _Mark:
 
 
 def _mark(job: Job) -> _Mark:
-    if job.started_at is None and job.finished_at is None:
-        return "○", _GRAY
-    if job.finished_at is None:
+    if job.state == "running":
         return _spinner()
-    return ("✓", "green") if job.error is None else ("✗", "red")
+    return {"queued": ("○", _GRAY), "done": ("✓", "green"), "failed": ("✗", "red")}[job.state]
 
 
-def tab_strip(jobs: Sequence[Job], opened: VanteId | None, *, lead_busy: bool, width: int) -> Text:
+def tab_strip(
+    jobs: Sequence[Job], opened: VanteId | None, *, lead_agent_busy: bool, width: int
+) -> Text:
     """One line with a tab for the lead agent and one per job; `opened` is highlighted.
 
     Tabs name the specialists when they all fit in `width`, and only the lead IDs otherwise.
-    If even those don't fit, the line shows the tabs around the open one.
+    If even those don't fit, the line shows the tabs around the open one, with `…` for the rest.
     """
     if not jobs:
         return Text()
-    lead_mark = ("✻", _LIVE) if lead_busy else ("·", _GRAY)
-    lead_tab = _tab(lead_mark, "lead agent", opened=opened is None)
+    agent_mark = ("✻", _LIVE) if lead_agent_busy else ("·", _GRAY)
+    agent_tab = _tab(agent_mark, "lead agent", opened=opened is None)
 
     def tabs(*, names: bool) -> list[Text]:
         labels = [f"{j.lead_id} {j.specialist}".rstrip() if names else str(j.lead_id) for j in jobs]
         return [
-            lead_tab,
+            agent_tab,
             *(
                 _tab(_mark(job), label, opened=job.lead_id == opened)
                 for job, label in zip(jobs, labels, strict=True)
@@ -65,10 +65,14 @@ def tab_strip(jobs: Sequence[Job], opened: VanteId | None, *, lead_busy: bool, w
     short = tabs(names=False)
     position = next((i for i, job in enumerate(jobs, 1) if job.lead_id == opened), 0)
     first = 0
-    while first < position and sum(tab.cell_len for tab in short[first : position + 1]) > width:
+    # One cell stays free for the `…` after the open tab.
+    while first < position and sum(tab.cell_len for tab in short[first : position + 1]) >= width:
         first += 1
     row = Text(no_wrap=True).join(short[first:])
-    row.truncate(width)
+    if first:
+        # In place of the first tab's padding.
+        row = Text.assemble(("…", _GRAY), row[1:], no_wrap=True)
+    row.truncate(width, overflow="ellipsis")
     return row
 
 
@@ -97,18 +101,15 @@ class AgentView(FollowingScroll, can_focus=False):
         self.display = job is not None
         opened = None if job is None else job.lead_id
         if job is not None:
-            self._content.update(_job_detail(job, thought, datetime.now(UTC)))
+            self._content.update(_agent_view(job, thought, datetime.now(UTC)))
             if opened != self._lead_id:
                 self.anchor()
         self._lead_id = opened
 
 
-def _job_detail(job: Job, thought: str, now: datetime) -> RenderableType:
+def _agent_view(job: Job, thought: str, now: datetime) -> RenderableType:
     head = Text.assemble(_mark(job), (f" {job.lead_id} {job.specialist}", "bold"))
-    if job.finished_at is not None:
-        state = "done" if job.error is None else "failed"
-    else:
-        state = "queued" if job.started_at is None else "running"
+    state: str = job.state
     if job.started_at is not None:
         state += f" · {format_elapsed(job.started_at, job.finished_at or now)}"
     head.append(f" · {state}", _GRAY)
@@ -120,8 +121,8 @@ def _job_detail(job: Job, thought: str, now: datetime) -> RenderableType:
     if job.rationale:
         about.add_row("Rationale", Text(one_line(job.rationale)))
     parts: list[RenderableType] = [head, Text(), _indented(about)]
-    if job.started_at is None:
-        parts += [Text(), _indented(Text("Waiting for a free slot.", _GRAY))]
+    if job.state == "queued":
+        parts += [Text(), _indented(Text("Not started yet.", _GRAY))]
     if job.steps:
         parts += [Text(), *(_indented(_step(step, now)) for step in _shown(job.steps))]
     if job.finished_at is not None:

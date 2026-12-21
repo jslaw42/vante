@@ -133,8 +133,10 @@ async def test_narrow_tabs_drop_names_and_keep_the_open_one_in_view() -> None:
         assert "infra-mapper" not in tabs(app)
         assert "l1 " in tabs(app)
         assert "l12" not in tabs(app)
+        assert tabs(app).endswith("…")
 
         await pilot.press("left")
+        assert tabs(app).startswith("…")
         assert "l12" in tabs(app)
         assert len(tabs(app)) <= 40
 
@@ -228,13 +230,27 @@ async def test_finished_agent_stays_open_until_the_analyst_leaves_it() -> None:
         await pilot.pause()
         assert "Done · 2 proposals · 1 claim" in view(app)
 
-        progress.reported((MAPPER.id,))
+        progress.reported(progress.finished((MAPPER.id,)))
         await pilot.pause()
         assert "Done · 2 proposals · 1 claim" in view(app)
         assert "l3" in tabs(app)
 
         await pilot.press("escape")
         assert (view(app), tabs(app)) == ("", "")
+
+
+async def test_kept_agent_stays_in_its_place_among_the_tabs() -> None:
+    progress = JobProgress()
+    app = panel(progress)
+    async with reading(app) as pilot:
+        with running(progress, PROFILER), running(progress, MAPPER):
+            await pilot.press("right", "right")
+            assert "l3 infra-mapper" in view(app)
+            progress.finish(done(MAPPER))
+            await pilot.pause()
+            progress.reported(progress.finished((MAPPER.id,)))
+            await pilot.pause()
+            assert tabs(app).index("l4") < tabs(app).index("l3")
 
 
 async def test_failed_agent_shows_why() -> None:

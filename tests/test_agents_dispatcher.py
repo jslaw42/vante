@@ -213,7 +213,7 @@ async def test_dispatcher_reports_each_step_of_a_job_to_subscribers(
         )
         finished = await dispatcher.run_lead(lead.id)
         unsubscribe()
-        (recent,) = dispatcher.progress.recent()
+        (recent,) = dispatcher.progress.tracked()
 
     assert snapshots[0][0].started_at is None
     assert snapshots[-1] == ()
@@ -279,6 +279,45 @@ async def test_dispatcher_describes_a_job_waiting_for_a_free_slot(
             assert job.rationale == "look again"
             release.set()
             await dispatcher.drain()
+
+
+async def test_dispatcher_starts_jobs_in_order_however_long_describing_them_takes(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (project / "vante.toml").write_text("[concurrency]\nspecialists = 1\n", encoding="utf-8")
+    install_model(
+        monkeypatch,
+        lambda *_: ScriptedChatModel(
+            script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
+        ),
+    )
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        async with store.write() as tx:
+            evidence = await tx.record_evidence(AnalystInput("acme", "hosts"))
+            hosts = [
+                await tx.upsert_entity(
+                    Entity(type=EntityType.DOMAIN, value=f"h{n}.example.com"), evidence=evidence
+                )
+                for n in range(30)
+            ]
+        first = await create_approved_lead(store, subjects=[host.id for host in hosts])
+        second = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=FakeContainerCli(stdout=FOUND_WWW),
+            transport=dns_transport(),
+        )
+        dispatcher.start(first.id)
+        dispatcher.start(second.id)
+        finished = await asyncio.wait_for(dispatcher.drain(), 5)
+
+    started = [result.lead.started_at for result in finished]
+    assert started[0] is not None
+    assert started[1] is not None
+    assert started[0] < started[1]
 
 
 async def test_dispatcher_refuses_non_approved_lead(project: Path) -> None:

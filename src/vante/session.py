@@ -95,7 +95,7 @@ from vante.container_runner import ContainerCli, DockerCli
 from vante.export import format_timestamp
 from vante.lead_scope import lead_scope
 from vante.panel import SessionApp, SessionDriver, run_app
-from vante.progress import job_detail
+from vante.progress import Job, job_detail
 from vante.project import (
     INVESTIGATIONS_DIR,
     ProjectError,
@@ -549,6 +549,7 @@ class Session:
         self.transcript = transcript
         self._terminal = asyncio.Lock()
         self._questions = 0
+        self._reporting_jobs: tuple[Job, ...] = ()
         self._panel = panel
         self._completer = completer
         self._on_chat = on_chat
@@ -858,12 +859,13 @@ class Session:
             self._notice(f"{prefix}✻ Thought for {seconds}s")
 
     def _reporting(self, ids: tuple[VanteId, ...]) -> None:
+        self._reporting_jobs = self.dispatcher.progress.finished(ids)
         self._begin("Reporting on " + ", ".join(map(str, ids)))
 
     def _show_report(self, report: ReportTurnResult) -> None:
         self.transcript.reply_block(reply_markdown(_redact(report.summary)), first=True)
         self._show_proposals(report.proposed_leads)
-        self.dispatcher.progress.reported(report.delivered_leads)
+        self.dispatcher.progress.reported(self._reporting_jobs)
         self._completed()
         if self._chat is not None:
             self._begin("Thinking", interruptible=True)
@@ -1991,7 +1993,9 @@ class Session:
         """Hold the bottom panel for a question, pausing the input if it is being read."""
         self._questions += 1
         try:
-            self._panel.pause()
+            # Once is enough: a second pause would answer the first question.
+            if self._questions == 1:
+                self._panel.pause()
             async with self._terminal:
                 yield
         finally:
@@ -2009,6 +2013,8 @@ class Session:
                 if not self._questions:
                     yield
                     return
+            # A cancelled question may still have to leave.
+            await asyncio.sleep(0)
 
     async def _ask(self, question: str, *, default: bool, drop_typeahead: bool = False) -> bool:
         """Ask a yes/no question once any streamed reply has finished; Ctrl-D answers no."""

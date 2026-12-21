@@ -63,24 +63,30 @@ def test_finished_job_stays_recent_until_the_lead_agent_reported_on_it() -> None
 
     assert progress.jobs() == ()
     assert progress.job(L12) is None
-    (job,) = progress.recent()
+    (job,) = progress.tracked()
     assert (job.finished_at, job.error, job.proposals, job.claims) == (START, None, 2, 1)
     assert [step.name for step in job.steps] == ["dns_lookup"]
 
-    progress.reported((L12,))
-    assert progress.recent() == ()
+    progress.reported(progress.finished((L12,)))
+    assert progress.tracked() == ()
 
 
 def test_report_on_an_earlier_attempt_keeps_the_retried_job() -> None:
     progress = JobProgress()
     progress.queue(L12)
     progress.finish(replace(DONE, state=LeadState.FAILED, error="no adapters"))
-    assert progress.recent()[0].error == "no adapters"
+    assert progress.tracked()[0].error == "no adapters"
+
+    reported = progress.finished((L12,))
 
     progress.queue(L12)
-    progress.reported((L12,))
-
+    progress.reported(reported)
     assert [job.lead_id for job in progress.jobs()] == [L12]
+
+    later = START + timedelta(minutes=1)
+    progress.finish(replace(DONE, state=LeadState.FAILED, finished_at=later, error="again"))
+    progress.reported(reported)
+    assert [job.error for job in progress.tracked()] == ["again"]
 
 
 def test_listeners_follow_changes_and_a_broken_one_is_harmless() -> None:
@@ -97,4 +103,4 @@ def test_listeners_follow_changes_and_a_broken_one_is_harmless() -> None:
     progress.remove(L12)
 
     assert seen == [1]
-    assert progress.recent() == ()
+    assert progress.tracked() == ()

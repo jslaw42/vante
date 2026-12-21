@@ -265,7 +265,14 @@ class LeadDispatcher:
             _log.debug("Couldn't describe the queued job of %s", lead_id, exc_info=True)
 
     async def _run_one(self, lead_id: VanteId) -> FinishedLead:
-        await self._describe(lead_id)
+        # Separately, so reading the store never costs the job its place in the queue.
+        describing = asyncio.create_task(self._describe(lead_id))
+        try:
+            return await self._run_in_turn(lead_id)
+        finally:
+            describing.cancel()
+
+    async def _run_in_turn(self, lead_id: VanteId) -> FinishedLead:
         async with self._specialist_semaphore:
             try:
                 lead = await self._store.get_lead(lead_id)
