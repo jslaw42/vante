@@ -13,7 +13,7 @@ from pathlib import Path
 from pydantic import AliasPath, BaseModel, Field, JsonValue
 
 from vante import __version__
-from vante.adapters.base import AdapterManifest, RunContext, Scope
+from vante.adapters.base import AdapterManifest, AdapterScope, RunContext
 from vante.adapters.http import RequestPace, SourceClient, SourceError
 from vante.config import GleifSettings
 from vante.schema import (
@@ -120,7 +120,7 @@ class GleifAdapter:
         version=__version__,
         accepts=frozenset({EntityType.ORGANIZATION}),
         produces=frozenset({EntityType.ORGANIZATION}),
-        scope=Scope.PASSIVE,
+        scope=AdapterScope.PASSIVE,
         # One subject a run bounds its requests: a search and two parent reads for each of at
         # most 20 matches. At 60 a minute, each waiting at most 90 s to be retried
         # (`vante.adapters.http`), 41 requests take under 65 minutes.
