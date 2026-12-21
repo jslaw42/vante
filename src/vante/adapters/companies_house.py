@@ -12,7 +12,7 @@ from pathlib import Path
 from pydantic import AliasPath, BaseModel, Field, JsonValue, ValidationError
 
 from vante import __version__
-from vante.adapters.base import AdapterManifest, AdapterRunError, RunContext, Scope
+from vante.adapters.base import AdapterManifest, AdapterRunError, AdapterScope, RunContext
 from vante.adapters.http import RateLimitedError, SourceClient, SourceError
 from vante.schema import (
     ArtifactRecord,
@@ -65,7 +65,7 @@ class CompaniesHouseAdapter:
         version=__version__,
         accepts=frozenset({EntityType.ORGANIZATION}),
         produces=frozenset({EntityType.ORGANIZATION, EntityType.PERSON}),
-        scope=Scope.PASSIVE,
+        scope=AdapterScope.PASSIVE,
         batch=True,
         timeout=timedelta(hours=2),
         proxy=True,
