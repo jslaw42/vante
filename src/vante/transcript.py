@@ -18,7 +18,9 @@ from rich.text import Text
 from textual.containers import VerticalScroll
 from textual.geometry import Region
 from textual.message import Message
+from textual.reactive import Reactive
 from textual.visual import Visual, VisualType
+from textual.widget import Widget
 from textual.widgets import Static
 
 from vante.redaction import process_redactor
@@ -158,6 +160,14 @@ class TranscriptView(VerticalScroll, can_focus=False):
 
     def on_mount(self) -> None:
         self.anchor()
+
+    @override
+    def set_reactive[T](self, reactive: Reactive[T], value: T) -> None:
+        # Textual scrolls an anchored view that isn't full to a negative offset, which drops the
+        # header to the bottom: https://github.com/Textualize/textual/issues/6652
+        if reactive in (Widget.scroll_y, Widget.scroll_target_y) and cast(float, value) < 0:
+            value = cast(T, 0)
+        super().set_reactive(reactive, value)
 
     def follow(self) -> None:
         """Jump to the newest entry and follow new output again."""

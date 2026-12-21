@@ -487,6 +487,20 @@ async def test_short_terminal_drops_padding() -> None:
         assert await reading is None
 
 
+async def test_short_transcript_starts_at_the_top_of_the_screen() -> None:
+    app = panel()
+    async with app.run_test(size=(50, 20)) as pilot:
+        view = app.transcript
+        view.header(Text("banner\nmodel"))
+        await pilot.pause()
+        assert view.children[0].region.y == 0
+        view.notice(Text("first message"))
+        await pilot.pause()
+        header, message = view.children
+        assert header.region.y == 0
+        assert message.region.y == 2
+
+
 async def test_mouse_wheel_stops_at_header() -> None:
     app = panel()
     async with app.run_test(size=(50, 10)) as pilot:
