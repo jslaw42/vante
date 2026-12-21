@@ -1,4 +1,7 @@
 {
+  "trafilatura": {
+    "25ddf2c883e0d1958ea971d279a7e4f0fd446724ee3db7db19dadabd4a62e484": "trafilatura-example.com.json"
+  },
   "exchanges": [
     {
       "url": "https://web.archive.org/cdx/search/cdx?url=https%3A%2F%2Fexample.com%2F&output=json&fl=timestamp%2Coriginal%2Cmimetype%2Cstatuscode%2Cdigest%2Clength&filter=statuscode%3A200&filter=mimetype%3A%28text%2Fhtml%7Capplication%2Fxhtml%5C%2Bxml%29&limit=-1",

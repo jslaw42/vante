@@ -233,6 +233,7 @@ def test_the_cdx_answer_the_capture_and_its_text_are_kept_as_artifacts(tmp_path:
     assert {path: a.media_type for path, a in artifacts.items()} == {
         "e1-cdx.json": "application/json",
         "e1-capture.html": "text/html",
+        "e1-trafilatura.json": "application/json",
         "e1-text.txt": "text/plain",
         "e2-cdx.json": "application/json",
     }
@@ -241,6 +242,7 @@ def test_the_cdx_answer_the_capture_and_its_text_are_kept_as_artifacts(tmp_path:
     expected = {
         "e1-cdx.json": CDX_FOUND,
         "e1-capture.html": page,
+        "e1-trafilatura.json": TRAFILATURA_OUTPUT,
         "e1-text.txt": text,
         "e2-cdx.json": (FIXTURES / "cdx-missing.json").read_bytes(),
     }
@@ -301,7 +303,11 @@ def test_the_image_smoke_test_replays_into_records_the_committed_schema_accepts(
     smoke = json.loads(SMOKE.read_text())
     stdin = AdapterInput.model_validate(smoke["input"]).model_dump_json()
 
-    printed = output(stdin, tmp_path, ADAPTER_REPLAY=str(FIXTURES / smoke["replay"]))
+    tool = FakeTrafilatura()
+    printed = output(
+        stdin, tmp_path, trafilatura=tool, ADAPTER_REPLAY=str(FIXTURES / smoke["replay"])
+    )
+    assert tool.calls == []
 
     validator = Draft202012Validator(json.loads(SCHEMA.read_text()))
     lines = [json.loads(line) for line in printed.splitlines()]
@@ -425,8 +431,17 @@ def test_a_redirect_to_a_nearby_capture_is_followed_and_its_timestamp_recorded(
     )
 
 
-def test_a_redirect_away_from_the_archive_fails_the_subject(tmp_path: Path) -> None:
-    network = FakeNetwork({**found(), CAPTURE: [status(302, location="https://example.com/")]})
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://example.com/",
+        "/web/20261320040600id_/https://example.com/",
+        "/web/20261220040600id_/https://example.org/",
+        "/web/20261220040600id_/https://example.com/different",
+    ],
+)
+def test_a_redirect_away_from_the_capture_fails_the_subject(tmp_path: Path, location: str) -> None:
+    network = FakeNetwork({**found(), CAPTURE: [status(302, location=location)]})
 
     records = records_of(adapter_input(PAGE), tmp_path, fetch=network)
 
@@ -516,7 +531,7 @@ def test_extract_text_returns_trafilaturas_text_and_title() -> None:
     extracted = wrapper.extract_text(HTML, timeout=5, trafilatura=FakeTrafilatura())
 
     assert extracted == wrapper.ExtractedText(
-        text=json.loads(TRAFILATURA_OUTPUT)["text"], title="Example Domain"
+        text=json.loads(TRAFILATURA_OUTPUT)["text"], title="Example Domain", raw=TRAFILATURA_OUTPUT
     )
 
 
@@ -532,7 +547,7 @@ def test_extract_text_drops_a_blank_title() -> None:
     fake = FakeTrafilatura(b'{"text": "Body", "title": "  "}')
 
     assert wrapper.extract_text(HTML, timeout=5, trafilatura=fake) == wrapper.ExtractedText(
-        text="Body", title=None
+        text="Body", title=None, raw=b'{"text": "Body", "title": "  "}'
     )
 
 
@@ -575,7 +590,7 @@ def test_a_retry_after_date_counts_from_the_answers_date() -> None:
     }
 
     assert wrapper.retry_after(headers) == 30.0
-    assert wrapper.retry_after({"retry-after": headers["retry-after"]}) is None
+    assert wrapper.retry_after({"retry-after": "Sat, 01 Jan 2000 00:00:00 GMT"}) == 0
     assert wrapper.retry_after({"retry-after": "soon"}) is None
 
 

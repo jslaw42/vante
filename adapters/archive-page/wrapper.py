@@ -133,7 +133,7 @@ def run(
     if fetch is None:
         replay = env.get("ADAPTER_REPLAY")
         if replay is not None:
-            fetch = replay_fetch(Path(replay))
+            fetch, trafilatura = replay_tools(Path(replay))
         else:
             proxy = env.get("ADAPTER_PROXY", "")
             fetch = live_fetch(parse_proxy(proxy) if proxy else None)
@@ -260,6 +260,12 @@ class Capture:
     original: str
     """The URL the Internet Archive captured."""
 
+    def __post_init__(self) -> None:
+        try:
+            datetime.strptime(self.timestamp, "%Y%m%d%H%M%S")
+        except ValueError:
+            raise _Failed("invalid capture timestamp") from None
+
     @property
     def raw_url(self) -> str:
         """The capture as it was recorded, without the Wayback Machine's rewriting."""
@@ -323,6 +329,9 @@ class _Reader:
         if extracted is None:
             _note(f"{url}: trafilatura found no text in the capture")
             return _Read(artifacts, _ReadCapture(capture, None))
+        artifacts.append(
+            _Artifact(f"{subject}-trafilatura.json", "application/json", extracted.raw)
+        )
         if extracted.text:
             text = _Artifact(f"{subject}-text.txt", "text/plain", extracted.text.encode())
             artifacts.append(text)
@@ -335,8 +344,14 @@ class _Reader:
         for _ in range(MAX_REDIRECTS + 1):
             response = self._client.get(url)
             if response.status in _REDIRECT_STATUSES and "location" in response.headers:
-                url = urljoin(url, response.headers["location"])
-                capture = _capture_at(url)
+                try:
+                    url = urljoin(url, response.headers["location"])
+                    target = _capture_at(url)
+                except ValueError:
+                    raise _Failed("invalid capture redirect") from None
+                if target.original != capture.original:
+                    raise _Failed("the capture redirected to a different page")
+                capture = target
                 continue
             if response.status != 200:
                 raise _Failed(f"the capture answered HTTP {response.status}")
@@ -378,8 +393,13 @@ def newest_capture(body: bytes) -> Capture | None:
     if not rows:
         return None
     fields, *matches = rows
-    if "timestamp" not in fields or "original" not in fields:
-        raise _Failed("the CDX API's answer has no timestamp or original field")
+    if not all(isinstance(key, str) for key in fields) or not {
+        "timestamp",
+        "original",
+        "statuscode",
+        "mimetype",
+    }.issubset(fields):
+        raise _Failed("missing or invalid CDX fields")
     captures = []
     for row in matches:
         values = dict(zip(fields, row, strict=False))
@@ -390,8 +410,8 @@ def newest_capture(body: bytes) -> Capture | None:
             and _TIMESTAMP.fullmatch(timestamp)
             and isinstance(original, str)
             and _is_web_url(original)
-            and values.get("statuscode", "200") == "200"
-            and values.get("mimetype", HTML_TYPES[0]) in HTML_TYPES
+            and values.get("statuscode") == "200"
+            and values.get("mimetype") in HTML_TYPES
         ):
             captures.append(Capture(timestamp, original))
     return max(captures, key=lambda capture: capture.timestamp, default=None)
@@ -475,6 +495,7 @@ class ExtractedText:
 
     text: str
     title: str | None
+    raw: bytes
 
 
 class ExtractionError(Exception):
@@ -512,7 +533,7 @@ def extract_text(page: bytes, *, timeout: float, trafilatura: Trafilatura) -> Ex
         return None
     if not isinstance(title, str) or not title.strip():
         title = None
-    return ExtractedText(text=text, title=title)
+    return ExtractedText(text=text, title=title, raw=result.stdout)
 
 
 def _exec_trafilatura(
@@ -590,13 +611,20 @@ def retry_after(headers: Mapping[str, str]) -> float | None:
     value = headers.get("retry-after", "").strip()
     if not value:
         return None
-    if value.isdigit():
+    if value.isascii() and value.isdigit():
         return float(value)
     try:
         until = parsedate_to_datetime(value)
-        now = parsedate_to_datetime(headers.get("date", ""))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
+    try:
+        now = parsedate_to_datetime(headers.get("date", ""))
+    except (TypeError, ValueError, OverflowError):
+        now = datetime.now(UTC)
+    if until.tzinfo is None:
+        until = until.replace(tzinfo=UTC)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
     return max(0.0, (until - now).total_seconds())
 
 
@@ -789,8 +817,8 @@ def _receive(sock: socket.socket, size: int) -> bytes:
     return data
 
 
-def replay_fetch(path: Path) -> Fetch:
-    """A `Fetch` answering from recorded exchanges, for golden tests and the smoke test.
+def replay_tools(path: Path) -> tuple[Fetch, Trafilatura]:
+    """Replay HTTP exchanges and trafilatura stdout keyed by the decoded page digest.
 
     The file is JSON, `{"exchanges": [{"url", "status", "headers", "body"}]}`, where `body`
     names a file next to it holding the recorded body as it came over the wire. A URL recorded
@@ -799,6 +827,10 @@ def replay_fetch(path: Path) -> Fetch:
     """
     try:
         recorded = json.loads(path.read_text())
+        outputs = {
+            digest: (path.parent / filename).read_bytes()
+            for digest, filename in recorded["trafilatura"].items()
+        }
         answers: dict[str, deque[Response]] = {}
         for exchange in recorded["exchanges"]:
             body = (path.parent / exchange["body"]).read_bytes() if exchange.get("body") else b""
@@ -815,7 +847,17 @@ def replay_fetch(path: Path) -> Fetch:
             raise WrapperError(f"ADAPTER_REPLAY has no recorded answer for {url}")
         return queue.popleft()
 
-    return fetch
+    def extract(
+        argv: Sequence[str], page: bytes, timeout: float
+    ) -> subprocess.CompletedProcess[bytes]:
+        del timeout
+        try:
+            output = outputs[_sha256(page)]
+        except KeyError:
+            raise WrapperError("no recorded trafilatura output for this capture") from None
+        return subprocess.CompletedProcess(argv, 0, stdout=output)
+
+    return fetch, extract
 
 
 def _note(message: str) -> None:
