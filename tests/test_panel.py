@@ -218,7 +218,7 @@ async def test_completion_overlays_transcript_above_fixed_input(
     prefix: str, key: str, entry: str, summary: str
 ) -> None:
     app = panel(snapshot=CompletionSnapshot(entity_ids=(("e1", "example.org"),)))
-    async with app.run_test() as pilot:
+    async with app.run_test() as pilot, asyncio.timeout(5):
         reading = asyncio.create_task(app.read())
         await pilot.pause()
         editor = app.query_one("#editor")
@@ -249,6 +249,25 @@ async def test_completion_overlays_transcript_above_fixed_input(
         assert_fixed()
         await pilot.press("enter")
         assert await reading == prefix + key + "x"
+
+
+@pytest.mark.parametrize("height", [12, 6])
+async def test_completions_fit_above_a_wrapped_draft(height: int) -> None:
+    entities = tuple((f"e{n}", f"host{n}.example.org") for n in range(1, 10))
+    app = panel(snapshot=CompletionSnapshot(entity_ids=entities))
+    async with app.run_test(size=(20, height)) as pilot, asyncio.timeout(5):
+        reading = asyncio.create_task(app.read())
+        await pilot.press(*"word " * 8, "e")
+        await pilot.pause()
+        editor = app.query_one("#editor")
+        menu = app.query_one("#completions")
+        assert editor.region.height > (1 if height < 8 else 3)
+        assert menu.display
+        assert menu.region.y >= 0
+        assert menu.region.bottom == editor.region.y
+        assert rows(app, "completions").splitlines()[0].strip().startswith("e1")
+        await pilot.press("escape", "ctrl+u", "enter")
+        reading.cancel()
 
 
 async def test_draft_completion_and_consent() -> None:

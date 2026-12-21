@@ -297,9 +297,9 @@ class VanteCompleter(Completer):
 
         if command == "/auto" and arg_index == 0:
             summaries = {
-                AutoApprovePolicy.OFF: "Require manual approval",
-                AutoApprovePolicy.PASSIVE: "Auto-approve passive leads",
-                AutoApprovePolicy.ON: "Auto-approve all leads in scope",
+                AutoApprovePolicy.OFF: "Require review",
+                AutoApprovePolicy.PASSIVE: "Approve passive leads",
+                AutoApprovePolicy.ON: "Approve every permitted lead",
             }
             for policy in AutoApprovePolicy:
                 if policy.value.startswith(word.lower()):

@@ -22,6 +22,10 @@ from textual.widgets import Static
 from vante.progress import JobProgress
 from vante.transcript import TranscriptView
 
+_FOOTER_ROWS = 2
+# Keeps the summary column steady while Tab scrolls, without one long entry pushing it away.
+_COMPLETION_WIDTH = 24
+
 _SHORTCUTS = (
     "/ for commands · tab to complete · ↑/↓ for history · ctrl+j to toggle jobs\n"
     "ctrl+c to clear input · esc or ctrl+c to discard chat · ctrl+d to quit\n"
@@ -217,8 +221,9 @@ class SessionApp(App[None], inherit_bindings=False):
         editor.set_class(bool(self._question), "question")
         editor.set_class(self.no_color, "no-color")
         editor.set_class(self._compact, "compact")
-        self._show("editor", self._input_line() if visible else Text())
-        self._show("completions", self._completions() if visible else Text())
+        line = self._input_line()
+        self._show("editor", line if visible else Text())
+        self._show("completions", self._completions(line) if visible else Text())
         self._slots["footer"].set_class(self._showing_shortcuts, "shortcuts")
         self._show("footer", self._hints() if visible else Text())
 
@@ -255,23 +260,29 @@ class SessionApp(App[None], inherit_bindings=False):
             return Text(_SHORTCUTS, style="dim")
         return Text(self._footer(), no_wrap=True, overflow="crop", style="dim")
 
-    def _completions(self) -> Text:
+    def _completions(self, input_line: Text) -> Text:
+        """Up to eight matches, never more than fit between the top and a wrapped input."""
         if self._question or not self._editor.text:
             return Text()
         state = self._editor.complete_state
         matches = self._matches() if state is None else state.completions
         if not matches:
             return Text()
+        input_rows = len(chop_cells(input_line.plain, max(1, self.size.width)))
+        padding = 0 if self._compact else 2
+        limit = min(8, self.size.height - input_rows - padding - _FOOTER_ROWS)
+        if limit <= 0:
+            return Text()
         selected = 0 if state is None else state.complete_index or 0
-        limit = min(8, max(1, self.size.height - (3 if self._compact else 5)))
         start = max(0, selected + 1 - limit)
-        entries = matches[start : start + limit]
-        width = max(len(m.text) for m in entries)
-        return Text(
-            "\n".join(f"{m.text:<{width}}  {m.display_meta_text}" for m in entries),
-            no_wrap=True,
-            overflow="crop",
-        )
+        width = min(_COMPLETION_WIDTH, max(len(m.text) for m in matches))
+        rows = Text(no_wrap=True, overflow="crop")
+        for m in matches[start : start + limit]:
+            if rows:
+                rows.append("\n")
+            rows.append(f"{m.text:<{width}}  ")
+            rows.append(m.display_meta_text, style="dim")
+        return rows
 
     def add_tokens(self, count: int) -> None:
         """Add LLM tokens used in this session to the footer total."""
