@@ -93,9 +93,11 @@ async def test_with_a_working_docker_every_pinned_adapter_can_run_direct(
     assert isinstance(report, Report)
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
+        "crtsh": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
+        "gleif": Status.OK,
         "holehe": Status.FAILED,  # images.lock pins no image for it
         "subfinder": Status.OK,
     }
@@ -619,9 +621,11 @@ async def test_a_proxy_profile_is_checked_from_the_host_and_through_the_egress_f
     ]
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
+        "crtsh": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
+        "gleif": Status.OK,
         "subfinder": Status.OK,
     }
     assert report.ok
@@ -738,9 +742,11 @@ async def test_a_profile_only_native_adapters_use_only_warns_when_containers_can
     assert check(report.egress, "local").status is Status.WARNING
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
+        "crtsh": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
+        "gleif": Status.OK,
         "subfinder": Status.OK,
     }
     assert report.ok
@@ -758,9 +764,11 @@ async def test_a_missing_forwarder_doesnt_fail_a_profile_no_container_adapter_us
     assert check(report.egress, "local").status is Status.WARNING
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
+        "crtsh": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
+        "gleif": Status.OK,
         "subfinder": Status.OK,
     }
     assert report.ok
@@ -774,7 +782,9 @@ async def test_a_selected_profile_no_adapter_runs_under_only_warns_when_it_doesn
         "subfinder": "direct",
         "dns": "direct",
         "companies-house": "direct",
+        "crtsh": "direct",
     }
+    data["egress"]["adapters"] = {adapter.name: "direct" for adapter in pinned if adapter.network}
 
     report = await diagnose(
         pinned,
@@ -1067,9 +1077,11 @@ async def test_doctor_fails_when_llm_egress_proxy_is_unreachable(
     assert check(report.egress, "corp").status is Status.FAILED
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
+        "crtsh": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
+        "gleif": Status.OK,
         "subfinder": Status.OK,
     }
     assert not report.ok
@@ -1091,9 +1103,11 @@ async def test_doctor_fails_direct_llm_egress_when_https_proxy_env_is_set_even_f
     # Adapters use the `local` profile, which ignores HTTPS_PROXY.
     assert statuses(report.adapters) == {
         "companies-house": Status.OK,
+        "crtsh": Status.OK,
         "dns": Status.OK,
         "email-domain": Status.OK,
         "web-search": Status.WARNING,
+        "gleif": Status.OK,
         "subfinder": Status.OK,
     }
     assert not report.ok

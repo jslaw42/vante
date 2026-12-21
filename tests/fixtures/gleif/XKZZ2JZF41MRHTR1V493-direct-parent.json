@@ -1,0 +1,142 @@
+{
+  "meta": {
+    "goldenCopy": {
+      "publishDate": "2026-12-21T00:00:00Z"
+    }
+  },
+  "data": {
+    "type": "lei-records",
+    "id": "549300PARXCQ0E6Q1E33",
+    "attributes": {
+      "lei": "549300PARXCQ0E6Q1E33",
+      "entity": {
+        "legalName": {
+          "name": "CITIGROUP GLOBAL MARKETS HOLDINGS BAHAMAS LIMITED",
+          "language": "en"
+        },
+        "otherNames": [],
+        "transliteratedOtherNames": [],
+        "legalAddress": {
+          "language": "en",
+          "addressLines": [
+            "OCEAN CENTRE, MONTAGU FORESHORE EAST BAY STREET N",
+            "P. O. BOX SS-19084"
+          ],
+          "addressNumber": null,
+          "addressNumberWithinBuilding": null,
+          "mailRouting": "c/o H & J CORPORATE SERVICES LTD.",
+          "city": "NASSAU",
+          "region": "BS-NP",
+          "country": "BS",
+          "postalCode": null
+        },
+        "headquartersAddress": {
+          "language": "en",
+          "addressLines": [
+            "OCEAN CENTRE, MONTAGU FORESHORE EAST BAY STREET N",
+            "P. O. BOX SS-19084"
+          ],
+          "addressNumber": null,
+          "addressNumberWithinBuilding": null,
+          "mailRouting": "c/o H & J CORPORATE SERVICES LTD.",
+          "city": "NASSAU",
+          "region": "BS-NP",
+          "country": "BS",
+          "postalCode": null
+        },
+        "registeredAt": {
+          "id": "RA000020",
+          "other": null
+        },
+        "registeredAs": "173656",
+        "jurisdiction": "BS",
+        "category": "GENERAL",
+        "legalForm": {
+          "id": "A9N4",
+          "other": null
+        },
+        "associatedEntity": {
+          "lei": null,
+          "name": null
+        },
+        "status": "ACTIVE",
+        "expiration": {
+          "date": null,
+          "reason": null
+        },
+        "successorEntity": {
+          "lei": null,
+          "name": null
+        },
+        "successorEntities": [],
+        "creationDate": "2015-04-02T00:00:00Z",
+        "subCategory": null,
+        "otherAddresses": [],
+        "eventGroups": []
+      },
+      "registration": {
+        "initialRegistrationDate": "2016-05-05T01:54:00Z",
+        "lastUpdateDate": "2026-05-14T13:01:18Z",
+        "status": "ISSUED",
+        "nextRenewalDate": "2027-05-27T14:18:30Z",
+        "managingLou": "529900T8BM49AURSDO55",
+        "corroborationLevel": "FULLY_CORROBORATED",
+        "validatedAt": {
+          "id": "RA000020",
+          "other": null
+        },
+        "validatedAs": "173656",
+        "otherValidationAuthorities": []
+      },
+      "bic": null,
+      "mic": null,
+      "ocid": null,
+      "qcc": null,
+      "gem": null,
+      "permid": "5050998382",
+      "openSupplyHub": null,
+      "spglobal": [
+        "334709313"
+      ],
+      "conformityFlag": "CONFORMING"
+    },
+    "relationships": {
+      "managing-lou": {
+        "links": {
+          "related": "https://api.gleif.org/api/v1/lei-records/549300PARXCQ0E6Q1E33/managing-lou"
+        }
+      },
+      "lei-issuer": {
+        "links": {
+          "related": "https://api.gleif.org/api/v1/lei-records/549300PARXCQ0E6Q1E33/lei-issuer"
+        }
+      },
+      "field-modifications": {
+        "links": {
+          "related": "https://api.gleif.org/api/v1/lei-records/549300PARXCQ0E6Q1E33/field-modifications"
+        }
+      },
+      "direct-parent": {
+        "links": {
+          "relationship-record": "https://api.gleif.org/api/v1/lei-records/549300PARXCQ0E6Q1E33/direct-parent-relationship",
+          "lei-record": "https://api.gleif.org/api/v1/lei-records/549300PARXCQ0E6Q1E33/direct-parent"
+        }
+      },
+      "ultimate-parent": {
+        "links": {
+          "relationship-record": "https://api.gleif.org/api/v1/lei-records/549300PARXCQ0E6Q1E33/ultimate-parent-relationship",
+          "lei-record": "https://api.gleif.org/api/v1/lei-records/549300PARXCQ0E6Q1E33/ultimate-parent"
+        }
+      },
+      "direct-children": {
+        "links": {
+          "relationship-records": "https://api.gleif.org/api/v1/lei-records/549300PARXCQ0E6Q1E33/direct-child-relationships",
+          "related": "https://api.gleif.org/api/v1/lei-records/549300PARXCQ0E6Q1E33/direct-children"
+        }
+      }
+    },
+    "links": {
+      "self": "https://api.gleif.org/api/v1/lei-records/549300PARXCQ0E6Q1E33"
+    }
+  }
+}

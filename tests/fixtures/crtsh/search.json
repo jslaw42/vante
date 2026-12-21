@@ -1,0 +1,4 @@
+[
+  {"issuer_ca_id": 1, "issuer_name": "CN=Example CA", "common_name": "old.example.org", "name_value": "old.example.org\nnotexample.org", "id": 31, "entry_timestamp": "2023-01-01T00:05:12.345", "not_before": "2023-01-01T00:00:00", "not_after": "2024-01-01T00:00:00", "serial_number": "1f", "result_count": 2},
+  {"issuer_ca_id": 1, "issuer_name": "CN=Example CA", "common_name": "*.dev.example.org", "name_value": "*.Dev.example.org\ndev.example.org\n*.example.org\nother.test", "id": 22, "entry_timestamp": "2025-01-01T00:04:01.002", "not_before": "2025-01-01T00:00:00", "not_after": "2026-01-01T00:00:00", "serial_number": "16", "result_count": 4}
+]

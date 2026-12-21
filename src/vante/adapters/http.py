@@ -28,12 +28,19 @@ subjects are reported rate limited without waiting out the limit again. Keep the
 subject succeeded so the specialist can see the limit. vante adds no budget or quota of
 its own (ADR-0030).
 
+**Pacing.** A source that publishes its limit, such as GLEIF's 60 requests a minute, gets a
+`RequestPace` shared by every run that calls it, usually a module constant, passed to each run's
+client: `SourceClient(context.http, pace=PACE)`. The client then holds each attempt, retries
+included, until the limit has room for it. That keeps to the source's own limit; it is not a
+budget of vante's (ADR-0030).
+
 **Timing.** Each retry waits `waits[i]`, or the `Retry-After` in its place, so the waits for
 one request add up to at most `len(waits) * max(max(waits), max_retry_after)`, 90 s by
 default, on top of the attempts themselves. The run's client times a request out only at the
 manifest's timeout, which also ends the run and discards everything it found, so pass a
 shorter `timeout=` to `send` for a slow source, and keep the manifest's timeout above what
-all of a run's requests can take.
+all of a run's requests can take. A pace adds its own waits: `period` for every `requests`
+requests the run sends, and more while other runs share it.
 
 **Methods.** The retried statuses are retried whatever the method. For a request that is unsafe
 to repeat, use `RetryPolicy(waits=())`. Retried bodies must be replayable, such as bytes
@@ -44,6 +51,8 @@ whose text would show it in full.
 """
 
 import asyncio
+import time
+from collections import deque
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -104,16 +113,55 @@ async def _sleep(seconds: float) -> None:
     await asyncio.sleep(seconds)
 
 
+def _now() -> float:
+    # The clock a pace reads; tests replace it along with `_sleep`.
+    return time.monotonic()
+
+
+class RequestPace:
+    """A source's published rate limit: at most `requests` requests in any `period` seconds.
+
+    Share one between every `SourceClient` that calls the source.
+    """
+
+    def __init__(self, requests: int, *, period: float) -> None:
+        if requests < 1 or period <= 0:
+            raise ValueError("a pace must allow at least one request in a positive period")
+        self._requests = requests
+        self._period = period
+        self._sent: deque[float] = deque(maxlen=requests)
+        """When each of the last `requests` requests was, or is due to be, sent."""
+
+    async def wait(self) -> None:
+        """Wait until one more request keeps to the limit; it counts as sent from then on."""
+        now = _now()
+        due = now
+        if len(self._sent) == self._requests:
+            due = max(now, self._sent[0] + self._period)
+        # Taking the turn before waiting gives concurrent requests each a turn of their own.
+        self._sent.append(due)
+        if due > now:
+            await _sleep(due - now)
+
+
 class SourceClient:
-    """One adapter run's requests to its source, over the run's client, retried by `policy`.
+    """One adapter run's requests to its source, over the run's client, retried by `policy`
+    and held to the source's `pace`, if it has one.
 
     Create one per run. It remembers when the source rate-limited the run, and then refuses
     every later request.
     """
 
-    def __init__(self, http: httpx.AsyncClient, *, policy: RetryPolicy = DEFAULT_RETRY) -> None:
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        *,
+        policy: RetryPolicy = DEFAULT_RETRY,
+        pace: RequestPace | None = None,
+    ) -> None:
         self._http = http
         self._policy = policy
+        self._pace = pace
         self._limited: str | None = None
 
     @property
@@ -144,6 +192,8 @@ class SourceClient:
         shown = redact_url(url)
         retries = 0
         while True:
+            if self._pace is not None:
+                await self._pace.wait()
             if self._limited is not None:  # a concurrent request gave up on the limit
                 raise RateLimitedError(
                     f"not sent again, the source is rate limited: {self._limited}"

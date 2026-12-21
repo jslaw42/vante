@@ -1,0 +1,154 @@
+{
+  "meta": {
+    "goldenCopy": {
+      "publishDate": "2026-12-21T00:00:00Z"
+    }
+  },
+  "data": {
+    "type": "lei-records",
+    "id": "2138002P5RNKC5W2JZ46",
+    "attributes": {
+      "lei": "2138002P5RNKC5W2JZ46",
+      "entity": {
+        "legalName": {
+          "name": "TESCO PLC",
+          "language": "en"
+        },
+        "otherNames": [],
+        "transliteratedOtherNames": [],
+        "legalAddress": {
+          "language": "en",
+          "addressLines": [
+            "TESCO HOUSE",
+            "SHIRE PARK, KESTREL WAY"
+          ],
+          "addressNumber": null,
+          "addressNumberWithinBuilding": null,
+          "mailRouting": null,
+          "city": "WELWYN GARDEN CITY",
+          "region": "GB-HRT",
+          "country": "GB",
+          "postalCode": "AL7 1GA"
+        },
+        "headquartersAddress": {
+          "language": "en",
+          "addressLines": [
+            "TESCO HOUSE",
+            "SHIRE PARK, KESTREL WAY"
+          ],
+          "addressNumber": null,
+          "addressNumberWithinBuilding": null,
+          "mailRouting": null,
+          "city": "WELWYN GARDEN CITY",
+          "region": "GB-HRT",
+          "country": "GB",
+          "postalCode": "AL7 1GA"
+        },
+        "registeredAt": {
+          "id": "RA000585",
+          "other": null
+        },
+        "registeredAs": "00445790",
+        "jurisdiction": "GB",
+        "category": "GENERAL",
+        "legalForm": {
+          "id": "B6ES",
+          "other": null
+        },
+        "associatedEntity": {
+          "lei": null,
+          "name": null
+        },
+        "status": "ACTIVE",
+        "expiration": {
+          "date": null,
+          "reason": null
+        },
+        "successorEntity": {
+          "lei": null,
+          "name": null
+        },
+        "successorEntities": [],
+        "creationDate": "1947-11-27T00:00:00Z",
+        "subCategory": null,
+        "otherAddresses": [],
+        "eventGroups": []
+      },
+      "registration": {
+        "initialRegistrationDate": "2013-12-19T00:00:00Z",
+        "lastUpdateDate": "2025-11-21T07:42:21Z",
+        "status": "ISSUED",
+        "nextRenewalDate": "2027-01-10T00:00:00Z",
+        "managingLou": "213800WAVVOPS85N2205",
+        "corroborationLevel": "FULLY_CORROBORATED",
+        "validatedAt": {
+          "id": "RA000585",
+          "other": null
+        },
+        "validatedAs": "00445790",
+        "otherValidationAuthorities": []
+      },
+      "bic": [
+        "TSCOGB2LTPF",
+        "TSCOGB2LXXX"
+      ],
+      "mic": null,
+      "ocid": "gb/00445790",
+      "qcc": "QGB15S1TEG",
+      "gem": null,
+      "permid": "4295895258",
+      "openSupplyHub": null,
+      "spglobal": [
+        "413744"
+      ],
+      "conformityFlag": "CONFORMING"
+    },
+    "relationships": {
+      "managing-lou": {
+        "links": {
+          "related": "https://api.gleif.org/api/v1/lei-records/2138002P5RNKC5W2JZ46/managing-lou"
+        }
+      },
+      "lei-issuer": {
+        "links": {
+          "related": "https://api.gleif.org/api/v1/lei-records/2138002P5RNKC5W2JZ46/lei-issuer"
+        }
+      },
+      "field-modifications": {
+        "links": {
+          "related": "https://api.gleif.org/api/v1/lei-records/2138002P5RNKC5W2JZ46/field-modifications"
+        }
+      },
+      "direct-parent": {
+        "links": {
+          "reporting-exception": "https://api.gleif.org/api/v1/lei-records/2138002P5RNKC5W2JZ46/direct-parent-reporting-exception"
+        }
+      },
+      "ultimate-parent": {
+        "links": {
+          "reporting-exception": "https://api.gleif.org/api/v1/lei-records/2138002P5RNKC5W2JZ46/ultimate-parent-reporting-exception"
+        }
+      },
+      "direct-children": {
+        "links": {
+          "relationship-records": "https://api.gleif.org/api/v1/lei-records/2138002P5RNKC5W2JZ46/direct-child-relationships",
+          "related": "https://api.gleif.org/api/v1/lei-records/2138002P5RNKC5W2JZ46/direct-children"
+        }
+      },
+      "ultimate-children": {
+        "links": {
+          "relationship-records": "https://api.gleif.org/api/v1/lei-records/2138002P5RNKC5W2JZ46/ultimate-child-relationships",
+          "related": "https://api.gleif.org/api/v1/lei-records/2138002P5RNKC5W2JZ46/ultimate-children"
+        }
+      },
+      "isins": {
+        "links": {
+          "related": "https://api.gleif.org/api/v1/lei-records/2138002P5RNKC5W2JZ46/isins"
+        }
+      }
+    },
+    "links": {
+      "self": "https://api.gleif.org/api/v1/lei-records/2138002P5RNKC5W2JZ46"
+    }
+  }
+}

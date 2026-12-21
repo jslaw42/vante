@@ -1634,6 +1634,52 @@ def test_web_search_results_must_be_a_positive_integer(env: dict[str, str], valu
         load_config(env=env)
 
 
+def test_crtsh_downloads_the_newest_20_certificates_unless_configured(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    assert load_config(env=env).crtsh.max_certificates == 20
+
+    write(global_config(env), "[crtsh]\nmax_certificates = 50\n")
+    project = tmp_path / "project"
+    write(project / "vante.toml", "[crtsh]\nmax_certificates = 0\n")
+
+    assert load_config(env=env).crtsh.max_certificates == 50
+    assert load_config(project_dir=project, env=env).crtsh.max_certificates == 0
+    environment = {**env, "VANTE_CRTSH__MAX_CERTIFICATES": "5"}
+    assert load_config(env=environment).crtsh.max_certificates == 5
+    overrides = {"crtsh.max_certificates": 3}
+    assert load_config(env=env, overrides=overrides).crtsh.max_certificates == 3
+
+
+@pytest.mark.parametrize("value", ["-1", '"all"'])
+def test_crtsh_max_certificates_must_not_be_negative(env: dict[str, str], value: str) -> None:
+    write(global_config(env), f"[crtsh]\nmax_certificates = {value}\n")
+
+    with pytest.raises(ConfigError, match=r"crtsh\.max_certificates"):
+        load_config(env=env)
+
+
+def test_gleif_keeps_5_matches_unless_configured(env: dict[str, str], tmp_path: Path) -> None:
+    assert load_config(env=env).gleif.max_matches == 5
+
+    write(global_config(env), "[gleif]\nmax_matches = 10\n")
+    project = tmp_path / "project"
+    write(project / "vante.toml", "[gleif]\nmax_matches = 3\n")
+
+    assert load_config(env=env).gleif.max_matches == 10
+    assert load_config(project_dir=project, env=env).gleif.max_matches == 3
+    assert load_config(env={**env, "VANTE_GLEIF__MAX_MATCHES": "2"}).gleif.max_matches == 2
+    assert load_config(env=env, overrides={"gleif.max_matches": 1}).gleif.max_matches == 1
+
+
+@pytest.mark.parametrize("value", ["0", "21", '"all"'])
+def test_gleif_max_matches_is_between_1_and_20(env: dict[str, str], value: str) -> None:
+    write(global_config(env), f"[gleif]\nmax_matches = {value}\n")
+
+    with pytest.raises(ConfigError, match=r"gleif\.max_matches"):
+        load_config(env=env)
+
+
 def test_fetch_page_sends_a_desktop_browsers_user_agent_unless_configured(
     env: dict[str, str], tmp_path: Path
 ) -> None:

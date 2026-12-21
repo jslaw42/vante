@@ -1,0 +1,162 @@
+{
+  "meta": {
+    "goldenCopy": {
+      "publishDate": "2026-12-21T00:00:00Z"
+    }
+  },
+  "data": {
+    "type": "lei-records",
+    "id": "6SHGI4ZSSLCXXQSBB395",
+    "attributes": {
+      "lei": "6SHGI4ZSSLCXXQSBB395",
+      "entity": {
+        "legalName": {
+          "name": "CITIGROUP INC.",
+          "language": "en"
+        },
+        "otherNames": [],
+        "transliteratedOtherNames": [],
+        "legalAddress": {
+          "language": "en",
+          "addressLines": [
+            "CORPORATION TRUST CENTER 1209 ORANGE ST"
+          ],
+          "addressNumber": null,
+          "addressNumberWithinBuilding": null,
+          "mailRouting": "c/o THE CORPORATION TRUST COMPANY",
+          "city": "WILMINGTON",
+          "region": "US-DE",
+          "country": "US",
+          "postalCode": "19801"
+        },
+        "headquartersAddress": {
+          "language": "en",
+          "addressLines": [
+            "388 GREENWICH STREET"
+          ],
+          "addressNumber": null,
+          "addressNumberWithinBuilding": null,
+          "mailRouting": null,
+          "city": "NEW YORK",
+          "region": "US-NY",
+          "country": "US",
+          "postalCode": "10013"
+        },
+        "registeredAt": {
+          "id": "RA000602",
+          "other": null
+        },
+        "registeredAs": "2154254",
+        "jurisdiction": "US-DE",
+        "category": "GENERAL",
+        "legalForm": {
+          "id": "XTIQ",
+          "other": null
+        },
+        "associatedEntity": {
+          "lei": null,
+          "name": null
+        },
+        "status": "ACTIVE",
+        "expiration": {
+          "date": null,
+          "reason": null
+        },
+        "successorEntity": {
+          "lei": null,
+          "name": null
+        },
+        "successorEntities": [],
+        "creationDate": "1988-03-08T00:00:00Z",
+        "subCategory": null,
+        "otherAddresses": [],
+        "eventGroups": []
+      },
+      "registration": {
+        "initialRegistrationDate": "2012-06-06T15:53:00Z",
+        "lastUpdateDate": "2026-04-20T22:35:37Z",
+        "status": "ISSUED",
+        "nextRenewalDate": "2027-05-27T14:10:35Z",
+        "managingLou": "529900T8BM49AURSDO55",
+        "corroborationLevel": "FULLY_CORROBORATED",
+        "validatedAt": {
+          "id": "RA000602",
+          "other": null
+        },
+        "validatedAs": "2154254",
+        "otherValidationAuthorities": [
+          {
+            "validatedAt": {
+              "id": "RA000628"
+            },
+            "validatedAs": "1688862"
+          }
+        ]
+      },
+      "bic": null,
+      "mic": null,
+      "ocid": "us_de/2154254",
+      "qcc": null,
+      "gem": "E100000135826",
+      "permid": "8589934316",
+      "openSupplyHub": null,
+      "spglobal": [
+        "391687"
+      ],
+      "conformityFlag": "CONFORMING"
+    },
+    "relationships": {
+      "managing-lou": {
+        "links": {
+          "related": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/managing-lou"
+        }
+      },
+      "lei-issuer": {
+        "links": {
+          "related": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/lei-issuer"
+        }
+      },
+      "field-modifications": {
+        "links": {
+          "related": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/field-modifications"
+        }
+      },
+      "direct-parent": {
+        "links": {
+          "reporting-exception": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/direct-parent-reporting-exception"
+        }
+      },
+      "ultimate-parent": {
+        "links": {
+          "reporting-exception": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/ultimate-parent-reporting-exception"
+        }
+      },
+      "direct-children": {
+        "links": {
+          "relationship-records": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/direct-child-relationships",
+          "related": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/direct-children"
+        }
+      },
+      "ultimate-children": {
+        "links": {
+          "relationship-records": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/ultimate-child-relationships",
+          "related": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/ultimate-children"
+        }
+      },
+      "managed-funds": {
+        "links": {
+          "relationship-records": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/managed-fund-relationships",
+          "related": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/managed-funds"
+        }
+      },
+      "isins": {
+        "links": {
+          "related": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395/isins"
+        }
+      }
+    },
+    "links": {
+      "self": "https://api.gleif.org/api/v1/lei-records/6SHGI4ZSSLCXXQSBB395"
+    }
+  }
+}

@@ -51,6 +51,7 @@ from pydantic import (
     ConfigDict,
     Field,
     HttpUrl,
+    NonNegativeInt,
     PositiveInt,
     SecretStr,
     StrictBool,
@@ -84,10 +85,24 @@ class CompaniesHouseSettings(_Section):
     returns at most 100 per search page."""
 
 
+class CrtshSettings(_Section):
+    """What the crtsh adapter downloads from crt.sh."""
+
+    max_certificates: NonNegativeInt = 20
+    """How many of a domain's newest certificates it downloads and records; 0 records names only."""
+
+
 class DnsSettings(_Section):
     """How vante resolves names: DNS-over-HTTPS through a single resolver."""
 
     resolver: HttpsUrl = HttpUrl(QUAD9_DOH)
+
+
+class GleifSettings(_Section):
+    """What the gleif adapter keeps of a search for an Organization's name."""
+
+    max_matches: Annotated[PositiveInt, Field(le=20)] = 5
+    """How many of the best-matching LEI records it keeps, at most 20 to bound a run."""
 
 
 class MaigretSettings(_Section):
@@ -692,7 +707,9 @@ class _Settings(_Section):
     the effective config holds whole (`ProviderSettings`)."""
 
     companies_house: CompaniesHouseSettings = CompaniesHouseSettings()
+    crtsh: CrtshSettings = CrtshSettings()
     dns: DnsSettings = DnsSettings()
+    gleif: GleifSettings = GleifSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
     fetch_page: FetchPageSettings = FetchPageSettings()
@@ -780,7 +797,9 @@ def model_endpoint(config: Config, model: str) -> str | None:
 class _GlobalLayer(_Section):
     companies_house: CompaniesHouseSettings = CompaniesHouseSettings()
     search: SearchSettings = SearchSettings()
+    crtsh: CrtshSettings = CrtshSettings()
     dns: DnsSettings = DnsSettings()
+    gleif: GleifSettings = GleifSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
     fetch_page: FetchPageSettings = FetchPageSettings()
@@ -811,7 +830,9 @@ class _ProjectEgress(_EgressSelection):
 
 class _ProjectLayer(_Section):
     companies_house: CompaniesHouseSettings = CompaniesHouseSettings()
+    crtsh: CrtshSettings = CrtshSettings()
     dns: _ProjectDnsSettings = _ProjectDnsSettings()
+    gleif: GleifSettings = GleifSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
     fetch_page: FetchPageSettings = FetchPageSettings()
@@ -838,7 +859,9 @@ class _OverridesLayer(_Section):
     """Settings CLI flags may override: non-secret settings only (ADR-0014)."""
 
     companies_house: CompaniesHouseSettings = CompaniesHouseSettings()
+    crtsh: CrtshSettings = CrtshSettings()
     dns: _ProjectDnsSettings = _ProjectDnsSettings()
+    gleif: GleifSettings = GleifSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
     fetch_page: FetchPageSettings = FetchPageSettings()
