@@ -34,7 +34,7 @@ import httpx
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.document import Document
 from prompt_toolkit.history import FileHistory
-from rich.console import RenderableType
+from rich.console import Console, RenderableType
 from rich.table import Table
 from rich.text import Text
 
@@ -466,6 +466,10 @@ def _claims_line(outstanding: int) -> str:
     if not outstanding:
         return "Claims: none awaiting review"
     return f"Claims: {outstanding:,} proposed in this project · /claims to review"
+
+
+def _count(count: int, noun: str) -> str:
+    return f"{count:,} {noun}" + ("" if count == 1 else "s")
 
 
 def _redact(text: str) -> str:
@@ -1972,6 +1976,22 @@ class Session:
                     loaded[eid] = await self.store.get_entity(eid)
         return loaded
 
+    async def session_summary(self) -> Text:
+        """The redacted line printed on the normal screen once the session has ended."""
+        leads = await self.store.list_leads(self.investigation, state=LeadState.PROPOSED)
+        claims = await self.store.count_claims(ClaimStatus.PROPOSED)
+
+        def awaiting(count: int, noun: str) -> tuple[str, str]:
+            return _count(count, f"proposed {noun}"), "yellow" if count else ""
+
+        return Text.assemble(
+            _redact(self.investigation),
+            f" · {self._panel.tokens:,} session tokens · ",
+            awaiting(len(leads), "lead"),
+            " · ",
+            awaiting(claims, "claim"),
+        )
+
     async def _refresh_panel(self) -> None:
         """Refresh the footer counts and the completion snapshot."""
         leads = await self.store.list_leads(self.investigation)
@@ -2086,8 +2106,8 @@ async def run_session(
     Holds the project lock (recovering any leads left `running`), resolves `investigation`
     if omitted, opens the store and checkpointer, starts the `LeadDispatcher`, and runs
     the bottom panel until exit. On exit, active jobs are cancelled (containers
-    killed, leads returned to `approved`), the databases close, the WAL is checkpointed,
-    and the lock is released.
+    killed, leads returned to `approved`), the session summary prints on the normal
+    screen, the databases close, the WAL is checkpointed, and the lock is released.
     """
     project = project.resolve()
 
@@ -2207,9 +2227,25 @@ async def run_session(
             )
             session_ref.append(session)
 
+            started = False
+
             async def start() -> None:
+                nonlocal started
+                started = True
                 with observe_tokens(panel.add_tokens), observe_thinking(session.thinking):
                     await session.show_start_summary(lock)
                     await session.run()
 
-            await (driver or run_app)(panel, start)
+            async def print_summary() -> None:
+                # Textual has left the alternate screen by now, so this lands on the normal one.
+                if started:
+                    Console(highlight=False, soft_wrap=True).print(await session.session_summary())
+
+            try:
+                await (driver or run_app)(panel, start)
+            except BaseException:
+                # The session's own error matters more than a summary that fails too.
+                with suppress(Exception):
+                    await print_summary()
+                raise
+            await print_summary()

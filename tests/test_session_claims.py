@@ -232,3 +232,37 @@ async def test_claims_by_lead_includes_decisions_and_excludes_other_origins(tmp_
     out = await review(project, "/reject c1\n/claims l1\n/claims l99\n")
     assert listed(out) == ["c1", "c3"]
     assert "No claims from lead l99." in out
+
+
+async def test_quitting_prints_a_session_summary_with_proposed_leads_and_project_claims(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = await setup_project(tmp_path)
+    await mixed_claims(project)
+    await review(project, "/quit\n")
+    assert capsys.readouterr().out == (
+        "acme · 0 session tokens · 1 proposed lead · 2 proposed claims\n"
+    )
+
+
+@pytest.mark.parametrize("no_color", ["", "1"], ids=["colour", "no-color"])
+async def test_the_session_summary_marks_proposals_in_colour_unless_no_color(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    no_color: str,
+) -> None:
+    project = await setup_project(tmp_path)
+    await mixed_claims(project)
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("NO_COLOR", no_color)
+    await review(project, "/quit\n")
+    out = capsys.readouterr().out
+    if no_color:
+        assert out == "acme · 0 session tokens · 1 proposed lead · 2 proposed claims\n"
+    else:
+        assert out == (
+            "acme · 0 session tokens · \x1b[33m1 proposed lead\x1b[0m"
+            " · \x1b[33m2 proposed claims\x1b[0m\n"
+        )

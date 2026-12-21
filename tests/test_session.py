@@ -19,6 +19,7 @@ from test_adapters_dns import RESOLVER, replay_fixtures
 
 from vante import __version__, llm
 from vante.adapters.registry import Registry, load_registry
+from vante.agents import LeadDispatcher
 from vante.blackboard import Blackboard
 from vante.config import Config, ModelRole, load_config
 from vante.container_runner import Completed
@@ -722,7 +723,10 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
 
 @pytest.mark.parametrize("confirm", ["y\n", "\x04"], ids=["yes", "ctrl-d"])
 async def test_quit_and_ctrl_d_with_running_job_ask_first_and_cancel_on_confirm(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirm: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    confirm: str,
 ) -> None:
     """AC #2: /quit (or Ctrl-D) with running job asks, cancels on confirm, lead -> approved."""
     project = await setup_project(tmp_path)
@@ -775,6 +779,10 @@ async def test_quit_and_ctrl_d_with_running_job_ask_first_and_cancel_on_confirm(
     assert "Cancel running jobs and quit? [y/N]" in output.text
     assert "running" in out
     assert len(containers.kills) >= 1
+    # The summary reads the backlog after the cancelled lead went back to approved.
+    assert capsys.readouterr().out == (
+        "acme · 15 session tokens · 0 proposed leads · 0 proposed claims\n"
+    )
 
     # WAL is checkpointed and confirmation answers didn't pollute REPL history.
     wal = project / "vante.db-wal"
@@ -2532,3 +2540,76 @@ async def test_seed_adds_a_fact_once_per_investigation_under_the_session_policy(
             and e.details.get("policy") == "passive"
             for e in audit
         )
+
+
+async def test_an_error_after_startup_still_prints_the_redacted_session_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The investigation's name doubles as the provider key, so the summary must redact it.
+    api_key = "casekey-7f3a9c2e51"
+    project = await setup_project(tmp_path, name=api_key)
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", api_key)
+
+    async def fail(self: LeadDispatcher, investigation: str) -> None:
+        raise RuntimeError("dispatch failed")
+
+    monkeypatch.setattr(LeadDispatcher, "dispatch_approved", fail)
+    console, _ = capture_console()
+    with pytest.raises(RuntimeError, match="dispatch failed"):
+        await run_session(
+            project,
+            api_key,
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            driver=Script().drive(PanelOutput(), console),
+        )
+
+    summary = capsys.readouterr().out
+    assert api_key not in summary
+    assert summary.startswith("[REDACTED:")
+    assert summary.endswith(" · 0 session tokens · 1 proposed lead · 0 proposed claims\n")
+
+
+async def test_no_session_summary_when_the_session_never_started(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = await setup_project(tmp_path)
+
+    async def fail_to_start(app: Any, start: Any) -> None:
+        raise RuntimeError("no terminal")
+
+    with pytest.raises(RuntimeError, match="no terminal"):
+        await run_session(
+            project,
+            "acme",
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            driver=fail_to_start,
+        )
+    assert capsys.readouterr().out == ""
+
+
+async def test_a_failing_session_summary_never_hides_the_session_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    project = await setup_project(tmp_path)
+
+    async def fail(self: LeadDispatcher, investigation: str) -> None:
+        raise RuntimeError("dispatch failed")
+
+    async def broken_count(self: Store, status: Any) -> int:
+        raise RuntimeError("store gone")
+
+    monkeypatch.setattr(LeadDispatcher, "dispatch_approved", fail)
+    monkeypatch.setattr(Store, "count_claims", broken_count)
+    console, _ = capture_console()
+    with pytest.raises(RuntimeError, match="dispatch failed"):
+        await run_session(
+            project,
+            "acme",
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            driver=Script().drive(PanelOutput(), console),
+        )
+    assert capsys.readouterr().out == ""

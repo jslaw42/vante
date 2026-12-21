@@ -284,6 +284,11 @@ class SessionApp(App[None], inherit_bindings=False):
             rows.append(m.display_meta_text, style="dim")
         return rows
 
+    @property
+    def tokens(self) -> int:
+        """LLM tokens used in this session across all roles."""
+        return self._tokens
+
     def add_tokens(self, count: int) -> None:
         """Add LLM tokens used in this session to the footer total."""
         self._tokens += count
