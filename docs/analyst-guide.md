@@ -6,7 +6,7 @@ Follow a fictional case from the first chat message to a reviewed claim and an i
 
 Run `vante --help` and look for `open`, `providers` and `setup`. Release 0.1.0 predates these commands. It supports projects, investigations, inspection and export. Release 0.2.0 adds sessions, claims and leads.
 
-The people, web and corporate sources (M5) are on `main` only. Run `vante doctor` and look for `email-recon`, `page-reader` and `org-profiler` under the specialists. If they are missing, your version predates them.
+The M5 sources, for people, infrastructure, web pages and companies, are on `main` only. Run `vante doctor` and look for `email-recon`, `page-reader` and `org-profiler` under the specialists. If they are missing, your version predates them.
 
 To install the development version, run the following command.
 
@@ -44,9 +44,9 @@ vante collects through **adapters**. Container adapters run a tool in a hardened
 | `subfinder` | container | domain | subdomains from passive sources | nothing |
 | `crtsh` | native | domain | subdomains and certificates from certificate transparency logs | nothing |
 | `rdap` | native | domain, IP | registrar, name servers, unredacted registrants, IP allocations and their holders | nothing |
-| `email-domain` | native, no network | email | the address's domain, skipping shared mail providers | nothing |
+| `email-domain` | native, no network | email | the address's domain, skipping shared mail domains | nothing |
 | `user-scanner` | container | email | platforms the address is registered on | nothing |
-| `maigret` | container | username | accounts with that handle on the top 500 sites | nothing |
+| `maigret` | container | username | accounts with that handle on the 500 top-ranked platforms in maigret's database | nothing |
 | `web-search` | native | email, username, organization | result URLs with title and snippet | a search instance |
 | `archive-page` | container | URL | the newest Internet Archive capture and its text | nothing |
 | `fetch-page` | container | URL | the live page and its text | nothing |
@@ -57,7 +57,7 @@ vante collects through **adapters**. Container adapters run a tool in a hardened
 
 ### Web search
 
-`web-search` queries your own [SearXNG](https://docs.searxng.org/) instance. vante keeps search results as evidence, which the terms of commercial search APIs don't allow, so SearXNG is the only backend.
+`web-search` queries your own [SearXNG](https://docs.searxng.org/) instance. vante keeps search results as evidence, which the terms of commercial search APIs don't allow, so web search needs a search instance you run.
 
 1. Run SearXNG somewhere you control, for example on this machine. Follow [SearXNG's installation guide](https://docs.searxng.org/admin/installation.html).
 2. Enable the JSON format in its `settings.yml`. SearXNG answers JSON requests with `403 Forbidden` until you do.
@@ -75,7 +75,7 @@ vante collects through **adapters**. Container adapters run a tool in a hardened
    curl 'http://127.0.0.1:8888/search?q=test&format=json'
    ```
 
-4. Add the instance to the global config, `~/.config/vante/config.toml` (or under `$XDG_CONFIG_HOME`). vante appends `/search` itself.
+4. Add the instance to the global config, `~/.config/vante/config.toml` (`$XDG_CONFIG_HOME/vante/config.toml` if you set that variable). vante appends `/search` itself.
 
    ```toml
    [search]
@@ -84,7 +84,7 @@ vante collects through **adapters**. Container adapters run a tool in a hardened
 
 The URL may carry a user name and password, so only the global config or `VANTE_SEARCH__URL` can set it. An instance off the loopback must use `https://` to carry them.
 
-A search follows `web-search`'s egress profile. Under a proxy profile, vante refuses to reach a loopback instance, because `localhost` would mean the proxy's host. Pin `web-search` to `direct` in the project's `vante.toml`:
+A search follows `web-search`'s egress profile. Under a proxy profile, vante refuses to reach a loopback instance, because `localhost` would mean the proxy's host. Pin `web-search` to `direct` in the project's `vante.toml`.
 
 ```toml
 [egress.adapters]
@@ -99,30 +99,35 @@ SearXNG's own requests to search engines follow SearXNG's settings, not vante's 
 
 1. Register on the [Companies House developer hub](https://developer.company-information.service.gov.uk/) and create an application.
 2. Add a **REST** API key to it.
-3. Give vante the key in one of these ways. Like every secret, it never goes in a project's or investigation's `vante.toml`.
-   - Store it in the OS keychain under service `vante` and account `keys.companies_house`, for example with `uvx keyring set vante keys.companies_house`.
-   - Set `VANTE_KEYS__COMPANIES_HOUSE`.
-   - Add it to the global config:
+3. Give vante the key. Like every secret, it never goes in a project's or investigation's `vante.toml`. The OS keychain keeps it out of files: store it under service `vante` and account `keys.companies_house`, for example with `uvx keyring set vante keys.companies_house`.
 
-     ```toml
-     [keys]
-     companies_house = "your-key"
-     ```
+vante looks for the key in `VANTE_KEYS__COMPANIES_HOUSE` and the global config first, then in the keychain. A key in the global config looks like this.
+
+```toml
+[keys]
+companies_house = "your-key"
+```
 
 ### Checking what can run
 
-Run `vante doctor` after setup. It lists each adapter as able to run or not, with every reason, and each specialist with the adapters it can use. Without a search instance or the key, the rest keeps working. In the following excerpt, `org-profiler` runs with `gleif` and `companies-house` only.
+Run `vante doctor` after setup. It lists each adapter as able to run or not, with the reason, and each specialist with the adapters it can use. Without a search instance or the key, the other adapters keep working. In the following excerpt, neither is set, so `org-profiler` runs with `gleif` only.
 
 ```text
 Adapters, under the egress profile direct (the default)
   …
+  ✗ companies-house can't run: it needs the companies_house key; set [keys] companies_house in the global config or VANTE_KEYS__COMPANIES_HOUSE, or store it in the OS keychain (service vante, account keys.companies_house)
+  …
   ! web-search      can't run: web-search needs a search instance; set [search] url in the global config or VANTE_SEARCH__URL
 Specialists
   …
-  ! org-profiler    enabled (adapters: gleif, companies-house; unavailable: web-search: …)
+  ! org-profiler    enabled (adapters: gleif; unavailable: companies-house: …; web-search: …)
+…
+Something selected can't run.
 ```
 
-The lead agent is told the same, so it doesn't propose work that can't run. Without a container runtime, the container adapters can't run and `page-reader`, which needs one, is disabled.
+A missing search instance is a warning, because web search is optional. A missing key fails the check, so `vante doctor` exits with an error until you add the key. You can still open sessions without it.
+
+The lead agent is told the same, so it doesn't propose work that can't run. An image that isn't pulled shows `(not pulled)` next to the adapter, and `vante tools pull <adapter>` fetches it. Without a container runtime, the container adapters can't run and `page-reader`, which needs one, is disabled.
 
 ### Adapter settings
 
@@ -255,9 +260,9 @@ Specialists turn leads into collection. Each one runs its own adapters, and only
 | `page-reader` | URL | archive-page, fetch-page |
 | `org-profiler` | organization | gleif, companies-house, web-search |
 
-What an adapter returns is a **fact**, backed by its evidence. What a specialist infers from it, such as a candidate username from an address's local part, a person named on a team page or the registry entry it judges to be the subject's company, is a **claim** for you to decide. When a lead finishes, the transcript shows each new claim once, in the same format as claims from chat.
+What an adapter records is a **fact**, backed by its evidence; maigret's medium-confidence matches are the exception and arrive as claims. What a specialist infers from it, such as a candidate username from an address's local part, a person named on a team page or the registry entry it judges to be the subject's company, is a **claim** for you to decide. When a lead finishes, the transcript shows each new claim once, in the same format as claims from chat.
 
-Here is how a fictional case grows from one email seed:
+Here is how a fictional case grows from one email seed.
 
 ```sh
 vante inv new acme --seed email:jane@acme.com --purpose "Fictional training case"
@@ -271,7 +276,7 @@ vante inv new acme --seed email:jane@acme.com --purpose "Fictional training case
 
 Under `/auto passive`, the blackboard's passive proposals run without waiting. At each step, `/leads` shows the backlog and `/claims l<id>` what a lead proposed. The result is a sourced graph across people, infrastructure and companies, the claims you decided, the ones still open and the leads you haven't run.
 
-Some results stay deliberately weak. A handle on a platform says nothing about who uses it. maigret's medium-confidence matches arrive as claims, and low-confidence ones stay in the run's artifact. Since ICANN's 2025 Registration Data Policy, most registrant fields are redacted, and vante never guesses them. Search results record URLs but no relation to what was searched for.
+Some results stay deliberately weak. A handle on a platform says nothing about who uses it. maigret's low-confidence matches stay in the run's artifact. Since ICANN's 2025 Registration Data Policy, most registrant fields are redacted, and vante never guesses them. Search results record URLs but no relation to what was searched for.
 
 ## Scope and approval
 
@@ -354,7 +359,7 @@ Usage is per investigation. When a provider reports no counts, vante shows `unkn
 
 These work on `main` today: projects and investigations, sessions with the lead agent, claims and merges, leads and scope, every adapter and specialist in this guide, `/usage adapters`, `vante graph` and `vante export`.
 
-M6 adds interactive graph exploration (`/graph`) and the report agent (`/report`). Until then, both commands only say they are planned. Shodan, Have I Been Pwned, a person specialist, JavaScript rendering, PDF text extraction and OpenCorporates are not planned for M5.
+M6 adds interactive graph exploration (`/graph`) and the report agent (`/report`). Until then, both commands only say they are planned. Shodan and Have I Been Pwned come later. A person specialist, JavaScript rendering and PDF text extraction are outside M5. OpenCorporates is out, because its free tier is too small and its share-alike licence doesn't fit a private investigation.
 
 ## Working offline
 

@@ -34,15 +34,7 @@ vante open acme                                   # chat, review claims, approve
 
 By default, proposed leads wait for your approval and investigations permit only passive collection. The [analyst guide](docs/analyst-guide.md) walks through a session.
 
-Two sources need one more step. Web search queries your own [SearXNG](https://docs.searxng.org/) instance with its JSON format enabled, and the UK company register needs a free [Companies House](https://developer.company-information.service.gov.uk/) API key. Both go in the global config, `~/.config/vante/config.toml`; the key can also live in the OS keychain. Everything else works without them. See [Sources and keys](docs/analyst-guide.md#sources-and-keys).
-
-```toml
-[search]
-url = "http://127.0.0.1:8888"
-
-[keys]
-companies_house = "your-key"
-```
+Two sources need one more step. Web search queries your own [SearXNG](https://docs.searxng.org/) instance with its JSON format enabled, and the UK company register needs a free [Companies House](https://developer.company-information.service.gov.uk/) API key. The search URL goes in the global config, `~/.config/vante/config.toml`, as `[search] url`. Store the key in the OS keychain or set `VANTE_KEYS__COMPANIES_HOUSE`. The other sources work without them. See [Sources and keys](docs/analyst-guide.md#sources-and-keys).
 
 `vante export --format json --output acme.json` writes the knowledge base with every piece of evidence. vante records the tokens each model call reports but leaves billing and spending limits to your provider or gateway.
 
