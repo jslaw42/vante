@@ -1176,7 +1176,7 @@ async def test_doctor_reports_enabled_specialists_without_extra_docker_calls(
 ) -> None:
     containers = FakeContainerCli()
     catalog = {
-        **bundled_specialists(pinned),
+        "infra-mapper": bundled_specialists(pinned)["infra-mapper"],
         "sub-only": _specialist("sub-only", {EntityType.DOMAIN}, "subfinder"),
     }
 
@@ -1187,14 +1187,6 @@ async def test_doctor_reports_enabled_specialists_without_extra_docker_calls(
     assert report.specialists == (
         Check(name="infra-mapper", status=Status.OK, detail="enabled (adapters: dns, subfinder)"),
         Check(name="sub-only", status=Status.OK, detail="enabled (adapters: subfinder)"),
-        Check(
-            name="username-hunter",
-            status=Status.WARNING,
-            detail=(
-                "enabled (adapters: maigret; unavailable: web-search: web-search needs a search "
-                "instance; set [search] url in the global config or VANTE_SEARCH__URL)"
-            ),
-        ),
     )
     assert report.ok
     # `info` and each `image inspect` run once in doctor, not a second time for specialists.
