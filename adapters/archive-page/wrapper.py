@@ -10,11 +10,11 @@ the capture's timestamp, Wayback URL and title as attributes.
 
 Reading an archive touches nothing the subject owns, so the adapter is passive (ADR-0033).
 
-A URL that can't be read gets a `failed` subject outcome and the others go on. A 429 or 503 is
+A URL that can't be read gets a `failed` subject outcome and the others go on. A 429 or 5xx is
 the Internet Archive asking to slow down: the wrapper waits as `Retry-After` says, or backs off,
 a bounded number of times, and when the limit persists it reports the URL and every URL after it
-as `rate_limited` without asking again. Other 5xx answers and network errors are retried the
-same way and end in `failed`.
+as `rate_limited` without asking again. Network errors are retried the same way
+and end in `failed`.
 
 Stdlib-only, so it runs on the shared Python base as is; trafilatura runs as its own command.
 Importing it has no side effects: host pytest imports it for the golden tests.
@@ -69,7 +69,7 @@ BACKOFF_SECONDS = (5.0, 10.0, 20.0)
 """Waits before each retry when the answer gives no usable `Retry-After`."""
 MAX_RETRY_AFTER_SECONDS = 120.0
 """A longer `Retry-After` is a persistent limit: the wrapper stops instead of waiting."""
-LIMIT_STATUSES = frozenset({429, 503})
+LIMIT_STATUSES = frozenset({429, *range(500, 600)})
 """Answers that ask the client to slow down. When they persist, the subject is rate limited."""
 
 _PROXY_SCHEMES = frozenset({"http", "socks5h"})
@@ -549,8 +549,8 @@ class _Client:
     def get(self, url: str) -> Response:
         """The first answer that isn't a limit, a 5xx or a network error.
 
-        Raises `_RateLimited` when the last try was a 429 or 503, and `_Failed` when it was
-        another 5xx, a network error, or when the run's time budget runs out.
+        Raises `_RateLimited` when the last try was a 429 or 5xx, and `_Failed` when it was
+        a network error, or when the run's time budget runs out.
         """
         problem: str | None = None
         limited = False
@@ -565,10 +565,10 @@ class _Client:
             except (OSError, http.client.HTTPException) as error:
                 problem, limited = _describe(error), False
             else:
-                if response.status not in LIMIT_STATUSES and response.status < 500:
+                if response.status not in LIMIT_STATUSES:
                     return response
                 problem = f"HTTP {response.status}"
-                limited = response.status in LIMIT_STATUSES
+                limited = True
                 wait = retry_after(response.headers)
             if attempt + 1 == MAX_ATTEMPTS:
                 break

@@ -591,13 +591,15 @@ def test_without_retry_after_a_5xx_is_retried_with_growing_backoff(tmp_path: Pat
     assert outcomes(records) == {}
 
 
+@pytest.mark.parametrize("code", [429, 500, 502, 503, 504, 599])
 def test_a_persistent_limit_rate_limits_the_subject_and_every_one_after_it(
     tmp_path: Path,
+    code: int,
 ) -> None:
     other = "https://example.org/"
     network = FakeNetwork(
         {
-            wrapper.cdx_url(PAGE): [status(429)],
+            wrapper.cdx_url(PAGE): [status(code)],
             wrapper.cdx_url(other): [ok(CDX_EMPTY, "application/json")],
         }
     )
@@ -639,21 +641,6 @@ def test_a_limit_on_the_capture_is_a_limit_too(tmp_path: Path) -> None:
     records = records_of(adapter_input(PAGE), tmp_path, fetch=network)
 
     assert outcomes(records) == {"e1": "rate_limited"}
-
-
-def test_a_persistent_5xx_fails_only_its_subject(tmp_path: Path) -> None:
-    other = "https://example.org/"
-    network = FakeNetwork(
-        {
-            wrapper.cdx_url(PAGE): [status(500)],
-            wrapper.cdx_url(other): [ok(CDX_EMPTY, "application/json")],
-        }
-    )
-
-    records = records_of(adapter_input(PAGE, other), tmp_path, fetch=network)
-
-    assert outcomes(records) == {"e1": "failed"}
-    assert network.urls[-1] == wrapper.cdx_url(other)
 
 
 def test_network_errors_are_retried_and_then_fail_the_subject(tmp_path: Path) -> None:
