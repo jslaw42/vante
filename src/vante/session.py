@@ -274,10 +274,17 @@ class VanteCompleter(Completer):
             yield from self._complete_command_args(stripped)
             return
 
-        # Plain-text input: complete known vante IDs for the current word.
+        # Chat text: `@` completes entity IDs and `$` lead IDs. Accepting one replaces the
+        # sigil too, so the lead agent sees the bare vante ID.
         word = document.get_word_before_cursor(WORD=True)
-        if word:
-            yield from self._complete_ids(word, include_entities=True, include_leads=True)
+        if word.startswith("@"):
+            yield from self._complete_ids(
+                word[1:], include_entities=True, include_leads=False, sigil="@"
+            )
+        elif word.startswith("$"):
+            yield from self._complete_ids(
+                word[1:], include_entities=False, include_leads=True, sigil="$"
+            )
 
     def _complete_command_args(self, stripped: str) -> Iterator[Completion]:
         trailing_space = stripped.endswith(" ")
@@ -359,17 +366,19 @@ class VanteCompleter(Completer):
             yield from self._complete_ids(word, include_entities=True, include_leads=False)
 
     def _complete_ids(
-        self, word: str, *, include_entities: bool, include_leads: bool
+        self, word: str, *, include_entities: bool, include_leads: bool, sigil: str = ""
     ) -> Iterator[Completion]:
+        """Complete IDs starting with `word`, replacing it and any `sigil` typed before it."""
         prefix = word.lower()
+        start = -len(sigil + word)
         if include_entities:
             for eid, meta in self.snapshot.entity_ids:
                 if eid.startswith(prefix):
-                    yield Completion(eid, start_position=-len(word), display_meta=meta)
+                    yield Completion(eid, start_position=start, display_meta=meta)
         if include_leads:
             for lid, meta in self.snapshot.lead_ids:
                 if lid.startswith(prefix):
-                    yield Completion(lid, start_position=-len(word), display_meta=meta)
+                    yield Completion(lid, start_position=start, display_meta=meta)
 
 
 def parse_lead_ids(tokens: Sequence[str]) -> list[VanteId]:

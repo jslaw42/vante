@@ -48,9 +48,9 @@ From top to bottom, the panel shows:
 - The input on a shaded block with a blank row above and below the text, wrapped drafts included. Short terminals drop those rows to save space. With `NO_COLOR`, horizontal rules mark the input instead of the shading. Questions about pulling images or quitting temporarily replace it in the same style, then restore the draft. Once the first prompt or question appears, the input and footer stay on screen, including while a message is sent.
 - A two-line footer, indented to line up with the text after the input's `❯` prompt, with the lead model, investigation, auto-approve policy and session token total across all roles, then counts of running jobs, queued jobs and proposed leads and a shortcut hint. The `?` shortcuts take its place with the same indent. Narrow terminals truncate it.
 
-Completions for slash commands, their arguments and vante IDs overlay the transcript and any panel rows directly above the input. Each row shows the entry on the left and its dim summary on the right. Up to eight rows show, fewer when a wrapped draft leaves less room. The input and footer stay in place.
+Completions for slash commands, their arguments and vante IDs overlay the transcript and any panel rows directly above the input. Slash command arguments complete IDs directly. In chat text, only `@` opens entity IDs (`@e1` offers `e12`) and `$` lead IDs (`$l` offers `l3`), so plain words never open completion. Accepting one replaces the `@` or `$` and the partial ID with the bare vante ID, so the lead agent receives the ID alone. Each row shows the entry on the left and its dim summary on the right. Up to eight rows show, fewer when a wrapped draft leaves less room. The input and footer stay in place.
 
-During a turn, slash commands run immediately and chat messages queue for the next turn. Each claim the lead agent stores appears once in the transcript when stored or, if streaming has begun, after the turn ends, as `Proposed c7 for review: person: Jane Doe` cut to one line. Retries, equivalent claims and claims already decided don't appear again. Claims get no panel rows: `/status` counts the project's proposed claims. With empty input, `?` shows shortcuts and Esc interrupts a chat turn just like Ctrl-C (ADR-0022).
+During a turn, slash commands run immediately and chat messages queue for the next turn. Each claim the lead agent stores appears once in the transcript when stored or, if streaming has begun, after the turn ends, as `Proposed c7 for review: person: Jane Doe` cut to one line. Retries, equivalent claims and claims already decided don't appear again. Claims get no panel rows: `/status` counts the project's proposed claims. With empty input, `?` shows shortcuts, including `@` and `$` for IDs, and Esc interrupts a chat turn just like Ctrl-C (ADR-0022).
 
 When [thinking](#thinking) is enabled, the panel shows up to three dim rows of the reasoning the provider returns, after streaming redaction. The lead agent takes priority, followed by the first active specialist’s reasoning, labelled with its lead ID. Each call has a separate buffer. Completion, failure or interruption clears it. Only a timing line such as `✻ Thought for 6s` enters the transcript. It measures elapsed time from the request to the last reasoning delta.
 
@@ -74,7 +74,7 @@ A session resolves its providers, models and trusted providers once, when it ope
 
 There is no daemon. If the analyst exits while jobs are running, vante asks first. Running containers are then killed and their leads go back to *approved*, so they re-run in the next session.
 
-Stack: Typer (subcommands), Textual (session screen and scrolling), prompt_toolkit (input buffer, history, completion of commands and entity IDs), Rich (tables and Markdown in the transcript).
+Stack: Typer (subcommands), Textual (session screen and scrolling), prompt_toolkit (input buffer, history, completion of commands and vante IDs), Rich (tables and Markdown in the transcript).
 
 ### Starting data
 

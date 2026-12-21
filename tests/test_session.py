@@ -833,7 +833,33 @@ def test_session_completer_completes_commands_arguments_and_vante_ids() -> None:
     assert texts("/reject c1 c") == ["c1", "c3"]
     assert texts("/reject c1 wrong ") == []
     assert texts("/claims r") == ["rejected"]
-    assert "e1" in texts("tell me about e")
+    assert texts("tell me about @e") == ["e1", "e2"]
+
+
+def test_chat_text_completes_entities_after_at_and_leads_after_dollar() -> None:
+    from prompt_toolkit.completion import CompleteEvent
+    from prompt_toolkit.document import Document
+
+    from vante.session import CompletionSnapshot, VanteCompleter
+
+    completer = VanteCompleter(
+        CompletionSnapshot(
+            entity_ids=(("e1", "domain: example.com"), ("e12", "ip: 93.184.216.34")),
+            lead_ids=(("l1", "proposed · infra-mapper"), ("l12", "running · infra-mapper")),
+        )
+    )
+
+    def completions(line: str) -> list[tuple[str, int]]:
+        doc = Document(line, cursor_position=len(line))
+        return [(c.text, c.start_position) for c in completer.get_completions(doc, CompleteEvent())]
+
+    assert completions("tell me about e") == []
+    assert completions("look at l") == []
+    assert completions("tell me about @") == [("e1", -1), ("e12", -1)]
+    assert completions("tell me about @e1") == [("e1", -3), ("e12", -3)]
+    assert completions("why did $l1") == [("l1", -3), ("l12", -3)]
+    assert completions("@l") == []
+    assert completions("$e") == []
 
 
 async def test_leads_filters_failed_retry_and_chat_seam(

@@ -208,6 +208,7 @@ async def test_filled_input_aligned_footer_jobs_and_shortcuts() -> None:
         assert all(line.startswith("  ") for line in rows(app, "footer").splitlines())
         assert "ctrl+d to quit" in rows(app, "footer")
         assert "option-drag or shift-drag to select text" in rows(app, "footer")
+        assert "@ for entities · $ for leads" in rows(app, "footer")
         await pilot.press("d")
         for number in range(1, 6):
             progress.queue(VanteId.parse(f"l{number}"))
@@ -226,7 +227,7 @@ async def test_filled_input_aligned_footer_jobs_and_shortcuts() -> None:
     [
         ("/", "a", "/approve", "Approve one or more leads"),
         ("/auto ", "p", "passive", "passive leads"),
-        ("e", "1", "e1", "example.org"),
+        ("@e", "1", "e1", "example.org"),
     ],
 )
 async def test_completion_overlays_transcript_above_fixed_input(
@@ -272,7 +273,7 @@ async def test_completions_fit_above_a_wrapped_draft(height: int) -> None:
     app = panel(snapshot=CompletionSnapshot(entity_ids=entities))
     async with app.run_test(size=(20, height)) as pilot, asyncio.timeout(5):
         reading = asyncio.create_task(app.read())
-        await pilot.press(*"word " * 8, "e")
+        await pilot.press(*"word " * 8, "@", "e")
         await pilot.pause()
         editor = app.query_one("#editor")
         menu = app.query_one("#completions")
@@ -283,6 +284,43 @@ async def test_completions_fit_above_a_wrapped_draft(height: int) -> None:
         assert rows(app, "completions").splitlines()[0].strip().startswith("e1")
         await pilot.press("escape", "ctrl+u", "enter")
         reading.cancel()
+
+
+@pytest.mark.parametrize(
+    ("draft", "keys", "message"),
+    [
+        ("ask about @e1", ["tab", "tab"], "ask about e12"),
+        ("why did $l", ["tab"], "why did l3"),
+        ("ask about @e1", ["shift+tab"], "ask about e12"),
+    ],
+)
+async def test_accepting_a_sigil_completion_leaves_the_bare_id(
+    draft: str, keys: list[str], message: str
+) -> None:
+    app = panel(
+        snapshot=CompletionSnapshot(
+            entity_ids=(("e1", "example.org"), ("e12", "www.example.org")),
+            lead_ids=(("l3", "proposed · infra-mapper"),),
+        )
+    )
+    async with app.run_test() as pilot, asyncio.timeout(5):
+        reading = asyncio.create_task(app.read())
+        await pilot.press(*draft)
+        assert rows(app, "completions")
+        await pilot.press(*keys)
+        assert rows(app, "editor").strip() == "❯ " + message
+        await pilot.press("enter")
+        assert await reading == message
+
+
+async def test_plain_words_open_no_id_completion() -> None:
+    app = panel(snapshot=CompletionSnapshot(entity_ids=(("e1", "example.org"),)))
+    async with app.run_test() as pilot, asyncio.timeout(5):
+        reading = asyncio.create_task(app.read())
+        await pilot.press(*"tell me about e")
+        assert not app.query_one("#completions").display
+        await pilot.press("tab", "enter")
+        assert await reading == "tell me about e"
 
 
 async def test_draft_completion_and_consent() -> None:
