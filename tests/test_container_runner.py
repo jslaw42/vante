@@ -1756,3 +1756,41 @@ async def test_stdin_carries_the_maigret_settings_from_the_config(
     run, _ = only_run(containers)
     # The manifest timeout is 900 s; less the 60 s shutdown margin gives 840 s.
     assert json.loads(run.stdin)["settings"] == {"timeout_seconds": 840, "top_sites": 50}
+
+
+async def test_stdin_carries_the_fetch_page_user_agent_from_the_config(
+    project: Path, tmp_path: Path
+) -> None:
+    adapters = tmp_path / "adapters"
+    (adapters / "fetch-page").mkdir(parents=True)
+    shutil.copy(ROOT / "adapters" / "fetch-page" / "manifest.toml", adapters / "fetch-page")
+    lock = tmp_path / "images.lock"
+    lock.write_text(
+        "[images]\n"
+        f'"fetch-page" = "ghcr.io/jslaw42/vante-adapter-fetch-page:2.4.0-0123456789ab@{DIGEST}"\n'
+    )
+    await new_investigation(project, "web", ["url:https://news.example/story"])
+    async with await Store.open(project) as store:
+        [story] = [e.id for e in (await store.snapshot()).entities if e.type is EntityType.URL]
+    with (project / "vante.toml").open("a", encoding="utf-8") as config:
+        config.write('\n[fetch_page]\nuser_agent = "vante-test/1.0"\n')
+    header = HeaderRecord(
+        contract_version="1.2", adapter=AdapterInfo(name="fetch-page", version="2.4.0")
+    )
+    containers = FakeContainerCli(stdout=jsonl(header))
+
+    await run_adapter(
+        project,
+        "fetch-page",
+        story,
+        "web",
+        registry=load_registry(adapters_dir=adapters, lock=lock),
+        containers=containers,
+    )
+
+    run, _ = only_run(containers)
+    sent = json.loads(run.stdin)
+    # The manifest timeout is 600 s; less the 60 s shutdown margin gives 540 s.
+    assert sent["settings"] == {"timeout_seconds": 540, "user_agent": "vante-test/1.0"}
+    # news.example isn't a subject host, so the run is passive and gets the project's hosts.
+    assert sent["subject_hosts"] == ["example.com"]

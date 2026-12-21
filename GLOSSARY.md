@@ -357,6 +357,10 @@ _Avoid_: Snapshot, cached page
 A page's main text, as trafilatura takes it from a page capture, kept as a `text/plain` artifact next to the capture. It is **untrusted text**; agents read it by evidence ID.
 _Avoid_: Page content, scraped text
 
+**Destination check**:
+What `fetch-page` checks before every request, redirects included: the URL is `http` or `https`, its host isn't a **subject host** in a passive run, and its address isn't loopback, private, link-local, multicast or otherwise not global. Under `direct` the wrapper resolves the host itself and connects only to the addresses it checked; behind a proxy, which resolves names, it can only refuse such IP literals and `localhost`. A refused hop fails the subject and stays in the run's evidence.
+_Avoid_: SSRF filter, URL allowlist
+
 **Native adapter**:
 An adapter that runs inside vante itself: it queries a plain HTTP API (for example RDAP or crt.sh), or, like email-domain, derives its results from its input alone without any network.
 _Avoid_: Built-in tool, API plugin

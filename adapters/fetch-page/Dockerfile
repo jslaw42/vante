@@ -1,0 +1,31 @@
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
+# The fetch-page adapter: trafilatura (Apache-2.0, see /usr/share/doc/trafilatura/LICENSE; its
+# dependencies' licenses stay in their dist-info directories under /opt/venv) and a stdlib-only
+# wrapper that speaks vante's adapter contract (adapters/AGENTS.md, ADR-0020).
+
+# renovate: datasource=pypi depName=trafilatura
+ARG TOOL_VERSION=2.4.0
+
+# trafilatura is installed from wheels only, every one checked against requirements.txt's hashes,
+# into a virtual environment on the same base as the final stage, so its paths stay valid there.
+FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS tool
+ARG TOOL_VERSION
+COPY requirements.txt /tmp/requirements.txt
+RUN grep -qx "trafilatura==${TOOL_VERSION} \\\\" /tmp/requirements.txt \
+ || { echo "requirements.txt doesn't pin trafilatura==${TOOL_VERSION}" >&2; exit 1; }
+RUN python3 -m venv /opt/venv \
+ && /opt/venv/bin/pip install --no-cache-dir --disable-pip-version-check \
+      --require-hashes --only-binary=:all: --no-deps -r /tmp/requirements.txt \
+ && mkdir -p /out \
+ && cp "/opt/venv/lib/python3.15/site-packages/trafilatura-${TOOL_VERSION}.dist-info/licenses/LICENSE" /out/LICENSE
+
+# The Python base every adapter wrapper shares.
+FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
+ARG TOOL_VERSION
+# Runs as any UID with a read-only root: HOME is the writable /tmp.
+ENV ADAPTER_VERSION=$TOOL_VERSION HOME=/tmp
+COPY --from=tool /opt/venv /opt/venv
+COPY --from=tool /out/LICENSE /usr/share/doc/trafilatura/LICENSE
+COPY wrapper.py /opt/vante/wrapper.py
+USER 65534:65534
+ENTRYPOINT ["python3", "-I", "-B", "/opt/vante/wrapper.py"]

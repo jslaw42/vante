@@ -128,6 +128,30 @@ class WebSearchSettings(_Section):
     so a larger number keeps no more than that page holds."""
 
 
+DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/159.0.0.0 Safari/537.36"
+)
+"""A current desktop browser's User-Agent, which fetch-page sends unless configured otherwise.
+Keep it in step with `DEFAULT_USER_AGENT` in `adapters/fetch-page/wrapper.py`."""
+
+
+class FetchPageSettings(_Section):
+    """How the fetch-page adapter presents itself to the pages it fetches."""
+
+    user_agent: str = Field(
+        default=DEFAULT_USER_AGENT, min_length=1, max_length=512, pattern=r"^[ -~]+$"
+    )
+    """The `User-Agent` header, recorded in each fetch's evidence. Printable ASCII only."""
+
+    @field_validator("user_agent")
+    @classmethod
+    def _no_padding(cls, value: str) -> str:
+        if value.strip() != value:
+            raise ValueError("must not start or end with a space")
+        return value
+
+
 class TracingSettings(_Section):
     """Off-host tracing, which is off unless vante's own config turns it on (ADR-0010)."""
 
@@ -671,6 +695,7 @@ class _Settings(_Section):
     dns: DnsSettings = DnsSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
+    fetch_page: FetchPageSettings = FetchPageSettings()
     tracing: TracingSettings = TracingSettings()
     container: ContainerSettings = ContainerSettings()
     adapters: dict[str, AdapterSettings] = {}
@@ -758,6 +783,7 @@ class _GlobalLayer(_Section):
     dns: DnsSettings = DnsSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
+    fetch_page: FetchPageSettings = FetchPageSettings()
     tracing: TracingSettings = TracingSettings()
     container: ContainerSettings = ContainerSettings()
     adapters: dict[str, AdapterSettings] = {}
@@ -788,6 +814,7 @@ class _ProjectLayer(_Section):
     dns: _ProjectDnsSettings = _ProjectDnsSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
+    fetch_page: FetchPageSettings = FetchPageSettings()
     adapters: dict[str, AdapterSettings] = {}
     egress: _ProjectEgress = _ProjectEgress()
     models: ModelsSettings = ModelsSettings()
@@ -814,6 +841,7 @@ class _OverridesLayer(_Section):
     dns: _ProjectDnsSettings = _ProjectDnsSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
+    fetch_page: FetchPageSettings = FetchPageSettings()
     tracing: TracingSettings = TracingSettings()
     container: ContainerSettings = ContainerSettings()
     adapters: dict[str, AdapterSettings] = {}

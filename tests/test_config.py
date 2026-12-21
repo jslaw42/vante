@@ -1632,3 +1632,28 @@ def test_web_search_results_must_be_a_positive_integer(env: dict[str, str], valu
 
     with pytest.raises(ConfigError, match=r"web_search\.results"):
         load_config(env=env)
+
+
+def test_fetch_page_sends_a_desktop_browsers_user_agent_unless_configured(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    assert load_config(env=env).fetch_page.user_agent.startswith("Mozilla/5.0 (Windows NT 10.0")
+
+    write(global_config(env), '[fetch_page]\nuser_agent = "global/1.0"\n')
+    project = tmp_path / "project"
+    write(project / "vante.toml", '[fetch_page]\nuser_agent = "project/1.0"\n')
+
+    assert load_config(env=env).fetch_page.user_agent == "global/1.0"
+    assert load_config(project_dir=project, env=env).fetch_page.user_agent == "project/1.0"
+    with_env = {**env, "VANTE_FETCH_PAGE__USER_AGENT": "env/1.0"}
+    assert load_config(env=with_env).fetch_page.user_agent == "env/1.0"
+    overridden = load_config(env=env, overrides={"fetch_page.user_agent": "flag/1.0"})
+    assert overridden.fetch_page.user_agent == "flag/1.0"
+
+
+@pytest.mark.parametrize("value", ['""', '" padded"', '"line\\r\\nX-Injected: 1"', '"é"', "1"])
+def test_fetch_page_user_agent_must_fit_in_a_header(env: dict[str, str], value: str) -> None:
+    write(global_config(env), f"[fetch_page]\nuser_agent = {value}\n")
+
+    with pytest.raises(ConfigError, match=r"fetch_page\.user_agent"):
+        load_config(env=env)
