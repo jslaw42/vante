@@ -8,35 +8,19 @@ from pathlib import Path
 from typing import Any, override
 
 import pytest
+from dispatcher_support import audited_actions, create_approved_lead
 from fake_containers import FakeContainerCli
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn, install_model
-from fake_registry import E1, SUBFINDER_IMAGE, active_subfinder_registry, fixture_registry
+from fake_registry import SUBFINDER_IMAGE, active_subfinder_registry, fixture_registry
 
 from vante.agents import LeadDispatcher, LeadHeldError, open_checkpointer
 from vante.schema import Scope, VanteId
-from vante.store import Actor, Lead, LeadState, Store
+from vante.store import Actor, LeadState, Store
 from vante.store import store as store_module
 
 pytestmark = pytest.mark.usefixtures("session_environment")
 
 type Cancel = Callable[[LeadDispatcher, VanteId], Awaitable[bool]]
-
-
-async def approved_lead(store: Store, *, scope: Scope = Scope.PASSIVE) -> Lead:
-    async with store.write() as tx:
-        lead = await tx.create_lead(
-            "acme",
-            specialist="infra-mapper",
-            subjects=[E1],
-            rationale="map seed",
-            scope=scope,
-            proposed_by=Actor.ANALYST,
-        )
-        return await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
-
-
-async def actions(store: Store, lead: VanteId) -> list[tuple[str, Actor]]:
-    return [(e.action, e.actor) for e in await store.audit_log("acme") if e.subject == lead]
 
 
 def install_finishing_model(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -91,8 +75,8 @@ async def test_cancelling_before_the_image_is_pulled_leaves_the_lead_approved(
         open_checkpointer(acme_project) as checkpointer,
         asyncio.timeout(5),
     ):
-        first, second = await approved_lead(store), await approved_lead(store)
-        before = await actions(store, first.id)
+        first, second = await create_approved_lead(store), await create_approved_lead(store)
+        before = await audited_actions(store, first.id)
         dispatcher = LeadDispatcher(
             project=acme_project,
             store=store,
@@ -108,7 +92,7 @@ async def test_cancelling_before_the_image_is_pulled_leaves_the_lead_approved(
         assert await cancel(dispatcher, first.id) is True
 
         assert await store.get_lead(first.id) == first
-        assert await actions(store, first.id) == [*before, *entries]
+        assert await audited_actions(store, first.id) == [*before, *entries]
         # The next lead gets its turn to ask, and nothing counts as declined.
         assert (await waiting).lead.state is LeadState.DONE
         assert containers.pulls == [SUBFINDER_IMAGE]
@@ -134,7 +118,7 @@ async def test_cancelling_while_the_lead_is_being_held_keeps_the_hold(
         asyncio.timeout(5),
     ):
         # Approved as active in an investigation that no longer permits it.
-        lead = await approved_lead(store, scope=Scope.ACTIVE)
+        lead = await create_approved_lead(store, scope=Scope.ACTIVE)
         monkeypatch.setattr(store_module, "_commit", stop_at_the_hold)
         dispatcher = LeadDispatcher(
             project=acme_project,
@@ -152,7 +136,7 @@ async def test_cancelling_while_the_lead_is_being_held_keeps_the_hold(
         # The hold landed, so there was no approved lead left to cancel.
         assert await cancelling is False
         assert (await store.get_lead(lead.id)).state is LeadState.PROPOSED
-        assert (await actions(store, lead.id))[-1] == ("lead_held", Actor.SYSTEM)
+        assert (await audited_actions(store, lead.id))[-1] == ("lead_held", Actor.SYSTEM)
 
 
 async def test_cancelling_a_held_lead_does_nothing(acme_project: Path, tmp_path: Path) -> None:
@@ -160,7 +144,7 @@ async def test_cancelling_a_held_lead_does_nothing(acme_project: Path, tmp_path:
         await Store.open(acme_project) as store,
         open_checkpointer(acme_project) as checkpointer,
     ):
-        lead = await approved_lead(store, scope=Scope.ACTIVE)
+        lead = await create_approved_lead(store, scope=Scope.ACTIVE)
         dispatcher = LeadDispatcher(
             project=acme_project,
             store=store,

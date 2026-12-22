@@ -135,6 +135,10 @@ class AdapterRunner:
     run does with the answers; `None` is the egress's transport over `network`."""
     _container_slots: asyncio.Semaphore | None = field(default=None, init=False, repr=False)
 
+    def container_cli(self, config: Config) -> ContainerCli:
+        """The container CLI for a run under `config`: `containers`, or the configured one."""
+        return DockerCli(config.container.cli) if self.containers is None else self.containers
+
     async def run(self, request: AdapterRunRequest) -> AdapterRunResult:
         """Run the requested adapter and store what it returns."""
         # Its errors reach the analyst and agents: none may show a secret (ADR-0014).
@@ -264,9 +268,7 @@ class AdapterRunner:
         return self._container_slots
 
     async def _run_container(self, run: ResolvedRun, after: AfterIngest) -> AdapterRunSummary:
-        cli = self.containers
-        if cli is None:
-            cli = DockerCli(run.config.container.cli)
+        cli = self.container_cli(run.config)
         forwarder = self.registry.egress_forwarder
         async with container_run(cli, run, project=self.project, forwarder=forwarder) as done:
             metadata = AdapterRunMetadata(
