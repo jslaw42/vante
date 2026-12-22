@@ -150,13 +150,15 @@ def merge_preview_lines(claim: Claim, preview: MergePreview) -> list[str]:
         f"  Merges {_entity_label(merged)}; {merged.id} will redirect to {survivor.id}",
         f"  Evidence {survivor.id} gains: " + (", ".join(map(str, preview.evidence)) or "none"),
     ]
-    in_snapshots = {
-        name for snapshot in survivor.snapshots + merged.snapshots for name in snapshot.names
+    remaining = {
+        s.adapter: s for s in sorted(survivor.snapshots + merged.snapshots, key=lambda s: s.age_key)
     }
-    copied = merged.attributes.keys() - in_snapshots
-    if added := sorted(copied - survivor.attributes.keys()):
+    answered = {name for snapshot in remaining.values() for name in snapshot.names}
+    survivors = _ordinary_names(survivor)
+    copied = _ordinary_names(merged) - answered
+    if added := sorted(copied - survivors):
         lines.append("  Copies attributes: " + ", ".join(added))
-    if kept := sorted(copied & survivor.attributes.keys()):
+    if kept := sorted(copied & survivors):
         lines.append("  Keeps existing values for: " + ", ".join(kept))
     lines += _snapshot_lines(survivor, merged)
     existing = {(r.type, r.source, r.target) for r in preview.survivor_relations}
@@ -173,6 +175,11 @@ def merge_preview_lines(claim: Claim, preview: MergePreview) -> list[str]:
     if not preview.relations:
         lines.append(f"  No relations of {merged.id} move")
     return lines
+
+
+def _ordinary_names(entity: StoredEntity) -> set[str]:
+    """The entity's attributes that no attribute snapshot answers for."""
+    return entity.attributes.keys() - {n for s in entity.snapshots for n in s.names}
 
 
 def _snapshot_lines(survivor: StoredEntity, merged: StoredEntity) -> list[str]:

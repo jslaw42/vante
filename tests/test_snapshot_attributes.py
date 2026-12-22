@@ -418,6 +418,22 @@ async def test_a_merge_keeps_that_an_adapter_stopped_naming_snapshot_attributes(
     assert all("snapshots" not in entity for entity in entities)
 
 
+async def test_the_merge_preview_names_a_value_that_replaces_an_outdated_snapshot(
+    store: Store,
+) -> None:
+    officer = ("gb-coh-officer:Ab",)
+    first = await report(store, ran(SCANNER, MONDAY), person({"ports": [22]}))
+    second = await report(store, ran(SCANNER, MONDAY), person({}, identifiers=officer))
+    plain = manifest("scanner")
+    await report(store, ran(plain, WEDNESDAY), person({"ports": [443]}, identifiers=officer))
+
+    _, lines = await merge(store, *first.new_entities, *second.new_entities)
+
+    assert "Copies attributes: ports" in lines
+    assert "Keeps existing values" not in lines
+    assert (await store.get_entity(first.new_entities[0])).attributes == {"ports": [443]}
+
+
 async def test_a_merge_combines_what_one_run_returned_for_both_entities(store: Store) -> None:
     summary = await report(
         store,

@@ -421,7 +421,7 @@ def _store_snapshot(
     """Make `new` the entity's snapshot from its adapter, unless the stored one is newer.
 
     Two answers from one run, which returned the entity twice or returned two entities
-    merged since, are combined; the first value stored for a name wins.
+    merged since, are combined; for a name in both, the entity's current value wins.
     """
     for current, current_values in _rows.snapshots(conn, entity):
         if current.adapter != new.adapter:
@@ -867,7 +867,8 @@ def _merge(
 
     The survivor keeps its value and its attribute values and gains the other's
     attributes, evidence and relations, plus `evidence` for the merge itself.
-    Of each adapter's snapshot attributes the newer set stays (ADR-0039).
+    Of each adapter's snapshot attributes the newer set stays, and it replaces ordinary
+    values under the same names (ADR-0039).
     A relation that then duplicates one the survivor already has is folded
     into it. The merged-away row stays as a redirect to the survivor.
     """

@@ -6,8 +6,9 @@ same text, ending in a newline, and neither carries secrets (ADR-0014).
 JSON (`--format json`) is the full archival dump of the knowledge base. Keys
 come in the order shown below and keys inside `attributes` are sorted, every
 list is oldest first (in vante ID order) except an investigation's `seeds`,
-which keep the order they were added in, vante IDs are strings such as `e1`,
-`v2` or `c3`, and times are ISO 8601 in UTC with a `Z`. `export_version`
+which keep the order they were added in, and an entity's `snapshots`, which are
+in the order they were observed in and list their attributes by name, vante IDs
+are strings such as `e1`, `v2` or `c3`, and times are ISO 8601 in UTC with a `Z`. `export_version`
 changes when readers must adapt to an incompatible format. Adding `lead` keeps
 version 1 because all existing fields retain their meaning. Older exports omit
 `lead` (unknown). An explicit null means the run was made outside a lead,
