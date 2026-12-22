@@ -43,14 +43,14 @@ def confirm_claim(
     conn: sqlite3.Connection,
     artifacts: ArtifactDirectory,
     claim_id: VanteId,
-    asserts: Entity | Relation,
     investigation: str,
     note: str | None,
     merge: MergePreview | None = None,
+    *,
+    as_written_now: _claims.AsWrittenNow,
 ) -> Claim:
     """Make a proposed claim a fact, resting on its evidence plus the analyst's confirmation.
 
-    `asserts` is the claim's assertion as the fact is to be written, so redacted anew.
     A same_as claim merges only against `merge`, the preview the analyst approved, and
     only while it still matches the store.
     """
@@ -76,6 +76,7 @@ def confirm_claim(
                     identifiers[str(entity.id)] = list(entity.identifiers)
         provenance["identifiers"] = identifiers
     fact: dict[str, int] = {}
+    asserts = as_written_now(claim.asserts)
     if isinstance(asserts, Entity):
         fact["entity_id"] = _entities.upsert_entity(conn, asserts, evidence, prior=prior).id.number
     else:

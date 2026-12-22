@@ -7,7 +7,7 @@ here. A new operation or record type only needs a valid sample, and fails until 
 
 import inspect
 import sqlite3
-from collections.abc import AsyncIterator, Collection, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterator, Mapping
 from contextlib import closing
 from dataclasses import dataclass, fields, is_dataclass, replace
 from datetime import UTC, datetime
@@ -56,7 +56,7 @@ READS = {"lead_subjects_of_specialist", "new_entities_of_lead"}
 OPERATIONS = sorted(
     name
     for name, member in vars(Transaction).items()
-    if inspect.iscoroutinefunction(member) and not name.startswith("_") and name not in READS
+    if inspect.isfunction(member) and not name.startswith("_") and name not in READS
 )
 
 type Step = str | type
@@ -420,3 +420,40 @@ async def test_a_snapshot_attribute_named_by_a_secret_is_replaced_by_the_next_ru
             snapshot_attributes=[name],
         )
     assert gone.attributes == {}
+
+
+@pytest.mark.parametrize(
+    ("secret", "write"),
+    [
+        (
+            "abcdefgh",
+            lambda tx, run: tx.upsert_entity(
+                Entity(type=EntityType.DOMAIN, value="ABCDEFGH.example"), evidence=run
+            ),
+        ),
+        (
+            "ABCDEFGH",
+            lambda tx, run: tx.upsert_registry_entity(
+                EntityRecord(
+                    ref="x",
+                    type=EntityType.ORGANIZATION,
+                    value="Acme",
+                    identifiers=("gb-coh:abcdefgh",),
+                ),
+                evidence=run,
+            ),
+        ),
+    ],
+    ids=["normalized key", "registry identifier"],
+)
+async def test_an_identifier_that_becomes_a_secret_when_normalized_is_refused(
+    tmp_path: Path, secret: str, write: Callable[[Transaction, VanteId], Awaitable[object]]
+) -> None:
+    async with await Store.open(tmp_path, redactor=Redactor({"keys.demo": secret})) as store:
+        async with store.write() as tx:
+            await tx.add_investigation(CASE)
+            evidence = await tx.record_evidence(AnalystInput(CASE, "typed"))
+        with pytest.raises(StoreError, match="identifier contains a configured secret"):
+            async with store.write() as tx:
+                await write(tx, evidence)
+    assert secret not in dump(tmp_path)

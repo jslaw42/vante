@@ -116,6 +116,11 @@ def proposed_claim(conn: sqlite3.Connection, investigation: str, key: str) -> Cl
     return None if row is None else read_claim(conn, row["claim_id"])
 
 
+type AsWrittenNow = Callable[[Entity | Relation], Entity | Relation]
+"""Gives a stored claim's assertion as the transaction would redact it today (ADR-0014). The
+claim may be older than a secret configured since."""
+
+
 @dataclass(frozen=True, slots=True)
 class _Proposal:
     """What makes two proposals the same: an equal assertion on the same evidence."""
@@ -134,7 +139,7 @@ def propose_claim(
     proposal_key: str | None,
     originating_lead: VanteId | None,
     *,
-    as_written_now: Callable[[Entity | Relation], Entity | Relation],
+    as_written_now: AsWrittenNow,
 ) -> ClaimProposal:
     """Store a proposed claim. A claimed entity gets no entity row until it is confirmed.
 
@@ -142,8 +147,8 @@ def propose_claim(
     the original claim, whatever has been decided since; the key can't stand for
     a different assertion or different evidence.
 
-    `as_written_now` redacts a stored assertion for comparison only, so that a claim older
-    than a configured secret still matches the same assertion proposed again.
+    Stored claims are compared `as_written_now`, so that one older than a configured secret
+    still matches the same assertion proposed again.
     """
     originating_investigation_id = _values.investigation_number(conn, investigation)
     lead_number = None
@@ -224,7 +229,7 @@ def take_claim_notices(conn: sqlite3.Connection, lead: VanteId) -> list[Claim]:
 def _equivalent_claim(
     conn: sqlite3.Connection,
     proposal: _Proposal,
-    as_written_now: Callable[[Entity | Relation], Entity | Relation],
+    as_written_now: AsWrittenNow,
 ) -> Claim | None:
     """Match the assertion and evidence, preferring pending claims among legacy duplicates.
 
@@ -273,7 +278,7 @@ def _assertion(conn: sqlite3.Connection, asserts: Entity | Relation) -> tuple[ob
 def _proposal_of(
     conn: sqlite3.Connection,
     claim: Claim,
-    as_written_now: Callable[[Entity | Relation], Entity | Relation],
+    as_written_now: AsWrittenNow,
 ) -> _Proposal:
     return _Proposal(
         _assertion(conn, as_written_now(claim.asserts)),

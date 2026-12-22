@@ -50,26 +50,28 @@ class Transaction(SharedReads):
     Get one from `Store.write()`. It is only usable inside its `async with` block.
 
     This is the one layer that redacts what is written (ADR-0014): each method passes the text
-    it is given through `self._safe`. An investigation is the exception, since its name is only
+    it is given through `self._redaction`. An investigation is the exception, since its name is only
     looked up.
     """
 
     def __init__(self, writer: Worker, artifacts: ArtifactDirectory, redactor: Redactor) -> None:
         self._writer = writer
         self._artifacts = artifacts
-        self._safe = WriteRedaction(redactor)
+        self._redaction = WriteRedaction(redactor)
         self._open = True
 
     async def add_investigation(self, name: str, *, purpose: str = "") -> Investigation:
         """Register an investigation, so evidence can name it. Names are unique."""
-        self._safe.refuse_secret("investigation name", name)
+        self._redaction.refuse_secret("investigation name", name)
         return await self._run(
-            _investigations.add_investigation, name, purpose=self._safe.text(purpose)
+            _investigations.add_investigation, name, purpose=self._redaction.text(purpose)
         )
 
     async def set_brief(self, investigation: str, brief: str) -> Investigation:
         """Set or replace an investigation's rolling brief and timestamp the update."""
-        return await self._run(_investigations.set_brief, investigation, self._safe.text(brief))
+        return await self._run(
+            _investigations.set_brief, investigation, self._redaction.text(brief)
+        )
 
     async def add_seed(self, investigation: str, entity: VanteId) -> bool:
         """Make a stored entity a seed of `investigation`. Return False if already linked.
@@ -92,8 +94,8 @@ class Transaction(SharedReads):
             _investigations.seed,
             self._artifacts,
             investigation,
-            self._safe.entity(seed) if isinstance(seed, Entity) else seed,
-            self._safe.text(description),
+            self._redaction.entity(seed) if isinstance(seed, Entity) else seed,
+            self._redaction.text(description),
         )
 
     async def record_evidence(self, record: EvidenceRecord) -> VanteId:
@@ -102,7 +104,7 @@ class Transaction(SharedReads):
         An adapter run's artifacts must already be stored with `Store.put_artifact`.
         """
         return await self._run(
-            _evidence.record_evidence, self._artifacts, self._safe.evidence(record)
+            _evidence.record_evidence, self._artifacts, self._redaction.evidence(record)
         )
 
     async def record_analyst_message(self, investigation: str, *, key: str, text: str) -> VanteId:
@@ -112,13 +114,13 @@ class Transaction(SharedReads):
         lead agent's thread: recording it again returns the same evidence, and the
         key can't stand for different text. A key holding a configured secret is refused.
         """
-        self._safe.refuse_secret("message key", key)
+        self._redaction.refuse_secret("message key", key)
         return await self._run(
             _evidence.record_analyst_message,
             self._artifacts,
             investigation,
             key,
-            self._safe.text(text),
+            self._redaction.text(text),
         )
 
     async def upsert_entity(
@@ -137,9 +139,9 @@ class Transaction(SharedReads):
         """
         return await self._run(
             _entities.upsert_entity,
-            self._safe.entity(entity),
+            self._redaction.entity(entity),
             [evidence],
-            snapshot_attributes=self._safe.names(snapshot_attributes),
+            snapshot_attributes=self._redaction.names(snapshot_attributes),
         )
 
     async def upsert_registry_entity(
@@ -154,13 +156,13 @@ class Transaction(SharedReads):
         `snapshot_attributes` work as in `upsert_entity`.
         """
         identifiers = record.normalized_identifiers
-        self._safe.refuse_secret("registry identifier", *record.identifiers, *identifiers)
+        self._redaction.refuse_secret("registry identifier", *record.identifiers, *identifiers)
         return await self._run(
             _entities.upsert_registry_entity,
-            self._safe.entity(record),
+            self._redaction.entity(record),
             identifiers,
             evidence,
-            self._safe.names(snapshot_attributes),
+            self._redaction.names(snapshot_attributes),
         )
 
     async def upsert_relation(self, relation: Relation, *, evidence: VanteId) -> StoredRelation:
@@ -171,7 +173,7 @@ class Transaction(SharedReads):
         Raises `StoreError` if its entity types aren't allowed for its type.
         """
         return await self._run(
-            _relations.upsert_relation, self._safe.relation(relation), [evidence]
+            _relations.upsert_relation, self._redaction.relation(relation), [evidence]
         )
 
     async def propose_claim(
@@ -220,17 +222,17 @@ class Transaction(SharedReads):
         decided, return the stored claim without storing another. A `proposal_key`
         holding a configured secret is refused.
         """
-        self._safe.refuse_secret("proposal key", proposal_key)
+        self._redaction.refuse_secret("proposal key", proposal_key)
         return await self._run(
             _claims.propose_claim,
-            self._safe.assertion(asserts),
+            self._redaction.assertion(asserts),
             investigation,
             confidence,
-            self._safe.text(rationale),
+            self._redaction.text(rationale),
             evidence,
             proposal_key,
             originating_lead,
-            as_written_now=self._safe.assertion,
+            as_written_now=self._redaction.assertion,
         )
 
     async def take_claim_notices(self, lead: VanteId) -> list[Claim]:
@@ -259,17 +261,14 @@ class Transaction(SharedReads):
         the analyst explicitly approved, and fails without writing unless that
         preview still matches the store. Any other claim takes no `merge`.
         """
-        # Confirming writes the assertion again, as the fact. The claim may be older than a
-        # secret configured since.
-        asserts = self._safe.assertion((await self.get_claim(claim)).asserts)
         return await self._run(
             _claim_decisions.confirm_claim,
             self._artifacts,
             claim,
-            asserts,
             investigation,
-            self._safe.text(note),
+            self._redaction.text(note),
             merge,
+            as_written_now=self._redaction.assertion,
         )
 
     async def reject_claim(
@@ -282,7 +281,7 @@ class Transaction(SharedReads):
         investigation, the claim's origin and the optional `reason`, redacted.
         """
         return await self._run(
-            _claim_decisions.reject_claim, claim, investigation, self._safe.text(reason)
+            _claim_decisions.reject_claim, claim, investigation, self._redaction.text(reason)
         )
 
     async def create_lead(
@@ -301,9 +300,9 @@ class Transaction(SharedReads):
             _leads.create_lead,
             investigation,
             # An LLM proposal can name the specialist, not just the rationale.
-            specialist=self._safe.text(specialist),
+            specialist=self._redaction.text(specialist),
             subjects=subjects,
-            rationale=self._safe.text(rationale),
+            rationale=self._redaction.text(rationale),
             scope=scope,
             proposed_by=proposed_by,
             depth=depth,
@@ -329,16 +328,18 @@ class Transaction(SharedReads):
             lead,
             to_state,
             actor=actor,
-            result_summary=self._safe.text(result_summary),
-            error=self._safe.text(error),
-            details=self._safe.attributes(details),
+            result_summary=self._redaction.text(result_summary),
+            error=self._redaction.text(error),
+            details=self._redaction.attributes(details),
         )
 
     async def hold_lead(self, lead: VanteId, *, scope: Scope, reason: str) -> Lead:
         """Record `lead`'s current `scope` and leave it for the analyst's fresh review (an
         approved lead goes back to `proposed`), auditing `reason` in the same transaction
         (ADR-0031)."""
-        return await self._run(_leads.hold_lead, lead, scope=scope, reason=self._safe.text(reason))
+        return await self._run(
+            _leads.hold_lead, lead, scope=scope, reason=self._redaction.text(reason)
+        )
 
     async def mark_lead_reported(
         self, lead: VanteId, *, finished_at: datetime | None = None
@@ -360,9 +361,9 @@ class Transaction(SharedReads):
             _audit.append_audit,
             investigation,
             actor=actor,
-            action=self._safe.text(action),
+            action=self._redaction.text(action),
             subject=subject,
-            details=self._safe.attributes(details),
+            details=self._redaction.attributes(details),
         )
 
     async def record_usage(
@@ -386,12 +387,12 @@ class Transaction(SharedReads):
         return await self._run(
             _usage.record_usage,
             investigation,
-            role=self._safe.text(role),
-            model=self._safe.text(model),
+            role=self._redaction.text(role),
+            model=self._redaction.text(model),
             input_tokens=input_tokens,
             output_tokens=output_tokens,
-            returned_model=self._safe.text(returned_model),
-            endpoint=self._safe.text(endpoint),
+            returned_model=self._redaction.text(returned_model),
+            endpoint=self._redaction.text(endpoint),
             lead=lead,
         )
 
