@@ -161,9 +161,9 @@ src/vante/setup.py::run_setup arguments 8
 src/vante/specialists/capabilities.py::_AdapterChecker.__init__ arguments 6
 src/vante/specialists/capabilities.py::specialist_capabilities arguments 8
 
-src/vante/store/_rows.py lines 852
+src/vante/store/_rows.py lines 861
 
-src/vante/store/_writes.py lines 1347
+src/vante/store/_writes.py lines 1349
 src/vante/store/_writes.py::_insert_adapter_run arguments 6
 src/vante/store/_writes.py::_insert_audit arguments 7
 src/vante/store/_writes.py::_move_links arguments 6
@@ -181,7 +181,7 @@ src/vante/store/_writes.py::transition_lead complexity 16
 src/vante/store/_writes.py::transition_lead statements 54
 src/vante/store/_writes.py::upsert_entity arguments 6
 
-src/vante/store/store.py lines 799
+src/vante/store/store.py lines 803
 src/vante/store/store.py::Transaction.create_lead arguments 7
 src/vante/store/store.py::Transaction.propose_claim arguments 6
 src/vante/store/store.py::Transaction.propose_claim_with_outcome arguments 7
@@ -211,7 +211,7 @@ tests/test_adapter_user_scanner.py lines 922
 
 tests/test_adapters_dns.py lines 529
 
-tests/test_agent_tools.py lines 853
+tests/test_agent_tools.py lines 854
 tests/test_agent_tools.py::add_lead arguments 6
 
 tests/test_agents_dispatcher.py lines 1418
@@ -233,7 +233,7 @@ tests/test_cli_doctor.py lines 612
 tests/test_cli_doctor.py::test_doctor_only_warns_without_a_key_and_that_a_provider_variable_is_ignored arguments 6
 tests/test_cli_doctor.py::test_test_llm_tells_a_refused_key_from_an_inconclusive_answer arguments 6
 
-tests/test_cli_inspect.py lines 552
+tests/test_cli_inspect.py lines 556
 
 tests/test_cli_inv.py lines 618
 
@@ -279,7 +279,7 @@ tests/test_redaction.py lines 2021
 
 tests/test_runner.py lines 641
 
-tests/test_session.py lines 2723
+tests/test_session.py lines 2728
 tests/test_session.py::test_auto_keeps_previous_policy_when_audit_write_fails.failing_audit arguments 6
 
 tests/test_session_merges.py::answered arguments 6
@@ -289,7 +289,7 @@ tests/test_session_usage.py::record_run arguments 6
 
 tests/test_specialists_capabilities.py lines 884
 
-tests/test_store.py lines 727
+tests/test_store.py lines 775
 
 tests/test_store_leads.py lines 819
 
