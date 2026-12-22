@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx2
 import pytest
-from fake_companies_house import company_register, officer_register
+from fake_companies_house import both_registers
 from fake_containers import FakeContainerCli
 from fake_llm import (
     FAKE_LEAD,
@@ -63,9 +63,7 @@ def registers(request: httpx2.Request) -> httpx2.Response:
         }
         company = FRENCH["results"][0] | {"dirigeants": [officer]}
         return httpx2.Response(200, json={"results": [company], "total_results": 10_000})
-    if request.url.path == "/search/companies" or request.url.path.startswith("/company/"):
-        return company_register(request)
-    return officer_register(request)
+    return both_registers(request)
 
 
 @dataclass(frozen=True)

@@ -33,3 +33,10 @@ def officer_register(request: httpx2.Request) -> httpx2.Response:
         )
     pages = {str(page["start_index"]): page for page in PEOPLE[path.split("/")[2]]}
     return httpx2.Response(200, json=pages[start])
+
+
+def both_registers(request: httpx2.Request) -> httpx2.Response:
+    """`company_register` for a company lookup, `officer_register` for a person's."""
+    if request.url.path == "/search/companies" or request.url.path.startswith("/company/"):
+        return company_register(request)
+    return officer_register(request)
