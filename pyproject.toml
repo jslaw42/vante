@@ -63,6 +63,7 @@ dev = [
     "pre-commit>=4.7",
     "pytest>=9.2",
     "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7",
     "pytest-socket>=0.8.1",
     "ruff>=0.17.7",
     "ty>=1.4",
@@ -124,3 +125,17 @@ pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 xfail_strict = true
+
+# Off by default; `uv run pytest --cov` measures the package and the adapter code.
+[tool.coverage.run]
+branch = true
+source = ["src/vante", "adapters"]
+
+[tool.coverage.report]
+# The wrappers' directories aren't packages; without this an untested wrapper goes unnoticed.
+include_namespace_packages = true
+# The total is rounded to this many decimals before it is compared with the floor.
+precision = 2
+# Just under 94.76, the lowest total across CI's Python versions when this was set.
+fail_under = 94.5
+skip_covered = true

@@ -9,7 +9,7 @@ uv run pre-commit run --all-files   # lockfile, ruff (fixes in place), ty, workf
 uv run pytest
 ```
 
-Both pass before you push. CI runs the same two commands.
+Both pass before you push. CI runs the same two commands, with `--cov` added to pytest, which fails below a [coverage floor](CONTRIBUTING.md#coverage). Run `uv run pytest --cov` when you add code or remove, move or rewrite tests.
 
 Tests never touch the network: pytest-socket blocks it. Fake the LLM, adapters and container runs instead of calling them.
 
