@@ -29,6 +29,7 @@ from vante.adapters.gravatar import PROFILES, GravatarAdapter
 from vante.adapters.images import ADAPTER_NAME, PinnedImage, read_images_lock
 from vante.adapters.manifest import MANIFEST_FILE, ManifestError, ManifestFile, read_manifest_file
 from vante.adapters.rdap import RdapAdapter, RdapRunSettings
+from vante.adapters.shodan import INTERNETDB, ShodanAdapter
 from vante.adapters.web_search import WebSearchAdapter, WebSearchOptions, search_refusal
 from vante.adapters.xposedornot import BREACH_ANALYTICS, XposedOrNotAdapter
 from vante.config import Config, CrtshSettings, DnsSettings, GleifSettings, user_cache_dir
@@ -195,6 +196,10 @@ def _rdap_endpoint(settings: RdapRunSettings) -> None:
     return None
 
 
+def _shodan_endpoint(settings: None) -> str:
+    return INTERNETDB
+
+
 def _no_settings(config: Config) -> None:
     return None
 
@@ -231,6 +236,9 @@ NATIVE_ADAPTERS: Mapping[str, NativeAdapter[Any]] = {
         adapter=GravatarAdapter(), settings=_no_settings, endpoint=_gravatar_endpoint
     ),
     "rdap": NativeAdapter(adapter=RdapAdapter(), settings=_rdap_settings, endpoint=_rdap_endpoint),
+    "shodan": NativeAdapter(
+        adapter=ShodanAdapter(), settings=_no_settings, endpoint=_shodan_endpoint
+    ),
     "web-search": NativeAdapter(
         adapter=WebSearchAdapter(),
         settings=WebSearchOptions.from_config,
