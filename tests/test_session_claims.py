@@ -184,7 +184,9 @@ async def test_claims_handles_unknown_ids_and_works_without_a_lead_model(
 
     assert "no lead model" in out
     assert "No claim c99. Use /claims all to list claims." in out
-    assert "'e1' is not a claim ID; claim IDs look like c1" in out
+    assert (
+        "'e1' is not a claim ID or lead ID; claim IDs look like c7, lead IDs look like l12" in out
+    )
     assert "Unknown claim filter 'maybe'; use all, confirmed, rejected or a claim ID" in out
     assert "Usage: /claims [all|confirmed|rejected|<claim-id>|<lead-id>]" in out
     assert "c3 (relation, proposed): c1 (Jane Doe) employed_by c2 (Acme Corp)" in out

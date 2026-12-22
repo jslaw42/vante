@@ -43,8 +43,10 @@ from vante.schema import (
     EntityType,
     IdKind,
     InvalidIdentifierError,
+    InvalidVanteIdError,
     VanteId,
     normalized_key,
+    parse_id,
 )
 from vante.store import (
     Actor,
@@ -518,13 +520,12 @@ def parse_seed(text: str) -> SeedTarget:
     type_name, value = type_name.strip(), value.strip()
     if not colon:
         try:
-            seed_id = VanteId.parse(type_name)
-        except ValueError:
-            pass
-        else:
-            if seed_id.kind not in (IdKind.ENTITY, IdKind.CLAIM):
-                raise ProjectError(f"invalid seed {text!r}: {seed_id} is not an entity ID")
-            return seed_id
+            return parse_id(type_name, IdKind.ENTITY, IdKind.CLAIM)
+        except InvalidVanteIdError as error:
+            if error.found is not None:
+                raise ProjectError(
+                    f"invalid seed {text!r}: {error.found} is not an entity ID"
+                ) from None
     if not colon or not type_name or not value:
         raise ProjectError(
             f"invalid seed {text!r}: write it as type:value, e.g. domain:acme.com, "

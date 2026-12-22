@@ -38,7 +38,14 @@ from vante.schema.entities import (
     normalize_username,
     normalized_key,
 )
-from vante.schema.ids import IdKind, VanteId
+from vante.schema.ids import (
+    IdKind,
+    InvalidVanteIdError,
+    VanteId,
+    is_id_argument,
+    parse_id,
+    parse_ids,
+)
 from vante.schema.relations import RelationType, is_allowed_relation
 from vante.schema.scope import AdapterScope, Scope, SubjectHosts
 
@@ -60,6 +67,7 @@ __all__ = [
     "IdEndpoint",
     "IdKind",
     "InvalidIdentifierError",
+    "InvalidVanteIdError",
     "RefEndpoint",
     "RelationRecord",
     "RelationType",
@@ -70,6 +78,7 @@ __all__ = [
     "VanteId",
     "contract_json_schema",
     "is_allowed_relation",
+    "is_id_argument",
     "normalize_account",
     "normalize_breach",
     "normalize_certificate",
@@ -82,6 +91,8 @@ __all__ = [
     "normalize_url",
     "normalize_username",
     "normalized_key",
+    "parse_id",
+    "parse_ids",
     "parse_record",
     "serialize_record",
 ]

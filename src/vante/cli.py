@@ -86,7 +86,14 @@ from vante.project import (
 from vante.providers import provider_summaries
 from vante.redaction import process_redactor, redact_exception, redacting_errors
 from vante.runner import AdapterRunResult, RunnerError, run_adapter
-from vante.schema import EntityType, IdKind, RelationType, VanteId
+from vante.schema import (
+    EntityType,
+    IdKind,
+    InvalidVanteIdError,
+    RelationType,
+    VanteId,
+    parse_id,
+)
 from vante.setup import run_setup
 from vante.specialists import (
     AdapterState,
@@ -642,7 +649,7 @@ def graph(
     """Inspect confirmed entities and relations as a graph or neighborhood."""
     entity_id: VanteId | None = None
     if entity is not None:
-        entity_id = _entity_id(entity)
+        entity_id = _parse_id(entity, IdKind.ENTITY)
     elif depth is not None or direction is not None:
         _fail("--depth and --direction require an entity ID, e.g. `vante graph e1 --depth 2`")
     try:
@@ -1172,7 +1179,7 @@ def dev_run(
     ] = None,
 ) -> None:
     """Run an adapter, native or container, against an entity and store what it returns."""
-    entity_id = _entity_id(entity)
+    entity_id = _parse_id(entity, IdKind.ENTITY)
     try:
         project = find_project(Path.cwd())
 
@@ -1306,7 +1313,7 @@ def dev_lead(
     # Lazy import keeps non-agent CLI commands free of LangChain and LangGraph (ADR-0005).
     from vante.agents import LeadDispatcher, LeadDispatchError, open_checkpointer
 
-    lead_id = _lead_id(lead)
+    lead_id = _parse_id(lead, IdKind.LEAD)
     try:
         project = find_project(Path.cwd())
 
@@ -1459,24 +1466,11 @@ def dev_chat(
     _echo_proposals(result.proposed_leads)
 
 
-def _entity_id(text: str) -> VanteId:
+def _parse_id(text: str, kind: IdKind) -> VanteId:
     try:
-        entity_id = VanteId.parse(text)
-    except ValueError:
-        entity_id = None
-    if entity_id is None or entity_id.kind is not IdKind.ENTITY:
-        _fail(f"{text!r} is not an entity ID; entity IDs look like e42")
-    return entity_id
-
-
-def _lead_id(text: str) -> VanteId:
-    try:
-        lead_id = VanteId.parse(text)
-    except ValueError:
-        lead_id = None
-    if lead_id is None or lead_id.kind is not IdKind.LEAD:
-        _fail(f"{text!r} is not a lead ID; lead IDs look like l1")
-    return lead_id
+        return parse_id(text, kind)
+    except InvalidVanteIdError as error:
+        _fail(str(error))
 
 
 async def _capabilities(

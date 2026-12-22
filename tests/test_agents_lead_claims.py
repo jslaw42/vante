@@ -249,7 +249,11 @@ async def test_a_relation_that_is_already_a_fact_is_reused_not_claimed(
         (relation("e1", "employed_by", "e999"), "e999"),
         (relation("e1", "employed_by", "c999"), "c999"),
         (relation("e1", "employed_by", f"c{10**30}"), f"no claim c{10**30}"),
-        (relation("e1", "employed_by", "l1"), "not an entity ID"),
+        (
+            relation("e1", "employed_by", "l1"),
+            "'l1' is not an entity ID or claim ID; entity IDs look like e42, claim IDs look like "
+            "c7 (the claim must assert an entity)",
+        ),
         (relation("e1", "employed_by", "e1"), "not allowed"),
     ],
 )

@@ -334,12 +334,12 @@ async def test_evidence_for_a_relation_takes_the_form_neighbors_cites_and_trunca
     [
         ("e99", "no entity e99"),
         (f"e{10**30}", f"no entity e{10**30}"),
-        ("l1", "l1 is a lead ID; give an entity ID such as e42"),
-        ("jane", "not a vante ID: 'jane'; give an entity ID such as e42"),
-        ("E1", "not a vante ID: 'E1'; give an entity ID such as e42"),
+        ("l1", "'l1' is not an entity ID; entity IDs look like e42"),
+        ("jane", "'jane' is not an entity ID; entity IDs look like e42"),
+        ("E1", "'E1' is not an entity ID; entity IDs look like e42"),
         (
             "e1 owns e2",
-            "not a vante ID: 'e1 owns e2'; give an entity ID such as e42, or a relation "
+            "'e1 owns e2' is not an entity ID; entity IDs look like e42, or give a relation "
             "in the form `e1 -[owns]-> e5`",
         ),
         ("e1 -[knows]-> e2", "unknown relation type 'knows'"),

@@ -154,7 +154,7 @@ Type plain text to talk to the lead agent. You can keep typing while jobs run. D
 |---|---|
 | `/leads [state]`, `/approve <ids>`, `/dismiss <ids>` | Work the lead backlog, for example `/approve l1 l3-l5` |
 | `/auto [off\|passive\|on]` | Show or change the auto-approve policy for this session |
-| `/run <specialist> <entity…>` | Create and approve a lead yourself |
+| `/run <specialist> <ids>` | Create and approve a lead yourself, for example `/run infra-mapper e1 e3-e5` |
 | `/jobs [<lead-id>]`, `/cancel <lead-id>` | Show running work or cancel a job |
 | `/entity <e-id>` | Show an entity, its relations and evidence |
 | `/claims [all\|confirmed\|rejected\|<c-id>\|<l-id>]` | List project claims, inspect one, or list one lead's claims |
@@ -222,6 +222,8 @@ Specialists propose claims too, so a single lead can leave many claims for you. 
 ```
 
 `/reject` takes several IDs and ranges, as `/approve` does, and applies one reason to all of them. If the reason itself starts with an ID, put `--` before it, as in `/reject c13 -- c12 covers it`. `/confirm` takes one claim at a time, because a confirmation can merge entities.
+
+`/run` takes the same lists and ranges of entity IDs and creates one lead for all of them. It creates none if an ID is unknown or names an entity the specialist doesn't accept.
 
 A claim's detail names the lead that proposed it, for example `Origin: acme · lead l4`.
 

@@ -83,10 +83,11 @@ from vante.runner import AdapterRunResult
 from vante.runner import run_adapter as runner_run_adapter
 from vante.schema import (
     IdKind,
-    InvalidIdentifierError,
+    InvalidVanteIdError,
     SubjectOutcomeRecord,
     SubjectStatus,
     VanteId,
+    parse_id,
 )
 from vante.specialists import AdapterCapability, SpecialistCapabilities
 from vante.store import AdapterRun, Lead, Store, StoredEntity, StoreError, UnknownIdError
@@ -702,11 +703,8 @@ async def _check_subject_entities(
 
     for raw in entity_ids:
         try:
-            parsed = VanteId.parse(raw)
-        except InvalidIdentifierError:
-            refused.append(raw)
-            continue
-        if parsed.kind is not IdKind.ENTITY:
+            parsed = parse_id(raw, IdKind.ENTITY)
+        except InvalidVanteIdError:
             refused.append(raw)
             continue
         try:

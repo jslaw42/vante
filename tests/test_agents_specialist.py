@@ -364,11 +364,13 @@ async def test_run_adapter_refuses_entities_outside_subjects_including_newly_fou
             ScriptedTurn(
                 tool_calls=(ScriptedCall("run_adapter", {"name": "dns", "entity_ids": ["e1"]}),)
             ),
-            # e4 is mail.example.com discovered by the dns run above; e99 does not exist.
+            # e4 is mail.example.com discovered by the dns run above; e99 does not exist and
+            # www isn't an ID.
             ScriptedTurn(
                 tool_calls=(
                     ScriptedCall("run_adapter", {"name": "dns", "entity_ids": ["e4"]}),
                     ScriptedCall("run_adapter", {"name": "dns", "entity_ids": ["e99"]}),
+                    ScriptedCall("run_adapter", {"name": "dns", "entity_ids": ["www"]}),
                 )
             ),
             ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Only ran on subjects."}),)),
@@ -398,11 +400,12 @@ async def test_run_adapter_refuses_entities_outside_subjects_including_newly_fou
     assert outcome.succeeded
     assert len(updated.runs) == 1
     tool_msgs = [m for m in fake.calls[2].messages if isinstance(m, ToolMessage)]
-    # tool_msgs[0] is the initial dns run; [1] and [2] are the two refusals.
+    # tool_msgs[0] is the initial dns run; the others are refusals.
     assert "e4" in str(tool_msgs[1].content)
     assert "subject" in str(tool_msgs[1].content).lower()
     assert "e99" in str(tool_msgs[2].content)
     assert "subject" in str(tool_msgs[2].content).lower()
+    assert "outside this lead's subjects: www" in str(tool_msgs[3].content)
 
 
 async def test_run_adapter_skips_subjects_of_unsupported_type_and_names_them(

@@ -20,9 +20,11 @@ from vante.schema import (
     EntityType,
     IdKind,
     InvalidIdentifierError,
+    InvalidVanteIdError,
     RelationType,
     VanteId,
     normalized_key,
+    parse_id,
 )
 from vante.store import (
     AdapterRun,
@@ -76,14 +78,7 @@ The command line is left out for size, and `contract_version`, `image_digest` an
 because they don't help an agent decide what to do next; `vante export` keeps all of it.
 """
 
-_OR_A_RELATION = ", or a relation in the form `e1 -[owns]-> e5`"
-
-_KIND_NAMES = {
-    IdKind.ENTITY: ("an entity", "e42"),
-    IdKind.EVIDENCE: ("an evidence", "v103"),
-    IdKind.CLAIM: ("a claim", "c7"),
-    IdKind.LEAD: ("a lead", "l12"),
-}
+_OR_A_RELATION = ", or give a relation in the form `e1 -[owns]-> e5`"
 
 
 class AgentToolError(Exception):
@@ -415,20 +410,12 @@ def _unknown_ids() -> Generator[None]:
         raise AgentToolError(str(error)) from error
 
 
-def _parse_id(text: str, kind: IdKind, alternative: str = "") -> VanteId:
-    """Parse an ID of `kind`; if it isn't one, say what to give instead, with an example.
-
-    `alternative` names another form the tool takes, such as a relation.
-    """
-    name, example = _KIND_NAMES[kind]
-    wanted = f"give {name} ID such as {example}{alternative}"
+def _parse_id(text: str, kind: IdKind, hint: str = "") -> VanteId:
+    """Parse an ID of `kind`. `hint` ends the error, to name another form the tool takes."""
     try:
-        parsed = VanteId.parse(text.strip())
-    except ValueError as error:
-        raise AgentToolError(f"{error}; {wanted}") from error
-    if parsed.kind is not kind:
-        raise AgentToolError(f"{parsed} is {_KIND_NAMES[parsed.kind][0]} ID; {wanted}")
-    return parsed
+        return parse_id(text, kind)
+    except InvalidVanteIdError as error:
+        raise AgentToolError(f"{error}{hint}") from error
 
 
 def _relation_type(text: str) -> RelationType:

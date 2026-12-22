@@ -71,7 +71,7 @@ The analyst chats with the lead agent in plain text and uses slash commands:
 | Command | Purpose |
 |---|---|
 | `/leads`, `/approve <ids>`, `/dismiss <ids>`, `/auto <policy>` | Work the lead backlog and set the auto-approve policy |
-| `/run <specialist> <entities>` | Manual dispatch that skips the lead agent: an approved lead proposed by the analyst |
+| `/run <specialist> <ids>` | Manual dispatch that skips the lead agent: an approved lead proposed by the analyst |
 | `/jobs`, `/cancel <id>` | Show a snapshot of jobs or cancel a job |
 | `/jobs <lead-id>` | Print steps so far, adapter runs with exit status and egress, evidence count and any failure in the transcript |
 | `/entity <id>`, `/graph [query]` | Inspect the knowledge base |
@@ -80,6 +80,8 @@ The analyst chats with the lead agent in plain text and uses slash commands:
 | `/usage [models\|adapters\|<lead-id>]`, `/status` | Investigation usage, proposed claims and role endpoints |
 | `/find <text>` | Search the transcript, like Ctrl-F |
 | `/report` | Write a report |
+
+Every command that takes `<ids>` accepts the same forms: single IDs, comma-separated lists and inclusive ranges, such as `l1 l4,l6 l8-l12`. `/approve` and `/dismiss` take lead IDs, `/reject` claim IDs and `/run` entity IDs.
 
 [M4 — Analyst control and knowledge management](m4.md) adds evidence-backed claims from chat, review, explicit seeding, scope checks and offline usage inspection. [M5 — North-star collection](m5.md) adds the people, web, certificate, registration and corporate adapters the [north-star scenario](#north-star-scenario) needs. [M6 — More sources](m6.md) adds breach, open-port and profile lookups, more company registers and person searches. M7 adds interactive graph exploration and reporting. The CLI already supports `vante graph` and GraphML export.
 
