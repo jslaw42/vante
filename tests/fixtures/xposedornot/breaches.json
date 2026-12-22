@@ -1,0 +1,92 @@
+{
+  "BreachMetrics": null,
+  "BreachesSummary": {
+    "site": "Doordash-2026;BreachForums-2026;Apollo;Apollo;Collection-1"
+  },
+  "ExposedBreaches": {
+    "breaches_details": [
+      {
+        "breach": "Doordash-2026",
+        "details": "DoorDash, an online food delivery platform, identified a data breach in November 2026 following an AI-powered cyberattack believed to have begun in October. A group known as The Cabal claimed responsibility and published 6.9M consumer records containing email addresses, names, phone numbers, and physical addresses, allegedly part of a larger dataset exceeding 300M records.",
+        "domain": "doordash.com",
+        "industry": "Food",
+        "logo": "https://xposedornot.com/static/logos/Doordash.png",
+        "password_risk": "unknown",
+        "references": "",
+        "searchable": "Yes",
+        "verified": "Yes",
+        "xposed_data": "Email addresses;Names;Physical addresses;Phone numbers",
+        "xposed_date": "2026",
+        "xposed_records": 6898474,
+        "added": "2026-12-08T09:55:33+00:00"
+      },
+      {
+        "breach": "BreachForums-2026",
+        "details": "BreachForums, a hacking forum, was compromised by a rival forum in December 2026, with data subsequently published online exposing 718k unique email addresses belonging to registered users and individuals whose information appeared in forum posts and private messages. Registered user records also contained usernames and Argon2 password hashes.",
+        "domain": "bf.st",
+        "industry": "Information Technology",
+        "logo": "https://xposedornot.com/static/logos/BreachForums.png",
+        "password_risk": "hardtocrack",
+        "references": "",
+        "searchable": "Yes",
+        "verified": "Yes",
+        "xposed_data": "Email addresses;Usernames;Passwords;",
+        "xposed_date": "2026",
+        "xposed_records": 718860,
+        "added": "2026-12-04T04:33:38+00:00"
+      },
+      {
+        "breach": "Apollo",
+        "details": "Apollo, a sales intelligence firm, suffered a major data breach in August 2018, exposing 212 million contact listings and nine billion data points related to companies. The breach included publicly available data, as well as some client-imported data, raising concerns about the risks of data aggregation. The exposed data contained extensive personal information, such as names, email addresses, and company details.",
+        "domain": "apollo.io",
+        "industry": "Information Technology",
+        "logo": "https://xposedornot.com/static/logos/Apollo.png",
+        "password_risk": "unknown",
+        "references": "",
+        "searchable": "Yes",
+        "verified": "Yes",
+        "xposed_data": "Names;Email addresses;Phone numbers;Geographic locations;Social media profiles",
+        "xposed_date": "2018",
+        "xposed_records": 56478358,
+        "added": "2024-02-02T07:29:41+00:00"
+      },
+      {
+        "breach": "Apollo",
+        "details": "Apollo, a sales intelligence firm, suffered a major data breach in August 2018, exposing 212 million contact listings and nine billion data points related to companies. The breach included publicly available data, as well as some client-imported data, raising concerns about the risks of data aggregation. The exposed data contained extensive personal information, such as names, email addresses, and company details.",
+        "domain": "apollo.io",
+        "industry": "Information Technology",
+        "logo": "https://xposedornot.com/static/logos/Apollo.png",
+        "password_risk": "unknown",
+        "references": "",
+        "searchable": "Yes",
+        "verified": "Yes",
+        "xposed_data": "Names;Email addresses;Phone numbers;Geographic locations;Social media profiles",
+        "xposed_date": "2018",
+        "xposed_records": 56478358,
+        "added": "2024-02-02T07:29:41+00:00"
+      },
+      {
+        "breach": "Collection-1",
+        "details": "Collection #1 is the name of a collection of email addresses and passwords that appeared on the dark web around January 2019. The database contains over 790 million unique email addresses, resulting in more than 2.7 billion email/password sets.",
+        "domain": "",
+        "industry": "Information Technology",
+        "logo": "https://xposedornot.com/static/logos/combolist.png",
+        "password_risk": "plaintext",
+        "references": "https://en.wikipedia.org/wiki/Collection_No._1",
+        "searchable": "Yes",
+        "verified": "Yes",
+        "xposed_data": "Email addresses;Passwords",
+        "xposed_date": "2019",
+        "xposed_records": 790803860,
+        "added": "2023-11-08T06:30:23+00:00"
+      }
+    ]
+  },
+  "ExposedPastes": null,
+  "PasteMetrics": null,
+  "PastesSummary": {
+    "cnt": 0,
+    "domain": "",
+    "tmpstmp": ""
+  }
+}

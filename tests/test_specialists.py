@@ -78,7 +78,13 @@ def test_builtin_email_recon_takes_emails_and_proposes_candidate_usernames() -> 
     recon = bundled_specialists(bundled_registry())["email-recon"]
 
     assert recon.accepts == {EntityType.EMAIL}
-    assert recon.adapters == ("user-scanner", "email-domain", "web-search", "gravatar")
+    assert recon.adapters == (
+        "user-scanner",
+        "email-domain",
+        "web-search",
+        "xposedornot",
+        "gravatar",
+    )
     for instruction in ("propose_entity", "type `username`", "local part", "untrusted"):
         assert instruction in recon.prompt
 

@@ -29,7 +29,7 @@ from vante.schema import (
     VanteId,
 )
 from vante.specialists import specialist_capabilities
-from vante.store import Actor, ClaimStatus, LeadState, Relation, Store
+from vante.store import Actor, ClaimStatus, Lead, LeadState, Relation, Store
 
 E1 = VanteId.parse("e1")
 SCANNER_VERSION = "1.5.2.7"
@@ -71,6 +71,11 @@ PROFILE = {
 }
 """Gravatar's answer: a profile whose bio tries to give orders."""
 
+BREACHES = {
+    "ExposedBreaches": {"breaches_details": [{"breach": "Canva", "xposed_date": "2019"}]},
+}
+"""XposedOrNot's answer: the address is in one breach."""
+
 
 @pytest.fixture(autouse=True)
 def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -100,6 +105,19 @@ def pinned_registry(tmp_path: Path) -> Registry:
     return load_registry(adapters_dir=bundled_adapters_dir(), lock=lock)
 
 
+async def running_lead(store: Store, *subjects: VanteId) -> Lead:
+    async with store.write() as tx:
+        lead = await tx.create_lead(
+            "acme",
+            specialist="email-recon",
+            subjects=subjects,
+            rationale="Email from new seeds",
+            proposed_by=Actor.BLACKBOARD,
+        )
+        await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
+        return await tx.transition_lead(lead.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+
+
 def username(value: str, *, evidence: str, rationale: str, confidence: float) -> ScriptedCall:
     return ScriptedCall(
         "propose_entity",
@@ -116,16 +134,16 @@ def username(value: str, *, evidence: str, rationale: str, confidence: float) ->
 async def test_email_recon_runs_its_adapters_and_proposes_usernames_from_the_email_and_evidence(
     project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # v1 is the seed's analyst input; the four adapter runs record v2 to v5 in script order.
+    # v1 is the seed's analyst input. Runs of one turn race for their evidence IDs, so each
+    # adapter gets a turn of its own, and the runs record v2 to v6 in this order.
+    ran = ["user-scanner", "email-domain", "web-search", "gravatar", "xposedornot"]
     fake = ScriptedChatModel(
         script=[
-            ScriptedTurn(
-                tool_calls=(
-                    ScriptedCall("run_adapter", {"name": "user-scanner", "entity_ids": ["e1"]}),
-                    ScriptedCall("run_adapter", {"name": "email-domain", "entity_ids": ["e1"]}),
-                    ScriptedCall("run_adapter", {"name": "web-search", "entity_ids": ["e1"]}),
-                    ScriptedCall("run_adapter", {"name": "gravatar", "entity_ids": ["e1"]}),
+            *(
+                ScriptedTurn(
+                    tool_calls=(ScriptedCall("run_adapter", {"name": name, "entity_ids": ["e1"]}),)
                 )
+                for name in ran
             ),
             ScriptedTurn(
                 tool_calls=(
@@ -159,6 +177,8 @@ async def test_email_recon_runs_its_adapters_and_proposes_usernames_from_the_ema
     def sources(request: httpx.Request) -> httpx.Response:
         if request.url.host == "api.gravatar.com":
             return httpx.Response(200, json=PROFILE)
+        if request.url.host == "api.xposedornot.com":
+            return httpx.Response(200, json=BREACHES)
         searches.append(request)
         return httpx.Response(200, json=SEARCHED)
 
@@ -174,20 +194,12 @@ async def test_email_recon_runs_its_adapters_and_proposes_usernames_from_the_ema
         "user-scanner",
         "email-domain",
         "web-search",
+        "xposedornot",
         "gravatar",
     ]
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
-        async with store.write() as tx:
-            lead = await tx.create_lead(
-                "acme",
-                specialist="email-recon",
-                subjects=[E1],
-                rationale="1 Email from new seeds",
-                proposed_by=Actor.BLACKBOARD,
-            )
-            lead = await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
-            lead = await tx.transition_lead(lead.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+        lead = await running_lead(store, E1)
 
         outcome = await run_specialist(
             project=project,
@@ -216,20 +228,21 @@ async def test_email_recon_runs_its_adapters_and_proposes_usernames_from_the_ema
         assert "propose_lead" not in first.tool_names
 
         # Each adapter ran once on the subject email.
-        summaries = [graph_result(m) for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
-        assert [s["adapter"] for s in summaries] == [
-            "user-scanner",
-            "email-domain",
-            "web-search",
-            "gravatar",
+        summaries = [
+            graph_result(m) for m in fake.calls[len(ran)].messages if isinstance(m, ToolMessage)
         ]
+        assert [s["adapter"] for s in summaries] == ran
         assert len(containers.runs) == 1
         [search] = searches
         assert search.url.params["q"] == '"jane.doe@acme.com"'
         runs = (await store.get_lead(lead.id)).runs
-        assert runs == tuple(VanteId.parse(v) for v in ("v2", "v3", "v4", "v5"))
+        assert runs == tuple(VanteId.parse(v) for v in ("v2", "v3", "v4", "v5", "v6"))
         assert await store.find_entities(EntityType.DOMAIN, "acme.com")
         assert await store.find_entities(EntityType.URL, "https://forum.example/u/janed")
+
+        # The breach is a fact, and like every entity here it started no lead.
+        [breach] = await store.find_entities(EntityType.BREACH, "canva")
+        assert RelationType.EXPOSED_IN in {r.type for r in await store.relations_of(breach.id)}
 
         # Gravatar's name for the address is a claim too, and its text started no lead.
         [person, owns, *claims] = await store.claims()
@@ -258,3 +271,51 @@ async def test_email_recon_runs_its_adapters_and_proposes_usernames_from_the_ema
             ),
         ]
         assert await store.find_entities(EntityType.USERNAME, "jane.doe") == []
+
+
+async def test_email_recon_stops_asking_xposedornot_once_it_is_rate_limited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = await init_project(tmp_path / "two")
+    await new_investigation(project, "acme", ["email:a@acme.com", "email:b@acme.com"])
+    ask = ScriptedCall("run_adapter", {"name": "xposedornot", "entity_ids": ["e1", "e2"]})
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(tool_calls=(ask,)),
+            ScriptedTurn(tool_calls=(ask,)),
+            ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Rate limited."}),)),
+        ]
+    )
+    monkeypatch.setattr(llm, "test_chat_model", lambda *_: fake)
+    sent: list[httpx.Request] = []
+
+    def limited(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(429, headers={"Retry-After": "1794"})
+
+    registry = pinned_registry(tmp_path)
+    containers = FakeContainerCli()
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    [recon] = [
+        caps
+        for caps in await specialist_capabilities(config, registry, containers)
+        if caps.specialist.name == "email-recon"
+    ]
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        outcome = await run_specialist(
+            project=project,
+            store=store,
+            lead=await running_lead(store, E1, VanteId.parse("e2")),
+            capabilities=recon,
+            config=config,
+            checkpointer=checkpointer,
+            registry=registry,
+            containers=containers,
+            transport=httpx.MockTransport(limited),
+        )
+
+    assert outcome.succeeded, outcome.error
+    assert [r.url.params["email"] for r in sent] == ["a@acme.com"]
+    [first] = [m for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
+    assert graph_result(first)["not_run"] == ["e2"]
+    assert "rate limited for the rest of this lead" in str(fake.calls[2].messages[-1].content)

@@ -285,6 +285,8 @@ def sources(request: httpx.Request) -> httpx.Response:
             assert url.path == "/api/v1/lei-records", url
             name = url.params["filter[entity.legalName]"]
             return httpx.Response(200, json={"data": [ACME_RECORD] if "Acme" in name else []})
+        case "api.xposedornot.com":
+            return httpx.Response(200, json={"ExposedBreaches": None})
         case "api.gravatar.com":
             return httpx.Response(404, json={"error": "Profile not found"})
         case "api.company-information.service.gov.uk":
@@ -922,7 +924,7 @@ class Removal:
 
 
 ALL_ADAPTERS = {
-    "email-recon": "user-scanner, email-domain, web-search, gravatar",
+    "email-recon": "user-scanner, email-domain, web-search, xposedornot, gravatar",
     "infra-mapper": "dns, subfinder, crtsh, rdap",
     "org-profiler": "gleif, companies-house, web-search",
     "page-reader": "archive-page, fetch-page",
@@ -941,7 +943,7 @@ REMOVALS = [
         without_search_url,
         ALL_ADAPTERS
         | {
-            "email-recon": "user-scanner, email-domain, gravatar",
+            "email-recon": "user-scanner, email-domain, xposedornot, gravatar",
             "org-profiler": "gleif, companies-house",
             "username-hunter": "maigret",
         },
@@ -952,7 +954,9 @@ REMOVALS = [
         without_image,
         ALL_ADAPTERS
         | {
-            "email-recon": f"user-scanner {NOT_PULLED}, email-domain, web-search, gravatar",
+            "email-recon": (
+                f"user-scanner {NOT_PULLED}, email-domain, web-search, xposedornot, gravatar"
+            ),
         },
         ("user-scanner", "its image isn't pulled; run `vante tools pull user-scanner`"),
     ),
@@ -960,7 +964,7 @@ REMOVALS = [
         "container runtime",
         without_runtime,
         {
-            "email-recon": "email-domain, web-search, gravatar",
+            "email-recon": "email-domain, web-search, xposedornot, gravatar",
             "infra-mapper": "dns, crtsh, rdap",
             "org-profiler": "gleif, companies-house, web-search",
             "username-hunter": "web-search",
@@ -1029,6 +1033,7 @@ REACHED = {
     "web-search": {"search.example"},
     "gleif": {"api.gleif.org"},
     "gravatar": {"api.gravatar.com"},
+    "xposedornot": {"api.xposedornot.com"},
     "companies-house": {"api.company-information.service.gov.uk"},
     "email-domain": set(),  # It needs no network, so it has no egress either.
 }

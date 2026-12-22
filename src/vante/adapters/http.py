@@ -103,7 +103,7 @@ class SourceError(Exception):
 
 
 class RateLimitedError(SourceError):
-    """The source kept answering 429 Too Many Requests."""
+    """The source kept answering 429 Too Many Requests, or blocks vante for exceeding its limits."""
 
     status = "rate_limited"
 
