@@ -49,11 +49,6 @@ _COMPANIES_HOUSE = frozenset({"RA000585", "RA000586", "RA000587"})
 # (Infogreffe) and the national business register (RNE).
 _FRENCH_REGISTERS = frozenset({"RA000189", "RA000192", "RA001129"})
 
-# Bremen, Flensburg, Kiel, Lübeck and Pinneberg took over other courts' registers and tell the
-# numbers apart by a suffix such as `HRB 123 FL`. GLEIF often leaves it out, and the number
-# alone could then be either company's.
-_COURTS_NEEDING_A_SUFFIX = frozenset({"H1101", "X1112", "X1517", "X1721", "X1321"})
-
 
 def _register_identifier(authority: str | None, number: str | None) -> str | None:
     """The registry identifier behind a registration, if vante has a scheme for its authority.
@@ -69,8 +64,6 @@ def _register_identifier(authority: str | None, number: str | None) -> str | Non
     court = COURT_CODES.get(authority)
     entry = re.fullmatch(r"([A-Za-z]+)\s*([0-9].*)", number.strip())  # `HRB 205072 B`
     if court is None or entry is None:
-        return None
-    if court in _COURTS_NEEDING_A_SUFFIX and entry[2].isdigit():
         return None
     return normalize_registry_identifier(f"de-register:{entry[1]}-{court}-{entry[2]}")
 

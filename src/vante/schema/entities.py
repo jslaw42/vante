@@ -16,6 +16,7 @@ import re
 import unicodedata
 from collections.abc import Callable
 from enum import StrEnum
+from string import ascii_uppercase
 from typing import Self
 from urllib.parse import urlsplit
 
@@ -353,22 +354,48 @@ _GERMAN_REGISTERS: dict[str, str] = {
     name.lower(): name for name in ("HRA", "HRB", "GnR", "GsR", "PR", "VR")
 }
 
-# Four courts in Baden-Württemberg have a second code for their register department. The
-# others mark theirs with a trailing letter, as in `F1103R`, which is dropped.
-_GERMAN_COURT_ALIASES = {"B8534": "B2609", "B8535": "B1601", "B8536": "B1204", "B8537": "B2805"}
+# Register departments with a code of their own, mapped to their court's: four in
+# Baden-Württemberg, and the association registers of nine Saarland courts. The other
+# departments add a letter to the court's code, as in `F1103R`, which is dropped.
+_GERMAN_COURT_ALIASES = {
+    "B8534": "B2609",  # Stuttgart
+    "B8535": "B1601",  # Mannheim
+    "B8536": "B1204",  # Freiburg
+    "B8537": "B2805",  # Ulm
+    "V1120": "V1105",  # Neunkirchen
+    "V1121": "V1110",  # Saarlouis
+    "V1122": "V1102",  # Homburg
+    "V1123": "V1111",  # St. Ingbert
+    "V1124": "V1107",  # Ottweiler
+    "V1125": "V1103",  # Lebach
+    "V1126": "V1112",  # St. Wendel
+    "V1127": "V1104",  # Merzig
+    "V1128": "V1115",  # Völklingen
+}
 
-# These courts keep a single register and add its letters to a number only sometimes: Berlin,
-# Cottbus, Frankfurt (Oder), Neuruppin and Potsdam.
+# These courts have one suffix, which sources often leave out: Berlin, Cottbus,
+# Frankfurt (Oder), Neuruppin and Potsdam.
 _GERMAN_COURT_SUFFIXES = {"F1103": "B", "G1103": "CB", "G1207": "FF", "G1309": "NP", "G1312": "P"}
+
+# Bremen, Flensburg, Kiel, Lübeck and Pinneberg took over other courts' registers, and only a
+# suffix tells the numbers apart, as in `18394 FL`.
+_GERMAN_COURTS_NEEDING_A_SUFFIX = frozenset({"H1101", "X1112", "X1517", "X1721", "X1321"})
 
 
 def _de_register(value: str) -> str:
     register, court, number = value.split("-")
     court = court.upper()[:5]
     court = _GERMAN_COURT_ALIASES.get(court, court)
-    # Any other suffix stays: it names the former court a number was taken over from.
     number = "".join(number.split()).upper().lstrip("0")
-    number = number.removesuffix(_GERMAN_COURT_SUFFIXES.get(court, ""))
+    digits = number.rstrip(ascii_uppercase)
+    suffix = number.removeprefix(digits)
+    if court in _GERMAN_COURTS_NEEDING_A_SUFFIX:
+        if not suffix:
+            raise InvalidIdentifierError(f"this court's numbers need their suffix: {value!r}")
+    elif suffix and suffix != _GERMAN_COURT_SUFFIXES.get(court):
+        raise InvalidIdentifierError(f"not a suffix of this court: {value!r}")
+    else:
+        number = digits
     return f"{_GERMAN_REGISTERS[register.lower()]}-{court}-{number}"
 
 

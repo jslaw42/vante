@@ -284,7 +284,7 @@ def test_registry_identifiers_are_normalized_by_scheme() -> None:
         ("de-register:HRB-B8534-721630", "de-register:HRB-B2609-721630"),
         ("de-register:HRB-X1112-18394 fl", "de-register:HRB-X1112-18394FL"),
         ("de-register:HRB-X1112-18394HU", "de-register:HRB-X1112-18394HU"),
-        ("de-register:HRB-G1309-77P", "de-register:HRB-G1309-77P"),
+        ("de-register:VR-V1123-12", "de-register:VR-V1111-12"),  # St. Ingbert's associations
     ],
 )
 def test_french_and_german_identifiers_are_normalized(identifier: str, normalized: str) -> None:
@@ -316,6 +316,9 @@ def test_french_and_german_identifiers_are_normalized(identifier: str, normalize
         "de-register:XYZ-F1103-267645",
         "de-register:HRB-F1103-0",
         "de-register:HRB-F1103-B",
+        "de-register:HRB-X1112-11984",  # Flensburg's numbers are unique only with a suffix
+        "de-register:HRB-M1202-20687FF",  # Bad Homburg with Frankfurt (Oder)'s suffix
+        "de-register:HRB-G1309-77P",  # Neuruppin with Potsdam's suffix
     ],
 )
 def test_bad_registry_identifier_is_refused(identifier: str) -> None:

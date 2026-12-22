@@ -213,6 +213,8 @@ async def test_direct_and_ultimate_parents_each_own_the_match(tmp_path: Path) ->
         # Without its suffix, the number could be another former court's.
         ("RA000240", "HRB 11984", None),
         ("RA000222", "HRB 11984", None),  # Bremen
+        # GLEIF filed it under Bad Homburg, but the suffix is Frankfurt (Oder)'s.
+        ("RA000209", "HRB 20687 FF", None),
         ("RA000190", "FDS112346", None),  # a fund's number at the French markets authority
         ("RA000372", "HRB 571201", None),  # the company register names no court
         ("RA999999", "HRB 571201", None),  # an authority vante knows no court for
