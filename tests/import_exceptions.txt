@@ -1,3 +1,2 @@
 vante.egress -> vante.adapters.base
 vante.keys -> vante.adapters.registry
-vante.project -> vante.store._db

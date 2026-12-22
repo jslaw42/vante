@@ -74,7 +74,6 @@ Today's violations are listed in `tests/import_exceptions.txt`, one sorted `impo
 
 | Exception | How it goes away |
 | --- | --- |
-| `project` → `store._db` | `vante.store` exports the WAL checkpoint (#294) |
 | `egress` → `adapters.base` | `refuse_unproxyable` takes the adapter's name and proxy support instead of its manifest (#306) |
 | `keys` → `adapters.registry` | The caller passes the names of the required keys (#306) |
 
