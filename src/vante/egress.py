@@ -22,11 +22,12 @@ import re
 import ssl
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import cast, override
+from typing import Any, override
 from urllib.parse import unquote
 
-import httpcore
-import httpx
+import certifi
+import httpcore2
+import httpx2
 from pydantic import AnyUrl
 
 from vante.adapters.base import AdapterManifest, redact_url
@@ -41,25 +42,27 @@ REACHABILITY_TIMEOUT = 10.0
 """Seconds a proxy has to accept a TCP connection before the run is refused."""
 
 _DEFAULT_PORTS = {"http": 80, "https": 443, "socks5h": 1080}
-_LIMITS = httpx.Limits(max_connections=100, max_keepalive_connections=20)
-"""httpx's own default connection limits."""
+_LIMITS = httpx2.Limits(max_connections=100, max_keepalive_connections=20)
+"""httpx2's own default connection limits."""
 
 
 def _hide_socks_credentials(record: logging.LogRecord) -> bool:
-    # httpcore's DEBUG trace of the SOCKS5 handshake ends with the proxy's credentials.
+    # The DEBUG trace of the SOCKS5 handshake includes the proxy's credentials. httpcore ends
+    # with them; httpcore2 adds the timeouts after them, which go too.
     if isinstance(record.msg, str):
         record.msg = _SOCKS_AUTH.sub("auth=***", record.msg)
     return True
 
 
-_SOCKS_AUTH = re.compile(r"auth=(?!None$).*$", re.DOTALL)
+_SOCKS_AUTH = re.compile(r"auth=(?!None(?: |$)).*$", re.DOTALL)
 
 
 def _is_httpx_url(value: object) -> bool:
-    if isinstance(value, httpx.URL):
+    if isinstance(value, httpx2.URL):
         return True
+    # LangChain and LangGraph still use httpx, which vante doesn't import.
     cls = type(value)
-    return cls.__name__ == "URL" and cls.__module__.partition(".")[0] == "httpx2"
+    return cls.__name__ == "URL" and cls.__module__.partition(".")[0] == "httpx"
 
 
 def _redact_request_url(record: logging.LogRecord) -> bool:
@@ -202,7 +205,7 @@ def _unreachable_error(egress: Egress, url: AnyUrl, error: Exception) -> EgressE
 
 
 async def check_reachable(
-    egress: Egress, network: httpcore.AsyncNetworkBackend | None = None
+    egress: Egress, network: httpcore2.AsyncNetworkBackend | None = None
 ) -> None:
     """Refuse a proxy profile whose proxy doesn't accept a TCP connection over `network`.
 
@@ -212,25 +215,25 @@ async def check_reachable(
     url = egress.proxy
     if url is None:
         return
-    network = _real_network() if network is None else network
+    network = httpcore2.AutoBackend() if network is None else network
+    host, port = proxy_address(egress)
     try:
-        stream = await network.connect_tcp(
-            _proxy(url).url.host, _port(url), timeout=REACHABILITY_TIMEOUT
-        )
-    except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as error:
+        stream = await network.connect_tcp(host, port, timeout=REACHABILITY_TIMEOUT)
+    except (httpcore2.ConnectError, httpcore2.ConnectTimeout, OSError) as error:
         raise _unreachable_error(egress, url, error) from None
     await stream.aclose()
 
 
-def check_reachable_sync(egress: Egress, network: httpcore.NetworkBackend | None = None) -> None:
+def check_reachable_sync(egress: Egress, network: httpcore2.NetworkBackend | None = None) -> None:
     """Synchronous reachability check matching `check_reachable`, for sync call sites."""
     url = egress.proxy
     if url is None:
         return
-    backend: httpcore.NetworkBackend = httpcore.SyncBackend() if network is None else network
+    backend: httpcore2.NetworkBackend = httpcore2.SyncBackend() if network is None else network
+    host, port = proxy_address(egress)
     try:
-        stream = backend.connect_tcp(_proxy(url).url.host, _port(url), timeout=REACHABILITY_TIMEOUT)
-    except (httpcore.ConnectError, httpcore.ConnectTimeout, OSError) as error:
+        stream = backend.connect_tcp(host, port, timeout=REACHABILITY_TIMEOUT)
+    except (httpcore2.ConnectError, httpcore2.ConnectTimeout, OSError) as error:
         raise _unreachable_error(egress, url, error) from None
     stream.close()
 
@@ -287,12 +290,12 @@ def _shown(url: AnyUrl) -> str:
     return redact_url(str(url)).removesuffix("/")
 
 
-class _NoNetworkTransport(httpx.AsyncBaseTransport):
+class _NoNetworkTransport(httpx2.AsyncBaseTransport):
     """The transport of `NO_EGRESS`: every request fails before anything is sent."""
 
     @override
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError(
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError(
             "the egress none sends no traffic, so this run can't request "
             f"{redact_url(str(request.url))}",
             request=request,
@@ -300,85 +303,79 @@ class _NoNetworkTransport(httpx.AsyncBaseTransport):
 
 
 def egress_transport(
-    egress: Egress, network: httpcore.AsyncNetworkBackend | None = None
-) -> httpx.AsyncBaseTransport:
+    egress: Egress, network: httpcore2.AsyncNetworkBackend | None = None
+) -> httpx2.AsyncBaseTransport:
+    """The transport of a native adapter run: its connections take `egress` over `network`.
+
+    `NO_EGRESS` gets a transport that refuses every request. Any other is `async_transport`,
+    checking certificates against certifi's CA bundle. httpx2's own default leaves that to
+    the operating system on macOS and Windows, and macOS downloads a missing intermediate
+    certificate itself: a direct connection that no proxy sees.
+    """
+    if not egress.network:
+        return _NoNetworkTransport()
+    return async_transport(egress, ssl.create_default_context(cafile=certifi.where()), network)
+
+
+def async_transport(
+    egress: Egress,
+    ssl_context: ssl.SSLContext,
+    network: httpcore2.AsyncNetworkBackend | None = None,
+) -> httpx2.AsyncHTTPTransport:
     """An HTTP/2-capable transport whose connections take `egress` over `network`.
 
-    `network` is the real network when `None`; tests pass a fake one. `NO_EGRESS` gets a
-    transport that refuses every request.
+    `network` is the real network when `None`; tests pass a fake one.
     It never reads proxy settings from the environment. A ``socks5h`` proxy is handed the
     names to resolve, so no name is looked up locally; an ``http`` or ``https`` proxy is
     asked to tunnel with ``CONNECT host:port``, which leaves the lookup to the proxy too.
     """
-    if not egress.network:
-        return _NoNetworkTransport()
-    ssl_context = httpx.create_ssl_context(trust_env=False)
-    transport = httpx.AsyncHTTPTransport(
-        verify=ssl_context,
-        http2=True,
-        trust_env=False,
-        proxy=None if egress.proxy is None else _proxy(egress.proxy),
-        limits=_LIMITS,
-    )
-    if network is None:
-        return transport
-    # Tests only: swap in the same pool over `network`, which httpx has no parameter for.
-    # If httpx ever moves its pool, fail rather than leave the test network unused.
-    if not isinstance(getattr(transport, "_pool", None), httpcore.AsyncConnectionPool):
-        raise EgressError("vante can't put the test network under this httpx's transport")
-    transport._pool = _pool(egress, ssl_context, network)
+    transport = httpx2.AsyncHTTPTransport(**_transport_options(egress, ssl_context))
+    if network is not None:
+        _use_network(transport, network, httpcore2.AsyncNetworkBackend)
     return transport
 
 
-def _proxy(url: AnyUrl) -> httpx.Proxy:
-    """The profile's proxy for httpx, with its port spelled out and its credentials unquoted."""
-    return httpx.Proxy(httpx.URL(str(url)).copy_with(port=_port(url)))
+def sync_transport(
+    egress: Egress,
+    ssl_context: ssl.SSLContext,
+    network: httpcore2.NetworkBackend | None = None,
+) -> httpx2.HTTPTransport:
+    """The synchronous `async_transport`, for the LLM's sync client."""
+    transport = httpx2.HTTPTransport(**_transport_options(egress, ssl_context))
+    if network is not None:
+        _use_network(transport, network, httpcore2.NetworkBackend)
+    return transport
 
 
-def _pool(
-    egress: Egress, ssl_context: ssl.SSLContext, network: httpcore.AsyncNetworkBackend
-) -> httpcore.AsyncConnectionPool:
-    if egress.proxy is None:
-        return httpcore.AsyncConnectionPool(
-            ssl_context=ssl_context,
-            http2=True,
-            network_backend=network,
-            max_connections=_LIMITS.max_connections,
-            max_keepalive_connections=_LIMITS.max_keepalive_connections,
-            keepalive_expiry=_LIMITS.keepalive_expiry,
-        )
-    proxy = _proxy(egress.proxy)
-    proxy_url = httpcore.URL(
-        scheme=proxy.url.raw_scheme,
-        host=proxy.url.raw_host,
-        port=_port(egress.proxy),
-        target=b"/",
-    )
-    if proxy.url.scheme == "socks5h":
-        pool = httpcore.AsyncSOCKSProxy(
-            proxy_url=proxy_url,
-            proxy_auth=proxy.raw_auth,
-            ssl_context=ssl_context,
-            http2=True,
-            network_backend=network,
-            max_connections=_LIMITS.max_connections,
-            max_keepalive_connections=_LIMITS.max_keepalive_connections,
-            keepalive_expiry=_LIMITS.keepalive_expiry,
-        )
-        # httpcore declares a stand-in class for when socksio is missing; it is a dependency.
-        return cast(httpcore.AsyncConnectionPool, pool)
-    return httpcore.AsyncHTTPProxy(
-        proxy_url=proxy_url,
-        proxy_auth=proxy.raw_auth,
-        ssl_context=ssl_context,
-        http2=True,
-        network_backend=network,
-        max_connections=_LIMITS.max_connections,
-        max_keepalive_connections=_LIMITS.max_keepalive_connections,
-        keepalive_expiry=_LIMITS.keepalive_expiry,
-    )
+def _transport_options(egress: Egress, ssl_context: ssl.SSLContext) -> dict[str, Any]:
+    if not egress.network:
+        raise EgressError(f"the egress {egress.label} sends no traffic")
+    return {
+        "verify": ssl_context,
+        "http2": True,
+        "trust_env": False,
+        "proxy": None if egress.proxy is None else _proxy(egress.proxy),
+        "limits": _LIMITS,
+    }
 
 
-def _real_network() -> httpcore.AsyncNetworkBackend:
-    # httpcore declares a stand-in class for when anyio is missing; httpx depends on it.
-    return cast(httpcore.AsyncNetworkBackend, httpcore.AnyIOBackend())
+def _use_network(
+    transport: httpx2.HTTPTransport | httpx2.AsyncHTTPTransport, network: object, backend: type
+) -> None:
+    # Tests only: put `network` under the pool httpx2 built, which it has no parameter for.
+    # If httpx2 ever moves either one, fail rather than leave the test network unused.
+    pool = getattr(transport, "_pool", None)
+    if not isinstance(getattr(pool, "_network_backend", None), backend):
+        raise EgressError("vante can't put the test network under this httpx2's transport")
+    vars(pool)["_network_backend"] = network
+
+
+def _proxy(url: AnyUrl) -> httpx2.Proxy:
+    """The profile's proxy for httpx2, with its port spelled out and its credentials unquoted."""
+    ssl_context = None
+    if url.scheme == "https":
+        # For the proxy's own certificate: the system's CA files and certifi's. httpcore2's
+        # default would have the operating system check it (see `egress_transport`).
+        ssl_context = ssl.create_default_context()
+        ssl_context.load_verify_locations(certifi.where())
+    return httpx2.Proxy(httpx2.URL(str(url)).copy_with(port=_port(url)), ssl_context=ssl_context)

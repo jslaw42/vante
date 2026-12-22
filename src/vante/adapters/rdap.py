@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urljoin, urlsplit
 
-import httpx
+import httpx2
 from pydantic import AwareDatetime, BaseModel, Field, JsonValue, ValidationError
 
 from vante import __version__
@@ -241,7 +241,7 @@ async def _look_up(
         return [failed]
     try:
         answer = await _request(source, subject.id, base + path, bootstrap.hosts)
-    except (ValueError, httpx.InvalidURL):
+    except (ValueError, httpx2.InvalidURL):
         return [failed]
     if answer is None or isinstance(answer, SubjectOutcomeRecord):
         return [] if answer is None else [answer]
@@ -400,7 +400,7 @@ class _Bootstraps:
 
 
 def _revalidated(
-    cached: _CachedBootstrap | None, response: httpx.Response, now: datetime
+    cached: _CachedBootstrap | None, response: httpx2.Response, now: datetime
 ) -> _CachedBootstrap:
     """The cache entry IANA's `response` leaves; raises `SourceError` for an unusable one."""
     if response.status_code == 304 and cached is not None:

@@ -9,7 +9,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 
 from vante.adapters import gleif, http
@@ -41,7 +41,7 @@ CITIGROUP_GLOBAL_MARKETS = "XKZZ2JZF41MRHTR1V493"
 CITIGROUP_BAHAMAS = "549300PARXCQ0E6Q1E33"
 CITIGROUP = "6SHGI4ZSSLCXXQSBB395"
 
-type Handler = Callable[[httpx.Request], httpx.Response]
+type Handler = Callable[[httpx2.Request], httpx2.Response]
 
 
 @pytest.fixture(autouse=True)
@@ -50,7 +50,7 @@ def fresh_pace(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(gleif, "PACE", RequestPace(60, period=60))
 
 
-def fixture_name(request: httpx.Request) -> str:
+def fixture_name(request: httpx2.Request) -> str:
     path = request.url.path.removeprefix("/api/v1/lei-records")
     if not path:
         name = request.url.params["filter[entity.legalName]"]
@@ -59,17 +59,17 @@ def fixture_name(request: httpx.Request) -> str:
     return f"{lei}-{parent}"
 
 
-def recorded(request: httpx.Request) -> httpx.Response:
+def recorded(request: httpx2.Request) -> httpx2.Response:
     """GLEIF's recorded answer to `request`."""
     assert request.method == "GET"
     assert request.url.host == "api.gleif.org"
-    return httpx.Response(200, content=(FIXTURES / f"{fixture_name(request)}.json").read_bytes())
+    return httpx2.Response(200, content=(FIXTURES / f"{fixture_name(request)}.json").read_bytes())
 
 
-def except_for(name: str, response: httpx.Response, sent: list[str] | None = None) -> Handler:
+def except_for(name: str, response: httpx2.Response, sent: list[str] | None = None) -> Handler:
     """The recorded answers, but `response` to the request for fixture `name`."""
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         if sent is not None:
             sent.append(fixture_name(request))
         return response if fixture_name(request) == name else recorded(request)
@@ -82,7 +82,7 @@ async def replay(
 ) -> list[ContractRecord]:
     """Run the adapter on Organization `name`, answering its requests with `handler`."""
     subject = InputEntity(id=VanteId.parse("e1"), type=EntityType.ORGANIZATION, value=name)
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
         context = RunContext(
             inputs=[subject],
             artifact_dir=tmp_path,
@@ -116,16 +116,16 @@ async def test_matches_and_parents_are_reused_by_their_identifiers_across_runs(
 ) -> None:
     project = await init_project(tmp_path / "case")
     await new_investigation(project, "case", ["organization:Tesco Personal Finance"])
-    searches: list[httpx.Request] = []
+    searches: list[httpx2.Request] = []
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         if request.url.path == "/api/v1/lei-records":
             searches.append(request)
         return recorded(request)
 
     async def run() -> tuple[VanteId, ...]:
         result = await run_adapter(
-            project, "gleif", VanteId.parse("e1"), "case", transport=httpx.MockTransport(handle)
+            project, "gleif", VanteId.parse("e1"), "case", transport=httpx2.MockTransport(handle)
         )
         return result.summary.new_entities
 
@@ -229,7 +229,7 @@ async def test_a_french_or_german_registration_becomes_a_registry_identifier(
     entity = search["data"][0]["attributes"]["entity"]
     entity["registeredAt"]["id"] = authority
     entity["registeredAs"] = number
-    handler = except_for("search-tesco-personal-finance", httpx.Response(200, json=search))
+    handler = except_for("search-tesco-personal-finance", httpx2.Response(200, json=search))
 
     records = await replay(tmp_path, handler, "Tesco Personal Finance", max_matches=1)
 
@@ -243,7 +243,7 @@ async def test_a_rate_limited_parent_keeps_the_matches_and_sends_nothing_more(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
     sent: list[str] = []
-    limited = httpx.Response(429, headers={"Retry-After": "2"})
+    limited = httpx2.Response(429, headers={"Retry-After": "2"})
     handler = except_for(f"{TESCO_PERSONAL_FINANCE}-direct-parent", limited, sent)
 
     records = await replay(tmp_path, handler, "Tesco Personal Finance")
@@ -257,7 +257,7 @@ async def test_a_rate_limited_parent_keeps_the_matches_and_sends_nothing_more(
 
 
 async def test_a_failed_parent_keeps_what_the_other_requests_found(tmp_path: Path) -> None:
-    handler = except_for(f"{TESCO_PERSONAL_FINANCE}-direct-parent", httpx.Response(404))
+    handler = except_for(f"{TESCO_PERSONAL_FINANCE}-direct-parent", httpx2.Response(404))
 
     records = await replay(tmp_path, handler, "Tesco Personal Finance")
 
@@ -271,7 +271,7 @@ async def test_a_failed_parent_keeps_what_the_other_requests_found(tmp_path: Pat
 async def test_a_malformed_match_is_skipped_and_fails_the_subject(tmp_path: Path) -> None:
     search = json.loads((FIXTURES / "search-tesco-personal-finance.json").read_text())
     del search["data"][0]["attributes"]["entity"]["legalName"]
-    handler = except_for("search-tesco-personal-finance", httpx.Response(200, json=search))
+    handler = except_for("search-tesco-personal-finance", httpx2.Response(200, json=search))
 
     records = await replay(tmp_path, handler, "Tesco Personal Finance")
 
@@ -282,14 +282,14 @@ async def test_a_malformed_match_is_skipped_and_fails_the_subject(tmp_path: Path
 @pytest.mark.parametrize(
     "answer",
     [
-        httpx.Response(503),
-        httpx.Response(200, content=b"<html>maintenance</html>"),
-        httpx.Response(200, json={"errors": [{"status": "400"}]}),
+        httpx2.Response(503),
+        httpx2.Response(200, content=b"<html>maintenance</html>"),
+        httpx2.Response(200, json={"errors": [{"status": "400"}]}),
     ],
     ids=["server-error", "not-json", "no-data"],
 )
 async def test_a_search_gleif_wont_answer_fails_the_subject(
-    tmp_path: Path, answer: httpx.Response
+    tmp_path: Path, answer: httpx2.Response
 ) -> None:
     records = await replay(
         tmp_path, except_for("search-tesco-personal-finance", answer), "Tesco Personal Finance"
@@ -312,11 +312,11 @@ async def test_runs_keep_together_to_60_requests_a_minute_retries_included(
     monkeypatch.setattr(http, "_now", lambda: now)
     monkeypatch.setattr(http, "_sleep", wait)
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         sent.append(now)
         if len(sent) == 1:
-            return httpx.Response(429, headers={"Retry-After": "0"})
-        return httpx.Response(200, json={"data": []})
+            return httpx2.Response(429, headers={"Retry-After": "0"})
+        return httpx2.Response(200, json={"data": []})
 
     for _ in range(60):  # one request each, the first retried once
         await replay(tmp_path, handle, "Nothing Ltd")

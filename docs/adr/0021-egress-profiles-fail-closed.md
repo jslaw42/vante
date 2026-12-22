@@ -20,6 +20,12 @@ A profile URL that points at `127.0.0.1` or `localhost` is rewritten to `host.do
 
 A native adapter that works entirely from its inputs declares `network = false` in its manifest. For example, `email-domain` reads the domain from an email address. These runs ignore proxy variables, profile selections and pins. Their HTTP client refuses every request. Evidence records `none` and `vante tools info` and `vante doctor` report that the adapter runs without network access. Existing proxy profiles named `none` retain their meaning and record the scheme in evidence as usual.
 
+## Amendment (2026-12-22): adapter runs check certificates in vante's process
+
+Native adapters check certificates against certifi's CA bundle, inside vante's process. `httpx2` would otherwise hand the check to the operating system on macOS and Windows. When a server leaves out an intermediate certificate, macOS downloads it over a connection of its own, which bypasses the proxy and exposes the analyst's address (seen in December 2026). The certificate of an `https://` proxy is checked in the process too, against the system's CA files and certifi's. An adapter therefore doesn't trust a CA that exists only in the operating system's keychain.
+
+LLM calls still use `httpx2`'s default, as they did before, so that a gateway whose CA is installed in the operating system keeps working. On macOS, a proxied LLM call to an endpoint that leaves out an intermediate certificate can therefore still cause that direct download.
+
 ## Considered Options
 
 - Trusting each tool to honour proxy variables: a tool that ignores them leaks silently.

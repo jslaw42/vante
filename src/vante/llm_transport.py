@@ -19,11 +19,12 @@ Authorization header at all. Nothing here imports LangChain or the OpenAI SDK (A
 
 import os
 import ssl
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, cast, override
+from typing import Any, override
 
-import httpcore
 import httpcore2
 import httpx2
 
@@ -37,11 +38,12 @@ from vante.config import (
 from vante.egress import (
     Egress,
     EgressError,
+    async_transport,
     check_reachable_sync,
     install_log_scrubbing,
-    proxy_address,
     refuse_environment_proxy,
     resolve_llm_egress,
+    sync_transport,
 )
 from vante.errors import VanteError
 from vante.keys import (
@@ -57,8 +59,6 @@ REQUEST_TIMEOUT = httpx2.Timeout(600.0, connect=10.0)
 """A finite deadline for LLM requests: 10s to connect, 10m to read, write or wait for a slot."""
 
 PROBE_TIMEOUT = httpx2.Timeout(30.0, connect=10.0)
-
-_LIMITS = httpx2.Limits(max_connections=100, max_keepalive_connections=20)
 
 
 class TransportError(VanteError):
@@ -107,8 +107,10 @@ class Route:
 
     def sync_client(self) -> httpx2.Client:
         """An HTTP client over this route; it never follows redirects."""
+        with _egress_refusals():
+            transport = sync_transport(self.egress, _ssl_context(), self.network)
         return httpx2.Client(
-            transport=_sync_transport(self.egress, self.network),
+            transport=transport,
             trust_env=False,
             follow_redirects=False,
             timeout=REQUEST_TIMEOUT,
@@ -116,8 +118,11 @@ class Route:
 
     def async_client(self) -> httpx2.AsyncClient:
         """An async HTTP client over this route; it never follows redirects."""
+        network = None if self.network is None else _AsyncNetworkAdapter(self.network)
+        with _egress_refusals():
+            transport = async_transport(self.egress, _ssl_context(), network)
         return httpx2.AsyncClient(
-            transport=_async_transport(self.egress, self.network),
+            transport=transport,
             trust_env=False,
             follow_redirects=False,
             timeout=REQUEST_TIMEOUT,
@@ -164,12 +169,10 @@ def route(
             f"provider {alias!r} uses plain http:// off the loopback; use https:// or set "
             "allow_insecure = true"
         )
-    try:
+    with _egress_refusals():
         egress = resolve_llm_egress(config)
         refuse_environment_proxy(egress)
-        check_reachable_sync(egress, None if network is None else _HttpcoreSyncAdapter(network))
-    except EgressError as error:
-        raise TransportError(str(error)) from None
+        check_reachable_sync(egress, network)
     return Route(alias=alias, provider=provider, key=key, egress=egress, network=network)
 
 
@@ -275,130 +278,22 @@ def _probe_result(
     return ProbeResult(ProbeStatus.INCONCLUSIVE, detail, status)
 
 
-def _httpx2_proxy(egress: Egress) -> httpx2.Proxy:
-    url = egress.proxy
-    if url is None:
-        raise ValueError(f"the egress profile {egress.profile} has no proxy")
-    _, port = proxy_address(egress)
-    return httpx2.Proxy(httpx2.URL(str(url)).copy_with(port=port))
+@contextmanager
+def _egress_refusals() -> Generator[None]:
+    """Turn an `EgressError` into the `TransportError` callers of this module expect."""
+    try:
+        yield
+    except EgressError as error:
+        raise TransportError(str(error)) from None
 
 
-def _sync_transport(
-    egress: Egress, network: httpcore2.NetworkBackend | None
-) -> httpx2.HTTPTransport:
-    ssl_context = httpx2.create_ssl_context(trust_env=False)
-    proxy = None if egress.proxy is None else _httpx2_proxy(egress)
-    transport = httpx2.HTTPTransport(
-        verify=ssl_context, http2=True, trust_env=False, proxy=proxy, limits=_LIMITS
-    )
-    if network is None:
-        return transport
-    # Tests only: swap in the same pool over `network`, which httpx2 has no parameter for.
-    # If httpx2 ever moves its pool, fail rather than leave the test network unused.
-    if not isinstance(getattr(transport, "_pool", None), httpcore2.ConnectionPool):
-        raise TransportError("vante can't put the test network under this httpx2's transport")
-    transport._pool = _sync_pool(egress, ssl_context, network)
-    return transport
+def _ssl_context() -> ssl.SSLContext:
+    """httpx2's default certificate checks, without the environment's CA settings.
 
-
-def _async_transport(
-    egress: Egress, network: httpcore2.NetworkBackend | None
-) -> httpx2.AsyncHTTPTransport:
-    ssl_context = httpx2.create_ssl_context(trust_env=False)
-    proxy = None if egress.proxy is None else _httpx2_proxy(egress)
-    transport = httpx2.AsyncHTTPTransport(
-        verify=ssl_context, http2=True, trust_env=False, proxy=proxy, limits=_LIMITS
-    )
-    if network is None:
-        return transport
-    if not isinstance(getattr(transport, "_pool", None), httpcore2.AsyncConnectionPool):
-        raise TransportError("vante can't put the test network under this httpx2's transport")
-    transport._pool = _async_pool(egress, ssl_context, _AsyncNetworkAdapter(network))
-    return transport
-
-
-def _pool_options(ssl_context: ssl.SSLContext) -> dict[str, Any]:
-    return {
-        "ssl_context": ssl_context,
-        "http2": True,
-        "max_connections": _LIMITS.max_connections,
-        "max_keepalive_connections": _LIMITS.max_keepalive_connections,
-        "keepalive_expiry": _LIMITS.keepalive_expiry,
-    }
-
-
-def _proxy_url(egress: Egress) -> tuple[httpcore2.URL, Any]:
-    proxy = _httpx2_proxy(egress)
-    _, port = proxy_address(egress)
-    url = httpcore2.URL(
-        scheme=proxy.url.raw_scheme, host=proxy.url.raw_host, port=port, target=b"/"
-    )
-    return url, proxy.raw_auth
-
-
-def _sync_pool(
-    egress: Egress, ssl_context: ssl.SSLContext, network: httpcore2.NetworkBackend
-) -> httpcore2.ConnectionPool:
-    options = _pool_options(ssl_context)
-    if egress.proxy is None:
-        return httpcore2.ConnectionPool(network_backend=network, **options)
-    proxy_url, auth = _proxy_url(egress)
-    pool = httpcore2.SOCKSProxy(
-        proxy_url=proxy_url, proxy_auth=auth, network_backend=network, **options
-    )
-    return cast(httpcore2.ConnectionPool, pool)
-
-
-def _async_pool(
-    egress: Egress, ssl_context: ssl.SSLContext, network: httpcore2.AsyncNetworkBackend
-) -> httpcore2.AsyncConnectionPool:
-    options = _pool_options(ssl_context)
-    if egress.proxy is None:
-        return httpcore2.AsyncConnectionPool(network_backend=network, **options)
-    proxy_url, auth = _proxy_url(egress)
-    pool = httpcore2.AsyncSOCKSProxy(
-        proxy_url=proxy_url, proxy_auth=auth, network_backend=network, **options
-    )
-    return cast(httpcore2.AsyncConnectionPool, pool)
-
-
-class _HttpcoreSyncAdapter(httpcore.NetworkBackend):
-    """Bridges an `httpcore2.NetworkBackend` into `egress.check_reachable_sync`."""
-
-    def __init__(self, backend: httpcore2.NetworkBackend) -> None:
-        self._backend = backend
-
-    @override
-    def connect_tcp(
-        self,
-        host: str,
-        port: int,
-        timeout: float | None = None,
-        local_address: str | None = None,
-        socket_options: Any = None,
-    ) -> httpcore.NetworkStream:
-        try:
-            stream = self._backend.connect_tcp(
-                host,
-                port,
-                timeout=timeout,
-                local_address=local_address,
-                socket_options=socket_options,
-            )
-        except httpcore2.ConnectTimeout as error:
-            raise httpcore.ConnectTimeout(str(error)) from None
-        except httpcore2.ConnectError as error:
-            raise httpcore.ConnectError(str(error)) from None
-        return _HttpcoreSyncStreamAdapter(stream)
-
-
-class _HttpcoreSyncStreamAdapter(httpcore.NetworkStream):
-    def __init__(self, stream: httpcore2.NetworkStream) -> None:
-        self._stream = stream
-
-    @override
-    def close(self) -> None:
-        self._stream.close()
+    On macOS and Windows the operating system does the check, so a CA the analyst installed
+    there works for a gateway. ADR-0021 names the cost under a proxy profile.
+    """
+    return httpx2.create_ssl_context(trust_env=False)
 
 
 class _AsyncNetworkAdapter(httpcore2.AsyncNetworkBackend):

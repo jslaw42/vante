@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 from graphml_support import GRAPHML_NS, data_map, graph_of, parse_xml, tag
 from test_adapters_dns import RESOLVER, replay_fixtures
@@ -334,7 +334,7 @@ async def test_graphml_export_is_deterministic_and_carries_no_secret(
         "dns",
         VanteId.parse("e1"),
         "acme",
-        transport=httpx.MockTransport(replay_fixtures),
+        transport=httpx2.MockTransport(replay_fixtures),
     )
 
     first = await export_graphml(project)

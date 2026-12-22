@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, override
 
-import httpx
+import httpx2
 import pytest
 from fake_llm import ScriptedChatModel
 from fake_provider import FakeEndpoint, Reply, Status
@@ -95,7 +95,7 @@ class ChangingEndpoint(FakeEndpoint):
     change: Callable[[], None] | None = None
 
     @override
-    def handle(self, request: httpx.Request) -> httpx.Response:
+    def handle(self, request: httpx2.Request) -> httpx2.Response:
         if self.change is not None and request.url.path.endswith("/chat/completions"):
             self.change()
             self.change = None

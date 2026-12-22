@@ -9,7 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 from vante.adapters import recherche_entreprises
@@ -26,7 +26,7 @@ from vante.store import Store
 NAME = "recherche-entreprises"
 ANSWER = (Path(__file__).parent / "fixtures" / NAME / "search-exemple.json").read_text()
 
-type Handler = Callable[[httpx.Request], httpx.Response]
+type Handler = Callable[[httpx2.Request], httpx2.Response]
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +36,7 @@ def fresh_pace(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def answer(body: object) -> Handler:
-    return lambda request: httpx.Response(200, text=json.dumps(body))
+    return lambda request: httpx2.Response(200, text=json.dumps(body))
 
 
 def match(**fields: object) -> dict[str, Any]:
@@ -64,7 +64,7 @@ async def replay(
         for i, name in enumerate(names or ("Exemple",), 1)
     ]
     config = Config.model_validate({"recherche_entreprises": settings})
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
         context = RunContext(
             inputs=inputs, artifact_dir=directory, http=client, settings=native.settings(config)
         )
@@ -95,11 +95,11 @@ def outcomes(records: list[ContractRecord]) -> list[tuple[str, str]]:
 
 
 async def test_matches_are_recorded_with_their_siren_and_officers(tmp_path: Path) -> None:
-    asked: list[httpx.URL] = []
+    asked: list[httpx2.URL] = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         asked.append(request.url)
-        return httpx.Response(200, text=ANSWER)
+        return httpx2.Response(200, text=ANSWER)
 
     records = await replay(tmp_path, respond)
 
@@ -165,9 +165,9 @@ async def test_matches_are_recorded_with_their_siren_and_officers(tmp_path: Path
 async def test_only_the_top_matches_are_kept(tmp_path: Path) -> None:
     asked: list[str] = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         asked.append(request.url.params["per_page"])
-        return httpx.Response(200, text=ANSWER)
+        return httpx2.Response(200, text=ANSWER)
 
     records = await replay(tmp_path, respond, max_matches=1)
 
@@ -256,13 +256,13 @@ async def test_what_cant_be_read_fails_the_subject_and_the_rest_is_kept(tmp_path
 @pytest.mark.parametrize(
     "response",
     [
-        httpx.Response(400, json={"erreur": "3 caractères minimum"}),
-        httpx.Response(200, text="<html>"),
-        httpx.Response(200, json={}),
+        httpx2.Response(400, json={"erreur": "3 caractères minimum"}),
+        httpx2.Response(200, text="<html>"),
+        httpx2.Response(200, json={}),
     ],
 )
 async def test_an_answer_without_results_fails_the_subject(
-    tmp_path: Path, response: httpx.Response
+    tmp_path: Path, response: httpx2.Response
 ) -> None:
     records = await replay(tmp_path, lambda request: response)
 
@@ -281,11 +281,11 @@ async def test_a_persistent_rate_limit_stops_the_run(
 ) -> None:
     asked: list[str] = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         asked.append(request.url.params["q"])
         if request.url.params["q"] == "First":
-            return httpx.Response(200, text=ANSWER)
-        return httpx.Response(429, headers={"Retry-After": "2"})
+            return httpx2.Response(200, text=ANSWER)
+        return httpx2.Response(429, headers={"Retry-After": "2"})
 
     records = await replay(tmp_path, respond, "First", "Second", "Third")
 
@@ -320,7 +320,7 @@ async def test_a_rerun_reuses_the_companies_and_officers(tmp_path: Path) -> None
             NAME,
             VanteId.parse("e1"),
             "fr",
-            transport=httpx.MockTransport(answer(recorded)),
+            transport=httpx2.MockTransport(answer(recorded)),
         )
 
     first = await lookup()

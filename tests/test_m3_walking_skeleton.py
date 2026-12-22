@@ -8,7 +8,7 @@ from pathlib import Path
 from threading import Timer
 from typing import Any, override
 
-import httpx
+import httpx2
 import keyring
 import pytest
 from fake_containers import FakeContainerCli
@@ -122,7 +122,7 @@ def supervised_loop(
     global_config.parent.mkdir(parents=True)
     global_config.write_text(GLOBAL)
     monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
-    monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx.MockTransport(replay_fixtures))
+    monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx2.MockTransport(replay_fixtures))
     containers = FakeContainerCli(stdout=subfinder_image(tmp_path), missing_images={SUBFINDER})
     monkeypatch.setattr(cli, "adapter_registry", registry)
     monkeypatch.setattr(cli, "container_cli", lambda: containers)

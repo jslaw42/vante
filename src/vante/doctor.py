@@ -15,7 +15,7 @@ from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 
-import httpcore
+import httpcore2
 
 from vante.adapters.base import RunnerError, redact_url
 from vante.adapters.images import PinnedImage
@@ -135,7 +135,7 @@ async def diagnose(
     config: Config,
     *,
     project: Path | None,
-    network: httpcore.AsyncNetworkBackend | None = None,
+    network: httpcore2.AsyncNetworkBackend | None = None,
     env: Mapping[str, str] | None = None,
     specialists: Mapping[str, Specialist] | None = None,
     source: SettingSource | None = None,
@@ -483,7 +483,7 @@ async def _profile(
     used: bool,
     used_by_containers: bool,
     env: Mapping[str, str] | None,
-    network: httpcore.AsyncNetworkBackend | None,
+    network: httpcore2.AsyncNetworkBackend | None,
     cli: ContainerCli,
     runtime: "Runtime",
     forwarder: PinnedImage | None,

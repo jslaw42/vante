@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, override
 
-import httpx
+import httpx2
 import pytest
 from fake_containers import FakeContainerCli, jsonl
 from fake_llm import (
@@ -127,8 +127,8 @@ async def capabilities_for(
     return next(c for c in capabilities if c.specialist.name == name)
 
 
-def dns_transport() -> httpx.MockTransport:
-    return httpx.MockTransport(replay_fixtures)
+def dns_transport() -> httpx2.MockTransport:
+    return httpx2.MockTransport(replay_fixtures)
 
 
 def install_model(
@@ -1240,20 +1240,20 @@ def limited_dns(*, batch: bool) -> Registry:
     return Registry(adapters={**fixture_registry().adapters, "dns": adapter})
 
 
-def lookup_api(attempted: list[str]) -> httpx.MockTransport:
+def lookup_api(attempted: list[str]) -> httpx2.MockTransport:
     """Rate limits a.example.com, fails b.example.com and answers every other domain.
 
     `attempted` records each domain asked about once, however often its request is retried.
     """
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         domain = request.url.path.rpartition("/")[2]
         if domain not in attempted:
             attempted.append(domain)
         code = {"a.example.com": 429, "b.example.com": 503}.get(domain, 200)
-        return httpx.Response(code, request=request)
+        return httpx2.Response(code, request=request)
 
-    return httpx.MockTransport(handle)
+    return httpx2.MockTransport(handle)
 
 
 async def add_domains(store: Store, *domains: str) -> list[VanteId]:
@@ -1407,7 +1407,7 @@ async def test_the_model_is_told_the_sources_total_when_a_list_is_incomplete(
             checkpointer=checkpointer,
             registry=reg,
             containers=containers,
-            transport=httpx.MockTransport(officer_register),
+            transport=httpx2.MockTransport(officer_register),
         )
 
     assert outcome.succeeded, outcome.error
@@ -1496,9 +1496,9 @@ async def test_username_hunter_runs_both_adapters_on_the_subject(
     caps = await specialist_capabilities(config, reg, containers)
     hunter = next(c for c in caps if c.specialist.name == "username-hunter")
 
-    def search(request: httpx.Request) -> httpx.Response:
+    def search(request: httpx2.Request) -> httpx2.Response:
         assert request.url.params["q"] == '"blue"'
-        return httpx.Response(200, json={"results": []})
+        return httpx2.Response(200, json={"results": []})
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store, specialist="username-hunter")
@@ -1511,7 +1511,7 @@ async def test_username_hunter_runs_both_adapters_on_the_subject(
             checkpointer=checkpointer,
             registry=reg,
             containers=containers,
-            transport=httpx.MockTransport(search),
+            transport=httpx2.MockTransport(search),
         )
         assert outcome.succeeded
         assert outcome.report == "Checked e1."
@@ -1572,7 +1572,7 @@ async def test_org_profiler_proposes_a_registry_match_and_reuses_it_after_confir
                 checkpointer=checkpointer,
                 registry=reg,
                 containers=containers,
-                transport=httpx.MockTransport(gleif_response),
+                transport=httpx2.MockTransport(gleif_response),
             )
             assert outcome.succeeded, outcome.error
             async with store.write() as tx:

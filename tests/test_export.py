@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from test_adapters_dns import RESOLVER, replay_fixtures
 
@@ -107,7 +107,7 @@ async def dns_run(project: Path) -> None:
     """Seed example.com in investigation acme and run the dns adapter on it."""
     await new_investigation(project, "acme", ["domain:example.com"])
     await run_adapter(
-        project, "dns", VanteId.parse("e1"), "acme", transport=httpx.MockTransport(replay_fixtures)
+        project, "dns", VanteId.parse("e1"), "acme", transport=httpx2.MockTransport(replay_fixtures)
     )
 
 

@@ -1,9 +1,9 @@
 """A fake proxy at the TCP level, for testing that proxied runs really go through it.
 
-`FakeProxy` is an `httpcore.AsyncNetworkBackend`: every TCP connection vante opens is a
+`FakeProxy` is an `httpcore2.AsyncNetworkBackend`: every TCP connection vante opens is a
 connection to the proxy. It answers the SOCKS5 handshake or the HTTP CONNECT request, records
 the target the client asks for, skips TLS, and hands each HTTP/1.1 request it then receives to
-an httpx-style handler. Nothing touches the network.
+an httpx2-style handler. Nothing touches the network.
 """
 
 import ipaddress
@@ -13,9 +13,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, override
 
-import httpcore
 import httpcore2
-import httpx
+import httpx2
 
 FAILURE = "fake_failure"
 """The response extension a handler sets to fail the exchange: ``hang`` never answers (the
@@ -34,10 +33,10 @@ class Tunnel:
 
 
 @dataclass
-class FakeProxy(httpcore.AsyncNetworkBackend):
+class FakeProxy(httpcore2.AsyncNetworkBackend):
     """A proxy that answers requests with `handler`, or refuses every connection."""
 
-    handler: Callable[[httpx.Request], httpx.Response]
+    handler: Callable[[httpx2.Request], httpx2.Response]
     protocol: str = "socks5"
     """``socks5``, ``http`` (HTTP CONNECT), or ``direct`` (no proxy handshake)."""
     reachable: bool = True
@@ -52,7 +51,7 @@ class FakeProxy(httpcore.AsyncNetworkBackend):
     authorizations: list[str] = field(default_factory=list)
     """The Proxy-Authorization header of each HTTP CONNECT that sent one."""
     tunnels: list[Tunnel] = field(default_factory=list)
-    requests: list[httpx.Request] = field(default_factory=list)
+    requests: list[httpx2.Request] = field(default_factory=list)
     """The HTTP requests that came through the proxy, with the URL of their target."""
 
     def sync_backend(self) -> httpcore2.NetworkBackend:
@@ -67,10 +66,10 @@ class FakeProxy(httpcore.AsyncNetworkBackend):
         timeout: float | None = None,
         local_address: str | None = None,
         socket_options: Any = None,
-    ) -> httpcore.AsyncNetworkStream:
+    ) -> httpcore2.AsyncNetworkStream:
         self.tcp_connects.append((host, port))
         if self.refuses():
-            raise httpcore.ConnectError(self.refusal)
+            raise httpcore2.ConnectError(self.refusal)
         return _ProxyStream(_ProxySession(self, host, port))
 
     @override
@@ -143,7 +142,7 @@ class _SyncProxyStream(httpcore2.NetworkStream):
         return False if info == "is_readable" else None
 
 
-class _ProxyStream(httpcore.AsyncNetworkStream):
+class _ProxyStream(httpcore2.AsyncNetworkStream):
     def __init__(self, session: "_ProxySession") -> None:
         self._session = session
 
@@ -154,7 +153,7 @@ class _ProxyStream(httpcore.AsyncNetworkStream):
     @override
     async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
         if self._session.hangs():
-            raise httpcore.ReadTimeout("timed out")
+            raise httpcore2.ReadTimeout("timed out")
         return self._session.read(max_bytes)
 
     @override
@@ -167,7 +166,7 @@ class _ProxyStream(httpcore.AsyncNetworkStream):
         ssl_context: ssl.SSLContext,
         server_hostname: str | None = None,
         timeout: float | None = None,
-    ) -> httpcore.AsyncNetworkStream:
+    ) -> httpcore2.AsyncNetworkStream:
         self._session.tls = True
         return self  # The fake has no TLS; without an ssl_object the client speaks HTTP/1.1.
 
@@ -276,7 +275,7 @@ class _ProxySession:
         self._incoming = body[length:]
         method, target, _ = request_line.split(" ")
         assert self._target is not None
-        request = httpx.Request(
+        request = httpx2.Request(
             method,
             f"{'https' if self.tls else 'http'}://{_url_host(self._target.host)}"
             f":{self._target.port}{target}",

@@ -10,7 +10,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 from conftest import MemoryKeyring
 from fake_containers import DAEMON_DOWN, DOCKER_INFO, FakeContainerCli
@@ -578,7 +578,7 @@ def proxied(*, profile: str = "local", url: str = LOCAL_PROXY, cli: str = "docke
 
 def proxy(*, reachable: bool = True) -> FakeProxy:
     return FakeProxy(
-        handler=lambda request: httpx.Response(200), protocol="http", reachable=reachable
+        handler=lambda request: httpx2.Response(200), protocol="http", reachable=reachable
     )
 
 

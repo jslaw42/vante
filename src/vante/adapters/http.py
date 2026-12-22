@@ -46,7 +46,7 @@ requests the run sends, and more while other runs share it.
 to repeat, use `RetryPolicy(waits=())`. Retried bodies must be replayable, such as bytes
 or JSON, because each attempt uses the same request arguments.
 
-Errors name the URL without credentials (`redact_url`) and don't chain the httpx error,
+Errors name the URL without credentials (`redact_url`) and don't chain the httpx2 error,
 whose text would show it in full.
 """
 
@@ -60,7 +60,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 
-import httpx
+import httpx2
 
 from vante.adapters.base import redact_url
 from vante.schema import SubjectOutcomeRecord, SubjectStatus, VanteId
@@ -154,7 +154,7 @@ class SourceClient:
 
     def __init__(
         self,
-        http: httpx.AsyncClient,
+        http: httpx2.AsyncClient,
         *,
         policy: RetryPolicy = DEFAULT_RETRY,
         pace: RequestPace | None = None,
@@ -169,10 +169,10 @@ class SourceClient:
         """Whether the source rate-limited this run, so `send` no longer sends."""
         return self._limited is not None
 
-    async def send(self, method: str, url: str, **request: Any) -> httpx.Response:
+    async def send(self, method: str, url: str, **request: Any) -> httpx2.Response:
         """Send one request, retrying as the policy says, and return the response.
 
-        `request` takes `httpx.AsyncClient.request`'s keyword arguments, such as `params`,
+        `request` takes `httpx2.AsyncClient.request`'s keyword arguments, such as `params`,
         `headers`, `json` or `timeout`. The response returned has a status the policy doesn't
         retry, which may still be an error such as 404: the adapter decides what it means.
         Raises `RateLimitedError` for a persistent 429, or at once after an earlier one, and
@@ -187,7 +187,7 @@ class SourceClient:
             self._limited = self._limited or str(error)
             raise
 
-    async def _send(self, method: str, url: str, request: dict[str, Any]) -> httpx.Response:
+    async def _send(self, method: str, url: str, request: dict[str, Any]) -> httpx2.Response:
         policy = self._policy
         shown = redact_url(url)
         retries = 0
@@ -200,7 +200,7 @@ class SourceClient:
                 )
             try:
                 response = await self._http.request(method, url, **request)
-            except httpx.TimeoutException:
+            except httpx2.TimeoutException:
                 if policy.timeouts and retries < len(policy.waits):
                     await _sleep(policy.waits[retries])
                     retries += 1
@@ -208,7 +208,7 @@ class SourceClient:
                 raise SourceError(
                     f"{method} {shown} timed out after {_attempts(retries)}"
                 ) from None
-            except httpx.HTTPError as error:
+            except httpx2.HTTPError as error:
                 raise SourceError(f"{method} {shown} failed: {_redacted(error, url)}") from None
             code = response.status_code
             if code not in policy.statuses:
@@ -230,7 +230,7 @@ def _attempts(retries: int) -> str:
     return "1 attempt" if retries == 0 else f"{retries + 1} attempts"
 
 
-def _redacted(error: httpx.HTTPError, url: str) -> str:
+def _redacted(error: httpx2.HTTPError, url: str) -> str:
     """The error's text with the URL asked for, and the URL sent with its query, redacted."""
     urls = [url]
     with suppress(RuntimeError):  # an error raised without a request has no URL to add

@@ -21,9 +21,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-import httpcore
 import httpcore2
-import httpx
+import httpx2
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.errors import NodeCancelledError
 
@@ -95,8 +94,8 @@ class LeadDispatcher:
         confirm_pull: Callable[[str], Awaitable[bool]] | None = None,
         auto_approve: Callable[[], AutoApprovePolicy] | None = None,
         setting_source: SettingSource | None = None,
-        transport: httpx.AsyncBaseTransport | None = None,
-        network: httpcore.AsyncNetworkBackend | None = None,
+        transport: httpx2.AsyncBaseTransport | None = None,
+        network: httpcore2.AsyncNetworkBackend | None = None,
         llm_network: httpcore2.NetworkBackend | None = None,
         provider_gate: ProviderGate | None = None,
         on_finish: OnLeadFinished | None = None,

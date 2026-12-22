@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 from vante.adapters import xposedornot
@@ -37,7 +37,7 @@ from vante.store import Store
 FIXTURES = Path(__file__).parent / "fixtures" / "xposedornot"
 LISTED = "test@example.com"
 
-type Handler = Callable[[httpx.Request], httpx.Response]
+type Handler = Callable[[httpx2.Request], httpx2.Response]
 
 
 @pytest.fixture(autouse=True)
@@ -50,13 +50,13 @@ def fixture(name: str) -> bytes:
     return (FIXTURES / f"{name}.json").read_bytes()
 
 
-def source(request: httpx.Request) -> httpx.Response:
+def source(request: httpx2.Request) -> httpx2.Response:
     """The recorded breaches of the listed address, and a miss for any other."""
     assert request.method == "GET"
     assert request.url.host == "api.xposedornot.com"
     assert request.url.path == "/v1/breach-analytics"
     listed = request.url.params["email"] == LISTED
-    return httpx.Response(200, content=fixture("breaches" if listed else "miss"))
+    return httpx2.Response(200, content=fixture("breaches" if listed else "miss"))
 
 
 def listing(*breaches: object) -> Handler:
@@ -64,7 +64,7 @@ def listing(*breaches: object) -> Handler:
     body = json.loads(fixture("breaches"))
     body["ExposedBreaches"] = {"breaches_details": list(breaches)}
     content = json.dumps(body).encode()  # ASCII with escapes, so it can carry any text.
-    return lambda _request: httpx.Response(200, content=content)
+    return lambda _request: httpx2.Response(200, content=content)
 
 
 def breach(name: object, **fields: object) -> dict[str, Any]:
@@ -77,7 +77,7 @@ async def replay(tmp_path: Path, handler: Handler, *emails: str) -> list[Contrac
         InputEntity(id=VanteId.parse(f"e{n}"), type=EntityType.EMAIL, value=email)
         for n, email in enumerate(emails or (LISTED,), start=1)
     ]
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
         context = RunContext(inputs=inputs, artifact_dir=tmp_path, http=client, settings=None)
         return [record async for record in XposedOrNotAdapter().run(context)]
 
@@ -109,7 +109,7 @@ async def test_the_emails_breaches_are_facts_in_the_knowledge_base(tmp_path: Pat
     email = VanteId.parse("e1")
 
     result = await run_adapter(
-        project, "xposedornot", email, "case", transport=httpx.MockTransport(source)
+        project, "xposedornot", email, "case", transport=httpx2.MockTransport(source)
     )
 
     assert result.summary.outcomes == ()
@@ -186,7 +186,7 @@ async def test_paste_summaries_stay_in_the_artifact(tmp_path: Path) -> None:
     body = json.loads(fixture("miss"))
     body["PastesSummary"] = {"cnt": 1, "domain": "pastebin.com", "tmpstmp": "2019"}
 
-    records = await replay(tmp_path, lambda _request: httpx.Response(200, json=body))
+    records = await replay(tmp_path, lambda _request: httpx2.Response(200, json=body))
 
     _header, artifact = records
     assert isinstance(artifact, ArtifactRecord)
@@ -199,11 +199,13 @@ async def test_an_hourly_limit_is_reported_at_once_and_stops_the_run_asking(
 ) -> None:
     sent: list[str] = []
 
-    def limited(request: httpx.Request) -> httpx.Response:
+    def limited(request: httpx2.Request) -> httpx2.Response:
         sent.append(request.url.params["email"])
         if len(sent) == 1:
             return source(request)
-        return httpx.Response(429, content=fixture("rate-limited"), headers={"Retry-After": "1794"})
+        return httpx2.Response(
+            429, content=fixture("rate-limited"), headers={"Retry-After": "1794"}
+        )
 
     records = await replay(tmp_path, limited, LISTED, "b@widgets.example", "c@widgets.example")
 
@@ -214,11 +216,11 @@ async def test_an_hourly_limit_is_reported_at_once_and_stops_the_run_asking(
 
 
 async def test_a_block_for_going_over_the_limits_counts_as_a_rate_limit(tmp_path: Path) -> None:
-    sent: list[httpx.Request] = []
+    sent: list[httpx2.Request] = []
 
-    def blocked(request: httpx.Request) -> httpx.Response:
+    def blocked(request: httpx2.Request) -> httpx2.Response:
         sent.append(request)
-        return httpx.Response(403, json={"detail": {"error": "Access blocked"}})
+        return httpx2.Response(403, json={"detail": {"error": "Access blocked"}})
 
     records = await replay(tmp_path, blocked, LISTED, "b@widgets.example")
 
@@ -240,17 +242,17 @@ async def test_runs_share_the_limit_of_two_requests_a_second(
 @pytest.mark.parametrize(
     "answer",
     [
-        httpx.Response(404, json={"detail": "Not found"}),
-        httpx.Response(200, content=b"<html>"),
-        httpx.Response(200, json={"status": "success"}),
-        httpx.Response(200, json={"ExposedBreaches": {}}),
+        httpx2.Response(404, json={"detail": "Not found"}),
+        httpx2.Response(200, content=b"<html>"),
+        httpx2.Response(200, json={"status": "success"}),
+        httpx2.Response(200, json={"ExposedBreaches": {}}),
     ],
     ids=["refused", "not JSON", "no breaches field", "no list of breaches"],
 )
 async def test_an_unusable_answer_fails_only_its_subject(
-    tmp_path: Path, answer: httpx.Response
+    tmp_path: Path, answer: httpx2.Response
 ) -> None:
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         return source(request) if request.url.params["email"] == LISTED else answer
 
     records = await replay(tmp_path, handle, "b@widgets.example", LISTED)
@@ -276,7 +278,7 @@ async def test_an_unreadable_breach_fails_the_subject_but_keeps_the_rest(
         "xposedornot",
         email,
         "case",
-        transport=httpx.MockTransport(listing(bad, breach("Canva", xposed_date="2019"))),
+        transport=httpx2.MockTransport(listing(bad, breach("Canva", xposed_date="2019"))),
     )
 
     assert [(o.subject, o.status) for o in result.summary.outcomes] == [(email, "failed")]
@@ -295,7 +297,7 @@ async def test_text_that_isnt_valid_unicode_doesnt_fail_the_run(tmp_path: Path) 
     )
 
     result = await run_adapter(
-        project, "xposedornot", email, "case", transport=httpx.MockTransport(listed)
+        project, "xposedornot", email, "case", transport=httpx2.MockTransport(listed)
     )
 
     # The description is never recorded, but the domain would be an attribute.

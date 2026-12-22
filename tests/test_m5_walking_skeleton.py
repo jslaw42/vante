@@ -2,7 +2,7 @@
 
 Each test exercises one exit criterion of docs/m5.md through the session, the store and the
 runner, with the specialists vante ships, scripted model replies and fake adapters: an
-`httpx.MockTransport` stands in for every source a native adapter asks, and a fake container
+`httpx2.MockTransport` stands in for every source a native adapter asks, and a fake container
 CLI for every adapter image. pytest-socket blocks the network, so a call that slips past a
 fake fails loudly instead of leaving the machine.
 """
@@ -24,7 +24,7 @@ import dns.flags
 import dns.message
 import dns.rdatatype
 import dns.rrset
-import httpx
+import httpx2
 import pytest
 from fake_containers import FakeContainerCli, FakeRun, jsonl
 from fake_llm import (
@@ -174,7 +174,7 @@ def image_output(pages: Mapping[str, bytes] | None = None) -> Callable[[FakeRun]
     return answer
 
 
-def doh(request: httpx.Request) -> httpx.Response:
+def doh(request: httpx2.Request) -> httpx2.Response:
     """The DoH resolver: acme.com has one IPv4 address and nothing else."""
     query = dns.message.from_wire(request.content)
     response = dns.message.make_response(query)
@@ -182,7 +182,7 @@ def doh(request: httpx.Request) -> httpx.Response:
     question = query.question[0]
     if question.name.to_text() == "acme.com." and dns.rdatatype.to_text(question.rdtype) == "A":
         response.answer.append(dns.rrset.from_text("acme.com.", 300, "IN", "A", ACME_IP))
-    return httpx.Response(
+    return httpx2.Response(
         200, headers={"content-type": "application/dns-message"}, content=response.to_wire()
     )
 
@@ -257,7 +257,7 @@ def search_results(query: str) -> list[dict[str, Any]]:
     return []
 
 
-def sources(request: httpx.Request) -> httpx.Response:
+def sources(request: httpx2.Request) -> httpx2.Response:
     """Every source a native adapter asks, answered from the tables above."""
     url = request.url
     match url.host:
@@ -265,37 +265,37 @@ def sources(request: httpx.Request) -> httpx.Response:
             return doh(request)
         case "crt.sh":
             if "d" in url.params:
-                return httpx.Response(200, content=CERTIFICATE)
-            return httpx.Response(200, json=CRTSH_ROWS)
+                return httpx2.Response(200, content=CERTIFICATE)
+            return httpx2.Response(200, json=CRTSH_ROWS)
         case "data.iana.org":
             body = (RDAP_FIXTURES / f"bootstrap-{Path(url.path).stem}.json").read_bytes()
-            return httpx.Response(200, content=body, headers={"ETag": '"v1"'})
+            return httpx2.Response(200, content=body, headers={"ETag": '"v1"'})
         case "rdap.verisign.com":
             assert url.path == "/com/v1/domain/acme.com", url
             text = (RDAP_FIXTURES / "domain-redacted.json").read_text()
-            return httpx.Response(200, content=text.replace("example.org", "acme.com"))
+            return httpx2.Response(200, content=text.replace("example.org", "acme.com"))
         case "rdap.arin.net":
             assert url.path == f"/registry/ip/{ACME_IP}", url
-            return httpx.Response(200, content=(RDAP_FIXTURES / "ip-arin.json").read_bytes())
+            return httpx2.Response(200, content=(RDAP_FIXTURES / "ip-arin.json").read_bytes())
         case "internetdb.shodan.io":
-            return httpx.Response(404, json={"detail": "No information available"})
+            return httpx2.Response(404, json={"detail": "No information available"})
         case "search.example":
-            return httpx.Response(200, json={"results": search_results(url.params["q"])})
+            return httpx2.Response(200, json={"results": search_results(url.params["q"])})
         case "api.gleif.org":
             if url.path == f"/api/v1/lei-records/{LEI}/ultimate-parent":
-                return httpx.Response(200, json={"data": PARENT_RECORD})
+                return httpx2.Response(200, json={"data": PARENT_RECORD})
             assert url.path == "/api/v1/lei-records", url
             name = url.params["filter[entity.legalName]"]
-            return httpx.Response(200, json={"data": [ACME_RECORD] if "Acme" in name else []})
+            return httpx2.Response(200, json={"data": [ACME_RECORD] if "Acme" in name else []})
         case "recherche-entreprises.api.gouv.fr":
             assert url.path == "/search", url
-            return httpx.Response(200, json={"results": []})
+            return httpx2.Response(200, json={"results": []})
         case "api.xposedornot.com":
-            return httpx.Response(200, json={"ExposedBreaches": None})
+            return httpx2.Response(200, json={"ExposedBreaches": None})
         case "api.gravatar.com":
-            return httpx.Response(404, json={"error": "Profile not found"})
+            return httpx2.Response(404, json={"error": "Profile not found"})
         case "api.company-information.service.gov.uk":
-            return httpx.Response(200, json=COMPANIES_HOUSE[url.path])
+            return httpx2.Response(200, json=COMPANIES_HOUSE[url.path])
         case _:
             raise AssertionError(f"no fake answers {url}")
 
@@ -307,7 +307,7 @@ class World:
     registry: Registry
     specialists: Mapping[str, Specialist]
     containers: FakeContainerCli
-    transport: httpx.MockTransport = field(default_factory=lambda: httpx.MockTransport(sources))
+    transport: httpx2.MockTransport = field(default_factory=lambda: httpx2.MockTransport(sources))
 
     @classmethod
     def shipped(cls, tmp_path: Path, stdout: Callable[[FakeRun], bytes] | None = None) -> "World":

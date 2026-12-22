@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any, override
 
 import httpcore2
-import httpx
 import httpx2
 import openai
 import pytest
@@ -562,9 +561,9 @@ async def test_a_loopback_provider_bypasses_the_llm_egress_proxy(
     assert [r.url.scheme for r in endpoint.requests] == ["http", "http"]
 
 
-def _ok(request: httpx.Request) -> httpx.Response:
+def _ok(request: httpx2.Request) -> httpx2.Response:
     body = json.loads(request.content)
-    return httpx.Response(
+    return httpx2.Response(
         200,
         json={
             "id": "chatcmpl-1",
@@ -836,7 +835,7 @@ def test_the_probe_reports_an_unreachable_endpoint(tmp_path: Path) -> None:
 
 
 def test_the_probe_takes_the_llm_egress_proxy(tmp_path: Path) -> None:
-    proxy = FakeProxy(lambda r: httpx.Response(200, json={"data": []}), protocol="socks5")
+    proxy = FakeProxy(lambda r: httpx2.Response(200, json={"data": []}), protocol="socks5")
 
     result = probe_provider(
         "gateway", _config(tmp_path, GATEWAY + LEAD + TOR), network=proxy.sync_backend()
@@ -862,7 +861,7 @@ def test_the_probe_refuses_a_provider_it_cannot_use(tmp_path: Path) -> None:
 def test_the_probe_never_shows_the_key(tmp_path: Path) -> None:
     key = "sk-probe-secret-123456"
     endpoint = FakeEndpoint()
-    endpoint.handle = lambda request: httpx.Response(  # type: ignore[method-assign]
+    endpoint.handle = lambda request: httpx2.Response(  # type: ignore[method-assign]
         401, json={"error": {"message": f"bad key {key}"}}
     )
     endpoint.proxy.handler = endpoint.handle

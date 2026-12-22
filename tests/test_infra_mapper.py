@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from fake_containers import FakeContainerCli
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn, graph_result
@@ -58,9 +58,9 @@ async def test_infra_mapper_runs_shodan_on_an_ip_and_its_hostnames_start_no_lead
     )
     monkeypatch.setattr(llm, "test_chat_model", lambda *_: fake)
 
-    def internetdb(request: httpx.Request) -> httpx.Response:
+    def internetdb(request: httpx2.Request) -> httpx2.Response:
         assert str(request.url) == f"https://internetdb.shodan.io/{IP}"
-        return httpx.Response(200, json=HOST)
+        return httpx2.Response(200, json=HOST)
 
     registry = bundled_registry()
     containers = FakeContainerCli()
@@ -91,7 +91,7 @@ async def test_infra_mapper_runs_shodan_on_an_ip_and_its_hostnames_start_no_lead
             checkpointer=checkpointer,
             registry=registry,
             containers=containers,
-            transport=httpx.MockTransport(internetdb),
+            transport=httpx2.MockTransport(internetdb),
         )
 
         assert outcome.succeeded, outcome.error

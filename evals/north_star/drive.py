@@ -19,9 +19,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import httpcore
 import httpcore2
-import httpx
+import httpx2
 import tomlkit
 from rich.text import Text
 from textual import events
@@ -81,8 +80,8 @@ class World:
     registry: Registry | None = None
     containers: ContainerCli | None = None
     specialists: Mapping[str, Specialist] | None = None
-    transport: httpx.AsyncBaseTransport | None = None
-    network: httpcore.AsyncNetworkBackend | None = None
+    transport: httpx2.AsyncBaseTransport | None = None
+    network: httpcore2.AsyncNetworkBackend | None = None
     llm_network: httpcore2.NetworkBackend | None = None
 
 

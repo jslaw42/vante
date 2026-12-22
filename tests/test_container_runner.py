@@ -19,7 +19,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import override
 
-import httpx
+import httpx2
 import pytest
 from fake_containers import FakeContainerCli, FakeRun, jsonl
 from pydantic import JsonValue
@@ -1219,7 +1219,7 @@ async def test_a_proxied_run_that_times_out_is_killed_then_its_forwarder_and_net
 async def test_container_runs_are_capped_by_concurrency_containers_without_blocking_native(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import httpx
+    import httpx2
     from test_adapters_dns import RESOLVER, replay_fixtures
 
     monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
@@ -1266,7 +1266,7 @@ async def test_container_runs_are_capped_by_concurrency_containers_without_block
             "dns",
             E1,
             "acme",
-            transport=httpx.MockTransport(replay_fixtures),
+            transport=httpx2.MockTransport(replay_fixtures),
             registry=reg,
         ),
         timeout=2.0,
@@ -1861,7 +1861,7 @@ async def test_neither_kind_of_adapter_can_write_the_others_snapshot_attributes(
             E1,
             "acme",
             registry=with_scanner(attributes),
-            transport=httpx.MockTransport(lambda _: httpx.Response(404)),
+            transport=httpx2.MockTransport(lambda _: httpx2.Response(404)),
         )
 
     await scan({"ports": [22]})

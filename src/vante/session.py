@@ -28,9 +28,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, override
 
-import httpcore
 import httpcore2
-import httpx
+import httpx2
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.document import Document
 from prompt_toolkit.history import FileHistory
@@ -2116,8 +2115,8 @@ async def run_session(
     registry: Registry | None = None,
     containers: ContainerCli | None = None,
     specialists: Mapping[str, Specialist] | None = None,
-    transport: httpx.AsyncBaseTransport | None = None,
-    network: httpcore.AsyncNetworkBackend | None = None,
+    transport: httpx2.AsyncBaseTransport | None = None,
+    network: httpcore2.AsyncNetworkBackend | None = None,
     llm_network: httpcore2.NetworkBackend | None = None,
     driver: SessionDriver | None = None,
     on_chat: ChatHandler | None = None,
