@@ -11,7 +11,8 @@ auto-approvals and every audit entry in one transaction).
 - A retried failed lead (`failed` back to `approved`) deletes its `lead-l<n>` thread and
   starts fresh.
 - Cancelling a running lead task kills any running containers (handled by `container_runner`)
-  and resets the lead back to `approved` with a `system` audit entry.
+  and resets the lead back to `approved` with a `system` audit entry. When the analyst asked for
+  it (`cancel_as_analyst`), their own entry joins that transaction (ADR-0041).
 """
 
 import asyncio
@@ -28,6 +29,12 @@ from langgraph.errors import NodeCancelledError
 
 from vante.adapters.base import RunnerError
 from vante.adapters.registry import Registry, bundled_registry
+from vante.agents._lead_run import (
+    audit_analyst_cancel,
+    is_retried_failed_lead,
+    return_to_approved,
+    unstartable_reason,
+)
 from vante.agents.specialist import (
     SpecialistOutcome,
     SpecialistRequest,
@@ -139,6 +146,8 @@ class LeadDispatcher:
         # The jobs with their steps, for the session's agent tabs and /jobs.
         self.progress = JobProgress()
         self._tasks: dict[VanteId, asyncio.Task[FinishedLead]] = {}
+        # Leads the analyst is cancelling, until the entry for it is written.
+        self._unaudited_cancels: set[VanteId] = set()
 
     def active_leads(self) -> tuple[VanteId, ...]:
         """IDs of leads currently tracked by this dispatcher (queued or running)."""
@@ -207,6 +216,28 @@ class LeadDispatcher:
         except Exception:  # noqa: BLE001 - `_on_task_done` handles it
             return False
         return False
+
+    async def cancel_as_analyst(self, lead_id: VanteId) -> bool:
+        """Cancel a lead's task as the analyst's decision, with their audit entry (ADR-0041).
+
+        A running lead returns to `approved` in the same transaction as the entry; one still
+        queued never left `approved` and gets only the entry. Returns `False`, without an
+        entry, if there was nothing to cancel or the lead ended first.
+        """
+        self._unaudited_cancels.add(lead_id)
+        try:
+            if not await self.cancel(lead_id):
+                return False
+            if lead_id not in self._unaudited_cancels:
+                return True  # Written with the reset to `approved`.
+            async with self._store.write() as tx:
+                lead = await tx.get_lead(lead_id)
+                if lead.state is not LeadState.APPROVED:
+                    return False
+                await audit_analyst_cancel(tx, lead)
+            return True
+        finally:
+            self._unaudited_cancels.discard(lead_id)
 
     async def cancel_all(self) -> None:
         """Cancel every active lead task and wait for all containers and state rollbacks."""
@@ -303,7 +334,7 @@ class LeadDispatcher:
                 self._on_capabilities(caps_list)
             caps = next((c for c in caps_list if c.specialist.name == lead.specialist), None)
 
-            if await _is_retried_failed_lead(self._store, lead):
+            if await is_retried_failed_lead(self._store, lead):
                 await self._checkpointer.adelete_thread(thread_id(lead.id))
 
             # From the move to `running` until `finish_lead` commits, the lead is only `running`
@@ -347,7 +378,9 @@ class LeadDispatcher:
                     error=outcome.error,
                 )
             except (asyncio.CancelledError, NodeCancelledError):
-                await self._reset_to_approved(lead.id, reason="cancelled")
+                await self._reset_to_approved(
+                    lead.id, reason="cancelled", by_analyst=lead.id in self._unaudited_cancels
+                )
                 raise asyncio.CancelledError from None
             except BaseException:
                 await self._reset_to_approved(lead.id, reason="dispatcher error")
@@ -448,7 +481,7 @@ class LeadDispatcher:
         if caps is None:
             return SpecialistOutcome(error=f"unknown specialist {lead.specialist!r}")
         if not caps.starting_allowlist:
-            return SpecialistOutcome(error=_unstartable_reason(caps))
+            return SpecialistOutcome(error=unstartable_reason(caps))
         specialist = caps.specialist
         try:
             await self._provider_gate.clear(
@@ -474,53 +507,13 @@ class LeadDispatcher:
             message = str(error) or type(error).__name__
             return SpecialistOutcome(error=process_redactor().redact_text(message))
 
-    async def _reset_to_approved(self, lead_id: VanteId, *, reason: str) -> None:
-        """Reset a lead this task left `running` to `approved` with a `system` audit entry.
-
-        The state is read in the reset's own transaction: a cancelled write's shielded commit
-        can still be queued on the writer, and a read on the reader connection would miss it.
-        """
+    async def _reset_to_approved(
+        self, lead_id: VanteId, *, reason: str, by_analyst: bool = False
+    ) -> None:
+        """Reset a lead this task left `running`, even if the task is cancelled again."""
 
         async def _write_reset() -> None:
-            async with self._store.write() as tx:
-                current = await tx.get_lead(lead_id)
-                if current.state is not LeadState.RUNNING:
-                    return
-                await tx.transition_lead(
-                    lead_id,
-                    LeadState.APPROVED,
-                    actor=Actor.SYSTEM,
-                    details={"reason": reason},
-                )
+            if await return_to_approved(self._store, lead_id, reason=reason, by_analyst=by_analyst):
+                self._unaudited_cancels.discard(lead_id)
 
         await finish_shielded(_write_reset())
-
-
-async def _is_retried_failed_lead(store: Store, lead: Lead) -> bool:
-    """Whether `lead` reached its current `approved` state from `failed`."""
-    entries = await store.audit_log(lead.investigation)
-    for entry in reversed(entries):
-        if entry.subject == lead.id and entry.action == "lead_approved":
-            return entry.details.get("from") == LeadState.FAILED.value
-    return False
-
-
-def _unstartable_reason(capabilities: SpecialistCapabilities) -> str:
-    """Explain why a specialist has no adapters on its effective allowlist for starting."""
-    if capabilities.deselected_by is not None:
-        return (
-            f"specialist {capabilities.specialist.name!r} is disabled by "
-            f"{capabilities.deselected_by}"
-        )
-    parts: list[str] = []
-    for adapter in capabilities.adapters:
-        if adapter.pullable or (
-            capabilities.session and adapter.name in capabilities.session.declined
-        ):
-            parts.append(
-                f"{adapter.name}: image not pulled yet (run `vante tools pull {adapter.name}`)"
-            )
-        else:
-            parts.append(f"{adapter.name}: {adapter.reason or 'unavailable'}")
-    detail = "; ".join(parts)
-    return f"specialist {capabilities.specialist.name!r} has no startable adapters ({detail})"
