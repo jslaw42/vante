@@ -5,22 +5,15 @@ This enforces the framework seam from ADR-0005 by parsing every source file unde
 startup does not load LangChain eagerly.
 """
 
-import ast
 import subprocess
 import sys
-from pathlib import Path
+from collections.abc import Iterable
 
 import pytest
+from source_imports import SRC_ROOT, Import, file_imports, imports_in, source_files
 
-SRC_ROOT = Path(__file__).parents[1] / "src"
 ALLOWED_MODULES = ("vante.agents", "vante.llm", "vante.telemetry")
 FORBIDDEN_PREFIXES = ("langchain", "langgraph", "langsmith")
-
-
-def _module_name(path: Path, root: Path = SRC_ROOT) -> str:
-    rel = path.relative_to(root).with_suffix("")
-    parts = rel.parts[:-1] if rel.name == "__init__" else rel.parts
-    return ".".join(parts)
 
 
 def _is_allowed(module: str) -> bool:
@@ -32,60 +25,16 @@ def _is_forbidden_import(target: str) -> bool:
     return top_level.startswith(FORBIDDEN_PREFIXES)
 
 
-_DYNAMIC_IMPORTERS = frozenset({"__import__", "import_module"})
-
-
-def _dynamic_import_target(node: ast.Call) -> str | None:
-    func = node.func
-    name = (
-        func.id
-        if isinstance(func, ast.Name)
-        else func.attr
-        if isinstance(func, ast.Attribute)
-        else None
-    )
-    if name not in _DYNAMIC_IMPORTERS:
-        return None
-    arg: ast.expr | None = node.args[0] if node.args else None
-    if arg is None:
-        for keyword in node.keywords:
-            if keyword.arg == "name":
-                arg = keyword.value
-                break
-    if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-        return arg.value
-    return None
-
-
-def _forbidden_imports_in_source(source: str, filename: str) -> list[tuple[int, str]]:
-    tree = ast.parse(source, filename=filename)
-    found: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if _is_forbidden_import(alias.name):
-                    found.append((node.lineno, alias.name))
-        elif (
-            isinstance(node, ast.ImportFrom)
-            and node.level == 0
-            and node.module is not None
-            and _is_forbidden_import(node.module)
-        ):
-            found.append((node.lineno, node.module))
-        elif isinstance(node, ast.Call):
-            target = _dynamic_import_target(node)
-            if target is not None and _is_forbidden_import(target):
-                found.append((node.lineno, target))
-    return found
+def _forbidden(imports: Iterable[Import]) -> list[tuple[int, str]]:
+    return [(found.line, found.module) for found in imports if _is_forbidden_import(found.module)]
 
 
 def test_only_allowed_modules_import_langchain_or_langgraph() -> None:
     violations: list[str] = []
-    for path in sorted((SRC_ROOT / "vante").rglob("*.py")):
-        module = _module_name(path)
+    for module, path in source_files().items():
         if _is_allowed(module):
             continue
-        for lineno, target in _forbidden_imports_in_source(path.read_text(), str(path)):
+        for lineno, target in _forbidden(file_imports(module, path)):
             rel = path.relative_to(SRC_ROOT.parent)
             violations.append(f"{rel}:{lineno} ({module}) imports {target}")
 
@@ -115,7 +64,7 @@ def test_only_allowed_modules_import_langchain_or_langgraph() -> None:
 def test_boundary_checker_detects_top_level_and_lazy_imports(
     source: str, expected: list[tuple[int, str]]
 ) -> None:
-    assert _forbidden_imports_in_source(source, "<test>") == expected
+    assert _forbidden(imports_in(source, "<test>", "vante")) == expected
 
 
 @pytest.mark.parametrize(

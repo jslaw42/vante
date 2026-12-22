@@ -1,0 +1,5 @@
+vante.agents.checkpoints -> vante.store._db
+vante.egress -> vante.adapters.base
+vante.export -> vante.adapters.base
+vante.keys -> vante.adapters.registry
+vante.project -> vante.store._db
