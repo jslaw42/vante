@@ -1,0 +1,8 @@
+{
+  "detail": {
+    "error": "Rate limit exceeded",
+    "detail": "Rate limit exceeded for endpoint /v1/breach-analytics. Please try again after 1794 seconds.",
+    "retry_after": 1794,
+    "reset_time": "2026-11-14T13:02:11.123456"
+  }
+}

@@ -96,6 +96,7 @@ async def test_with_a_working_docker_every_pinned_adapter_can_run_direct(
         "web-search": Status.WARNING,
         "gleif": Status.OK,
         "gravatar": Status.OK,
+        "xposedornot": Status.OK,
         "holehe": Status.FAILED,  # images.lock pins no image for it
         "maigret": Status.OK,
         "subfinder": Status.OK,
@@ -628,6 +629,7 @@ async def test_a_proxy_profile_is_checked_from_the_host_and_through_the_egress_f
         "web-search": Status.WARNING,
         "gleif": Status.OK,
         "gravatar": Status.OK,
+        "xposedornot": Status.OK,
         "maigret": Status.OK,
         "subfinder": Status.OK,
     }
@@ -752,6 +754,7 @@ async def test_a_profile_only_native_adapters_use_only_warns_when_containers_can
         "web-search": Status.WARNING,
         "gleif": Status.OK,
         "gravatar": Status.OK,
+        "xposedornot": Status.OK,
         "maigret": Status.OK,
         "subfinder": Status.OK,
     }
@@ -777,6 +780,7 @@ async def test_a_missing_forwarder_doesnt_fail_a_profile_no_container_adapter_us
         "web-search": Status.WARNING,
         "gleif": Status.OK,
         "gravatar": Status.OK,
+        "xposedornot": Status.OK,
         "maigret": Status.OK,
         "subfinder": Status.OK,
     }
@@ -1095,6 +1099,7 @@ async def test_doctor_fails_when_llm_egress_proxy_is_unreachable(
         "web-search": Status.WARNING,
         "gleif": Status.OK,
         "gravatar": Status.OK,
+        "xposedornot": Status.OK,
         "maigret": Status.OK,
         "subfinder": Status.OK,
     }
@@ -1124,6 +1129,7 @@ async def test_doctor_fails_direct_llm_egress_when_https_proxy_env_is_set_even_f
         "web-search": Status.WARNING,
         "gleif": Status.OK,
         "gravatar": Status.OK,
+        "xposedornot": Status.OK,
         "maigret": Status.OK,
         "subfinder": Status.OK,
     }

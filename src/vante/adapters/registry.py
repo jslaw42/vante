@@ -29,6 +29,7 @@ from vante.adapters.images import ADAPTER_NAME, PinnedImage, read_images_lock
 from vante.adapters.manifest import MANIFEST_FILE, ManifestError, ManifestFile, read_manifest_file
 from vante.adapters.rdap import RdapAdapter, RdapRunSettings
 from vante.adapters.web_search import WebSearchAdapter, WebSearchOptions, search_refusal
+from vante.adapters.xposedornot import BREACH_ANALYTICS, XposedOrNotAdapter
 from vante.config import Config, CrtshSettings, DnsSettings, GleifSettings, user_cache_dir
 from vante.schema import AdapterScope, EntityType
 
@@ -196,6 +197,10 @@ def _web_search_endpoint(options: WebSearchOptions) -> str | None:
     return options.endpoint
 
 
+def _xposedornot_endpoint(settings: None) -> str:
+    return BREACH_ANALYTICS
+
+
 NATIVE_ADAPTERS: Mapping[str, NativeAdapter[Any]] = {
     "companies-house": NativeAdapter(
         adapter=CompaniesHouseAdapter(),
@@ -221,6 +226,9 @@ NATIVE_ADAPTERS: Mapping[str, NativeAdapter[Any]] = {
         settings=WebSearchOptions.from_config,
         endpoint=_web_search_endpoint,
         config_refusal=search_refusal,
+    ),
+    "xposedornot": NativeAdapter(
+        adapter=XposedOrNotAdapter(), settings=_no_settings, endpoint=_xposedornot_endpoint
     ),
 }
 """Every built-in native adapter, keyed by its manifest name."""

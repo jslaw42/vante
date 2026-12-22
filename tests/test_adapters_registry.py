@@ -64,6 +64,7 @@ def test_the_registry_lists_native_and_container_adapters_each_with_its_kind() -
         ("rdap", AdapterKind.NATIVE),
         ("subfinder", AdapterKind.CONTAINER),
         ("web-search", AdapterKind.NATIVE),
+        ("xposedornot", AdapterKind.NATIVE),
     ]
 
 
