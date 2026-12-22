@@ -46,7 +46,7 @@ def fixture(name: str) -> bytes:
 
 
 def profile(**changes: Any) -> dict[str, Any]:
-    """The recorded profile with some fields changed."""
+    """Ada's profile with some fields changed."""
     return json.loads(fixture("profile")) | changes
 
 
@@ -60,7 +60,7 @@ def account(service: str, url: str, *, hidden: object = False) -> dict[str, Any]
     }
 
 
-def recorded(request: httpx.Request) -> httpx.Response:
+def gravatar(request: httpx.Request) -> httpx.Response:
     """Ada's profile for the hash of her address, and no profile for any other."""
     assert request.method == "GET"
     assert request.url.host == "api.gravatar.com"
@@ -113,7 +113,7 @@ async def test_a_profile_gives_accounts_as_facts_and_the_name_and_employer_as_cl
     email = VanteId.parse("e1")
 
     result = await run_adapter(
-        project, "gravatar", email, "case", transport=httpx.MockTransport(recorded)
+        project, "gravatar", email, "case", transport=httpx.MockTransport(gravatar)
     )
 
     async with await Store.open(project) as store:
@@ -142,7 +142,7 @@ async def test_a_profile_gives_accounts_as_facts_and_the_name_and_employer_as_cl
 async def test_the_platforms_carry_the_profile_fields_and_account_urls_but_no_claimed_text(
     tmp_path: Path,
 ) -> None:
-    records = await replay(tmp_path, recorded)
+    records = await replay(tmp_path, gravatar)
 
     assert accounts_on(records) == {
         ("e1", "gravatar"): {
@@ -161,7 +161,7 @@ async def test_the_platforms_carry_the_profile_fields_and_account_urls_but_no_cl
 
 
 async def test_no_profile_is_a_result_and_its_answer_is_kept(tmp_path: Path) -> None:
-    records = await replay(tmp_path, recorded, "nobody@widgets.example")
+    records = await replay(tmp_path, gravatar, "nobody@widgets.example")
 
     _header, artifact = records
     assert isinstance(artifact, ArtifactRecord)
@@ -185,7 +185,7 @@ async def test_a_persistent_rate_limit_is_reported_and_stops_the_run_asking(
 
     def limited(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith(ADA_HASH):
-            return recorded(request)
+            return gravatar(request)
         sent.append(request)
         return httpx.Response(429, content=fixture("rate-limited"))
 
@@ -209,7 +209,7 @@ async def test_an_unusable_answer_fails_only_its_subject(
     tmp_path: Path, answer: httpx.Response
 ) -> None:
     def handle(request: httpx.Request) -> httpx.Response:
-        return recorded(request) if request.url.path.endswith(ADA_HASH) else answer
+        return gravatar(request) if request.url.path.endswith(ADA_HASH) else answer
 
     records = await replay(tmp_path, handle, "b@widgets.example", ADA)
 
@@ -265,8 +265,32 @@ async def test_two_accounts_on_one_platform_keep_both_urls(tmp_path: Path) -> No
     records = await replay(tmp_path, answering(profile(verified_accounts=accounts)))
 
     assert accounts_on(records)["e1", "wordpress"] == {
+        "profile_urls": ["https://ada.wordpress.com", "https://widgets.wordpress.com"],
+    }
+
+
+async def test_a_second_account_verified_later_joins_the_first_on_a_rerun(tmp_path: Path) -> None:
+    project = await init_project(tmp_path / "case")
+    await new_investigation(project, "case", [f"email:{ADA}"])
+    first = account("wordpress", "https://ada.wordpress.com")
+    second = account("wordpress", "https://widgets.wordpress.com")
+
+    for accounts in ([first], [second, first]):
+        handler = answering(profile(verified_accounts=accounts))
+        await run_adapter(
+            project,
+            "gravatar",
+            VanteId.parse("e1"),
+            "case",
+            transport=httpx.MockTransport(handler),
+        )
+
+    async with await Store.open(project) as store:
+        [wordpress] = await store.find_entities(EntityType.PLATFORM, "wordpress")
+        [relation] = await store.relations_of(wordpress.id)
+    assert relation.attributes == {
         "profile_url": "https://ada.wordpress.com",
-        "other_profile_urls": ["https://widgets.wordpress.com"],
+        "profile_urls": ["https://widgets.wordpress.com", "https://ada.wordpress.com"],
     }
 
 
@@ -289,7 +313,7 @@ async def test_an_empty_name_or_company_claims_nothing(
 
 
 async def test_profile_text_never_reaches_a_rationale(tmp_path: Path) -> None:
-    records = await replay(tmp_path, recorded)
+    records = await replay(tmp_path, gravatar)
 
     found = claims(records)
     assert len(found) == 4

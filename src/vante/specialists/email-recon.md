@@ -22,8 +22,8 @@ Rules:
     addresses such as `info`, `admin`, `sales`, `noreply` or a random string. Cite the
     evidence `evidence_for` lists for the subject email;
   - from handles and account names your adapters' evidence states, such as a profile handle
-    in a search result's URL, title or snippet, or in a verified account's URL. Cite that evidence. Don't make up a handle
-    from a person's full name.
+    in a search result's URL, title or snippet, or in a verified account's URL. Cite that
+    evidence. Don't make up a handle from a person's full name.
   Use a confidence that reflects how directly the evidence supports the username, and say in
   the rationale where it came from. Propose each username once.
 - `gravatar` proposes the profile's name and company as claims itself: the Person, that they own

@@ -41,8 +41,6 @@ _ARTIFACT = "gravatar.json"
 
 # Services whose accounts live on an instance, which is the Platform (ADR-0032).
 _FEDERATED = frozenset({"mastodon", "mastodonsocial", "mastodongeneric", "fediverse"})
-# Gravatar's service names that aren't the service's own name.
-_SERVICES = {"patreonservice": "patreon"}
 
 # The owner writes the name and company, and Gravatar checks neither.
 _PERSON_CONFIDENCE = 0.5
@@ -59,7 +57,7 @@ class _VerifiedAccount(BaseModel):
         service = self.service_type.lower()
         if service in _FEDERATED:
             return normalize_platform(normalize_domain(urlsplit(self.url).hostname or ""))
-        return normalize_platform(_SERVICES.get(service, service))
+        return normalize_platform(service)
 
 
 class _SectionVisibility(BaseModel):
@@ -99,8 +97,9 @@ class GravatarAdapter:
     The email `has_account_on` the Gravatar platform, with the profile's fields as attributes,
     and on the platform of each verified account the owner doesn't hide, with the account's URL.
     The display name and company are only what the owner wrote, so the Person, that they `owns`
-    the email, and that they are `employed_by` the company are claims (ADR-0003). All profile
-    text is untrusted (ADR-0034). Every answer goes into one JSON artifact.
+    the email, and that they are `employed_by` the company are claims (ADR-0003). A company
+    without a display name has no Person to employ, so it stays in the artifact only. All
+    profile text is untrusted (ADR-0034). Every answer goes into one JSON artifact.
 
     An address without a profile gives nothing, which is a result. A subject Gravatar won't
     answer is reported failed or rate limited. One with an account vante can't read is reported
@@ -154,7 +153,7 @@ class _Lookup:
             return "failed"
         if profile is None:
             return None
-        self._account(email, "gravatar", profile.attributes())
+        self._record_account(email, "gravatar", profile.attributes())
         self._claim_owner(email, profile)
         if profile.section_visibility.hidden_verified_accounts:
             return None
@@ -189,15 +188,19 @@ class _Lookup:
                     urls.setdefault(account.platform(), []).append(account.url)
             except ValueError:
                 status = "failed"
-        for platform, (first, *others) in urls.items():
-            # The store keeps one relation per platform, so it holds every account's URL.
-            attributes: dict[str, JsonValue] = {"profile_url": first}
-            if others:
-                attributes["other_profile_urls"] = others
-            self._account(email, platform, attributes)
+        for platform, found in urls.items():
+            # One relation covers every account on a platform. The store adds missing attributes
+            # but never changes one, so a second account verified later needs its own attribute.
+            self._record_account(
+                email,
+                platform,
+                {"profile_url": found[0]} if len(found) == 1 else {"profile_urls": found},
+            )
         return status
 
-    def _account(self, email: VanteId, platform: str, attributes: dict[str, JsonValue]) -> None:
+    def _record_account(
+        self, email: VanteId, platform: str, attributes: dict[str, JsonValue]
+    ) -> None:
         entity = self._platforms.setdefault(
             platform,
             EntityRecord(
