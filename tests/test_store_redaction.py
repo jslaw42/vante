@@ -71,7 +71,7 @@ NESTED = "[nested]"
 
 NOT_TEXT = (Enum, VanteId, datetime, bool, int, float, NoneType)
 READ_BACK = (MergePreview,)
-"""Passed back only to be compared with what is stored, never written."""
+"""Refused unless it equals what is stored, so it brings no new text."""
 
 
 def text_fields(annotation: Any) -> Iterator[Route]:
