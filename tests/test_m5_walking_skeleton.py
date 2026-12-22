@@ -929,6 +929,7 @@ ALL_ADAPTERS = {
     "infra-mapper": "dns, subfinder, crtsh, rdap, shodan",
     "org-profiler": "gleif, companies-house, recherche-entreprises, web-search",
     "page-reader": "archive-page, fetch-page",
+    "person-profiler": "companies-house, recherche-entreprises",
     "username-hunter": "maigret, web-search",
 }
 
@@ -936,7 +937,11 @@ REMOVALS = [
     Removal(
         "key",
         without_key,
-        ALL_ADAPTERS | {"org-profiler": "gleif, recherche-entreprises, web-search"},
+        ALL_ADAPTERS
+        | {
+            "org-profiler": "gleif, recherche-entreprises, web-search",
+            "person-profiler": "recherche-entreprises",
+        },
         ("companies-house", "it needs the companies_house key"),
     ),
     Removal(
@@ -968,6 +973,7 @@ REMOVALS = [
             "email-recon": "email-domain, web-search, xposedornot, gravatar",
             "infra-mapper": "dns, crtsh, rdap, shodan",
             "org-profiler": "gleif, companies-house, recherche-entreprises, web-search",
+            "person-profiler": "companies-house, recherche-entreprises",
             "username-hunter": "web-search",
         },
         ("user-scanner", "the container CLI docker isn't usable"),

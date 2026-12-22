@@ -57,6 +57,29 @@ def test_builtin_org_profiler_uses_registry_and_search_adapters() -> None:
     assert profiler.adapters == ("gleif", "companies-house", "recherche-entreprises", "web-search")
 
 
+def test_builtin_person_profiler_declares_its_rule_and_only_it_does() -> None:
+    specialists = bundled_specialists(bundled_registry())
+
+    profiler = specialists["person-profiler"]
+    assert profiler.accepts == {EntityType.PERSON}
+    assert profiler.adapters == ("companies-house", "recherche-entreprises")
+    assert {n: (s.proposed_for, s.results_propose) for n, s in specialists.items()} == {
+        name: ("any", True) for name in specialists
+    } | {"person-profiler": ("seeds", False)}
+
+
+def test_builtin_person_profiler_is_told_when_to_propose_a_match_and_what_to_report() -> None:
+    prompt = " ".join(bundled_specialists(bundled_registry())["person-profiler"].prompt.split())
+
+    assert "`same_as` only when more than the name supports it" in prompt
+    for support in ("month of birth", "address", "known employer"):
+        assert support in prompt
+    assert "Cite the evidence for both sides" in prompt
+    assert "has no evidence to cite" in prompt
+    assert "`incomplete_subjects`" in prompt
+    assert "counts matching companies, not people, and stops at 10,000" in prompt
+
+
 def test_builtin_page_reader_accepts_urls_for_archive_and_live_capture() -> None:
     reader = bundled_specialists(bundled_registry())["page-reader"]
     assert reader.accepts == {EntityType.URL}
@@ -217,6 +240,8 @@ def test_missing_required_key_is_refused_naming_the_file_and_key(
         ('adapters = ["dns", "subfinder"]', "adapters = []", "adapters"),
         ('adapters = ["dns", "subfinder"]', 'adapters = ["dns"]\nmodel = "gpt-5"', "model"),
         ('adapters = ["dns", "subfinder"]', 'adapters = ["dns"]\nmax_steps = 0', "max_steps"),
+        ("adapters =", 'proposed_for = "entities"\nadapters =', "proposed_for"),
+        ("adapters =", 'results_propose = "no"\nadapters =', "results_propose"),
         ('adapters = ["dns", "subfinder"]', 'adapters = ["dns"]\nmax_steps = true', "max_steps"),
         ('adapters = ["dns", "subfinder"]', 'adapters = ["dns"]\nmax_steps = "20"', "max_steps"),
     ],

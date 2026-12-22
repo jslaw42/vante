@@ -19,6 +19,11 @@ left, or when the lead would be deeper than ``blackboard.max_depth``. So a faile
 retried proposes only what its failed attempt didn't, and a dismissed lead's subjects stay
 dismissed.
 
+A specialist's definition can narrow this (ADR-0038). One that is `proposed_for` seeds is proposed
+only for new seeds. When a specialist's `results_propose` is false, its finished leads propose
+nothing, and neither does a run outside any lead that does what it would do: one of its adapters
+on a subject it accepts.
+
 Every lead, whoever proposes it, is created through `propose_lead`, which applies the
 auto-approve policy only to blackboard proposals (ADR-0034).
 """
@@ -156,7 +161,7 @@ class Blackboard:
         """Propose leads at depth 0 for `seeds`, the seeds just added to `investigation`."""
         # A seed is new to the investigation, not always to the project (ADR-0027).
         return await self._propose(
-            tx, investigation, seeds, depth=0, origin="new seeds", entities_new=False
+            tx, investigation, seeds, depth=0, origin="new seeds", from_seeds=True
         )
 
     async def propose_for_run(
@@ -165,17 +170,25 @@ class Blackboard:
         investigation: str,
         *,
         adapter: str,
+        subjects: Sequence[StoredEntity],
         evidence: VanteId,
         new_entities: Sequence[VanteId],
     ) -> list[Lead]:
-        """Propose leads at depth 0 for what an adapter run outside any lead created."""
+        """Propose leads at depth 0 for what a run of `adapter` on `subjects`, outside any lead,
+        created."""
+        types = {s.type for s in subjects}
+        if any(adapter in s.adapters and types & s.accepts for s in self._without_follow_ups()):
+            return []
         entities = [await tx.get_entity(e) for e in new_entities]
         origin = f"{adapter} run {evidence}"
         return await self._propose(tx, investigation, entities, depth=0, origin=origin)
 
     async def propose_for_lead(self, tx: Transaction, lead: VanteId) -> list[Lead]:
-        """Propose leads one hop deeper than `lead` for its new entities."""
+        """Propose leads one hop deeper than `lead` for its new entities, unless its
+        specialist's results propose nothing."""
         finished = await tx.get_lead(lead)
+        if any(s.name == finished.specialist for s in self._without_follow_ups()):
+            return []
         entities = await tx.new_entities_of_lead(lead)
         return await self._propose(
             tx,
@@ -185,6 +198,11 @@ class Blackboard:
             origin=f"lead {finished.id}",
         )
 
+    def _without_follow_ups(self) -> list[Specialist]:
+        """The specialists whose results propose nothing, enabled or not: being disabled doesn't
+        change what their searches find."""
+        return [c.specialist for c in self.specialists if not c.specialist.results_propose]
+
     async def _propose(
         self,
         tx: Transaction,
@@ -193,7 +211,7 @@ class Blackboard:
         *,
         depth: int,
         origin: str,
-        entities_new: bool = True,
+        from_seeds: bool = False,
     ) -> list[Lead]:
         if depth > self.max_depth or not entities:
             return []
@@ -201,6 +219,8 @@ class Blackboard:
         proposed: list[Lead] = []
         for capabilities in self.specialists:
             if not capabilities.enabled:
+                continue
+            if capabilities.specialist.proposed_for == "seeds" and not from_seeds:
                 continue
             name = capabilities.specialist.name
             accepts = capabilities.effective_accepts
@@ -216,7 +236,7 @@ class Blackboard:
             )
             if not classified.subjects:
                 continue
-            rationale = _rationale(classified.subjects, origin, entities_new=entities_new)
+            rationale = _rationale(classified.subjects, origin, entities_new=not from_seeds)
             explanation = classified.explanation()
             lead = await propose_lead(
                 tx,

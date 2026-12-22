@@ -485,6 +485,34 @@ async def test_a_particle_stays_with_the_family_name(
 
 
 @pytest.mark.parametrize(
+    ("name", "split"),
+    [
+        ("FICTIF, Paul", ("Paul", "FICTIF")),
+        ("DE LA FONTAINE EXEMPLE,Zoé  Anne", ("Zoé Anne", "DE LA FONTAINE EXEMPLE")),
+        ("FICTIF, Paul, Dr", ("Paul", "FICTIF")),
+        ("Paul Fictif,", ("Paul", "Fictif,")),
+    ],
+)
+async def test_a_comma_after_the_family_name_gives_the_only_split(
+    tmp_path: Path, name: str, split: Split
+) -> None:
+    """The order in which Companies House records an officer."""
+    asked: list[Split] = []
+
+    await search_people(tmp_path, register({}, asked), name)
+
+    assert asked == [split]
+
+
+async def test_an_officer_is_found_by_a_name_with_the_family_name_first(tmp_path: Path) -> None:
+    listed = match(dirigeants=[person(), person(prenoms="FICTIF", nom="PAUL")])
+
+    records = await search_people(tmp_path, answer(found(listed)), "FICTIF, Paul")
+
+    assert [value for _, value, _ in entities(records)] == ["EXEMPLE SAS", "PAUL FICTIF"]
+
+
+@pytest.mark.parametrize(
     ("name", "first", "family"),
     [
         ("Zoe d\u2019Exemple", "ZOÉ ANNE", "D'EXEMPLE"),

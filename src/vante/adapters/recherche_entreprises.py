@@ -219,12 +219,12 @@ class RechercheEntreprisesAdapter:
     who opted out. Every successful JSON answer goes into one artifact.
 
     For a Person it asks for each split of the name into first and family names, and merges the
-    answers, taking turns so that one split can't crowd out another. Of each company it records
-    only the officers who match the name, `recherche_entreprises.max_people` in all, none of them
-    the subject. The source counts matching companies for each split, not people. When there are
-    more than were recorded, the outcome's total is the largest of those counts, or the number of
-    people found if that is higher. There are at least that many, and the source stops counting
-    at 10,000.
+    answers, taking turns so that one split can't crowd out another. A comma after the family
+    name, as in "SMITH, Lee", settles the split. Of each company it records only the officers who
+    match the name, `recherche_entreprises.max_people` in all, none of them the subject. The
+    source counts matching companies for each split, not people. When there are more than were
+    recorded, the outcome's total is the largest of those counts, or the number of people found if
+    that is higher. There are at least that many, and the source stops counting at 10,000.
 
     A name the source can't search, or with more splits than a run tries, is reported failed.
     A subject the source won't answer is reported failed or rate limited. One with a match or
