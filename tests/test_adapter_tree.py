@@ -87,6 +87,22 @@ def test_an_image_without_the_shared_code_keeps_its_directorys_tree_hash(reposit
     assert adapter_tree.image_tree(repository, "adapters/alone") == (tree[:12], False)
 
 
+@pytest.mark.parametrize(
+    ("line", "takes"),
+    [
+        ("COPY --from=shared *.py /opt/", True),
+        ('COPY --chown=1:1 --from="shared" *.py /opt/', True),
+        ("RUN --mount=type=bind,from=shared,target=/s cp /s/*.py /opt/", True),
+        ("FROM shared AS code", True),
+        ("COPY --from=shared-tool /out /opt/", False),
+        ("FROM shared/python:3", False),
+        ("  # COPY --from=shared *.py /opt/", False),
+    ],
+)
+def test_every_way_to_use_the_shared_context_is_recognised(line: str, takes: bool) -> None:
+    assert adapter_tree.takes_shared(f"FROM base\n{line}\n") is takes
+
+
 def test_every_wrapper_that_imports_the_shared_code_takes_it_from_the_build_context() -> None:
     importing = {
         path.parent.name

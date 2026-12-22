@@ -16,7 +16,7 @@ a bounded number of times, and when the limit persists it reports the URL and ev
 as `rate_limited` without asking again. Network errors are retried the same way
 and end in `failed`.
 
-Stdlib-only, with the code all wrappers share in `adapters.shared` (ADR-0040), so it runs on the
+Stdlib-only, with the shared wrapper code from `adapters.shared` (ADR-0040), so it runs on the
 shared Python base as is; trafilatura runs as its own command. Importing it has no side effects:
 host pytest imports it for the golden tests.
 """
@@ -50,6 +50,13 @@ from adapters.shared.contract import (
     write_artifacts,
     write_records,
 )
+from adapters.shared.extraction import (
+    EXTRACT_TIMEOUT_SECONDS,
+    ExtractionError,
+    Trafilatura,
+    exec_trafilatura,
+    extract_text,
+)
 from adapters.shared.proxy import (
     Proxy,
     parse_proxy,
@@ -67,13 +74,6 @@ from adapters.shared.responses import (
     describe,
     media_type_of,
     retry_after,
-)
-from adapters.shared.trafilatura import (
-    EXTRACT_TIMEOUT_SECONDS,
-    ExtractionError,
-    Trafilatura,
-    exec_trafilatura,
-    extract_text,
 )
 
 CONTRACT_VERSION = "1.2"

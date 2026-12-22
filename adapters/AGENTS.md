@@ -8,7 +8,7 @@ Pass a `RetryPolicy` only when the source needs one, such as crt.sh retrying 404
 
 ## Adapter images
 
-Each container adapter lives in `adapters/<name>/`, where `<name>` matches `[a-z0-9][a-z0-9-]*`. How vante runs the image (flags, mounts, stdin and stdout) is ADR-0020; `subfinder/` is the reference adapter.
+Each container adapter lives in `adapters/<name>/`, where `<name>` matches `[a-z0-9][a-z0-9-]*`. How vante runs the image (flags, mounts, stdin and stdout) is ADR-0020; `subfinder/` is the reference for wrapping a command-line tool, `archive-page/` for taking the shared wrapper code.
 
 - `manifest.toml`: the adapter manifest, the single source of truth for what the adapter accepts and produces, its scope, batching, timeout, proxy support, required keys, default `[resources]` and, where the source restricts commercial use or requires credit, its `terms` of use. The format and its strict checks are documented in `src/vante/adapters/manifest.py`. It has no `version`; vante takes that from the image tag in `src/vante/images.lock` (ADR-0020). Each manifest ships in vante's wheel. A directory without one, such as `egress-forwarder/`, is an image but not an adapter.
 - `Dockerfile`: a multi-stage build that copies the wrapped tool onto the shared Python base, `python:<version>-slim` pinned by digest, in the same version and digest as every other adapter, so Renovate moves them together. Pin every base image by digest. The image must work as any UID with a read-only root, all capabilities dropped and only `/tmp` writable: set `ENV HOME=/tmp`, and make the default `USER` non-root (vante passes the analyst's UID).
@@ -23,7 +23,7 @@ Each container adapter lives in `adapters/<name>/`, where `<name>` matches `[a-z
 - `adapters/shared/`: the shared wrapper code (ADR-0040), one stdlib-only package that wrappers import as `adapters.shared.<module>`. It is neither an image nor an adapter. Use it instead of repeating code, and put code there once a second wrapper needs it:
   - `contract.py`: reading the `AdapterInput`, the time budget, artifact and outcome records, writing the output, and the entrypoint's exit status. Nothing in it is about one tool.
   - `proxy.py`: parsing `ADAPTER_PROXY`, and HTTP and SOCKS5 proxies for a wrapper that sends its own requests.
-  - `responses.py` and `trafilatura.py`: HTTP responses, their replay and text extraction, for the wrappers that read pages.
+  - `responses.py` and `extraction.py`: HTTP responses, their replay and text extraction, for the wrappers that read pages.
 
   An image takes it with these lines in its Dockerfile's final stage. The wrapper is installed as `__main__.py` and Python runs the directory, which makes the import work under `-I`:
 

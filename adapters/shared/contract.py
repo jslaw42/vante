@@ -10,7 +10,7 @@ import sys
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TextIO
+from typing import Literal, TextIO
 
 ARTIFACTS = Path("/artifacts")
 """The run directory as the container sees it."""
@@ -129,8 +129,8 @@ class Artifact:
         }
 
 
-def outcome(subject: str, status: str) -> Record:
-    """The outcome record of a subject that wasn't done: `failed` or `rate_limited`."""
+def outcome(subject: str, status: Literal["failed", "rate_limited"]) -> Record:
+    """The outcome record of a subject that wasn't done."""
     return {"kind": "outcome", "subject": subject, "status": status}
 
 

@@ -1,9 +1,9 @@
-"""Print an adapter image's `<tree>` tag part, and whether the image takes the shared code.
+"""Print an adapter image's `<tree>` tag part, and whether it takes the shared wrapper code.
 
     adapter_tree.py adapters/<name>   ->   <12 hex digits> <true|false>
 
 `<tree>` identifies everything an image is built from (ADR-0040). For most images that is the
-git tree hash of their own directory. An image whose Dockerfile copies from the `shared` build
+git tree hash of their own directory. An image whose Dockerfile uses the `shared` build
 context is also built from `adapters/shared/`, so its `<tree>` is a hash of both tree hashes and
 changes with either. `.github/workflows/images.yml` passes the `shared` context only to the
 images reported here, so an image can't take the shared code without its tag covering it.
@@ -20,12 +20,16 @@ from collections.abc import Sequence
 from pathlib import Path
 
 SHARED = "adapters/shared"
-_FROM_SHARED = re.compile(r"^(?!\s*#).*--from=shared(?!\S)", re.MULTILINE)
+_USES_SHARED = re.compile(
+    # `COPY --from=shared`, `RUN --mount=from=shared,...` or `FROM shared`, outside comments.
+    r"""^(?!\s*\#)(?:.*\bfrom=["']?|\s*from\s+(?:--platform=\S+\s+)?)shared(?![\w./:@-])""",
+    re.MULTILINE | re.IGNORECASE,
+)
 
 
 def takes_shared(dockerfile: str) -> bool:
-    """Whether a Dockerfile copies from the `shared` build context."""
-    return _FROM_SHARED.search(dockerfile) is not None
+    """Whether a Dockerfile uses the `shared` build context."""
+    return _USES_SHARED.search(dockerfile) is not None
 
 
 def _git(root: Path, *arguments: str) -> str:

@@ -26,7 +26,7 @@ of times; when it persists the URL is `rate_limited`, and so is every later URL 
 without asking again. The wrapper sends no cookies and keeps none, and doesn't read `robots.txt`:
 each fetch is one page the analyst approved, not a crawl.
 
-Stdlib-only, with the code all wrappers share in `adapters.shared` (ADR-0040), so it runs on the
+Stdlib-only, with the shared wrapper code from `adapters.shared` (ADR-0040), so it runs on the
 shared Python base as is; trafilatura runs as its own command. Importing it has no side effects:
 host pytest imports it for the golden tests.
 """
@@ -46,7 +46,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TextIO, override
+from typing import Literal, TextIO, override
 from urllib.parse import SplitResult, urldefrag, urljoin, urlsplit
 
 from adapters.shared.contract import (
@@ -63,6 +63,13 @@ from adapters.shared.contract import (
     run_main,
     write_artifacts,
     write_records,
+)
+from adapters.shared.extraction import (
+    EXTRACT_TIMEOUT_SECONDS,
+    ExtractionError,
+    Trafilatura,
+    exec_trafilatura,
+    extract_text,
 )
 from adapters.shared.proxy import (
     Proxy,
@@ -82,13 +89,6 @@ from adapters.shared.responses import (
     describe,
     media_type_of,
     retry_after,
-)
-from adapters.shared.trafilatura import (
-    EXTRACT_TIMEOUT_SECONDS,
-    ExtractionError,
-    Trafilatura,
-    exec_trafilatura,
-    extract_text,
 )
 
 CONTRACT_VERSION = "1.2"
@@ -253,7 +253,7 @@ def _parse_user_agent(settings: Mapping[str, object]) -> str:
     value = settings.get("user_agent")
     if not isinstance(value, str) or not is_valid_user_agent(value):
         raise WrapperError(
-            "settings.user_agent must be printable ASCII of at most "
+            "settings.user_agent is required and must be printable ASCII of at most "
             f"{MAX_USER_AGENT_LENGTH} characters"
         )
     return value
@@ -482,7 +482,7 @@ class _Page:
 class _Read:
     artifacts: list[Artifact]
     page: _Page | None = None
-    outcome: str | None = None
+    outcome: Literal["failed", "rate_limited"] | None = None
     limited_host: str | None = None
 
 

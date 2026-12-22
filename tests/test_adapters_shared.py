@@ -19,9 +19,9 @@ from adapters.shared.contract import (
     write_artifacts,
     write_records,
 )
+from adapters.shared.extraction import ExtractedText, ExtractionError, Trafilatura, extract_text
 from adapters.shared.proxy import ProxyError, socks5_connect
 from adapters.shared.responses import retry_after
-from adapters.shared.trafilatura import ExtractedText, ExtractionError, Trafilatura, extract_text
 from vante.schema import HeaderRecord, SubjectOutcomeRecord, parse_record
 
 HTML = b"<html><head><title>Team</title></head><body><p>Jane Doe runs Acme.</p></body></html>"
