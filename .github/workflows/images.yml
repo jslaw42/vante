@@ -8,14 +8,18 @@ name: images
 # failed run is therefore caught up by the next one (or by a manual dispatch).
 #
 # Tags are content-addressed, <TOOL_VERSION>-<tree>, where <tree> is the git
-# tree hash of adapters/<name>/. Any change to the directory, including a
-# Renovate base-image bump, produces a new tag, so a tag never changes content.
+# tree hash of adapters/<name>/. An image that takes the wrappers' shared code
+# (adapters/shared/, passed as the build context "shared") has a <tree> that covers
+# both directories (ADR-0040, .github/scripts/adapter_tree.py). Any change to them,
+# including a Renovate base-image bump, produces a new tag, so a tag never changes
+# content.
 
 on:
   pull_request:
     paths:
       - "adapters/**"
       - ".github/workflows/images.yml"
+      - ".github/scripts/adapter_tree.py"
       - ".github/scripts/check_adapter_output.py"
       - ".github/scripts/connect_proxy.py"
       - ".github/scripts/egress_leak_probe.py"
@@ -28,6 +32,7 @@ on:
     paths:
       - "adapters/**"
       - ".github/workflows/images.yml"
+      - ".github/scripts/adapter_tree.py"
       - ".github/scripts/check_adapter_output.py"
       - ".github/scripts/connect_proxy.py"
       - ".github/scripts/egress_leak_probe.py"
@@ -91,11 +96,13 @@ jobs:
               echo "::error file=$dockerfile::expected one 'ARG TOOL_VERSION=<version>' line, got '$tool_version'"
               exit 1
             fi
-            tree=$(git rev-parse "HEAD:$dir" | cut -c1-12)
+            tree_and_shared=$(python3 .github/scripts/adapter_tree.py "$dir")
+            read -r tree shared <<<"$tree_and_shared"
             image=$IMAGE_PREFIX$name
             tag=$tool_version-$tree
             entry=$(jq -nc --arg name "$name" --arg image "$image" --arg tag "$tag" \
-              '{name: $name, image: $image, tag: $tag}')
+              --argjson shared "$shared" \
+              '{name: $name, image: $image, tag: $tag, shared: $shared}')
             adapters=$(jq -c --argjson e "$entry" '. + [$e]' <<<"$adapters")
 
             if grep -qF -- "$name = \"$image:$tag@sha256:" "$LOCK"; then
@@ -130,6 +137,7 @@ jobs:
     env:
       NAME: ${{ matrix.adapter.name }}
       TAG: ${{ matrix.adapter.tag }}
+      SHARED: ${{ matrix.adapter.shared }}
       SMOKE_IMAGE: vante-smoke/${{ matrix.adapter.name }}:${{ matrix.adapter.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -150,6 +158,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: adapters/${{ matrix.adapter.name }}
+          # Only for an image whose tag covers the shared code; any other can't build with it.
+          build-contexts: ${{ matrix.adapter.shared && 'shared=adapters/shared' || '' }}
           load: true
           push: false
           tags: ${{ env.SMOKE_IMAGE }}
@@ -179,6 +189,16 @@ jobs:
             --cap-drop ALL --security-opt no-new-privileges --user 12345:12345
             --pids-limit "$pids" --memory "$memory" --cpus "$cpus"
           )
+          if [[ $SHARED == true ]]; then
+            # The image must hold this commit's shared code, not a stale copy.
+            container=$(docker create "$SMOKE_IMAGE")
+            docker cp "$container:/opt/vante/adapters/shared" "$RUNNER_TEMP/shared"
+            docker rm "$container" >/dev/null
+            if ! diff -r adapters/shared "$RUNNER_TEMP/shared"; then
+              echo "::error::the image's shared code differs from adapters/shared"
+              exit 1
+            fi
+          fi
           mapfile -t tool < <(jq -r '.tool // [] | .[]' "$fixtures/smoke.json")
           if (( ${#tool[@]} )); then
             docker run "${hardened[@]}" --entrypoint "${tool[0]}" "$SMOKE_IMAGE" "${tool[@]:1}"
@@ -251,6 +271,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: adapters/${{ matrix.adapter.name }}
+          # Only for an image whose tag covers the shared code; any other can't build with it.
+          build-contexts: ${{ matrix.adapter.shared && 'shared=adapters/shared' || '' }}
           platforms: linux/amd64,linux/arm64
           push: ${{ env.PUSH == 'true' }}
           tags: ${{ env.IMAGE }}:${{ env.TAG }}

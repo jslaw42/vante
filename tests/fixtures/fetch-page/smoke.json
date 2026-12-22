@@ -6,7 +6,7 @@
       {"id": "e1", "type": "url", "value": "https://example.com/"},
       {"id": "e2", "type": "url", "value": "http://iana.org/"}
     ],
-    "settings": {}
+    "settings": {"user_agent": "vante-smoke/1.0"}
   },
   "tool": ["/opt/venv/bin/trafilatura", "--version"]
 }

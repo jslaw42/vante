@@ -388,6 +388,10 @@ _Avoid_: Override, privilege, escape hatch
 The stdlib-only Python program in a container adapter's image that turns the adapter input into the tool's arguments and the tool's output into contract records.
 _Avoid_: Shim, glue script, entrypoint
 
+**Shared wrapper code**:
+The stdlib-only Python package in `adapters/shared/` that wrappers import for what they have in common, such as reading the adapter input, writing records and speaking to a proxy. Every image that takes it is rebuilt under a new tag when it changes.
+_Avoid_: Wrapper library, base wrapper, common module
+
 **Replay**:
 Running a wrapper over recorded tool output instead of the tool, so golden tests and an image's smoke test need no network.
 _Avoid_: Dry run, mock run
