@@ -181,6 +181,8 @@ def _snapshot_lines(survivor: StoredEntity, merged: StoredEntity) -> list[str]:
     lines = []
     for theirs in merged.snapshots:
         ours = current.get(theirs.adapter)
+        if not theirs.names and (ours is None or not ours.names):
+            continue
         stays = theirs
         if ours is None:
             effect = f"Takes the {theirs.adapter} snapshot"
@@ -192,7 +194,7 @@ def _snapshot_lines(survivor: StoredEntity, merged: StoredEntity) -> list[str]:
             effect = f"Keeps the newer {ours.adapter} snapshot"
             stays = ours
         observed_at = format_timestamp(stays.observed_at)
-        lines.append(f"  {effect} ({observed_at}) of: {', '.join(stays.names)}")
+        lines.append(f"  {effect} ({observed_at}) of: {', '.join(stays.names) or 'none'}")
     return lines
 
 

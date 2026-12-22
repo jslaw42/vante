@@ -401,6 +401,23 @@ async def test_a_merge_takes_a_snapshot_only_the_merged_entity_has(store: Store)
     assert "Keeps existing values" not in lines
 
 
+async def test_a_merge_keeps_that_an_adapter_stopped_naming_snapshot_attributes(
+    store: Store, tmp_path: Path
+) -> None:
+    officer = ("gb-coh-officer:Ab",)
+    first = await report(store, ran(SCANNER, MONDAY), person({"ports": [22]}))
+    second = await report(store, ran(SCANNER, MONDAY), person({"ports": [80]}, identifiers=officer))
+    await report(store, ran(manifest("scanner"), WEDNESDAY), person({}, identifiers=officer))
+
+    _, lines = await merge(store, *first.new_entities, *second.new_entities)
+    assert "Takes the newer scanner snapshot (2026-12-16T09:00:00Z) of: none" in lines
+
+    await report(store, ran(SCANNER, TUESDAY), person({"ports": [443]}, identifiers=officer))
+    assert (await store.get_entity(first.new_entities[0])).attributes == {}
+    entities = json.loads(await export_json(tmp_path / "project"))["entities"]
+    assert all("snapshots" not in entity for entity in entities)
+
+
 async def test_a_merge_combines_what_one_run_returned_for_both_entities(store: Store) -> None:
     summary = await report(
         store,

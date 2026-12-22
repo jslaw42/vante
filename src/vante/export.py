@@ -172,8 +172,8 @@ def _add_node(graph: ET.Element, entity: StoredEntity, seed_investigations: list
     _add_data(node, "n_attributes", _compact_json(entity.attributes))
     if entity.identifiers:
         _add_data(node, "n_identifiers", _compact_json(entity.identifiers))
-    if entity.snapshots:
-        _add_data(node, "n_snapshots", _compact_json(serialize_snapshots(entity)))
+    if snapshots := serialize_snapshots(entity):
+        _add_data(node, "n_snapshots", _compact_json(snapshots))
 
 
 def _add_edge(graph: ET.Element, relation: StoredRelation) -> None:
@@ -277,7 +277,7 @@ def serialize_entity(entity: StoredEntity) -> dict[str, object]:
         "normalized_key": entity.normalized_key,
         "attributes": entity.attributes,
         **({"identifiers": list(entity.identifiers)} if entity.identifiers else {}),
-        **({"snapshots": serialize_snapshots(entity)} if entity.snapshots else {}),
+        **({"snapshots": snapshots} if (snapshots := serialize_snapshots(entity)) else {}),
         "evidence": _ids(entity.evidence),
     }
 
@@ -292,6 +292,7 @@ def serialize_snapshots(entity: StoredEntity) -> list[dict[str, object]]:
             "evidence": str(snapshot.evidence),
         }
         for snapshot in entity.snapshots
+        if snapshot.names
     ]
 
 

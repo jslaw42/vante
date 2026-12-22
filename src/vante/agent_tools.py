@@ -472,8 +472,8 @@ def _entity(entity: StoredEntity) -> ToolResult:
     }
     if entity.attributes:
         result["attributes"] = entity.attributes
-    if entity.snapshots:
-        result["snapshots"] = serialize_snapshots(entity)
+    if snapshots := serialize_snapshots(entity):
+        result["snapshots"] = snapshots
     _cite_evidence(result, str(entity.id), entity.evidence)
     return result
 

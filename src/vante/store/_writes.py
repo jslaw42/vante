@@ -392,12 +392,12 @@ def upsert_entity(
         snapshot_attributes or _rows.snapshots(conn, entity_number)
     ):
         values = {k: v for k, v in entity.attributes.items() if k in snapshot_attributes}
-        _store_snapshot(
-            conn,
-            entity_number,
-            _snapshot_of_run(conn, evidence, snapshot_attributes),
-            redactor.redact_attributes(values),
-        )
+        snapshot = _snapshot_of_run(conn, evidence, snapshot_attributes)
+        known = {current.adapter for current, _ in _rows.snapshots(conn, entity_number)}
+        # Without names there is only something to say about an earlier snapshot: keeping the
+        # empty one stops a late run from before it from bringing the names back.
+        if snapshot.names or snapshot.adapter in known:
+            _store_snapshot(conn, entity_number, snapshot, redactor.redact_attributes(values))
         _drop_undated_values(conn, entity_number)
     return _rows.entity(conn, entity_number)
 
@@ -421,14 +421,11 @@ def _store_snapshot(
     """Make `new` the entity's snapshot from its adapter, unless the stored one is newer.
 
     Two answers from one run, which returned the entity twice or returned two entities
-    merged since, are combined; the first value stored for a name wins. A `new` without
-    names, from a release that names none, is stored only over an earlier snapshot: it
-    keeps a run from before that one from bringing the names back.
+    merged since, are combined; the first value stored for a name wins.
     """
-    earlier = [s for s in _rows.snapshots(conn, entity) if s[0].adapter == new.adapter]
-    if not earlier and not new.names:
-        return
-    for current, current_values in earlier:
+    for current, current_values in _rows.snapshots(conn, entity):
+        if current.adapter != new.adapter:
+            continue
         if current.evidence == new.evidence:
             values = values | current_values
         elif current.is_newer_than(new):
