@@ -148,7 +148,7 @@ def new_entities_of_lead(conn: sqlite3.Connection, lead_number: int) -> list[Sto
         """,
         {"lead": lead_number},
     ).fetchall()
-    return [_entities.read_entity(conn, _values.row_id(row)) for row in rows]
+    return _entities.read_entities(conn, [_values.row_id(row) for row in rows])
 
 
 _LEAD_PROPOSERS = frozenset({Actor.BLACKBOARD, Actor.LEAD_AGENT, Actor.ANALYST})

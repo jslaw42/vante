@@ -15,22 +15,47 @@ from vante.store.models import (
     Relation,
     StoredRelation,
     StoreError,
-    UnknownIdError,
 )
 
 
 def read_claim(conn: sqlite3.Connection, row_number: int) -> Claim:
-    row = conn.execute(
-        """
-        SELECT claims.*, investigations.name AS originating_investigation
-        FROM claims LEFT JOIN investigations
-            ON investigations.id = claims.originating_investigation_id
-        WHERE claims.id = ?
-        """,
-        (row_number,),
-    ).fetchone()
-    if row is None:
-        raise UnknownIdError(f"no claim {VanteId(IdKind.CLAIM, row_number)}")
+    return read_claims(conn, [row_number])[0]
+
+
+def read_claims(conn: sqlite3.Connection, row_numbers: Sequence[int]) -> list[Claim]:
+    """The claims with these IDs, in this order."""
+    if not row_numbers:
+        return []
+    rows = {
+        _values.row_id(row): row
+        for row in conn.execute(
+            """
+            SELECT claims.*, investigations.name AS originating_investigation,
+                coalesce(entities.merged_into, entities.id) AS current_entity_id
+            FROM claims
+            LEFT JOIN investigations ON investigations.id = claims.originating_investigation_id
+            LEFT JOIN entities ON entities.id = claims.entity_id
+            WHERE claims.id IN (SELECT value FROM json_each(?))
+            """,
+            (_values.id_list(row_numbers),),
+        )
+    }
+    _values.require_rows(row_numbers, rows, IdKind.CLAIM)
+    evidence = _values.linked_evidence(conn, "claim_evidence", "claim_id", rows)
+    related = [n for n, row in rows.items() if row["relation_id"] is not None]
+    relations = _relations.read_relations(
+        conn, [_values.row_id(rows[n], "relation_id") for n in related]
+    )
+    facts: dict[int, VanteId | StoredRelation] = dict(zip(related, relations, strict=True))
+    for n, row in rows.items():
+        if n not in facts and row["current_entity_id"] is not None:
+            facts[n] = VanteId(IdKind.ENTITY, row["current_entity_id"])
+    return [_claim_from_row(rows[n], facts.get(n), evidence[n]) for n in row_numbers]
+
+
+def _claim_from_row(
+    row: sqlite3.Row, fact: VanteId | StoredRelation | None, evidence: tuple[VanteId, ...]
+) -> Claim:
     asserts: Entity | Relation
     if row["asserts"] == "entity":
         asserts = Entity(
@@ -45,21 +70,12 @@ def read_claim(conn: sqlite3.Connection, row_number: int) -> Claim:
             target=_endpoint(row["target_entity_id"], row["target_claim_id"]),
             attributes=_values.from_json(row["attributes"]),
         )
-    fact: VanteId | StoredRelation | None = None
-    if row["relation_id"] is not None:
-        fact = _relations.read_relation(conn, row["relation_id"])
-    elif row["entity_id"] is not None:
-        fact = VanteId(IdKind.ENTITY, _entities.resolve(conn, row["entity_id"]))
-    evidence = conn.execute(
-        "SELECT evidence_id FROM claim_evidence WHERE claim_id = ? ORDER BY evidence_id",
-        (row_number,),
-    ).fetchall()
     return Claim(
         id=VanteId(IdKind.CLAIM, row["id"]),
         asserts=asserts,
         confidence=row["confidence"],
         rationale=row["rationale"],
-        evidence=tuple(VanteId(IdKind.EVIDENCE, r["evidence_id"]) for r in evidence),
+        evidence=evidence,
         status=ClaimStatus(row["status"]),
         fact=fact,
         originating_lead=VanteId(IdKind.LEAD, row["originating_lead_id"])
@@ -90,7 +106,7 @@ def claims(conn: sqlite3.Connection, status: ClaimStatus | None) -> list[Claim]:
         rows = conn.execute(
             "SELECT id FROM claims WHERE status = ? ORDER BY id", (status.value,)
         ).fetchall()
-    return [read_claim(conn, row["id"]) for row in rows]
+    return read_claims(conn, [_values.row_id(row) for row in rows])
 
 
 def proposed_claim(conn: sqlite3.Connection, investigation: str, key: str) -> Claim | None:
@@ -201,7 +217,7 @@ def take_claim_notices(conn: sqlite3.Connection, lead: VanteId) -> list[Claim]:
         "WHERE originating_lead_id = ? AND notice_pending = 1 RETURNING id",
         (lead_number,),
     )
-    return [read_claim(conn, number) for number in sorted(row["id"] for row in rows)]
+    return read_claims(conn, sorted(_values.row_id(row) for row in rows))
 
 
 def _equivalent_claim(

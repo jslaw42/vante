@@ -25,6 +25,9 @@ from vante.store.models import (
     UnknownIdError,
 )
 
+type _ObservedValues = tuple[AttributeSnapshot, dict[str, JsonValue]]
+"""An adapter's attribute snapshot of an entity and the values it had."""
+
 
 def resolve(conn: sqlite3.Connection, row_number: int) -> int:
     """The entity row an entity ID names now: itself, or the entity it was merged into."""
@@ -38,17 +41,51 @@ def resolve(conn: sqlite3.Connection, row_number: int) -> int:
 
 def read_entity(conn: sqlite3.Connection, row_number: int) -> StoredEntity:
     """The entity with this ID, following a redirect left by a merge."""
-    current = resolve(conn, row_number)
-    row = conn.execute(
-        "SELECT id, type, value, normalized_key, attributes FROM entities WHERE id = ?",
-        (current,),
-    ).fetchone()
-    evidence = conn.execute(
-        "SELECT evidence_id FROM entity_evidence WHERE entity_id = ? ORDER BY evidence_id",
-        (current,),
-    ).fetchall()
+    return read_entities(conn, [row_number])[0]
+
+
+def read_entities(conn: sqlite3.Connection, row_numbers: Sequence[int]) -> list[StoredEntity]:
+    """The entities with these IDs, in this order, following redirects left by merges."""
+    if not row_numbers:
+        return []
+    rows = {
+        _values.row_id(row, "asked_id"): row
+        for row in conn.execute(
+            """
+            SELECT asked.id AS asked_id, e.id, e.type, e.value, e.normalized_key, e.attributes
+            FROM entities asked JOIN entities e ON e.id = coalesce(asked.merged_into, asked.id)
+            WHERE asked.id IN (SELECT value FROM json_each(?))
+            """,
+            (_values.id_list(row_numbers),),
+        )
+    }
+    _values.require_rows(row_numbers, rows, IdKind.ENTITY)
+    current = {_values.row_id(row): row for row in rows.values()}
+    evidence = _values.linked_evidence(conn, "entity_evidence", "entity_id", current)
+    snapshots = _snapshots_by_entity(conn, current)
+    identifiers: dict[int, list[str]] = {n: [] for n in current}
+    for row in conn.execute(
+        """
+        SELECT entity_id, identifier FROM registry_identifiers
+        WHERE entity_id IN (SELECT value FROM json_each(?)) ORDER BY entity_id, identifier
+        """,
+        (_values.id_list(current),),
+    ):
+        identifiers[_values.row_id(row, "entity_id")].append(row["identifier"])
+    entities = {
+        n: _entity_from_row(row, evidence[n], snapshots[n], tuple(identifiers[n]))
+        for n, row in current.items()
+    }
+    return [entities[_values.row_id(rows[n])] for n in row_numbers]
+
+
+def _entity_from_row(
+    row: sqlite3.Row,
+    evidence: tuple[VanteId, ...],
+    observed: list[_ObservedValues],
+    identifiers: tuple[str, ...],
+) -> StoredEntity:
     attributes = _values.from_json(row["attributes"])
-    observed = attribute_snapshots(conn, current)
     for snapshot, values in observed:
         # The newest snapshot that names an attribute answers for it, also with no value: a
         # name can have moved here from another adapter in a newer release.
@@ -58,46 +95,45 @@ def read_entity(conn: sqlite3.Connection, row_number: int) -> StoredEntity:
         type=EntityType(row["type"]),
         value=row["value"],
         normalized_key=row["normalized_key"],
-        identifiers=tuple(
-            r["identifier"]
-            for r in conn.execute(
-                "SELECT identifier FROM registry_identifiers "
-                "WHERE entity_id = ? ORDER BY identifier",
-                (current,),
-            )
-        ),
+        identifiers=identifiers,
         # Sorted, as they are stored: exports are deterministic.
         attributes=dict(sorted(attributes.items())),
-        evidence=tuple(VanteId(IdKind.EVIDENCE, r["evidence_id"]) for r in evidence),
+        evidence=evidence,
         snapshots=tuple(snapshot for snapshot, _ in observed),
     )
 
 
-def attribute_snapshots(
-    conn: sqlite3.Connection, entity_number: int
-) -> list[tuple[AttributeSnapshot, dict[str, JsonValue]]]:
+def attribute_snapshots(conn: sqlite3.Connection, entity_number: int) -> list[_ObservedValues]:
     """Each adapter's attribute snapshot of the entity row with its values, oldest first."""
-    rows = conn.execute(
+    return _snapshots_by_entity(conn, [entity_number])[entity_number]
+
+
+def _snapshots_by_entity(
+    conn: sqlite3.Connection, entity_numbers: Collection[int]
+) -> dict[int, list[_ObservedValues]]:
+    """`attribute_snapshots` of each of these entity rows."""
+    found: dict[int, list[_ObservedValues]] = {n: [] for n in entity_numbers}
+    for row in conn.execute(
         """
-        SELECT s.adapter, s.evidence_id, s.names, s.attributes, evidence.started_at
+        SELECT s.entity_id, s.adapter, s.evidence_id, s.names, s.attributes, evidence.started_at
         FROM attribute_snapshots s JOIN evidence ON evidence.id = s.evidence_id
-        WHERE s.entity_id = ?
+        WHERE s.entity_id IN (SELECT value FROM json_each(?))
+        ORDER BY s.entity_id, s.adapter
         """,
-        (entity_number,),
-    )
-    found = [
-        (
-            AttributeSnapshot(
-                adapter=row["adapter"],
-                observed_at=_values.from_text(row["started_at"]),
-                evidence=VanteId(IdKind.EVIDENCE, row["evidence_id"]),
-                names=tuple(json.loads(row["names"])),
-            ),
-            _values.from_json(row["attributes"]),
+        (_values.id_list(entity_numbers),),
+    ):
+        snapshot = AttributeSnapshot(
+            adapter=row["adapter"],
+            observed_at=_values.from_text(row["started_at"]),
+            evidence=VanteId(IdKind.EVIDENCE, row["evidence_id"]),
+            names=tuple(json.loads(row["names"])),
         )
-        for row in rows
-    ]
-    return sorted(found, key=lambda item: item[0].age_key)
+        found[_values.row_id(row, "entity_id")].append(
+            (snapshot, _values.from_json(row["attributes"]))
+        )
+    for observed in found.values():
+        observed.sort(key=lambda item: item[0].age_key)
+    return found
 
 
 def find_entities(
@@ -117,7 +153,7 @@ def find_entities(
             "SELECT id FROM entities WHERE type = ? AND normalized_key = ?",
             (entity_type.value, key),
         ).fetchall()
-    return [read_entity(conn, row["id"]) for row in rows]
+    return read_entities(conn, [_values.row_id(row) for row in rows])
 
 
 def list_entities(
@@ -166,7 +202,7 @@ def list_entities(
             matched_ids = matched_ids[:limit]
     else:
         matched_ids = [_values.row_id(row) for row in rows]
-    return [read_entity(conn, n) for n in matched_ids]
+    return read_entities(conn, matched_ids)
 
 
 def subject_hosts(conn: sqlite3.Connection) -> SubjectHosts:

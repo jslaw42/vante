@@ -50,14 +50,23 @@ def _investigation_from_row(row: sqlite3.Row) -> Investigation:
 
 def seeds(conn: sqlite3.Connection, investigation: str) -> list[StoredEntity]:
     """An investigation's seeds in the order they were added, each once, following redirects."""
-    rows = conn.execute(
-        "SELECT entity_id FROM seeds WHERE investigation_id = ? ORDER BY id",
-        (_values.investigation_number(conn, investigation),),
-    ).fetchall()
-    current = dict.fromkeys(
-        _entities.resolve(conn, _values.row_id(row, "entity_id")) for row in rows
-    )
-    return [_entities.read_entity(conn, n) for n in current]
+    _values.investigation_number(conn, investigation)  # raises UnknownIdError if there is none
+    return _entities.read_entities(conn, [seed.number for seed in seed_ids(conn)[investigation]])
+
+
+def seed_ids(conn: sqlite3.Connection) -> dict[str, list[VanteId]]:
+    """The IDs of each investigation's `seeds`, by its name, oldest investigation first."""
+    found: dict[str, dict[VanteId, None]] = {i.name: {} for i in investigations(conn)}
+    for row in conn.execute(
+        """
+        SELECT investigations.name, coalesce(entities.merged_into, entities.id) AS id
+        FROM seeds JOIN entities ON entities.id = seeds.entity_id
+        JOIN investigations ON investigations.id = seeds.investigation_id
+        ORDER BY seeds.id
+        """
+    ):
+        found[row["name"]][VanteId(IdKind.ENTITY, _values.row_id(row))] = None
+    return {name: list(ids) for name, ids in found.items()}
 
 
 def add_investigation(conn: sqlite3.Connection, name: str, *, purpose: str = "") -> Investigation:

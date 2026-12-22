@@ -21,27 +21,45 @@ from vante.store.models import (
 
 
 def read_evidence(conn: sqlite3.Connection, row_number: int) -> Evidence:
-    row = conn.execute(
+    return read_evidence_list(conn, [row_number])[0]
+
+
+def read_evidence_list(conn: sqlite3.Connection, row_numbers: Sequence[int]) -> list[Evidence]:
+    """The evidence with these IDs, in this order."""
+    if not row_numbers:
+        return []
+    wanted = _values.id_list(row_numbers)
+    rows = {
+        _values.row_id(row): row
+        for row in conn.execute(
+            """
+            SELECT evidence.*, investigations.name AS investigation
+            FROM evidence JOIN investigations ON investigations.id = evidence.investigation_id
+            WHERE evidence.id IN (SELECT value FROM json_each(?))
+            """,
+            (wanted,),
+        )
+    }
+    _values.require_rows(row_numbers, rows, IdKind.EVIDENCE)
+    artifacts: dict[int, list[ArtifactRef]] = {n: [] for n in rows}
+    for item in conn.execute(
         """
-        SELECT evidence.*, investigations.name AS investigation
-        FROM evidence JOIN investigations ON investigations.id = evidence.investigation_id
-        WHERE evidence.id = ?
+        SELECT evidence_id, sha256, media_type FROM evidence_artifacts
+        WHERE evidence_id IN (SELECT value FROM json_each(?)) ORDER BY evidence_id, position
         """,
-        (row_number,),
-    ).fetchone()
-    if row is None:
-        raise UnknownIdError(f"no evidence {VanteId(IdKind.EVIDENCE, row_number)}")
+        (wanted,),
+    ):
+        artifacts[_values.row_id(item, "evidence_id")].append(
+            ArtifactRef(item["sha256"], item["media_type"])
+        )
+    return [_evidence_from_row(rows[n], tuple(artifacts[n])) for n in row_numbers]
+
+
+def _evidence_from_row(row: sqlite3.Row, artifacts: tuple[ArtifactRef, ...]) -> Evidence:
     record: EvidenceRecord
     if row["kind"] == "analyst_input":
         record = AnalystInput(row["investigation"], row["description"])
     else:
-        artifacts = conn.execute(
-            """
-            SELECT sha256, media_type FROM evidence_artifacts
-            WHERE evidence_id = ? ORDER BY position
-            """,
-            (row_number,),
-        ).fetchall()
         record = AdapterRun(
             investigation=row["investigation"],
             adapter=row["adapter"],
@@ -58,7 +76,7 @@ def read_evidence(conn: sqlite3.Connection, row_number: int) -> Evidence:
                 SubjectOutcomeRecord.model_validate(o) for o in json.loads(row["outcomes"])
             ),
             subjects=tuple(VanteId.parse(s) for s in json.loads(row["subjects"])),
-            artifacts=tuple(ArtifactRef(a["sha256"], a["media_type"]) for a in artifacts),
+            artifacts=artifacts,
         )
     return Evidence(
         id=VanteId(IdKind.EVIDENCE, row["id"]),
@@ -92,7 +110,7 @@ def list_evidence(
         sql += " LIMIT ?"
         params.append(limit)
     rows = conn.execute(sql, params).fetchall()
-    return [read_evidence(conn, _values.row_id(row)) for row in rows]
+    return read_evidence_list(conn, [_values.row_id(row) for row in rows])
 
 
 def require_evidence(conn: sqlite3.Connection, evidence: Sequence[VanteId]) -> list[int]:
