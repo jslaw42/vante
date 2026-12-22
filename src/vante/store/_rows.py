@@ -26,6 +26,7 @@ from vante.store.models import (
     AdapterRun,
     AnalystInput,
     ArtifactRef,
+    AttributeSnapshot,
     AuditEntry,
     Claim,
     ClaimStatus,
@@ -125,6 +126,33 @@ def resolve(conn: sqlite3.Connection, row_number: int) -> int:
     return row_id(row)
 
 
+def snapshots(
+    conn: sqlite3.Connection, entity_number: int
+) -> list[tuple[AttributeSnapshot, dict[str, JsonValue]]]:
+    """Each adapter's attribute snapshot of the entity row with its values, oldest first."""
+    rows = conn.execute(
+        """
+        SELECT s.adapter, s.evidence_id, s.names, s.attributes, evidence.started_at
+        FROM attribute_snapshots s JOIN evidence ON evidence.id = s.evidence_id
+        WHERE s.entity_id = ?
+        """,
+        (entity_number,),
+    )
+    found = [
+        (
+            AttributeSnapshot(
+                adapter=row["adapter"],
+                observed_at=from_text(row["started_at"]),
+                evidence=VanteId(IdKind.EVIDENCE, row["evidence_id"]),
+                names=tuple(json.loads(row["names"])),
+            ),
+            from_json(row["attributes"]),
+        )
+        for row in rows
+    ]
+    return sorted(found, key=lambda item: item[0].age_key)
+
+
 def entity(conn: sqlite3.Connection, row_number: int) -> StoredEntity:
     """The entity with this ID, following a redirect left by a merge."""
     current = resolve(conn, row_number)
@@ -136,6 +164,12 @@ def entity(conn: sqlite3.Connection, row_number: int) -> StoredEntity:
         "SELECT evidence_id FROM entity_evidence WHERE entity_id = ? ORDER BY evidence_id",
         (current,),
     ).fetchall()
+    attributes = from_json(row["attributes"])
+    observed = snapshots(conn, current)
+    for snapshot, values in observed:
+        # The newest snapshot that names an attribute answers for it, also with no value: a
+        # name can have moved here from another adapter in a newer release.
+        attributes = {k: v for k, v in attributes.items() if k not in snapshot.names} | values
     return StoredEntity(
         id=VanteId(IdKind.ENTITY, row["id"]),
         type=EntityType(row["type"]),
@@ -149,8 +183,10 @@ def entity(conn: sqlite3.Connection, row_number: int) -> StoredEntity:
                 (current,),
             )
         ),
-        attributes=from_json(row["attributes"]),
+        # Sorted, as they are stored: exports are deterministic.
+        attributes=dict(sorted(attributes.items())),
         evidence=tuple(VanteId(IdKind.EVIDENCE, r["evidence_id"]) for r in evidence),
+        snapshots=tuple(snapshot for snapshot, _ in observed),
     )
 
 

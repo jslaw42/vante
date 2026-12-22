@@ -90,6 +90,7 @@ async def test_an_empty_project_exports_valid_graphml_with_schema_and_versions(
         ("n_evidence_count", "node", "evidence_count", "int", None),
         ("n_attributes", "node", "attributes", "string", None),
         ("n_identifiers", "node", "identifiers", "string", None),
+        ("n_snapshots", "node", "snapshots", "string", None),
         ("e_label", "edge", "label", "string", None),
         ("e_type", "edge", "type", "string", None),
         ("e_evidence", "edge", "evidence", "string", None),

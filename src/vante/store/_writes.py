@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -28,6 +28,7 @@ from vante.store.models import (
     Actor,
     AdapterRun,
     AnalystInput,
+    AttributeSnapshot,
     AuditEntry,
     Claim,
     ClaimProposal,
@@ -296,7 +297,11 @@ def _redacted_identifier(entity: Entity, redactor: Redactor) -> tuple[str, str |
 
 
 def upsert_registry_entity(
-    conn: sqlite3.Connection, record: EntityRecord, evidence: VanteId, redactor: Redactor
+    conn: sqlite3.Connection,
+    record: EntityRecord,
+    evidence: VanteId,
+    redactor: Redactor,
+    snapshot_attributes: Collection[str] | None = None,
 ) -> tuple[StoredEntity, tuple[VanteId, ...]]:
     """One authority can link records, but only the analyst can combine existing owners."""
     identifiers = record.normalized_identifiers
@@ -312,7 +317,12 @@ def upsert_registry_entity(
         (record.type.value, json.dumps(identifiers)),
     ).fetchall()
     stored = upsert_entity(
-        conn, record, [evidence], redactor, existing=matches[0] if matches else None
+        conn,
+        record,
+        [evidence],
+        redactor,
+        existing=matches[0] if matches else None,
+        snapshot_attributes=snapshot_attributes,
     )
     conn.executemany(
         """INSERT INTO registry_identifiers (type, identifier, entity_id) VALUES (?, ?, ?)
@@ -332,6 +342,7 @@ def upsert_entity(
     *,
     existing: sqlite3.Row | None = None,
     prior: set[VanteId] | None = None,
+    snapshot_attributes: Collection[str] | None = None,
 ) -> StoredEntity:
     """Insert the entity, or for a known hard identifier attach the evidence to the existing one.
 
@@ -339,10 +350,17 @@ def upsert_entity(
     ADR-0017. The existing entity keeps its display value and its attribute
     values; attributes it doesn't have yet are added. Soft types insert unless
     a registry match is supplied.
+
+    `snapshot_attributes` are the names the adapter behind the evidence owns: their
+    values replace its earlier answer as a set, unless that one is newer (ADR-0039).
+    An empty collection says it owns none, which empties the earlier answer; `None` says
+    nothing about them, as when a claim is confirmed.
     """
     evidence_numbers = _require_evidence(conn, evidence)
     value, normalized = _redacted_identifier(entity, redactor)
-    attributes = redactor.redact_attributes(entity.attributes)
+    attributes = redactor.redact_attributes(
+        {k: v for k, v in entity.attributes.items() if k not in (snapshot_attributes or ())}
+    )
     if normalized is not None:
         row = conn.execute(
             "SELECT id, attributes FROM entities WHERE type = ? AND normalized_key = ?",
@@ -370,7 +388,77 @@ def upsert_entity(
         "INSERT OR IGNORE INTO entity_evidence (entity_id, evidence_id) VALUES (?, ?)",
         [(entity_number, e) for e in evidence_numbers],
     )
+    if snapshot_attributes is not None and (
+        snapshot_attributes or _rows.snapshots(conn, entity_number)
+    ):
+        values = {k: v for k, v in entity.attributes.items() if k in snapshot_attributes}
+        snapshot = _snapshot_of_run(conn, evidence, snapshot_attributes)
+        known = {current.adapter for current, _ in _rows.snapshots(conn, entity_number)}
+        # Without names there is only something to say about an earlier snapshot: keeping the
+        # empty one stops a late run from before it from bringing the names back.
+        if snapshot.names or snapshot.adapter in known:
+            _store_snapshot(conn, entity_number, snapshot, redactor.redact_attributes(values))
+        _drop_undated_values(conn, entity_number)
     return _rows.entity(conn, entity_number)
+
+
+def _snapshot_of_run(
+    conn: sqlite3.Connection, evidence: Sequence[VanteId], names: Collection[str]
+) -> AttributeSnapshot:
+    """What a snapshot resting on `evidence`, which must be one adapter run, says of itself."""
+    run = _rows.evidence(conn, evidence[0].number).record
+    if len(evidence) != 1 or not isinstance(run, AdapterRun):
+        raise StoreError("snapshot attributes must rest on exactly one adapter run")
+    return AttributeSnapshot(run.adapter, run.started_at, evidence[0], tuple(sorted(names)))
+
+
+def _store_snapshot(
+    conn: sqlite3.Connection,
+    entity: int,
+    new: AttributeSnapshot,
+    values: dict[str, JsonValue],
+) -> None:
+    """Make `new` the entity's snapshot from its adapter, unless the stored one is newer.
+
+    Two answers from one run, which returned the entity twice or returned two entities
+    merged since, are combined; for a name in both, the entity's current value wins.
+    """
+    for current, current_values in _rows.snapshots(conn, entity):
+        if current.adapter != new.adapter:
+            continue
+        if current.evidence == new.evidence:
+            values = values | current_values
+        elif current.is_newer_than(new):
+            return
+    conn.execute(
+        """
+        INSERT OR REPLACE INTO attribute_snapshots
+            (entity_id, adapter, evidence_id, names, attributes)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            entity,
+            new.adapter,
+            new.evidence.number,
+            json.dumps(new.names, ensure_ascii=False),
+            _rows.to_json(values),
+        ),
+    )
+
+
+def _drop_undated_values(conn: sqlite3.Connection, entity: int) -> None:
+    """Drop ordinary values a snapshot answers for, so that they never show again.
+
+    They come from before the name was a snapshot attribute, or from a merged entity.
+    """
+    names = {name for snapshot, _ in _rows.snapshots(conn, entity) for name in snapshot.names}
+    row = conn.execute("SELECT attributes FROM entities WHERE id = ?", (entity,)).fetchone()
+    stored = _rows.from_json(row["attributes"])
+    if not stored.keys().isdisjoint(names):
+        kept = {k: v for k, v in stored.items() if k not in names}
+        conn.execute(
+            "UPDATE entities SET attributes = ? WHERE id = ?", (_rows.to_json(kept), entity)
+        )
 
 
 def upsert_relation(
@@ -779,6 +867,8 @@ def _merge(
 
     The survivor keeps its value and its attribute values and gains the other's
     attributes, evidence and relations, plus `evidence` for the merge itself.
+    Of each adapter's snapshot attributes the newer set stays, and it replaces ordinary
+    values under the same names (ADR-0039).
     A relation that then duplicates one the survivor already has is folded
     into it. The merged-away row stays as a redirect to the survivor.
     """
@@ -797,6 +887,10 @@ def _merge(
             rows[0]["attributes"],
             _rows.from_json(rows[1]["attributes"]),
         )
+        for snapshot, values in _rows.snapshots(conn, merged):
+            _store_snapshot(conn, survivor, snapshot, values)
+        conn.execute("DELETE FROM attribute_snapshots WHERE entity_id = ?", (merged,))
+        _drop_undated_values(conn, survivor)
         conn.execute(
             "UPDATE entities SET merged_into = :survivor "
             "WHERE id = :merged OR merged_into = :merged",

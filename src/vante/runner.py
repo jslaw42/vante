@@ -297,6 +297,7 @@ async def _run_adapter(
                 investigation,
                 egress,
                 transport,
+                registry,
                 after_ingest,
                 subject_hosts,
             )
@@ -407,6 +408,7 @@ async def _run_container(
             image_digest=run.image_digest,
             exit_status=run.exit_status,
             artifacts=_stderr_artifact(run.stderr),
+            snapshot_owners=registry.snapshot_owners(other_than=manifest.name),
         )
         return await ingest(store, metadata, run.records, artifact_dir=run.run_dir, after=after)
 
@@ -425,6 +427,7 @@ async def _run[S](
     investigation: str,
     egress: Egress,
     transport: httpx.AsyncBaseTransport,
+    registry: Registry,
     after: AfterIngest,
     subject_hosts: tuple[str, ...] | None,
 ) -> AdapterRunSummary:
@@ -463,6 +466,7 @@ async def _run[S](
             endpoint=native.endpoint(settings),
             image_digest=None,
             exit_status=0,
+            snapshot_owners=registry.snapshot_owners(other_than=manifest.name),
         )
         return await ingest(store, run, records, artifact_dir=artifact_dir, after=after)
 

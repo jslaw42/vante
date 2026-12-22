@@ -13,16 +13,26 @@ import shutil
 import stat
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
+from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from typing import override
 
+import httpx
 import pytest
 from fake_containers import FakeContainerCli, FakeRun, jsonl
+from pydantic import JsonValue
 
 from vante import container_runner
-from vante.adapters.base import AdapterRunError, RunnerError
-from vante.adapters.registry import Registry, load_registry
+from vante.adapters.base import (
+    AdapterManifest,
+    AdapterRunError,
+    AdapterScope,
+    RunContext,
+    RunnerError,
+)
+from vante.adapters.registry import ContainerAdapter, NativeAdapter, Registry, load_registry
 from vante.agent_tools import AgentToolError, AgentTools
 from vante.container_runner import Completed, DaemonAnswer, remove_stale
 from vante.ingest import IngestError
@@ -31,6 +41,7 @@ from vante.runner import run_adapter
 from vante.schema import (
     AdapterInfo,
     ArtifactRecord,
+    ContractRecord,
     EntityRecord,
     EntityType,
     HeaderRecord,
@@ -1794,3 +1805,80 @@ async def test_stdin_carries_the_fetch_page_user_agent_from_the_config(
     assert sent["settings"] == {"timeout_seconds": 540, "user_agent": "vante-test/1.0"}
     # news.example isn't a subject host, so the run is passive and gets the project's hosts.
     assert sent["subject_hosts"] == ["example.com"]
+
+
+async def test_neither_kind_of_adapter_can_write_the_others_snapshot_attributes(
+    project: Path,
+) -> None:
+    class Scanner:
+        """A native adapter that owns `ports` and returns whatever attributes it is given."""
+
+        def __init__(self, attributes: dict[str, JsonValue]) -> None:
+            self.attributes = attributes
+
+        manifest = AdapterManifest(
+            name="scanner",
+            version="1.0",
+            accepts=frozenset({EntityType.DOMAIN}),
+            produces=frozenset({EntityType.DOMAIN}),
+            scope=AdapterScope.PASSIVE,
+            batch=False,
+            timeout=timedelta(seconds=5),
+            proxy=True,
+            required_keys=frozenset(),
+            snapshot_attributes=frozenset({"ports"}),
+        )
+
+        async def run(self, context: RunContext[None]) -> AsyncIterator[ContractRecord]:
+            yield self.manifest.header()
+            yield EntityRecord(
+                ref="www",
+                type=EntityType.DOMAIN,
+                value="www.example.com",
+                attributes=self.attributes,
+            )
+
+    def with_scanner(attributes: dict[str, JsonValue]) -> Registry:
+        known = registry()
+        subfinder = known.get("subfinder")
+        assert isinstance(subfinder, ContainerAdapter)
+        owner = subfinder.manifest_file.model_copy(update={"snapshot_attributes": ["sources"]})
+        native = NativeAdapter(
+            adapter=Scanner(attributes), settings=lambda _: None, endpoint=lambda _: None
+        )
+        return Registry(
+            {
+                "scanner": native,
+                "subfinder": replace(subfinder, manifest_file=owner),
+            },
+            known.images,
+        )
+
+    async def scan(attributes: dict[str, JsonValue]) -> None:
+        await run_adapter(
+            project,
+            "scanner",
+            E1,
+            "acme",
+            registry=with_scanner(attributes),
+            transport=httpx.MockTransport(lambda _: httpx.Response(404)),
+        )
+
+    await scan({"ports": [22]})
+    await scan({"ports": [443]})
+    before = await snapshot(project)
+    assert before.entities[-1].attributes == {"ports": [443]}
+
+    with pytest.raises(IngestError, match="'sources' is a snapshot attribute of the subfinder"):
+        await scan({"sources": ["crtsh"]})
+    taken = WWW.model_copy(update={"attributes": {"ports": [80]}})
+    with pytest.raises(IngestError, match="'ports' is a snapshot attribute of the scanner"):
+        await run_adapter(
+            project,
+            "subfinder",
+            E1,
+            "acme",
+            registry=with_scanner({}),
+            containers=FakeContainerCli(stdout=jsonl(HEADER, taken)),
+        )
+    assert await snapshot(project) == before

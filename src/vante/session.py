@@ -1515,6 +1515,11 @@ class Session:
             self.echo("Attributes:", style="bold")
             for key, value in sorted(entity.attributes.items()):
                 self.echo(f"  {key}: {value}")
+        for snapshot in filter(lambda s: s.names, entity.snapshots):
+            self.echo(
+                f"Observed by {snapshot.adapter} at {format_timestamp(snapshot.observed_at)} "
+                f"({snapshot.evidence}): {', '.join(snapshot.names)}"
+            )
 
         if relations:
             rel_table = Table(title="Relations", show_edge=False)

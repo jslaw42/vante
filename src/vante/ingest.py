@@ -12,6 +12,8 @@ The rules, in the order the records meet them:
   major (ADR-0016), and it names the manifest's adapter and version.
 - An entity record's ref is unique in the run, whether it is a fact or a
   claimed entity, and its type is one the manifest produces.
+- A snapshot attribute is written only by the adapter whose manifest names it,
+  and only as a fact (ADR-0039).
 - A relation endpoint is a ref defined anywhere in the run, earlier or later,
   or the vante ID of one of the run's input entities. Any other vante ID is
   refused, so an adapter can't write onto arbitrary entities in the project.
@@ -37,6 +39,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Iterable,
+    Mapping,
     Sequence,
 )
 from contextlib import aclosing
@@ -124,6 +127,8 @@ class AdapterRunMetadata:
     is the API a native adapter queried; ingest redacts its userinfo and query
     string before storing it (ADR-0014). `image_digest` is `None` for a native
     adapter. `artifacts` are the ones vante captured itself (`RunnerArtifact`).
+    `snapshot_owners` are other adapters' snapshot attributes, by entity type and
+    name, with the adapter that owns each: a run that returns one is refused.
     """
 
     manifest: AdapterManifest
@@ -137,6 +142,7 @@ class AdapterRunMetadata:
     image_digest: str | None
     exit_status: int
     artifacts: Sequence[RunnerArtifact] = ()
+    snapshot_owners: Mapping[tuple[EntityType, str], str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -322,6 +328,17 @@ class _Batch:
                 line,
                 f"the {manifest.name} adapter's manifest doesn't produce {entity.type} entities",
             )
+        for name in entity.attributes:
+            owner = self.run.snapshot_owners.get((entity.type, name))
+            if owner is not None:
+                raise IngestError(
+                    line,
+                    f"{name!r} is a snapshot attribute of the {owner} adapter; "
+                    "no other adapter may write it",
+                )
+            if claimed and name in manifest.snapshot_attributes:
+                # Confirming the claim would store the value where no later run replaces it.
+                raise IngestError(line, f"{name!r} is a snapshot attribute, so it can't be claimed")
         self.refs[entity.ref] = _Ref(line, entity.type, claimed, entity.normalized_key)
 
     async def check_relations(self, store: Store) -> None:
@@ -416,7 +433,9 @@ class _Batch:
             evidence = await tx.record_evidence(
                 self._evidence(header, tuple(stored_artifacts.values()))
             )
-            writer = _Writer(tx, evidence, self.run.investigation)
+            writer = _Writer(
+                tx, evidence, self.run.investigation, self.run.manifest.snapshot_attributes
+            )
             for entity in self.entities:
                 await writer.entity(entity)
             for _, relation in self.relations:
@@ -459,10 +478,17 @@ class _Batch:
 class _Writer:
     """Writes one adapter run's knowledge on its evidence, resolving refs as it goes."""
 
-    def __init__(self, tx: Transaction, evidence: VanteId, investigation: str) -> None:
+    def __init__(
+        self,
+        tx: Transaction,
+        evidence: VanteId,
+        investigation: str,
+        snapshot_attributes: frozenset[str],
+    ) -> None:
         self._tx = tx
         self._evidence = evidence
         self._investigation = investigation
+        self._snapshot_attributes = snapshot_attributes
         self._ids: dict[str, VanteId] = {}
         self.new: dict[VanteId, None] = {}
         self.merged: dict[VanteId, None] = {}
@@ -471,7 +497,9 @@ class _Writer:
     async def entity(self, record: EntityRecord) -> None:
         if record.identifiers:
             stored, conflicts = await self._tx.upsert_registry_entity(
-                record, evidence=self._evidence
+                record,
+                evidence=self._evidence,
+                snapshot_attributes=self._snapshot_attributes,
             )
             for other in conflicts:
                 claim = await self._tx.propose_claim(
@@ -484,7 +512,11 @@ class _Writer:
                 if claim.id not in self.claims:
                     self.claims.append(claim.id)
         else:
-            stored = await self._tx.upsert_entity(_entity(record), evidence=self._evidence)
+            stored = await self._tx.upsert_entity(
+                _entity(record),
+                evidence=self._evidence,
+                snapshot_attributes=self._snapshot_attributes,
+            )
         self._ids[record.ref] = stored.id
         if stored.id not in self.new and stored.id not in self.merged:
             # The run's evidence was recorded in this transaction, so an entity

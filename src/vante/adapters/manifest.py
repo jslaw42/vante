@@ -7,6 +7,7 @@
     timeout = 300                 # seconds
     proxy = true                  # whether it can run behind a proxy egress profile
     required_keys = []            # API keys it needs, by their name in the global config
+    snapshot_attributes = []      # optional; attributes a later run replaces (ADR-0039)
     hardening_exceptions = []     # optional; none are supported yet
     terms = "No commercial use."  # optional; the source's terms of use, on one line
 
@@ -18,7 +19,7 @@
 
 The adapter's name is its directory's name. The manifest has no `version`: that comes from the
 image tag in `images.lock`, so the manifest alone isn't a full `AdapterManifest`. Every key is
-required except `hardening_exceptions` and `terms`, and unknown keys are errors.
+required except the ones marked optional, and unknown keys are errors.
 """
 
 import tomllib
@@ -72,6 +73,7 @@ class ManifestFile(_Model):
     timeout: Annotated[int, Field(gt=0, le=MAX_TIMEOUT.total_seconds())]
     proxy: bool
     required_keys: list[KeyName]
+    snapshot_attributes: list[Annotated[str, Field(pattern=r"\S")]] = []
     hardening_exceptions: list[str] = []
     # No line breaks or other control characters: `vante tools info` prints it on one line.
     terms: Annotated[str, Field(pattern=r"^[^\s\p{C}]\P{C}*$")] | None = None
@@ -98,6 +100,7 @@ class ManifestFile(_Model):
             timeout=timedelta(seconds=self.timeout),
             proxy=self.proxy,
             required_keys=frozenset(self.required_keys),
+            snapshot_attributes=frozenset(self.snapshot_attributes),
             image=image,
             resources=Resources(**self.resources.model_dump()),
             terms=self.terms,

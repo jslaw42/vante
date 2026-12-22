@@ -80,9 +80,10 @@ def migrate(conn: sqlite3.Connection) -> None:
         for version, sql in migrations[current:]:
             for statement in _statements(sql):
                 conn.execute(statement)
-            if version == 9:
-                _writes.migrate_account_aliases(conn)
             conn.execute(f"PRAGMA user_version = {version:d}")
+        if current < 9:
+            # After every schema step, because it merges entities with the current code.
+            _writes.migrate_account_aliases(conn)
         conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:
