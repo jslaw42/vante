@@ -1,6 +1,7 @@
 """How prompts present untrusted text: delimited and labelled as data (ADR-0034).
 
-The lead agent and the specialists both use this block for collected and LLM-written text.
+The lead agent and the specialists both use this block, also for LLM-written text such as reports
+and rationales, which can repeat untrusted text.
 Labelling reduces the risk of prompt injection but is no boundary; what such text can cause is
 limited elsewhere.
 """

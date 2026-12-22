@@ -133,7 +133,7 @@ A **project** is a case workspace holding several **investigations** that share 
 ### Topology (ADR-0006)
 
 - One **lead agent**. It talks with the analyst, keeps the **brief**, triages leads and delegates. It never calls collection adapters itself.
-- **Specialists** defined declaratively in Markdown files with TOML front matter (accepted entity types, adapter allowlist, optional model override and step limit, then the prompt; ADR-0024). v1 ships built-in specialists only, in the same file format a project directory could use later. A specialist runs only with the adapters on its allowlist that can run right now (or, in the session, that the analyst agrees to pull), and one with none is disabled. Its lead's rationale, its subjects' values and its tool results reach it delimited and labelled as untrusted data, as they do the lead agent (ADR-0034). It works only on its lead's subjects:
+- **Specialists** defined declaratively in Markdown files with TOML front matter (accepted entity types, adapter allowlist, optional model override and step limit, then the prompt; ADR-0024). v1 ships built-in specialists only, in the same file format a project directory could use later. A specialist runs only with the adapters on its allowlist that can run right now (or, in the session, that the analyst agrees to pull), and one with none is disabled. Its lead's rationale, its subjects' values and its tool results reach it delimited and labelled as untrusted data (ADR-0034). It works only on its lead's subjects:
   - `email-recon`: user-scanner, email-domain, web search (XposedOrNot and Gravatar in M6). Accepts Email.
   - `username-hunter`: maigret, web search. Accepts Username.
   - `infra-mapper`: subfinder, DNS, crt.sh, RDAP (Shodan in M6). Accepts Domain, IP.
