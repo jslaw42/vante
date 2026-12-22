@@ -1,6 +1,5 @@
 """Specialist capabilities and effective allowlists (ADR-0020, ADR-0023, ADR-0024)."""
 
-import shutil
 from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
@@ -8,7 +7,7 @@ from typing import override
 
 import pytest
 from fake_containers import DAEMON_DOWN, FakeContainerCli
-from fake_registry import adapters_with_holehe_keys
+from fake_registry import adapters_with_holehe_keys, adapters_with_terms
 from keyring.backend import KeyringBackend
 from pydantic import SecretStr
 
@@ -130,9 +129,7 @@ async def test_adapters_whose_sources_state_terms_are_on_by_default(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     terms = "No commercial use without a paid licence."
-    adapters_dir = shutil.copytree(REGISTRY_FIXTURES / "adapters", tmp_path / "adapters")
-    manifest = adapters_dir / "subfinder" / "manifest.toml"
-    manifest.write_text(f'terms = "{terms}"\n' + manifest.read_text())
+    adapters_dir = adapters_with_terms(tmp_path, "subfinder", terms)
     monkeypatch.setattr(DnsAdapter, "manifest", replace(DnsAdapter.manifest, terms=terms))
     registry = load_registry(adapters_dir=adapters_dir, lock=REGISTRY_FIXTURES / "images.lock")
 

@@ -6,13 +6,12 @@ runs Docker.
 
 import os
 import platform
-import shutil
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from fake_containers import FakeContainerCli
-from fake_registry import KNOWN_ADAPTERS
+from fake_registry import KNOWN_ADAPTERS, adapters_with_terms
 from typer.testing import CliRunner
 
 import vante
@@ -479,9 +478,7 @@ TERMS = "No commercial use without a paid licence. Credit the source."
 def test_info_shows_the_terms_a_container_adapters_manifest_states_pinned_or_not(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    adapters = shutil.copytree(REGISTRY_FIXTURES / "adapters", tmp_path / "adapters")
-    manifest = adapters / name / "manifest.toml"
-    manifest.write_text(f'terms = "{TERMS}"\n' + manifest.read_text())
+    adapters = adapters_with_terms(tmp_path, name, TERMS)
     monkeypatch.setattr(
         cli,
         "adapter_registry",

@@ -73,7 +73,8 @@ class ManifestFile(_Model):
     proxy: bool
     required_keys: list[KeyName]
     hardening_exceptions: list[str] = []
-    terms: Annotated[str, Field(pattern=r"^\S.*$")] | None = None
+    # No line breaks or other control characters: `vante tools info` prints it on one line.
+    terms: Annotated[str, Field(pattern=r"^[^\s\p{C}]\P{C}*$")] | None = None
     resources: _Resources
 
     @field_validator("hardening_exceptions")
