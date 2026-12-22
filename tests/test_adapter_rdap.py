@@ -172,7 +172,8 @@ async def test_partial_failures(tmp_path: Path, backoff_waits: list[float]) -> N
                 )
             case "absent.io":
                 return httpx.Response(404)
-        return recorded(request)
+            case _:
+                return recorded(request)
 
     records = await replay(
         tmp_path,
