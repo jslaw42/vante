@@ -20,3 +20,15 @@ The name remains a soft value. Two entities with equal names and no shared ident
 - Leave registry records as plain soft entities: correct, but the analyst would confirm hundreds of obvious `same_as` claims.
 - Make Organization a hard type keyed by name: false merges of unrelated companies with equal names.
 - Use attributes and match on them in ingest: identity would hide in free-form data, and attributes aren't validated or unique.
+
+## Amendment (2026-12-22): French and German registers
+
+| Scheme | Identifies |
+|---|---|
+| `fr-siren` | A French company or other legal unit, by its nine-digit SIREN |
+| `fr-officer` | A person who is an officer of one French company, as `<siren>:<name>:<month of birth>` |
+| `de-register` | An entry in a German register, by register type, court and number, such as `HRB-F1103-267645` |
+
+`fr-officer` is an exception to the rule that a scheme names an authority's own identifier. The French register gives people none, so every rerun would create the same officers again. Name and month of birth within one company are enough to recognise the same record. They aren't enough across companies, so the SIREN is part of the identifier, and linking one person's roles at two companies takes a `same_as` claim. The name is normalized for case, accents and spacing. An officer without a month of birth gets no identifier.
+
+OpenRegister gives representatives an ID too. It becomes a scheme only once its stability is confirmed.

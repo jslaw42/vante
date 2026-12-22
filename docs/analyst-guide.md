@@ -166,7 +166,7 @@ Type plain text to talk to the lead agent. You can keep typing while jobs run. D
 
 When you quit, vante prints a one-line summary and the path of the saved transcript, `investigations/<name>/transcript.txt` in your project. Every session appends its transcript there as plain text, with a dated `=== Session opened … ===` line between sessions, so you can read or share it after the session screen is gone. Configured secrets are redacted, and the model's reasoning is never saved, only how long it took.
 
-`/graph` and `/report` are planned for M6 and say so if you type them. `vante graph` and `vante export --format graphml` already show the confirmed graph from the command line. See [What's planned](#whats-planned).
+`/graph` and `/report` are planned for M7. Until then, typing them says they aren't implemented yet. `vante graph` and `vante export --format graphml` already show the confirmed graph from the command line. See [What's planned](#whats-planned).
 
 ## From chat to claims
 
@@ -363,7 +363,7 @@ Usage is per investigation. When a provider reports no counts, vante shows `unkn
 
 These work on `main` today: projects and investigations, sessions with the lead agent, claims and merges, leads and scope, every adapter and specialist in this guide, `/usage adapters`, `vante graph` and `vante export`.
 
-M6 adds interactive graph exploration (`/graph`) and the report agent (`/report`). Until then, both commands only say they are planned. Shodan and Have I Been Pwned come later. A person specialist, JavaScript rendering and PDF text extraction are outside M5. OpenCorporates is out, because its free tier is too small and its share-alike licence doesn't fit a private investigation.
+[M6](m6.md) adds more sources: Shodan for IPs, XposedOrNot and Gravatar for emails, the French and German company registers, and a specialist that finds the companies a person runs. M7 adds interactive graph exploration (`/graph`) and the report agent (`/report`). Until then, both commands only say they are planned. Have I Been Pwned is out for now, because its email lookups need a paid key. JavaScript rendering and PDF text extraction aren't planned yet. OpenCorporates is out, because its free tier is too small and its share-alike licence doesn't fit a private investigation.
 
 ## Working offline
 

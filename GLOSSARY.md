@@ -66,6 +66,10 @@ _Avoid_: Canonical value, dedupe key, fingerprint
 An online service where people hold accounts, named like an Account's platform part, for example `github` or `mastodon.social`. `has_account_on` links an Email, Phone or Username to it when a source shows an account exists there but not which one (ADR-0032).
 _Avoid_: Site, service, website (for this meaning)
 
+**Breach**:
+A named incident in which a service's or data collection's records were exposed, for example `adobe`. vante stores what a source says about the breach, never the exposed records (ADR-0037).
+_Avoid_: Leak, dump, hack
+
 **Shared mail domain**:
 A domain whose addresses belong to unrelated people, such as `gmail.com` or the disposable `mailinator.com`. An email at one doesn't pivot to the domain.
 _Avoid_: Free-mail domain, webmail
@@ -81,6 +85,9 @@ _Avoid_: Edge, link, connection
 **has_account_on**:
 An Email, Phone or Username is tied to an account on a Platform. The account holder may be unknown.
 
+**exposed_in**:
+A source lists the Email in a Breach. This doesn't show that the owner had an account at the breached service.
+
 **in_domain**:
 An Email has the target Domain after its `@`.
 
@@ -92,6 +99,10 @@ An IP belongs to the allocation represented by the Netblock.
 
 **officer_of**:
 A Person or Organization holds or held a registered office in an Organization. This implies no employment.
+
+**Snapshot attribute**:
+An attribute that describes an entity at the time of a lookup, such as an IP's open ports. A later run of the same adapter replaces it; the earlier answer stays in that run's **artifact** (ADR-0039).
+_Avoid_: Live data, volatile field
 
 **Evidence**:
 The record of where a piece of knowledge came from: an adapter run, an analyst input or a note, with its time, source and artifact.

@@ -16,7 +16,7 @@
 
 ## Amendment (2026-12-17): what the roles are for
 
-`lead` is the lead agent's model, for chat turns, report turns and regenerating the brief alike, so one conversation runs on one model. `specialist` is the specialists' default. `report` belongs to the report agent that writes Markdown reports from the store (`/report`, M6); nothing uses it before then, so M3 records usage for `lead` and `specialist` only.
+`lead` is the lead agent's model, for chat turns, report turns and regenerating the brief alike, so one conversation runs on one model. `specialist` is the specialists' default. `report` belongs to the report agent that writes Markdown reports from the store (`/report`, M7); nothing uses it before then, so M3 records usage for `lead` and `specialist` only.
 
 ## Superseded in part (2026-12-19)
 

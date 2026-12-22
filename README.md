@@ -2,7 +2,7 @@
 
 vante (from *advantage*) is an open-source agent harness for OSINT work. An analyst starts a project, seeds an investigation, and a lead agent hands collection work to specialists that drive OSINT tools in containers. Everything found lands in a persistent, evidence-backed knowledge base, and the analyst steers the work by approving or dismissing the leads the agents propose.
 
-> **Pre-alpha.** On `main`, you can chat with the lead agent, review claims, merge entities, choose seeds, approve leads and inspect token and adapter usage. Specialists follow an email address to its accounts, usernames, domain, infrastructure, web pages and the company behind it with its officers. Planned next: M6 brings interactive graph exploration and reports.
+> **Pre-alpha.** On `main`, you can chat with the lead agent, review claims, merge entities, choose seeds, approve leads and inspect token and adapter usage. Specialists follow an email address to its accounts, usernames, domain, infrastructure, web pages and the company behind it with its officers. Planned next: [M6](docs/m6.md) adds breach, open-port and profile lookups, the French and German company registers and person searches. M7 brings interactive graph exploration and reports.
 
 ## Install
 
