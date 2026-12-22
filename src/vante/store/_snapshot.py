@@ -17,7 +17,7 @@ def evidence_for(
         evidence_ids = _relations.read_relation(
             conn, _relations.relation_number(conn, item)
         ).evidence
-    return _evidence.read_evidence_records(conn, [e.number for e in evidence_ids])
+    return _evidence.read_evidence_list(conn, [e.number for e in evidence_ids])
 
 
 def graph_snapshot(
@@ -60,7 +60,7 @@ def snapshot(conn: sqlite3.Connection) -> Snapshot:
             )
         },
         relations=_relations.read_relations(conn, ids("SELECT id FROM relations ORDER BY id")),
-        evidence=_evidence.read_evidence_records(conn, ids("SELECT id FROM evidence ORDER BY id")),
+        evidence=_evidence.read_evidence_list(conn, ids("SELECT id FROM evidence ORDER BY id")),
         run_leads={
             VanteId(IdKind.EVIDENCE, row["evidence_id"]): VanteId(IdKind.LEAD, row["lead_id"])
             for row in conn.execute("SELECT evidence_id, lead_id FROM lead_runs")

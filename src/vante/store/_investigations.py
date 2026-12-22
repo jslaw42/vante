@@ -50,19 +50,12 @@ def _investigation_from_row(row: sqlite3.Row) -> Investigation:
 
 def seeds(conn: sqlite3.Connection, investigation: str) -> list[StoredEntity]:
     """An investigation's seeds in the order they were added, each once, following redirects."""
-    rows = conn.execute(
-        """
-        SELECT coalesce(entities.merged_into, entities.id) AS id
-        FROM seeds JOIN entities ON entities.id = seeds.entity_id
-        WHERE seeds.investigation_id = ? ORDER BY seeds.id
-        """,
-        (_values.investigation_number(conn, investigation),),
-    ).fetchall()
-    return _entities.read_entities(conn, list(dict.fromkeys(_values.row_id(row) for row in rows)))
+    _values.investigation_number(conn, investigation)  # raises UnknownIdError if there is none
+    return _entities.read_entities(conn, [seed.number for seed in seed_ids(conn)[investigation]])
 
 
 def seed_ids(conn: sqlite3.Connection) -> dict[str, list[VanteId]]:
-    """The IDs of every investigation's `seeds`, by its name, oldest investigation first."""
+    """The IDs of each investigation's `seeds`, by its name, oldest investigation first."""
     found: dict[str, dict[VanteId, None]] = {i.name: {} for i in investigations(conn)}
     for row in conn.execute(
         """

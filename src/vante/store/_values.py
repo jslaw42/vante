@@ -3,7 +3,7 @@ small helpers on rows."""
 
 import json
 import sqlite3
-from collections.abc import Collection
+from collections.abc import Collection, Container
 from datetime import UTC, datetime
 
 from pydantic import JsonValue, TypeAdapter
@@ -89,6 +89,13 @@ def id_list(row_numbers: Collection[int]) -> str:
     One variable each would hit SQLite's variable limit on a long list.
     """
     return json.dumps(list(row_numbers))
+
+
+def require_rows(row_numbers: Collection[int], found: Container[int], kind: IdKind) -> None:
+    """Raise `UnknownIdError` for the first of these row numbers that wasn't found."""
+    for n in row_numbers:
+        if n not in found:
+            raise UnknownIdError(f"no {kind.name.lower()} {VanteId(kind, n)}")
 
 
 def linked_evidence(

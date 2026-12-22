@@ -2,7 +2,7 @@
 
 import json
 import sqlite3
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Sequence
 
 from pydantic import JsonValue, ValidationError
 
@@ -24,6 +24,9 @@ from vante.store.models import (
     StoreError,
     UnknownIdError,
 )
+
+type _ObservedValues = tuple[AttributeSnapshot, dict[str, JsonValue]]
+"""An adapter's attribute snapshot of an entity and the values it had."""
 
 
 def resolve(conn: sqlite3.Connection, row_number: int) -> int:
@@ -56,12 +59,10 @@ def read_entities(conn: sqlite3.Connection, row_numbers: Sequence[int]) -> list[
             (_values.id_list(row_numbers),),
         )
     }
-    for n in row_numbers:
-        if n not in rows:
-            raise UnknownIdError(f"no entity {VanteId(IdKind.ENTITY, n)}")
-    current = {_values.row_id(row) for row in rows.values()}
+    _values.require_rows(row_numbers, rows, IdKind.ENTITY)
+    current = {_values.row_id(row): row for row in rows.values()}
     evidence = _values.linked_evidence(conn, "entity_evidence", "entity_id", current)
-    snapshots = _attribute_snapshots(conn, current)
+    snapshots = _snapshots_by_entity(conn, current)
     identifiers: dict[int, list[str]] = {n: [] for n in current}
     for row in conn.execute(
         """
@@ -72,53 +73,46 @@ def read_entities(conn: sqlite3.Connection, row_numbers: Sequence[int]) -> list[
     ):
         identifiers[_values.row_id(row, "entity_id")].append(row["identifier"])
     entities = {
-        _values.row_id(row): _entity_from_row(row, evidence, snapshots, identifiers)
-        for row in rows.values()
+        n: _entity_from_row(row, evidence[n], snapshots[n], tuple(identifiers[n]))
+        for n, row in current.items()
     }
     return [entities[_values.row_id(rows[n])] for n in row_numbers]
 
 
 def _entity_from_row(
     row: sqlite3.Row,
-    evidence: Mapping[int, tuple[VanteId, ...]],
-    snapshots: Mapping[int, list[tuple[AttributeSnapshot, dict[str, JsonValue]]]],
-    identifiers: Mapping[int, list[str]],
+    evidence: tuple[VanteId, ...],
+    observed: list[_ObservedValues],
+    identifiers: tuple[str, ...],
 ) -> StoredEntity:
-    """The entity of a current row, picking its own from each of the collections by its ID."""
-    number = _values.row_id(row)
-    observed = snapshots[number]
     attributes = _values.from_json(row["attributes"])
     for snapshot, values in observed:
         # The newest snapshot that names an attribute answers for it, also with no value: a
         # name can have moved here from another adapter in a newer release.
         attributes = {k: v for k, v in attributes.items() if k not in snapshot.names} | values
     return StoredEntity(
-        id=VanteId(IdKind.ENTITY, number),
+        id=VanteId(IdKind.ENTITY, row["id"]),
         type=EntityType(row["type"]),
         value=row["value"],
         normalized_key=row["normalized_key"],
-        identifiers=tuple(identifiers[number]),
+        identifiers=identifiers,
         # Sorted, as they are stored: exports are deterministic.
         attributes=dict(sorted(attributes.items())),
-        evidence=evidence[number],
+        evidence=evidence,
         snapshots=tuple(snapshot for snapshot, _ in observed),
     )
 
 
-def attribute_snapshots(
-    conn: sqlite3.Connection, entity_number: int
-) -> list[tuple[AttributeSnapshot, dict[str, JsonValue]]]:
+def attribute_snapshots(conn: sqlite3.Connection, entity_number: int) -> list[_ObservedValues]:
     """Each adapter's attribute snapshot of the entity row with its values, oldest first."""
-    return _attribute_snapshots(conn, [entity_number])[entity_number]
+    return _snapshots_by_entity(conn, [entity_number])[entity_number]
 
 
-def _attribute_snapshots(
+def _snapshots_by_entity(
     conn: sqlite3.Connection, entity_numbers: Collection[int]
-) -> dict[int, list[tuple[AttributeSnapshot, dict[str, JsonValue]]]]:
+) -> dict[int, list[_ObservedValues]]:
     """`attribute_snapshots` of each of these entity rows."""
-    found: dict[int, list[tuple[AttributeSnapshot, dict[str, JsonValue]]]] = {
-        n: [] for n in entity_numbers
-    }
+    found: dict[int, list[_ObservedValues]] = {n: [] for n in entity_numbers}
     for row in conn.execute(
         """
         SELECT s.entity_id, s.adapter, s.evidence_id, s.names, s.attributes, evidence.started_at

@@ -9,7 +9,14 @@ from store_population import HUB, OTHER_INVESTIGATION, populate
 from store_support import INVESTIGATION
 
 from vante.schema import EntityType, VanteId
-from vante.store import ClaimStatus, Snapshot, Store, Subgraph
+from vante.store import (
+    AdapterRun,
+    ClaimStatus,
+    Snapshot,
+    Store,
+    StoredRelation,
+    Subgraph,
+)
 
 type Read = Callable[[Store, VanteId, VanteId], Awaitable[Sized]]
 
@@ -110,3 +117,49 @@ async def test_a_list_read_takes_more_rows_than_sqlite_takes_variables(
     )
 
     assert len(await READS[name](store, hub, lead)) > limit
+
+
+async def test_each_row_of_a_list_gets_its_own_links_in_order(store: Store) -> None:
+    await populate(store, SMALL)
+
+    export = await store.snapshot()
+
+    investigations = {
+        e.record.command: e.record.investigation
+        for e in export.evidence
+        if isinstance(e.record, AdapterRun)
+    }
+    assert investigations == {
+        "scanner 0": INVESTIGATION,
+        "resolver 0": INVESTIGATION,
+        "scanner 1": OTHER_INVESTIGATION,
+        "resolver 1": OTHER_INVESTIGATION,
+        "scanner 2": INVESTIGATION,
+        "resolver 2": INVESTIGATION,
+    }
+    commands = {e.id: e.record.command for e in export.evidence if isinstance(e.record, AdapterRun)}
+    addresses = [e for e in export.entities if e.type is EntityType.IP]
+    assert [(e.value, e.attributes, [commands[v] for v in e.evidence]) for e in addresses] == [
+        ("10.0.0.0", {"ports": [0], "tags": [0]}, ["scanner 0", "resolver 0"]),
+        ("10.0.0.1", {"ports": [1], "tags": [1]}, ["scanner 1", "resolver 1"]),
+        ("10.0.0.2", {"ports": [2], "tags": [2]}, ["scanner 2", "resolver 2"]),
+    ]
+    assert [[s.adapter for s in e.snapshots] for e in addresses] == [["scanner", "resolver"]] * 3
+    persons = {e.id: e for e in export.entities if e.value.startswith("Person")}
+    assert [(e.value, e.identifiers) for e in persons.values()] == [
+        ("Person 0 Ab", ("gb-coh-officer:Ab0", "gb-coh-officer:Cd0")),
+        ("Person 1 Ab", ("gb-coh-officer:Ab1", "gb-coh-officer:Cd1")),
+        ("Person 2 Ab", ("gb-coh-officer:Ab2", "gb-coh-officer:Cd2")),
+    ]
+    # Seeded under the IDs merged away.
+    assert {name: [persons[e].value for e in ids] for name, ids in export.seeds.items()} == {
+        INVESTIGATION: ["Person 0 Ab", "Person 2 Ab"],
+        OTHER_INVESTIGATION: ["Person 1 Ab"],
+    }
+    values = {e.id: e.value for e in export.entities}
+    facts = [c.fact for c in export.claims if isinstance(c.fact, StoredRelation)]
+    assert [(values[f.source], values[f.target], commands[f.evidence[0]]) for f in facts] == [
+        ("Hub", "d0.example", "resolver 0"),
+        ("Hub", "d1.example", "resolver 1"),
+        ("Hub", "d2.example", "resolver 2"),
+    ]

@@ -21,10 +21,10 @@ from vante.store.models import (
 
 
 def read_evidence(conn: sqlite3.Connection, row_number: int) -> Evidence:
-    return read_evidence_records(conn, [row_number])[0]
+    return read_evidence_list(conn, [row_number])[0]
 
 
-def read_evidence_records(conn: sqlite3.Connection, row_numbers: Sequence[int]) -> list[Evidence]:
+def read_evidence_list(conn: sqlite3.Connection, row_numbers: Sequence[int]) -> list[Evidence]:
     """The evidence with these IDs, in this order."""
     if not row_numbers:
         return []
@@ -40,9 +40,7 @@ def read_evidence_records(conn: sqlite3.Connection, row_numbers: Sequence[int]) 
             (wanted,),
         )
     }
-    for n in row_numbers:
-        if n not in rows:
-            raise UnknownIdError(f"no evidence {VanteId(IdKind.EVIDENCE, n)}")
+    _values.require_rows(row_numbers, rows, IdKind.EVIDENCE)
     artifacts: dict[int, list[ArtifactRef]] = {n: [] for n in rows}
     for item in conn.execute(
         """
@@ -112,7 +110,7 @@ def list_evidence(
         sql += " LIMIT ?"
         params.append(limit)
     rows = conn.execute(sql, params).fetchall()
-    return read_evidence_records(conn, [_values.row_id(row) for row in rows])
+    return read_evidence_list(conn, [_values.row_id(row) for row in rows])
 
 
 def require_evidence(conn: sqlite3.Connection, evidence: Sequence[VanteId]) -> list[int]:

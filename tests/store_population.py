@@ -57,7 +57,14 @@ async def populate(store: Store, rounds: int) -> tuple[VanteId, VanteId]:
             await tx.add_seed(investigation, person)
             await tx.upsert_registry_entity(HUB, evidence=runs[0])
             origin = lead.id if investigation == INVESTIGATION else None
-            await _link_hub(tx, hub, domain, runs[1], investigation, origin)
+            owns = Relation(RelationType.OWNS, hub, domain.id)
+            owned = await _propose(tx, owns, runs[1], investigation, origin)
+            await tx.confirm_claim(owned.id, investigation=investigation)
+            # These two stay proposed, the relation resting on the claimed entity.
+            email = Entity(type=EntityType.EMAIL, value=f"info@{domain.value}")
+            claimed = await _propose(tx, email, runs[1], investigation, origin)
+            owns_claimed = Relation(RelationType.OWNS, hub, claimed.id)
+            await _propose(tx, owns_claimed, runs[1], investigation, origin)
             namesake = await _propose(tx, NAMESAKE, runs[1], investigation, origin)
             if n % 4 == 1:
                 await tx.reject_claim(namesake.id, investigation=investigation)
@@ -92,7 +99,7 @@ async def _add_infrastructure(tx: Transaction, n: int, runs: list[VanteId]) -> S
     address = f"10.{n >> 16 & 255}.{n >> 8 & 255}.{n & 255}"
     [ip, _] = [
         await tx.upsert_entity(
-            Entity(type=EntityType.IP, value=address, attributes={name: [n], "first": name}),
+            Entity(type=EntityType.IP, value=address, attributes={name: [n]}),
             evidence=run,
             snapshot_attributes={name},
         )
@@ -127,25 +134,6 @@ async def _add_merged_person(
     preview = await tx.merge_preview(claim.id)
     await tx.confirm_claim(claim.id, investigation=investigation, merge=preview)
     return merged
-
-
-async def _link_hub(
-    tx: Transaction,
-    hub: VanteId,
-    domain: StoredEntity,
-    evidence: VanteId,
-    investigation: str,
-    origin: VanteId | None,
-) -> None:
-    """The hub owns the domain, by a confirmed claim; two more claims stay without a fact."""
-    owns = Relation(RelationType.OWNS, hub, domain.id)
-    claim = await _propose(tx, owns, evidence, investigation, origin)
-    await tx.confirm_claim(claim.id, investigation=investigation)
-    email = Entity(type=EntityType.EMAIL, value=f"info@{domain.value}")
-    claimed = await _propose(tx, email, evidence, investigation, origin)
-    await _propose(
-        tx, Relation(RelationType.OWNS, hub, claimed.id), evidence, investigation, origin
-    )
 
 
 async def _propose(

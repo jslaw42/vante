@@ -15,7 +15,6 @@ from vante.store.models import (
     Relation,
     StoredRelation,
     StoreError,
-    UnknownIdError,
 )
 
 
@@ -41,9 +40,7 @@ def read_claims(conn: sqlite3.Connection, row_numbers: Sequence[int]) -> list[Cl
             (_values.id_list(row_numbers),),
         )
     }
-    for n in row_numbers:
-        if n not in rows:
-            raise UnknownIdError(f"no claim {VanteId(IdKind.CLAIM, n)}")
+    _values.require_rows(row_numbers, rows, IdKind.CLAIM)
     evidence = _values.linked_evidence(conn, "claim_evidence", "claim_id", rows)
     related = [n for n, row in rows.items() if row["relation_id"] is not None]
     relations = _relations.read_relations(
