@@ -4,7 +4,6 @@ import json
 import sqlite3
 from collections.abc import Sequence
 
-from vante.redaction import Redactor
 from vante.schema import IdKind, SubjectOutcomeRecord, VanteId
 from vante.store import _values
 from vante.store.artifacts import ArtifactDirectory
@@ -131,15 +130,12 @@ def record_evidence(
     conn: sqlite3.Connection,
     artifacts: ArtifactDirectory,
     record: EvidenceRecord,
-    redactor: Redactor,
 ) -> VanteId:
     investigation = _values.investigation_number(conn, record.investigation)
     recorded_at = _values.to_text(_values.now())
     match record:
         case AdapterRun():
-            cursor = _insert_adapter_run(
-                conn, artifacts, record, investigation, recorded_at, redactor
-            )
+            cursor = _insert_adapter_run(conn, artifacts, record, investigation, recorded_at)
         case AnalystInput(description=description):
             if not description.strip():
                 raise ValueError("an analyst input's description must not be blank")
@@ -148,7 +144,7 @@ def record_evidence(
                 INSERT INTO evidence (kind, investigation_id, recorded_at, description)
                 VALUES ('analyst_input', ?, ?, ?)
                 """,
-                (investigation, recorded_at, redactor.redact_text(description)),
+                (investigation, recorded_at, description),
             )
     return VanteId(IdKind.EVIDENCE, _values.inserted_id(cursor))
 
@@ -159,7 +155,6 @@ def record_analyst_message(
     investigation: str,
     key: str,
     text: str,
-    redactor: Redactor,
 ) -> VanteId:
     """Store a chat message as analyst input once per key; return its evidence."""
     if not key.strip():
@@ -175,10 +170,10 @@ def record_analyst_message(
         (investigation_number, key),
     ).fetchone()
     if row is not None:
-        if row["description"] != redactor.redact_text(text):
+        if row["description"] != text:
             raise StoreError(f"message key {key!r} already stores a different message")
         return VanteId(IdKind.EVIDENCE, row["id"])
-    evidence = record_evidence(conn, artifacts, record, redactor)
+    evidence = record_evidence(conn, artifacts, record)
     conn.execute(
         "INSERT INTO analyst_messages (investigation_id, key, evidence_id) VALUES (?, ?, ?)",
         (investigation_number, key, evidence.number),
@@ -192,7 +187,6 @@ def _insert_adapter_run(
     run: AdapterRun,
     investigation: int,
     recorded_at: str,
-    redactor: Redactor,
 ) -> sqlite3.Cursor:
     for name in ("adapter", "adapter_version", "contract_version", "command", "egress"):
         if not getattr(run, name).strip():
@@ -213,15 +207,15 @@ def _insert_adapter_run(
         (
             investigation,
             recorded_at,
-            redactor.redact_text(run.adapter),
-            redactor.redact_text(run.adapter_version),
-            redactor.redact_text(run.contract_version),
-            redactor.redact_text(run.image_digest) if run.image_digest is not None else None,
-            redactor.redact_text(run.command),
+            run.adapter,
+            run.adapter_version,
+            run.contract_version,
+            run.image_digest,
+            run.command,
             _values.to_text(run.started_at),
             _values.to_text(run.ended_at),
-            redactor.redact_text(run.egress),
-            redactor.redact_text(run.endpoint) if run.endpoint is not None else None,
+            run.egress,
+            run.endpoint,
             run.exit_status,
             json.dumps([o.model_dump(mode="json") for o in run.outcomes]),
             json.dumps([str(subject) for subject in run.subjects]),
@@ -234,12 +228,7 @@ def _insert_adapter_run(
             VALUES (?, ?, ?, ?)
             """,
             [
-                (
-                    cursor.lastrowid,
-                    artifact.sha256,
-                    redactor.redact_text(artifact.media_type),
-                    position,
-                )
+                (cursor.lastrowid, artifact.sha256, artifact.media_type, position)
                 for position, artifact in enumerate(run.artifacts)
             ],
         )

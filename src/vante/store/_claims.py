@@ -1,10 +1,9 @@
 """Claims: reading and proposing them."""
 
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
-from vante.redaction import Redactor
 from vante.schema import Entity, EntityType, IdKind, RelationType, VanteId, is_allowed_relation
 from vante.store import _entities, _evidence, _leads, _relations, _values
 from vante.store.models import (
@@ -117,6 +116,11 @@ def proposed_claim(conn: sqlite3.Connection, investigation: str, key: str) -> Cl
     return None if row is None else read_claim(conn, row["claim_id"])
 
 
+type AsWrittenNow = Callable[[Entity | Relation], Entity | Relation]
+"""Gives a stored claim's assertion as the transaction would redact it today (ADR-0014). The
+claim may be older than a secret configured since."""
+
+
 @dataclass(frozen=True, slots=True)
 class _Proposal:
     """What makes two proposals the same: an equal assertion on the same evidence."""
@@ -133,14 +137,18 @@ def propose_claim(
     rationale: str,
     evidence: Sequence[VanteId],
     proposal_key: str | None,
-    redactor: Redactor,
     originating_lead: VanteId | None,
+    *,
+    as_written_now: AsWrittenNow,
 ) -> ClaimProposal:
     """Store a proposed claim. A claimed entity gets no entity row until it is confirmed.
 
     Proposing again under the same `proposal_key` in the same investigation returns
     the original claim, whatever has been decided since; the key can't stand for
     a different assertion or different evidence.
+
+    Stored claims are compared `as_written_now`, so that one older than a configured secret
+    still matches the same assertion proposed again.
     """
     originating_investigation_id = _values.investigation_number(conn, investigation)
     lead_number = None
@@ -153,7 +161,7 @@ def propose_claim(
         raise ValueError(f"a claim's confidence must be from 0 to 1, got {confidence}")
     if not rationale.strip():
         raise ValueError("a claim's rationale must not be blank")
-    proposal = _Proposal(_assertion(conn, asserts, redactor), frozenset(evidence_numbers))
+    proposal = _Proposal(_assertion(conn, asserts), frozenset(evidence_numbers))
     if proposal_key is not None:
         if not proposal_key.strip():
             raise ValueError("a proposal key must not be blank")
@@ -163,34 +171,32 @@ def propose_claim(
         ).fetchone()
         if row is not None:
             original = read_claim(conn, row["claim_id"])
-            if _proposal_of(conn, original, redactor) != proposal:
+            if _proposal_of(conn, original, as_written_now) != proposal:
                 raise StoreError(
                     f"proposal key {proposal_key!r} already proposed {original.id} "
                     "with a different assertion or evidence"
                 )
             return ClaimProposal(original, ProposalOutcome.RETRY)
-    redacted_attributes = redactor.redact_attributes(asserts.attributes)
     columns: dict[str, object] = {
         "status": ClaimStatus.PROPOSED.value,
         "confidence": confidence,
-        "rationale": redactor.redact_text(rationale),
+        "rationale": rationale,
         "proposed_at": _values.to_text(_values.now()),
         "originating_investigation_id": originating_investigation_id,
         "originating_lead_id": lead_number,
         "notice_pending": int(lead_number is not None),
         "type": asserts.type.value,
-        "attributes": _values.to_json(redacted_attributes),
+        "attributes": _values.to_json(asserts.attributes),
     }
     if isinstance(asserts, Entity):
-        redacted_value, _ = _entities.redacted_identifier(asserts, redactor)
-        columns |= {"asserts": "entity", "value": redacted_value}
+        columns |= {"asserts": "entity", "value": asserts.value}
     else:
         # Checked before looking for an equivalent claim: a relation that is no
         # longer valid, say onto a rejected claim, is refused, not matched.
         columns |= {"asserts": "relation"} | _claimed_relation_columns(conn, asserts)
     # Two namesakes can appear in the same message. Only a retry identifies a soft entity.
     soft = isinstance(asserts, Entity) and asserts.normalized_key is None
-    equivalent = None if soft else _equivalent_claim(conn, proposal, redactor)
+    equivalent = None if soft else _equivalent_claim(conn, proposal, as_written_now)
     if equivalent is not None:
         _remember_key(conn, originating_investigation_id, proposal_key, equivalent.id.number)
         return ClaimProposal(equivalent, ProposalOutcome.EQUIVALENT)
@@ -221,7 +227,9 @@ def take_claim_notices(conn: sqlite3.Connection, lead: VanteId) -> list[Claim]:
 
 
 def _equivalent_claim(
-    conn: sqlite3.Connection, proposal: _Proposal, redactor: Redactor
+    conn: sqlite3.Connection,
+    proposal: _Proposal,
+    as_written_now: AsWrittenNow,
 ) -> Claim | None:
     """Match the assertion and evidence, preferring pending claims among legacy duplicates.
 
@@ -238,7 +246,7 @@ def _equivalent_claim(
     ).fetchall()
     for row in rows:
         candidate = read_claim(conn, row["id"])
-        if _proposal_of(conn, candidate, redactor) == proposal:
+        if _proposal_of(conn, candidate, as_written_now) == proposal:
             return candidate
     return None
 
@@ -253,14 +261,11 @@ def _remember_key(
         )
 
 
-def _assertion(
-    conn: sqlite3.Connection, asserts: Entity | Relation, redactor: Redactor
-) -> tuple[object, ...]:
-    """An assertion as stored, with entity endpoints followed through redirects."""
-    attributes = _values.to_json(redactor.redact_attributes(asserts.attributes))
+def _assertion(conn: sqlite3.Connection, asserts: Entity | Relation) -> tuple[object, ...]:
+    """An assertion in comparable form, with entity endpoints followed through redirects."""
+    attributes = _values.to_json(asserts.attributes)
     if isinstance(asserts, Entity):
-        value, normalized = _entities.redacted_identifier(asserts, redactor)
-        return ("entity", asserts.type.value, normalized or value, attributes)
+        return ("entity", asserts.type.value, asserts.normalized_key or asserts.value, attributes)
     endpoints = tuple(
         (endpoint.kind, endpoint.number)
         if endpoint.kind is IdKind.CLAIM
@@ -270,9 +275,13 @@ def _assertion(
     return ("relation", asserts.type.value, endpoints, attributes)
 
 
-def _proposal_of(conn: sqlite3.Connection, claim: Claim, redactor: Redactor) -> _Proposal:
+def _proposal_of(
+    conn: sqlite3.Connection,
+    claim: Claim,
+    as_written_now: AsWrittenNow,
+) -> _Proposal:
     return _Proposal(
-        _assertion(conn, claim.asserts, redactor),
+        _assertion(conn, as_written_now(claim.asserts)),
         frozenset(e.number for e in claim.evidence),
     )
 

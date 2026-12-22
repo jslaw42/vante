@@ -4,12 +4,10 @@ import json
 import sqlite3
 from collections.abc import Collection, Sequence
 
-from pydantic import JsonValue, ValidationError
+from pydantic import JsonValue
 
-from vante.redaction import Redactor
 from vante.schema import (
     Entity,
-    EntityRecord,
     EntityType,
     IdKind,
     SubjectHosts,
@@ -230,45 +228,28 @@ def merged_values(conn: sqlite3.Connection) -> dict[VanteId, str]:
     }
 
 
-def known_entity(conn: sqlite3.Connection, entity: Entity, redactor: Redactor) -> int | None:
+def known_entity(conn: sqlite3.Connection, entity: Entity) -> int | None:
     """The current row of the stored hard identifier `entity` names; a soft type names none."""
-    _, normalized = redacted_identifier(entity, redactor)
-    if normalized is None:
+    if entity.normalized_key is None:
         return None
     row = conn.execute(
         "SELECT id FROM entities WHERE type = ? AND normalized_key = ?",
-        (entity.type.value, normalized),
+        (entity.type.value, entity.normalized_key),
     ).fetchone()
     return None if row is None else resolve(conn, _values.row_id(row))
 
 
-def redacted_identifier(entity: Entity, redactor: Redactor) -> tuple[str, str | None]:
-    """Derive the normalized key from the safe display value, never from a transformed secret."""
-    value = redactor.redact_text(entity.value)
-    normalized = entity.normalized_key
-    if value != entity.value:
-        try:
-            normalized = Entity(type=entity.type, value=value).normalized_key
-        except ValidationError:
-            raise StoreError(
-                f"cannot redact a configured secret in a {entity.type} identifier"
-            ) from None
-    if normalized is not None and redactor.redact_text(normalized) != normalized:
-        raise StoreError("normalized identifier contains a configured secret")
-    return value, normalized
-
-
 def upsert_registry_entity(
     conn: sqlite3.Connection,
-    record: EntityRecord,
+    entity: Entity,
+    identifiers: Sequence[str],
     evidence: VanteId,
-    redactor: Redactor,
     snapshot_attributes: Collection[str] | None = None,
 ) -> tuple[StoredEntity, tuple[VanteId, ...]]:
-    """One authority can link records, but only the analyst can combine existing owners."""
-    identifiers = record.normalized_identifiers
-    if any(redactor.redact_text(i) != i for i in (*record.identifiers, *identifiers)):
-        raise StoreError("registry identifier contains a configured secret")
+    """One authority can link records, but only the analyst can combine existing owners.
+
+    `identifiers` are the entity's normalized registry identifiers.
+    """
     matches = conn.execute(
         """
         SELECT DISTINCT e.id, e.attributes FROM registry_identifiers r
@@ -276,20 +257,19 @@ def upsert_registry_entity(
         WHERE r.type = ? AND r.identifier IN (SELECT value FROM json_each(?))
         ORDER BY e.id
         """,
-        (record.type.value, json.dumps(identifiers)),
+        (entity.type.value, json.dumps(identifiers)),
     ).fetchall()
     stored = upsert_entity(
         conn,
-        record,
+        entity,
         [evidence],
-        redactor,
         existing=matches[0] if matches else None,
         snapshot_attributes=snapshot_attributes,
     )
     conn.executemany(
         """INSERT INTO registry_identifiers (type, identifier, entity_id) VALUES (?, ?, ?)
            ON CONFLICT(type, identifier) DO NOTHING""",
-        [(record.type.value, i, stored.id.number) for i in identifiers],
+        [(entity.type.value, i, stored.id.number) for i in identifiers],
     )
     return read_entity(conn, stored.id.number), tuple(
         VanteId(IdKind.ENTITY, r["id"]) for r in matches[1:]
@@ -300,7 +280,6 @@ def upsert_entity(
     conn: sqlite3.Connection,
     entity: Entity,
     evidence: Sequence[VanteId],
-    redactor: Redactor,
     *,
     existing: sqlite3.Row | None = None,
     prior: set[VanteId] | None = None,
@@ -319,10 +298,10 @@ def upsert_entity(
     nothing about them, as when a claim is confirmed.
     """
     evidence_numbers = _evidence.require_evidence(conn, evidence)
-    value, normalized = redacted_identifier(entity, redactor)
-    attributes = redactor.redact_attributes(
-        {k: v for k, v in entity.attributes.items() if k not in (snapshot_attributes or ())}
-    )
+    normalized = entity.normalized_key
+    attributes = {
+        k: v for k, v in entity.attributes.items() if k not in (snapshot_attributes or ())
+    }
     if normalized is not None:
         row = conn.execute(
             "SELECT id, attributes FROM entities WHERE type = ? AND normalized_key = ?",
@@ -335,7 +314,7 @@ def upsert_entity(
             "INSERT INTO entities (type, value, normalized_key, attributes) VALUES (?, ?, ?, ?)",
             (
                 entity.type.value,
-                value,
+                entity.value,
                 normalized,
                 _values.to_json(attributes),
             ),
@@ -359,7 +338,7 @@ def upsert_entity(
         # Without names there is only something to say about an earlier snapshot: keeping the
         # empty one stops a late run from before it from bringing the names back.
         if snapshot.names or snapshot.adapter in known:
-            store_snapshot(conn, entity_number, snapshot, redactor.redact_attributes(values))
+            store_snapshot(conn, entity_number, snapshot, values)
         drop_undated_values(conn, entity_number)
     return read_entity(conn, entity_number)
 

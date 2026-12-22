@@ -30,14 +30,13 @@ class ArtifactDirectory:
     def __init__(self, project_dir: Path) -> None:
         self._dir = project_dir / DIRECTORY_NAME
 
-    def put_bytes(self, data: bytes, *, redactor: Redactor | None = None) -> str:
+    def put_bytes(self, data: bytes, *, redactor: Redactor) -> str:
         """Return the SHA-256 of the stored bytes after any UTF-8 redaction."""
-        if redactor is not None and not redactor.is_empty:
-            data = redactor.redact_bytes(data)
-        return self._put(lambda out: out.write(data))
+        safe = redactor.redact_bytes(data)
+        return self._put(lambda out: out.write(safe))
 
     def put_file(
-        self, source: Path, *, redactor: Redactor | None = None, expected_sha256: str | None = None
+        self, source: Path, *, redactor: Redactor, expected_sha256: str | None = None
     ) -> str:
         """Verify the original bytes and hash the redacted stream before publishing it.
 
@@ -54,8 +53,7 @@ class ArtifactDirectory:
                             raw.update(chunk)
                         yield chunk
 
-            data = chunks()
-            for chunk in data if redactor is None else redactor.redact_chunks(data):
+            for chunk in redactor.redact_chunks(chunks()):
                 out.write(chunk)
             if expected_sha256 is not None and raw.hexdigest() != expected_sha256:
                 raise ArtifactChangedError(f"{source} changed while it was stored")

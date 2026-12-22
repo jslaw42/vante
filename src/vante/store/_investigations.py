@@ -2,7 +2,6 @@
 
 import sqlite3
 
-from vante.redaction import Redactor
 from vante.schema import Entity, IdKind, VanteId
 from vante.store import _entities, _evidence, _values
 from vante.store.artifacts import ArtifactDirectory
@@ -113,7 +112,6 @@ def seed(
     investigation: str,
     seed: Entity | VanteId,
     description: str,
-    redactor: Redactor,
 ) -> SeedAddition:
     """Make `seed` a seed of `investigation` resting on new analyst input, unless it is one.
 
@@ -125,19 +123,17 @@ def seed(
     if isinstance(seed, VanteId):
         entity_number = _entities.resolve(conn, _values.number(seed, IdKind.ENTITY))
     else:
-        known = _entities.known_entity(conn, seed, redactor)
+        known = _entities.known_entity(conn, seed)
         if known is None:  # a new entity can't be a seed yet
             evidence = _evidence.record_evidence(
-                conn, artifacts, AnalystInput(investigation, description), redactor
+                conn, artifacts, AnalystInput(investigation, description)
             )
-            stored = _entities.upsert_entity(conn, seed, [evidence], redactor)
+            stored = _entities.upsert_entity(conn, seed, [evidence])
             return _insert_seed(conn, investigation_number, stored.id.number)
         entity_number = known
     if _is_seed(conn, investigation_number, entity_number):
         return SeedAddition(_entities.read_entity(conn, entity_number), added=False)
-    evidence = _evidence.record_evidence(
-        conn, artifacts, AnalystInput(investigation, description), redactor
-    )
+    evidence = _evidence.record_evidence(conn, artifacts, AnalystInput(investigation, description))
     conn.execute(
         "INSERT OR IGNORE INTO entity_evidence (entity_id, evidence_id) VALUES (?, ?)",
         (entity_number, evidence.number),
