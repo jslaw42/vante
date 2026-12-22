@@ -13,7 +13,7 @@ uv run pre-commit install
 
 ## Checks
 
-CI runs the same two commands; run them before you push:
+CI runs the same two commands, with coverage added to pytest; run them before you push:
 
 ```sh
 uv run pre-commit run --all-files
@@ -21,6 +21,18 @@ uv run pytest
 ```
 
 Tests must not touch the network; pytest-socket blocks it.
+
+### Coverage
+
+CI measures branch coverage of `src/vante` and `adapters`, and fails when the total drops below `fail_under` in `pyproject.toml`. Run the same measurement locally:
+
+```sh
+uv run pytest --cov
+```
+
+It needs the full suite and is slower than plain `uv run pytest`, which doesn't measure coverage. When you run only some tests, add `--cov-fail-under=0`. The report goes to the terminal; nothing is uploaded.
+
+If a change drops the total below the floor, add the missing tests instead of lowering the floor.
 
 ## Workflow
 
