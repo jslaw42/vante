@@ -8,7 +8,7 @@ from urllib.parse import unquote
 from pydantic import AnyUrl, BaseModel, JsonValue, SecretStr
 
 from vante.config import Config
-from vante.redaction._matching import Matcher, StreamRedactor, compile_matchers
+from vante.redaction._matching import Matchers, StreamRedactor, compile_matchers
 
 MIN_SECRET_LENGTH = 8
 """Secrets shorter than this aren't redacted, so ordinary text isn't mangled (ADR-0014)."""
@@ -21,7 +21,7 @@ class Redactor:
         self._lock = threading.Lock()
         self._entries: dict[str, str] = {}  # config key by value
         # Replaced together, so a reader never sees one without the other's secrets.
-        self._matchers: tuple[Matcher[str], Matcher[bytes]] | None = None
+        self._matchers: Matchers | None = None
         if secrets is not None:
             for path, value in secrets.items():
                 self._record(path, value)
@@ -62,17 +62,17 @@ class Redactor:
     def redact_text(self, text: str) -> str:
         """Return `text` with every registered secret replaced by ``[REDACTED:<config key>]``."""
         matchers = self._matchers
-        return text if matchers is None or not text else matchers[0].redact(text)
+        return text if matchers is None or not text else matchers.text.redact(text)
 
     def redact_bytes(self, data: bytes) -> bytes:
         """Replace exact UTF-8 secret sequences even in otherwise binary data."""
         matchers = self._matchers
-        return data if matchers is None else matchers[1].redact(data)
+        return data if matchers is None else matchers.data.redact(data)
 
     def text_stream(self) -> StreamRedactor[str]:
         """Create an incremental text redactor for streaming text chunks."""
         matchers = self._matchers
-        return StreamRedactor(None if matchers is None else matchers[0], "")
+        return StreamRedactor(None if matchers is None else matchers.text, "")
 
     def redact_text_chunks(self, chunks: Iterable[str]) -> Iterator[str]:
         """Redact a stream of text, also where a secret spans a chunk boundary."""
@@ -81,8 +81,10 @@ class Redactor:
     def redact_chunks(self, chunks: Iterable[bytes]) -> Iterator[bytes]:
         """Redact a stream of bytes, also where a secret spans a chunk boundary."""
         matchers = self._matchers
-        stream = StreamRedactor(None if matchers is None else matchers[1], b"")
-        yield from _redact_stream(stream, chunks)
+        if matchers is None:
+            yield from chunks
+        else:
+            yield from _redact_stream(StreamRedactor(matchers.data, b""), chunks)
 
     def redact_json(self, value: JsonValue) -> JsonValue:
         """Recursively redact every string (keys and values) in a JSON value."""

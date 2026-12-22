@@ -1,12 +1,13 @@
 """Find secrets in text or bytes and replace them, whole or as a stream (ADR-0014).
 
 `Matcher` is the one algorithm for both. It is built from secrets that `Redactor` has already
-chosen, so nothing here knows about config or minimum lengths.
+chosen, so nothing here reads config or knows the minimum length.
 """
 
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from typing import NamedTuple
 from urllib.parse import quote
 
 
@@ -96,7 +97,14 @@ class StreamRedactor[T: (str, bytes)]:
         return pending if self._matcher is None else self._matcher.redact(pending)
 
 
-def compile_matchers(secrets: Mapping[str, str]) -> tuple[Matcher[str], Matcher[bytes]]:
+class Matchers(NamedTuple):
+    """The same secrets' matchers for text and for UTF-8 bytes."""
+
+    text: Matcher[str]
+    data: Matcher[bytes]
+
+
+def compile_matchers(secrets: Mapping[str, str]) -> Matchers:
     """The matchers for text and for UTF-8 bytes that replace each of `secrets`, a mapping
     from value to config key that must not be empty."""
     # Longest first, so a secret that starts with another one is matched whole.
@@ -115,7 +123,7 @@ def compile_matchers(secrets: Mapping[str, str]) -> tuple[Matcher[str], Matcher[
         overlap,
         b"".join,
     )
-    return text, data
+    return Matchers(text, data)
 
 
 def _escapes(char: str) -> list[str]:

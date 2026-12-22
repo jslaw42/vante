@@ -8,8 +8,10 @@ from vante.redaction._redactor import Redactor
 class RedactedError(Exception):
     """An error whose own message couldn't be redacted in place, replaced by its redacted text."""
 
+    __module__ = "vante.redaction"  # tracebacks show it, and it is where to import it from
 
-def redacted_exception(error: BaseException, redactor: Redactor) -> BaseException:
+
+def rewrite_exception(error: BaseException, redactor: Redactor) -> BaseException:
     """Redact secrets from `error`, its notes and the exceptions it chains, in place.
 
     Returns `error` itself when its text is now clean, else a `RedactedError` with the

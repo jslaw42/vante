@@ -1,7 +1,8 @@
 """Hooks that redact log records, warnings and uncaught errors before anything shows them.
 
-Each takes a function returning the redactor to use, and calls it every time, so a redactor
-replaced later applies at once. `vante.redaction._process` installs them; they never import it.
+They are given a function that returns the redactor to use, and call it every time, so a
+redactor replaced later applies at once. `vante.redaction._process` installs them; they never
+import it.
 """
 
 import logging
@@ -12,7 +13,7 @@ from collections.abc import Callable
 from types import TracebackType
 from typing import Any, override
 
-from vante.redaction._exceptions import redacted_exception
+from vante.redaction._exceptions import rewrite_exception
 from vante.redaction._redactor import Redactor
 
 type CurrentRedactor = Callable[[], Redactor]
@@ -95,9 +96,17 @@ class _LogFields(dict[str, Any]):
         super().__setitem__(key, value)
 
     @override
-    def __reduce__(self) -> tuple[type[dict[str, Any]], tuple[dict[str, Any]]]:
-        # A pickled record, such as one for another process's queue, takes plain fields along.
-        return dict, (dict(self),)
+    def __reduce__(self) -> tuple[Any, ...]:
+        # By default, unpickling would set the fields before `_current` exists.
+        return _restored_log_fields, (dict(self), self._current)
+
+
+def _restored_log_fields(fields: dict[str, Any], current: CurrentRedactor) -> _LogFields:
+    """A pickled record's fields, redacted again: this process may know more secrets."""
+    restored = _LogFields({}, current)
+    for key, value in fields.items():
+        restored[key] = value
+    return restored
 
 
 def redact_log_records(current: CurrentRedactor) -> None:
@@ -220,5 +229,5 @@ def _redacted_uncaught(
     error: BaseException, tb: TracebackType | None, redactor: Redactor
 ) -> BaseException:
     """`error` redacted for an excepthook, keeping the traceback it was raised with."""
-    safe = redacted_exception(error, redactor)
+    safe = rewrite_exception(error, redactor)
     return safe if safe is error else safe.with_traceback(tb)

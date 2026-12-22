@@ -12,7 +12,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 
 from vante.config import Config
-from vante.redaction._exceptions import redacted_exception
+from vante.redaction._exceptions import rewrite_exception
 from vante.redaction._hooks import (
     RecordFilter,
     filter_root_logger,
@@ -109,8 +109,12 @@ def install_logging_redaction() -> None:
 
 
 def redact_exception(error: BaseException, redactor: Redactor | None = None) -> BaseException:
-    """`redacted_exception` with the process `Redactor`, unless given another."""
-    return redacted_exception(error, redactor if redactor is not None else process_redactor())
+    """Redact secrets from `error`, its notes and the exceptions it chains, in place.
+
+    Uses the process `Redactor` unless given another. Returns `error` itself when its text is
+    now clean, else a `RedactedError` to raise or show instead.
+    """
+    return rewrite_exception(error, redactor if redactor is not None else process_redactor())
 
 
 @contextmanager
@@ -118,7 +122,7 @@ def redacting_errors(redactor: Redactor | None = None) -> Generator[None]:
     """Redact secrets from any exception raised inside, keeping its type where possible.
 
     The one boundary for error text shown to the analyst or handed to an agent (ADR-0014):
-    see `redacted_exception`.
+    see `redact_exception`.
     """
     try:
         yield

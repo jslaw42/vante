@@ -1,6 +1,9 @@
 """The process-wide redactor: one owner, replaceable in tests (ADR-0014)."""
 
 import logging
+import pickle
+import traceback
+from typing import override
 
 from vante.config import load_config
 from vante.redaction import (
@@ -8,6 +11,8 @@ from vante.redaction import (
     Redactor,
     configure_redactor,
     process_redactor,
+    redact_exception,
+    register_secret,
     using_redactor,
 )
 
@@ -27,16 +32,31 @@ def test_a_test_can_put_its_own_redactor_in_the_process_redactors_place() -> Non
     assert before.is_empty
 
 
-def test_redacted_log_records_survive_pickling() -> None:
-    import pickle
-
+def test_a_pickled_log_record_is_redacted_again_when_it_is_restored() -> None:
     configure_redactor(load_config(env={"VANTE_KEYS__DEMO": "fixture-pickled-1"}))
-    record = logging.getLogger("vante.test.pickled").makeRecord(
-        "vante.test.pickled", logging.INFO, "x.py", 1, "saw %s", ("fixture-pickled-1",), None,
-        extra={"label": "fixture-pickled-1"},
-    )  # fmt: skip
+    logger = logging.getLogger("vante.test.pickled")
+    extra = {"label": "fixture-pickled-1", "other": "fixture-pickled-2"}
+    record = logger.makeRecord(
+        logger.name, logging.INFO, "x.py", 1, "saw %s", ("fixture-pickled-1",), None, extra=extra
+    )
+    pickled = pickle.dumps(record)
+    register_secret("keys.late", "fixture-pickled-2")
 
-    copied = pickle.loads(pickle.dumps(record))  # noqa: S301 - pickled just above
+    restored = pickle.loads(pickled)  # noqa: S301 - pickled just above
 
-    assert copied.getMessage() == "saw [REDACTED:keys.demo]"
-    assert copied.label == "[REDACTED:keys.demo]"
+    assert restored.getMessage() == "saw [REDACTED:keys.demo]"
+    assert restored.label == "[REDACTED:keys.demo]"
+    assert restored.other == "[REDACTED:keys.late]"
+
+
+def test_a_traceback_names_redacted_error_by_its_public_path() -> None:
+    class _Fixed(Exception):
+        @override
+        def __str__(self) -> str:
+            return "fixture-computed-1"
+
+    safe = redact_exception(_Fixed(), Redactor({"keys.demo": "fixture-computed-1"}))
+
+    assert traceback.format_exception_only(safe) == [
+        "vante.redaction.RedactedError: _Fixed: [REDACTED:keys.demo]\n"
+    ]
