@@ -1,4 +1,4 @@
-"""The native recherche-entreprises adapter: French companies by name (M6, Registries).
+"""The native recherche-entreprises adapter: French companies by name or officer (M6, Registries).
 
 The French government's company search needs no key and allows 7 requests a second from one IP
 address.
@@ -7,18 +7,19 @@ address.
 import hashlib
 import json
 import re
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterable, Iterator
 from contextlib import suppress
 from datetime import timedelta
-from itertools import count
+from itertools import chain, count, islice, zip_longest
 from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, AliasPath, BaseModel, Field, JsonValue, TypeAdapter
 
 from vante import __version__
-from vante.adapters.base import AdapterManifest, AdapterScope, RunContext
-from vante.adapters.http import RequestPace, SourceClient, SourceError
+from vante.adapters._french_names import NameSplit, name_splits
+from vante.adapters.base import AdapterManifest, AdapterScope, InputEntity, RunContext
+from vante.adapters.http import RateLimitedError, RequestPace, SourceClient, SourceError
 from vante.config import RechercheEntreprisesSettings
 from vante.schema import (
     ArtifactRecord,
@@ -30,6 +31,7 @@ from vante.schema import (
     RelationRecord,
     RelationType,
     SubjectOutcomeRecord,
+    SubjectStatus,
 )
 from vante.schema.entities import normalize_registry_identifier
 
@@ -38,6 +40,9 @@ COMPANY_SEARCH = "https://recherche-entreprises.api.gouv.fr/search"
 
 PACE = RequestPace(7, period=1)
 """The source's rate limit, which every run in this process keeps to together."""
+
+_MAX_SPLITS = 8
+"""How many splits of one name a run searches, which bounds how long it can take."""
 
 _ARTIFACT = "recherche-entreprises.json"
 _MASK = re.compile(r"\[(?:PROTÉGÉ|NON-DIFFUSIBLE)\]|^\[[^\]]+\]$")
@@ -83,6 +88,10 @@ class _PersonOfficer(BaseModel):
     def withheld(self) -> bool:
         """Whether the officer opted out of publication."""
         return _masked(self.first_names, self.family_name)
+
+    def named(self, splits: Iterable[NameSplit]) -> bool:
+        """Whether the officer's name matches one of `splits`."""
+        return any(split.matches(self.first_names, self.family_name) for split in splits)
 
     def entity(self, ref: str, siren: str) -> EntityRecord:
         """The Person, identified within the company `siren` if their month of birth is known.
@@ -181,10 +190,16 @@ class _Company(BaseModel):
 
 class _Answer(BaseModel):
     results: list[object]
+    total: int | None = Field(default=None, alias="total_results")
+
+    @property
+    def unread(self) -> int:
+        """How many matching companies the source has beyond this answer."""
+        return max((self.total or 0) - len(self.results), 0)
 
 
 class RechercheEntreprisesAdapter:
-    """Searches French companies by the name of an input Organization.
+    """Searches French companies by an organization's name, or by the name of an officer.
 
     The subject's best matches, `recherche_entreprises.max_matches` of them, become
     Organizations of their own with their SIREN, never the subject: whether one is the same
@@ -198,6 +213,14 @@ class RechercheEntreprisesAdapter:
     publication are left out. So is a match whose own name is withheld, which is a sole trader
     who opted out. Every successful JSON answer goes into one artifact.
 
+    For a Person it asks for each split of the name into first and family names, and merges the
+    answers, taking turns so that one split can't crowd out another. Of each company it records
+    only the officers who match the name, `recherche_entreprises.max_people` in all, none of them
+    the subject. The source counts companies, not people. So the outcome's total is the people
+    found in the companies read, plus one for each company that wasn't. A company that two splits
+    find but neither answer lists counts twice, and the source stops counting at 10,000.
+
+    A name the source can't search, or with more splits than a run tries, is reported failed.
     A subject the source won't answer is reported failed or rate limited. One with a match or
     an officer vante can't read is reported failed too, keeping everything else.
     """
@@ -205,13 +228,13 @@ class RechercheEntreprisesAdapter:
     manifest = AdapterManifest(
         name="recherche-entreprises",
         version=__version__,
-        accepts=frozenset({EntityType.ORGANIZATION}),
+        accepts=frozenset({EntityType.ORGANIZATION, EntityType.PERSON}),
         produces=frozenset({EntityType.ORGANIZATION, EntityType.PERSON}),
         scope=AdapterScope.PASSIVE,
         # One subject a run bounds its waits: 4 attempts of 30 s, with at most 90 s between them
-        # (`vante.adapters.http`).
+        # (`vante.adapters.http`), for each of the `_MAX_SPLITS` requests a person can take.
         batch=False,
-        timeout=timedelta(minutes=5),
+        timeout=timedelta(minutes=30),
         proxy=True,
         required_keys=frozenset(),
     )
@@ -222,8 +245,12 @@ class RechercheEntreprisesAdapter:
         yield self.manifest.header()
         register = _Register(SourceClient(context.http, pace=PACE))
         for subject in context.inputs:
+            if subject.type is EntityType.PERSON:
+                records = register.people(subject, context.settings.max_people)
+            else:
+                records = register.companies(subject.value, context.settings.max_matches)
             try:
-                async for record in register.companies(subject.value, context.settings.max_matches):
+                async for record in records:
                     yield record
             except SourceError as error:
                 yield error.outcome(subject.id)
@@ -247,7 +274,7 @@ class _Register:
         Raises `SourceError` when the source won't answer, and `ValueError` for an answer vante
         can't read in full, once everything else was yielded.
         """
-        found = await self._search({"q": name, "per_page": str(limit)})
+        found = (await self._search({"q": name, "per_page": str(limit)})).results
         unread: ValueError | None = None
         for raw in found[:limit]:
             try:
@@ -270,7 +297,65 @@ class _Register:
         if unread is not None:
             raise unread
 
-    async def _search(self, params: dict[str, str]) -> list[object]:
+    async def people(self, subject: InputEntity, limit: int) -> AsyncIterator[ContractRecord]:
+        """The top people whose name matches, then the subject's outcome if there is one."""
+        splits = name_splits(subject.value)
+        asked = [split for split in splits if split.searchable][-_MAX_SPLITS:]
+        status: SubjectStatus | None = None if asked == splits else "failed"
+        answers: list[_Answer] = []
+        for split in asked:
+            try:
+                answers.append(await self._officers_named(split, limit))
+            except RateLimitedError as error:
+                status = error.status
+                break
+            except (SourceError, ValueError):
+                status = "failed"
+        recorded = total = 0
+        seen: set[str] = set()
+        turns = zip_longest(*(answer.results for answer in answers))
+        for raw in chain.from_iterable(turns):
+            if raw is None:  # An answer with fewer matches than another.
+                continue
+            try:
+                company = _Company.model_validate(raw)
+                if company.siren in seen or _masked(company.name):
+                    continue
+                seen.add(company.siren)
+                organization = company.organization(f"company-{next(self._refs)}")
+            except ValueError:
+                status = status or "failed"
+                continue
+            officers = _Officers(company.siren, organization.ref)
+            for row in company.officers or []:
+                try:
+                    officer = _OFFICER.validate_python(row)
+                    if isinstance(officer, _PersonOfficer) and officer.named(asked):
+                        officers.add(officer, f"officer-{next(self._refs)}")
+                except ValueError:
+                    status = status or "failed"
+            total += len(officers)
+            kept = min(len(officers), limit - recorded)
+            if kept:
+                yield organization
+                for record in officers.records(kept):
+                    yield record
+                recorded += kept
+        total += sum(answer.unread for answer in answers)
+        more = total if total > recorded else None
+        if more is not None and status is None:
+            status = "incomplete"
+        if status is not None:
+            yield SubjectOutcomeRecord(subject=subject.id, status=status, total=more)
+
+    async def _officers_named(self, split: NameSplit, limit: int) -> _Answer:
+        """The top companies with an officer of that name."""
+        params = {"nom_personne": split.family_name, "type_personne": "dirigeant"}
+        if split.first_names is not None:
+            params["prenoms_personne"] = split.first_names
+        return await self._search({**params, "per_page": str(limit)})
+
+    async def _search(self, params: dict[str, str]) -> _Answer:
         """The matches for `params`; a successful JSON answer goes into the artifact."""
         params = {**params, "minimal": "true", "include": "siege,dirigeants"}
         reply = await self._source.send("GET", COMPANY_SEARCH, params=params, timeout=30)
@@ -278,7 +363,7 @@ class _Register:
             raise SourceError(f"GET {COMPANY_SEARCH} answered {reply.status_code}")
         body = reply.json()
         self.captured.append({"url": COMPANY_SEARCH, "params": dict(params), "response": body})
-        return _Answer.model_validate(body).results
+        return _Answer.model_validate(body)
 
 
 class _Officers:
@@ -306,8 +391,12 @@ class _Officers:
         if role is not None and not _masked(role) and role not in roles:
             roles.append(role)
 
-    def records(self) -> Iterator[ContractRecord]:
-        for key, entity in self._entities.items():
+    def __len__(self) -> int:
+        return len(self._entities)
+
+    def records(self, limit: int | None = None) -> Iterator[ContractRecord]:
+        """Each officer with their relation to the company, the first `limit` of them if given."""
+        for key, entity in islice(self._entities.items(), limit):
             yield entity
             attributes: dict[str, JsonValue]
             match self._roles[key]:
