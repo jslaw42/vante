@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 from cli_support import runner
 from fake_provider import FakeEndpoint, Reply
+from fake_terminal import Script, type_while_drawing
 from provider_support import (
     HOME,
     OTHER,
@@ -256,11 +257,13 @@ async def test_approving_a_provider_in_a_session_is_remembered_for_the_project(
 
 
 async def test_keys_typed_before_the_provider_question_shows_cannot_approve_it(
-    project: Path, endpoint: FakeEndpoint
+    project: Path, endpoint: FakeEndpoint, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     override_lead(project, "other:big")
+    pipe = Script()
+    type_while_drawing(monkeypatch, pipe, "Approve other for this project?", "y\n")
 
-    out = await session(project, "What do we have?\n", "n", typeahead="y\n")
+    out = await session(project, "What do we have?\n", "n", pipe=pipe)
 
     assert questions(out) == 1
     assert endpoint.requests == []

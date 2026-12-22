@@ -55,20 +55,15 @@ async def session(
     *,
     quit_after_lead: bool = False,
     after_reply: str | None = None,
-    typeahead: str = "",
+    pipe: Script | None = None,
 ) -> str:
     """Run a session that types `lines`, answers the first provider question with `answer` and
     then types `after` (or quits once a lead finishes, or once `after_reply` is shown); returns
-    the console output."""
+    the console output. Pass `pipe` to type at other moments too."""
     buf = io.StringIO()
     console = Console(file=buf, width=200, no_color=True)
-    pipe = Script()
-    output = Answer(
-        pipe.send_text,
-        f"{answer}\n{after if after_reply is None else ''}",
-        "[y/N]",
-        before=lambda: pipe.send_text(typeahead),
-    )
+    pipe = pipe or Script()
+    output = Answer(pipe.send_text, f"{answer}\n{after if after_reply is None else ''}", "[y/N]")
     pipe.send_text(lines)
 
     async def quit_after_reply(reply: str) -> None:

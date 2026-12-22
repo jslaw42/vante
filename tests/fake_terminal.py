@@ -5,6 +5,7 @@ import io
 from collections.abc import Awaitable, Callable
 from typing import override
 
+import pytest
 from rich.console import Console
 from rich.text import Text
 from textual import events
@@ -132,9 +133,37 @@ def capture_console() -> tuple[Console, io.StringIO]:
     return Console(file=buf, width=120, no_color=True), buf
 
 
+def type_while_drawing(
+    monkeypatch: pytest.MonkeyPatch, pipe: Script, question: str, keys: str
+) -> None:
+    """Type `keys` once the session asks a question containing `question`, before it is painted.
+
+    The driver only polls the screen, so keys it sends on seeing the question can come after the
+    paint on a busy computer, and then they are an answer.
+    """
+    ask = SessionApp.ask
+
+    async def ask_with_keys(
+        app: SessionApp, asked: str, *, default: bool, drop_typeahead: bool = False
+    ) -> bool:
+        if question in asked:
+            after_refresh = app.call_after_refresh
+
+            def type_then_refresh(callback: Callable[[], None]) -> bool:
+                # ask() has set the question but not painted it.
+                monkeypatch.setattr(app, "call_after_refresh", after_refresh)
+                pipe.send_text(keys)
+                return after_refresh(callback)
+
+            monkeypatch.setattr(app, "call_after_refresh", type_then_refresh)
+        return await ask(app, asked, default=default, drop_typeahead=drop_typeahead)
+
+    monkeypatch.setattr(SessionApp, "ask", ask_with_keys)
+
+
 class Answer(PanelOutput):
-    """Send `answer` on the event loop once `question` has been rendered. `before` runs while the
-    question is still being drawn."""
+    """Send `answer` on the event loop once `question` has been rendered. `before` runs first, but
+    maybe after the paint: to type before it, use `type_while_drawing`."""
 
     def __init__(
         self,

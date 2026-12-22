@@ -2,6 +2,7 @@
 
 import asyncio
 import time
+from collections.abc import Callable
 from functools import partial
 from types import SimpleNamespace
 
@@ -958,6 +959,26 @@ async def test_disclosures_are_visible_beside_many_jobs() -> None:
         assert not app.query_one("#unseen").display
         await pilot.press("n", "enter")
         assert not await question
+
+
+async def test_an_answer_typed_right_after_the_paint_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = panel()
+    async with app.run_test(), asyncio.timeout(4):
+        after_refresh = app.call_after_refresh
+
+        def refresh_then_type(callback: Callable[[], None]) -> bool:
+            def painted() -> None:
+                # The keys come before ask() runs again.
+                callback()
+                app.post_message(events.Key("y", "y"))
+                app.post_message(events.Key("enter", "\r"))
+
+            return after_refresh(painted)
+
+        monkeypatch.setattr(app, "call_after_refresh", refresh_then_type)
+        assert await app.ask("Approve?", default=False, drop_typeahead=True)
 
 
 async def test_claim_notice_uses_current_width() -> None:

@@ -2,7 +2,7 @@
 
 import asyncio
 import io
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, override
@@ -19,7 +19,7 @@ from fake_registry import (
     active_subfinder_registry,
     fixture_registry,
 )
-from fake_terminal import PanelOutput, PullAnswer, Script, capture_console
+from fake_terminal import PanelOutput, PullAnswer, Script, capture_console, type_while_drawing
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 from rich.console import Console
@@ -31,7 +31,6 @@ from vante.agents import LeadDispatcher
 from vante.config import ModelRole
 from vante.container_runner import Completed
 from vante.error_log import error_log_path, install_error_log
-from vante.panel import SessionApp
 from vante.progress import JobProgress, job_detail, track_step
 from vante.project import (
     INVESTIGATIONS_DIR,
@@ -1899,25 +1898,7 @@ async def test_extra_enter_after_quit_confirmation_cannot_consent_to_pull(
 
     output = QuitThenPull(pipe.send_text, "n")
     if during_render:
-        ask = SessionApp.ask
-
-        async def ask_with_enter_during_render(
-            app: SessionApp, question: str, *, default: bool, drop_typeahead: bool = False
-        ) -> bool:
-            if "isn't pulled" in question:
-                after_refresh = app.call_after_refresh
-
-                def enter_then_refresh(callback: Callable[[], None]) -> bool:
-                    # ask() has set the question but not painted it: press Enter now, before the
-                    # refresh, rather than whenever the driver next polls the screen.
-                    monkeypatch.setattr(app, "call_after_refresh", after_refresh)
-                    pipe.send_text("\n")
-                    return after_refresh(callback)
-
-                monkeypatch.setattr(app, "call_after_refresh", enter_then_refresh)
-            return await ask(app, question, default=default, drop_typeahead=drop_typeahead)
-
-        monkeypatch.setattr(SessionApp, "ask", ask_with_enter_during_render)
+        type_while_drawing(monkeypatch, pipe, "isn't pulled", "\n")
 
     async def start(session: Any, text: str) -> None:
         await session.dispatch_command("/approve l1")
