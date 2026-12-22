@@ -215,6 +215,7 @@ async def test_direct_and_ultimate_parents_each_own_the_match(tmp_path: Path) ->
         ("RA000222", "HRB 11984", None),  # Bremen
         ("RA000190", "FDS112346", None),  # a fund's number at the French markets authority
         ("RA000372", "HRB 571201", None),  # the company register names no court
+        ("RA999999", "HRB 571201", None),  # an authority vante knows no court for
         ("RA000304", "see register", None),
         ("RA000189", "not a SIREN", None),
     ],

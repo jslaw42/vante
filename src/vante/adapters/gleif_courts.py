@@ -3,7 +3,12 @@
 GLEIF's Registration Authorities List has one entry per court that keeps, or once kept, a
 commercial register. `de-register` identifiers name a court by its code in the German
 justice system's court list (XJustiz `GDS.Gerichte`). The table joins GLEIF's list as of
-December 2026 with version 3.7 of the court list, by the court's name.
+December 2026 with version 3.7 of the court list, by the court's name. Where the lists write a
+name differently, as in "Berlin-Charlottenburg" and "Charlottenburg", the court was matched by
+hand and checked against its state.
+
+Add a court only when its match is certain. One that isn't listed gets no `de-register`
+identifier, because a wrong code would merge two companies.
 """
 
 COURT_CODES: dict[str, str] = {
