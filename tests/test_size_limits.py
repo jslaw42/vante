@@ -109,6 +109,18 @@ def test_noqa_does_not_lift_a_limit(project: Project) -> None:
     assert project.run()[0] == 1
 
 
+def test_per_file_ignores_do_not_lift_a_limit(project: Project) -> None:
+    ignores = '[tool.ruff.lint.per-file-ignores]\n"a.py" = ["PLR"]\n'
+    project.write("pyproject.toml", PYPROJECT + ignores)
+    project.write("a.py", wide(3))
+    assert project.run()[0] == 1
+
+
+def test_a_name_on_the_line_after_def_is_found(project: Project) -> None:
+    project.write("a.py", "def \\\n    f(a, b, c):\n    pass\n")
+    assert "a.py::f: 3 arguments, limit 2" in project.run()[1]
+
+
 def test_a_listed_violation_passes_only_for_its_own_function(project: Project) -> None:
     project.write("a.py", "class A:\n    def f(self, a, b, c):\n        pass\n")
     project.exceptions.write_text("a.py::A.f arguments 3\n")

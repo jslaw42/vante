@@ -22,11 +22,12 @@ from pathlib import Path
 from typing import NamedTuple
 
 EXCEPTIONS = Path(".github/size-exceptions.txt")
+SHRINK = "uv run python .github/scripts/size_limits.py --shrink"
 
-HEADER = """\
+HEADER = f"""\
 # Code over the size and complexity limits, with its recorded size. This list only shrinks:
 # split the code instead of adding or raising an entry.
-# After shrinking code: uv run python .github/scripts/size_limits.py --shrink
+# After shrinking code: {SHRINK}
 """
 
 RULES = {
@@ -64,8 +65,8 @@ def _ruff(root: Path, *args: str) -> str:
     return result.stdout
 
 
-def _function_names(path: Path) -> dict[int, str]:
-    """Return the qualified name of each function in `path` by the line of its `def`."""
+def _qualified_names(path: Path) -> dict[int, str]:
+    """Return the qualified name of each function and class in `path` by its first line."""
     names: dict[int, str] = {}
 
     def visit(node: ast.AST, prefix: str) -> None:
@@ -84,7 +85,9 @@ def _oversized_functions(root: Path) -> dict[Subject, Excess]:
     found: dict[Subject, Excess] = {}
     names: dict[str, dict[int, str]] = {}
     select = f"--select={','.join(RULES)}"
-    report = _ruff(root, select, "--ignore-noqa", "--exit-zero", "--output-format=json")
+    # The exception list is the only way around a limit, not `noqa` or `per-file-ignores`.
+    no_ignores = ("--ignore-noqa", "--config=lint.per-file-ignores={}")
+    report = _ruff(root, select, *no_ignores, "--exit-zero", "--output-format=json")
     for diagnostic in json.loads(report):
         path = Path(diagnostic["filename"]).relative_to(root).as_posix()
         if diagnostic["code"] not in RULES:
@@ -94,8 +97,10 @@ def _oversized_functions(root: Path) -> dict[Subject, Excess]:
             sys.exit(f"can't read ruff's message: {diagnostic['message']}")
         excess = Excess(int(counts[1]), int(counts[2]))
         if path not in names:
-            names[path] = _function_names(root / path)
-        function = names[path][diagnostic["location"]["row"]]
+            names[path] = _qualified_names(root / path)
+        # Ruff points at the name, which a line continuation can put below the `def`.
+        row = max(line for line in names[path] if line <= diagnostic["location"]["row"])
+        function = names[path][row]
         subject = Subject(path, function, RULES[diagnostic["code"]])
         # Functions that share a name, such as a property and its setter, share an entry.
         found[subject] = max(excess, found.get(subject, excess))
@@ -134,8 +139,8 @@ def _read_exceptions(path: Path) -> dict[Subject, int]:
 def _write_exceptions(path: Path, recorded: dict[Subject, int]) -> None:
     """Write one sorted entry per line, with a blank line between files.
 
-    Git conflicts on changes to neighbouring lines, so the blank line lets two branches
-    change the entries of different files.
+    Git conflicts on changes to neighbouring lines. The blank line lets two branches lower
+    entries of neighbouring files, or one of them remove entries, without a conflict.
     """
     text = HEADER
     previous = None
@@ -156,8 +161,7 @@ def _problems(current: dict[Subject, Excess], recorded: dict[Subject, int]) -> l
         elif size > recorded[subject]:
             found.append(f"{measured}, recorded {recorded[subject]}; it may only shrink")
     found += [
-        f"{subject.place}: exception for {subject.metric} is no longer needed; "
-        "run `uv run python .github/scripts/size_limits.py --shrink`"
+        f"{subject.place}: exception for {subject.metric} is no longer needed; run `{SHRINK}`"
         for subject in sorted(recorded.keys() - current.keys())
     ]
     return found

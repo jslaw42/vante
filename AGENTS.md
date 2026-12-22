@@ -5,7 +5,7 @@ An OSINT agent harness: a Python CLI in `src/vante/` and adapter container image
 ## Done means green
 
 ```sh
-uv run pre-commit run --all-files   # lockfile, ruff (fixes in place), ty, workflow linters
+uv run pre-commit run --all-files   # lockfile, ruff (fixes in place), size limits, ty, workflow linters
 uv run pytest
 ```
 
