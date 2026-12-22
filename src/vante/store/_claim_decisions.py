@@ -4,7 +4,6 @@ import sqlite3
 
 from pydantic import JsonValue
 
-from vante.redaction import Redactor
 from vante.schema import Entity, IdKind, RelationType, VanteId, is_allowed_relation
 from vante.store import _audit, _claims, _entities, _evidence, _merging, _relations, _values
 from vante.store.artifacts import ArtifactDirectory
@@ -44,13 +43,14 @@ def confirm_claim(
     conn: sqlite3.Connection,
     artifacts: ArtifactDirectory,
     claim_id: VanteId,
+    asserts: Entity | Relation,
     investigation: str,
     note: str | None,
-    redactor: Redactor,
     merge: MergePreview | None = None,
 ) -> Claim:
     """Make a proposed claim a fact, resting on its evidence plus the analyst's confirmation.
 
+    `asserts` is the claim's assertion as the fact is to be written, so redacted anew.
     A same_as claim merges only against `merge`, the preview the analyst approved, and
     only while it still matches the store.
     """
@@ -60,7 +60,7 @@ def confirm_claim(
     if note is not None and note.strip():
         description += f": {note}"
     confirmation = _evidence.record_evidence(
-        conn, artifacts, AnalystInput(investigation, description), redactor
+        conn, artifacts, AnalystInput(investigation, description)
     )
     evidence = [*claim.evidence, confirmation]
     # Evidence links are unique. Preserve which citations already supported the
@@ -76,11 +76,8 @@ def confirm_claim(
                     identifiers[str(entity.id)] = list(entity.identifiers)
         provenance["identifiers"] = identifiers
     fact: dict[str, int] = {}
-    asserts = claim.asserts
     if isinstance(asserts, Entity):
-        fact["entity_id"] = _entities.upsert_entity(
-            conn, asserts, evidence, redactor, prior=prior
-        ).id.number
+        fact["entity_id"] = _entities.upsert_entity(conn, asserts, evidence, prior=prior).id.number
     else:
         source = _confirmed_endpoint(conn, asserts.source)
         target = _confirmed_endpoint(conn, asserts.target)
@@ -88,7 +85,7 @@ def confirm_claim(
             fact["entity_id"] = _merging.merge(conn, source, target, evidence)
         else:
             relation = Relation(asserts.type, source, target, asserts.attributes)
-            stored = _relations.upsert_relation(conn, relation, evidence, redactor, prior=prior)
+            stored = _relations.upsert_relation(conn, relation, evidence, prior=prior)
             fact["relation_id"] = _relations.relation_number(conn, stored)
     conn.execute(
         """
@@ -197,7 +194,6 @@ def reject_claim(
     claim_id: VanteId,
     investigation: str,
     reason: str | None,
-    redactor: Redactor,
 ) -> Claim:
     """Mark a proposed claim rejected and audit it. Its evidence and dependents stay as they are."""
     claim = _proposed_claim(conn, claim_id)
@@ -208,7 +204,7 @@ def reject_claim(
     )
     details: dict[str, JsonValue] = {"origin": claim.originating_investigation}
     if reason is not None and reason.strip():
-        details["reason"] = redactor.redact_text(reason.strip())
+        details["reason"] = reason.strip()
     _audit.insert_audit(
         conn, acting, actor=Actor.ANALYST, action=CLAIM_REJECTED, subject=claim.id, details=details
     )

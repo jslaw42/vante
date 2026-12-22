@@ -5,7 +5,6 @@ from collections.abc import Collection, Sequence
 
 from pydantic import JsonValue
 
-from vante.redaction import Redactor
 from vante.schema import IdKind, RelationType, VanteId, is_allowed_relation
 from vante.store import _entities, _evidence, _values
 from vante.store.models import (
@@ -145,7 +144,6 @@ def upsert_relation(
     conn: sqlite3.Connection,
     relation: Relation,
     evidence: Sequence[VanteId],
-    redactor: Redactor,
     *,
     prior: set[VanteId] | None = None,
 ) -> StoredRelation:
@@ -164,9 +162,8 @@ def upsert_relation(
             f"{relation.type} is not allowed from {source.type} {source.id} "
             f"to {target.type} {target.id}"
         )
-    attributes = redactor.redact_attributes(relation.attributes)
     relation_number = _upsert_relation_row(
-        conn, relation.type, source.id.number, target.id.number, attributes
+        conn, relation.type, source.id.number, target.id.number, relation.attributes
     )
     if prior is not None:
         prior.update(read_relation(conn, relation_number).evidence)
