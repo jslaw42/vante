@@ -1,9 +1,9 @@
 """The M6 walking skeleton (#269): the new sources, followed from a seed to the graph, offline.
 
 Each test exercises one exit criterion of docs/m6.md through vante's own adapters, ingest and
-store, and all but the person search through a session with the specialists vante ships and
-scripted model replies. An `httpx2.MockTransport` stands in for every source; pytest-socket
-blocks the network. Every person, company, breach and address here is invented.
+store, in a session with the specialists vante ships and scripted model replies. An
+`httpx2.MockTransport` stands in for every source; pytest-socket blocks the network. Every
+person, company, breach and address here is invented.
 """
 
 import json
@@ -14,14 +14,13 @@ from typing import Any
 
 import httpx2
 import pytest
-from fake_companies_house import officer_register
+from fake_companies_house import company_register, officer_register
 from fake_llm import FAKE_LEAD, graph_result, models
 from skeleton_support import (
     LeadModel,
     SpecialistModel,
     World,
     call,
-    entity_id,
     finish,
     leads,
     only,
@@ -32,7 +31,6 @@ from skeleton_support import (
 )
 
 from vante.project import init_project, new_investigation
-from vante.runner import run_adapter
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.store import Actor, AdapterRun, ClaimStatus, LeadState, Relation, Snapshot, Store
 
@@ -154,34 +152,11 @@ def french_register(
     return answer
 
 
-UK_COMPANY: dict[str, Any] = {
-    "/search/companies": {"items": [{"company_number": "07654321"}], "total_results": 1},
-    "/company/07654321": {
-        "company_number": "07654321",
-        "company_name": "THIRD SAMPLE LTD",
-        "company_status": "active",
-        "type": "ltd",
-    },
-    "/company/07654321/officers": {
-        "start_index": 0,
-        "total_results": 1,
-        "items": [
-            {
-                "name": "SAMPLE, Robin",
-                "officer_role": "director",
-                "appointed_on": "2020-05-05",
-                "links": {"officer": {"appointments": "/officers/Rob2/appointments"}},
-            }
-        ],
-    },
-}
-"""A company whose director is one of the officers `officer_register` knows."""
-
-
 def uk_register(request: httpx2.Request) -> httpx2.Response:
-    """Companies House: `UK_COMPANY` for any company name, the recorded officers for any person."""
-    if request.url.path in UK_COMPANY:
-        return httpx2.Response(200, json=UK_COMPANY[request.url.path])
+    """Companies House: Example Limited for any company name, the recorded officers for any
+    person's."""
+    if request.url.path == "/search/companies" or request.url.path.startswith("/company/"):
+        return company_register(request)
     return officer_register(request)
 
 
@@ -339,19 +314,21 @@ async def test_an_email_seed_yields_its_breach_and_accounts_as_facts_and_its_own
 # Exit criterion 4
 
 
-async def test_officers_an_org_profiler_lead_finds_propose_no_person_search(
+async def test_only_a_seeded_officer_proposes_a_person_search_and_its_results_propose_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exit criterion 4, its first half: only a seeded officer may propose a person search."""
-    world = World.shipped(
-        tmp_path, by_host({COMPANIES_HOUSE: uk_register, RECHERCHE: french_register((EXEMPLE,))})
+    """Exit criterion 4."""
+    namesake = french_company(
+        "111111118", "AUTRE SAS", french_officer("LEE", "SMITH", "1960-12", "Gérant")
     )
+    french = french_register((EXEMPLE,), (namesake,), people_total=1)
+    world = World.shipped(tmp_path, by_host({COMPANIES_HOUSE: uk_register, RECHERCHE: french}))
     project = await init_project(tmp_path / "case")
     (project / "vante.toml").write_text('auto_approve = "passive"\n')
     created = await new_investigation(
         project,
         "acme",
-        ["organization:Third Sample"],
+        ["organization:Example"],
         blackboard=lambda: world.blackboard(project),
     )
     profiler = only(list(created.proposals), "org-profiler")
@@ -366,6 +343,13 @@ async def test_officers_an_org_profiler_lead_finds_propose_no_person_search(
             ],
             [finish("Nothing to add.")],
         ],
+        person_profiler=[
+            [
+                run_on("companies-house", "person"),
+                run_on("recherche-entreprises", "person"),
+                finish(),
+            ]
+        ],
     )
     models(monkeypatch, specialists, LeadModel(script=[]))
 
@@ -374,7 +358,7 @@ async def test_officers_an_org_profiler_lead_finds_propose_no_person_search(
 
     known = await snapshot(project)
     people = {e.id: e.value for e in known.entities if e.type is EntityType.PERSON}
-    assert sorted(people.values()) == ["SAMPLE, Robin", "ZOÉ ANNE MARTIN-EXEMPLE"]
+    assert sorted(people.values()) == ["SMITH, Lee", "ZOÉ ANNE MARTIN-EXEMPLE"]
     officers = {r.source for r in known.relations if r.type is RelationType.OFFICER_OF}
     assert set(people) <= officers
     found = await leads(project)
@@ -385,6 +369,20 @@ async def test_officers_an_org_profiler_lead_finds_propose_no_person_search(
     assert set(second.subjects) == organizations - set(first.subjects)
     for lead in found:
         assert (lead.specialist, lead.state) == ("org-profiler", LeadState.DONE)
+
+    # Seeding one of the officers proposes one person search, which the policy starts.
+    [officer] = [vante_id for vante_id, name in people.items() if name == "SMITH, Lee"]
+    await session(project, "acme", world, f"/seed {officer}\n", finished=1)
+
+    *earlier, search = await leads(project)
+    assert earlier == found
+    assert (search.specialist, search.subjects) == ("person-profiler", (officer,))
+    assert (search.proposed_by, search.state) == (Actor.BLACKBOARD, LeadState.DONE)
+    assert search.rationale == "1 Person from new seeds"
+    # It found strangers and their companies in both registers, and nothing was proposed for them.
+    after = await snapshot(project)
+    strangers = {e.value for e in after.entities} - {e.value for e in known.entities}
+    assert {"Robin SAMPLE", "THIRD SAMPLE LTD", "LEE SMITH", "AUTRE SAS"} <= strangers
     assert specialists.unused() == {}
 
 
@@ -393,9 +391,9 @@ async def test_officers_an_org_profiler_lead_finds_propose_no_person_search(
 
 
 async def test_people_with_one_name_stay_apart_from_each_other_and_from_the_subject(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exit criterion 5, at the level of adapter runs, across both registers."""
+    """Exit criterion 5, across both registers."""
     world = World.shipped(
         tmp_path,
         by_host(
@@ -406,20 +404,28 @@ async def test_people_with_one_name_stay_apart_from_each_other_and_from_the_subj
         ),
     )
     project = await init_project(tmp_path / "case")
-    await new_investigation(project, "acme", ["person:Robin Sample"])
-    subject = await entity_id(project, EntityType.PERSON, "Robin Sample")
+    created = await new_investigation(
+        project,
+        "acme",
+        ["person:Robin Sample"],
+        blackboard=lambda: world.blackboard(project),
+    )
+    profiler = only(list(created.proposals), "person-profiler")
+    [subject] = profiler.subjects
     [before] = (await snapshot(project)).entities
+    specialists = SpecialistModel.of(
+        world.specialists,
+        person_profiler=[
+            [
+                run_on("companies-house", "person"),
+                run_on("recherche-entreprises", "person"),
+                finish(),
+            ]
+        ],
+    )
+    models(monkeypatch, specialists, LeadModel(script=[]))
 
-    for adapter in ("companies-house", "recherche-entreprises"):
-        await run_adapter(
-            project,
-            adapter,
-            subject,
-            "acme",
-            registry=world.registry,
-            containers=world.containers,
-            transport=world.transport,
-        )
+    await session(project, "acme", world, f"/approve {profiler.id}\n", finished=1)
 
     async with await Store.open(project) as store:
         known = await store.snapshot()
@@ -444,9 +450,10 @@ async def test_people_with_one_name_stay_apart_from_each_other_and_from_the_subj
         ("fr-officer:123456782:robin sample:1990-01", "1990-01"): ["EXEMPLE SAS"],
         ("fr-officer:111111118:robin sample:1960-12", "1960-12"): ["AUTRE SAS"],
     }
-    # Nothing links a match to the subject, and each register's total is reported.
+    # Nothing links a match to the subject.
     assert subject not in {end for r in known.relations for end in (r.source, r.target)}
     assert claims == []
+    # Each register's total is on its run, and the specialist is told it.
     assert [
         (run.adapter, [(o.subject, o.status, o.total) for o in run.outcomes])
         for run in runs_in(known).values()
@@ -454,6 +461,10 @@ async def test_people_with_one_name_stay_apart_from_each_other_and_from_the_subj
         ("companies-house", [(subject, "incomplete", 137)]),
         ("recherche-entreprises", [(subject, "incomplete", 40)]),
     ]
+    told = [graph_result(answer)["source_totals"] for answer in tool_answers(specialists)]
+    assert told == [{str(subject): 137}, {str(subject): 40}]
+    assert (await leads(project))[0].state is LeadState.DONE
+    assert specialists.unused() == {}
 
 
 # ---------------------------------------------------------------------------------------------
