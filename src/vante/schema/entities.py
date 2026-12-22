@@ -257,7 +257,7 @@ def normalize_phone(value: str) -> str:
 
     Spaces, hyphens, dots and parentheses are stripped; anything else is
     rejected, including numbers without a `+` country code, the `00` dialling
-    prefix and extensions. M1 does no region inference, so a national number is
+    prefix and extensions. vante does no region inference, so a national number is
     invalid rather than guessed into a country.
     """
     text = _PHONE_SEPARATORS.sub("", value)

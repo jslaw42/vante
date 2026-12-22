@@ -1,4 +1,4 @@
-"""The native gravatar adapter: the Gravatar profile of an email address (M6, Emails and IPs).
+"""The native gravatar adapter: the Gravatar profile of an email address.
 
 Gravatar's API answers without a key, with fewer profile fields and at most 4 verified accounts.
 Its rate-limit headers allow 100 such requests an hour. The adapter sets no pace for that: an

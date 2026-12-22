@@ -681,7 +681,7 @@ async def test_entity_shows_details_relations_and_evidence(tmp_path: Path) -> No
     assert "not an entity ID" in out
 
 
-async def test_status_help_unknown_suggestions_and_future_milestone_commands(
+async def test_status_help_unknown_suggestions_and_planned_commands(
     tmp_path: Path,
 ) -> None:
     project = await setup_project(tmp_path, purpose="Check status and help")
@@ -704,7 +704,7 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
     assert "/approve" in out
     assert "Did you mean '/approve'" in out
     assert "Unknown command '/zzz'" in out
-    # Milestone notices
+    # Planned commands say so; implemented ones don't.
     assert "/seed <type:value|entity-id>" in out
     assert "/seed is not implemented yet" not in out
     assert "M7" in out
@@ -715,7 +715,7 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
         assert any(cmd in line and milestone in line for line in out.splitlines()), (
             f"expected {cmd} to mention {milestone} in:\n{out}"
         )
-    # Claim decisions arrived in M4, so they are commands, not placeholders.
+    # Claim decisions are commands, not placeholders.
     assert "/confirm is not implemented yet" not in out
     assert "/reject is not implemented yet" not in out
     assert "/confirm <claim-id>" in out

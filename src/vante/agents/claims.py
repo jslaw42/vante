@@ -1,4 +1,4 @@
-"""Claim proposal tools for chat and specialist leads (M4, ADR-0003).
+"""Claim proposal tools for chat and specialist leads (ADR-0003).
 
 During an ordinary chat turn the lead agent can propose entities and relations it reads in the
 analyst's message or infers from existing evidence, in the same turn and without a separate

@@ -1,9 +1,8 @@
-"""The M6 walking skeleton (#269): the new sources, followed from a seed to the graph, offline.
+"""What sources say about people, addresses and companies, from a seed to the graph, offline.
 
-Each test exercises one exit criterion of docs/m6.md through vante's own adapters, ingest and
-store, in a session with the specialists vante ships and scripted model replies. An
-`httpx2.MockTransport` stands in for every source; pytest-socket blocks the network. Every
-person, company, breach and address here is invented.
+Each test goes through vante's own adapters, ingest and store, in a session with the specialists
+vante ships and scripted model replies. An `httpx2.MockTransport` stands in for every source;
+pytest-socket blocks the network. Every person, company, breach and address here is invented.
 """
 
 import json
@@ -14,9 +13,7 @@ from typing import Any
 
 import httpx2
 import pytest
-from fake_companies_house import both_registers
-from fake_llm import FAKE_LEAD, graph_result, models
-from skeleton_support import (
+from end_to_end_support import (
     LeadModel,
     SpecialistModel,
     World,
@@ -29,6 +26,8 @@ from skeleton_support import (
     tool_answers,
     turn,
 )
+from fake_companies_house import both_registers
+from fake_llm import FAKE_LEAD, graph_result, models
 
 from vante.project import init_project, new_investigation
 from vante.schema import Entity, EntityType, RelationType, VanteId
@@ -168,7 +167,7 @@ def uk_register(name: str, *more: str) -> Source:
 
 
 # ---------------------------------------------------------------------------------------------
-# Exit criterion 2
+# Two runs of Shodan
 
 IP = "2d00:db8::1"
 """Shodan is only asked about public addresses, and IANA hasn't allocated this one to anybody."""
@@ -182,7 +181,6 @@ def host(**found: list[Any]) -> dict[str, Any]:
 async def test_a_second_shodan_run_shows_the_newer_ports_and_keeps_both_answers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exit criterion 2."""
     older = host(ports=[22, 80], tags=["vpn"], hostnames=["stranger.example"])
     newer = host(ports=[80, 443])
     answers = [older, newer]
@@ -245,7 +243,7 @@ async def test_a_second_shodan_run_shows_the_newer_ports_and_keeps_both_answers(
 
 
 # ---------------------------------------------------------------------------------------------
-# Exit criterion 3
+# Breaches and accounts of an email address
 
 EMAIL = "ada@widgets.example"
 """The address whose hash `fixtures/gravatar/profile.json` is for."""
@@ -272,7 +270,6 @@ def profile(request: httpx2.Request) -> httpx2.Response:
 async def test_an_email_seed_yields_its_breach_and_accounts_as_facts_and_its_owner_as_claims(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exit criterion 3."""
     world = World.shipped(tmp_path, by_host({XPOSEDORNOT: breaches, GRAVATAR: profile}))
     project = await init_project(tmp_path / "case")
     created = await new_investigation(
@@ -325,13 +322,12 @@ async def test_an_email_seed_yields_its_breach_and_accounts_as_facts_and_its_own
 
 
 # ---------------------------------------------------------------------------------------------
-# Exit criterion 4
+# Searches for an officer
 
 
 async def test_only_a_seeded_officer_proposes_a_person_search_and_its_results_propose_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exit criterion 4."""
     namesake = french_company(
         "111111118", "AUTRE SAS", french_officer("LEE", "SMITH", "1960-12", "Gérant")
     )
@@ -403,13 +399,13 @@ async def test_only_a_seeded_officer_proposes_a_person_search_and_its_results_pr
 
 
 # ---------------------------------------------------------------------------------------------
-# Exit criterion 5
+# People with one name
 
 
 async def test_people_with_one_name_stay_apart_from_each_other_and_from_the_subject(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exit criterion 5, across both registers."""
+    """Across both registers."""
     world = World.shipped(
         tmp_path,
         by_host(
@@ -486,13 +482,12 @@ async def test_people_with_one_name_stay_apart_from_each_other_and_from_the_subj
 
 
 # ---------------------------------------------------------------------------------------------
-# Exit criterion 6
+# The French register, run again
 
 
 async def test_a_french_rerun_adds_no_copies_and_an_opted_out_officer_is_absent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exit criterion 6."""
     world = World.shipped(tmp_path, by_host({RECHERCHE: french_register({"Exemple": [EXEMPLE]})}))
     project = await init_project(tmp_path / "case")
     created = await new_investigation(

@@ -243,7 +243,7 @@ def test_phone_key_is_e164(value: str, key: str) -> None:
     [
         "",
         "+",
-        "4155550123",  # no country code: M1 infers no region
+        "4155550123",  # no country code: vante infers no region
         "(415) 555-0123",
         "00 49 30 12345678",
         "+0 30 12345678",

@@ -1,4 +1,4 @@
-"""The native recherche-entreprises adapter: French companies by name or officer (M6, Registries).
+"""The native recherche-entreprises adapter: French companies by name or officer.
 
 The French government's company search needs no key and allows 7 requests a second from one IP
 address.

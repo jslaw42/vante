@@ -1,4 +1,4 @@
-"""Deciding project claims (M4): each decision commits with its audit entry, once."""
+"""Deciding project claims: each decision commits with its audit entry, once."""
 
 import sqlite3
 from collections.abc import AsyncIterator

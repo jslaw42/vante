@@ -1,4 +1,4 @@
-"""The M3 walking skeleton (#56): supervise the first lead, resume, then lose checkpoints."""
+"""Supervise the first lead, resume the session, then lose its checkpoints."""
 
 import asyncio
 import io
@@ -199,7 +199,7 @@ def supervised_loop(
     return document
 
 
-def test_m3_walking_skeleton(
+def test_a_session_without_its_checkpoints_starts_from_the_brief_and_keeps_the_knowledge(
     supervised_loop: dict[str, Any], agent: ScriptedChatModel, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     document = supervised_loop

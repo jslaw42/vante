@@ -1,9 +1,9 @@
 """HTTP for native adapters: bounded retries on rate limits and server errors.
 
 Every native adapter that calls an HTTP API sends its requests through one `SourceClient` per
-run, so they all back off the same way (M5, "Rate limits"). A 429 or 5xx answer is retried
-after each wait in `RetryPolicy.waits`, or after the time a `Retry-After` header asks for
-instead. When the retries run out, or `Retry-After` asks for longer than
+run, so they all back off the same way. A 429 or 5xx answer is retried after each wait in
+`RetryPolicy.waits`, or after the time a `Retry-After` header asks for instead. When the
+retries run out, or `Retry-After` asks for longer than
 `RetryPolicy.max_retry_after`, `send` gives up with a `SourceError`. A persistent 429 is a
 `RateLimitedError`, every other give-up a plain `SourceError`; either one turns into the
 subject's outcome record:
