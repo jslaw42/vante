@@ -49,7 +49,7 @@ A split turns the module into a package with the same import path. Its `__init__
 | --- | --- |
 | Lead and claim decisions (#284) | `leads/decisions.py` for approving, dismissing and running, `claims/decisions.py` for confirming and rejecting. Each decision takes the store, writes its change and audit entry in one transaction, and returns a result. The session then starts the lead through the dispatcher. Cancelling stays in the dispatcher, which owns the running task and returns the lead to approved: it writes that change and the analyst's audit entry in one transaction, or only the entry if the lead was still queued. |
 | Session (#285) | `session/`: `_commands.py`, `_turns.py` (turn loop and queue), `_questions.py`, `_rendering.py`. `__init__` exports `run_session`; the session class only coordinates. |
-| Store (#287) | `store/`: `_investigations.py` (with seeds), `_evidence.py`, `_entities.py` (with relations), `_claims.py`, `_leads.py`, `_audit.py`, `_usage.py`, each with its reads and writes. `_values.py` holds the conversions they share, `_snapshot.py` the reads that span domains. Together they replace `_rows.py` and `_writes.py`. `store.py` keeps `Store` and the transaction; `_db.py` keeps connection and migrations. |
+| Store (#287) | `store/`: `_investigations.py` (with seeds), `_evidence.py`, `_entities.py` with `_relations.py` and `_merging.py`, `_claims.py` with `_claim_decisions.py`, `_leads.py`, `_audit.py`, `_usage.py`, each with its reads and writes. `_values.py` holds the conversions and small helpers they share, `_snapshot.py` the reads that span domains. Together they replace `_rows.py` and `_writes.py`. `store.py` keeps `Store`, `_transaction.py` the transaction, and `_reads.py` the reads both offer; `_db.py` keeps connection and migrations. |
 | CLI (#292) | `cli/`: one module per command group (`_inv.py`, `_ls.py`, `_tools.py`, `_providers.py`, `_dev.py`), plus modules for the top-level commands. `__init__` assembles them and exports `app`. No other command module imports `_dev.py`. |
 | Config (#293) | `config/`: `_sections.py` (each section with the layers that may set it), `_loading.py` (files and environment), `_providers.py`, `_paths.py`. |
 | Project (#294) | `project/`: `_layout.py` (paths, finding a project or investigation, `ProjectError`), which the others import; `_locking.py` (with recovery), `_creation.py` (projects, investigations and their config templates), `_seeds.py`. |
@@ -73,7 +73,6 @@ Today's violations are listed in `tests/import_exceptions.txt`, one sorted `impo
 
 | Exception | How it goes away |
 | --- | --- |
-| `agents.checkpoints` → `store._db` | `vante.store` exports the busy timeout (#287) |
 | `project` → `store._db` | `vante.store` exports the WAL checkpoint (#294) |
 | `export` → `adapters.base` | `redact_url` moves to `redaction` (#301) |
 | `egress` → `adapters.base` | The same move, and `refuse_unproxyable` takes the adapter's name and proxy support instead of its manifest (#306) |

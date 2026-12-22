@@ -1,7 +1,8 @@
 """The project store: vante's knowledge base and the only place SQL lives (ADR-0018)."""
 
 from vante.schema import Scope
-from vante.store._db import StoreVersionError
+from vante.store._db import BUSY_TIMEOUT_SECONDS, StoreVersionError
+from vante.store._transaction import Transaction
 from vante.store.models import (
     Actor,
     AdapterRun,
@@ -35,9 +36,10 @@ from vante.store.models import (
     UsageRecord,
     is_token_count,
 )
-from vante.store.store import Store, Transaction
+from vante.store.store import Store
 
 __all__ = [
+    "BUSY_TIMEOUT_SECONDS",
     "Actor",
     "AdapterRun",
     "AnalystInput",
