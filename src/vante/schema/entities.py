@@ -288,6 +288,7 @@ _PLATFORM_ALIASES = {
     "x.com": "twitter",
     "twitter.com": "twitter",
     "github.com": "github",
+    "patreonservice": "patreon",  # Gravatar's name for it.
 }
 
 

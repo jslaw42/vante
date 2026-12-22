@@ -278,6 +278,8 @@ def sources(request: httpx.Request) -> httpx.Response:
             assert url.path == "/api/v1/lei-records", url
             name = url.params["filter[entity.legalName]"]
             return httpx.Response(200, json={"data": [ACME_RECORD] if "Acme" in name else []})
+        case "api.gravatar.com":
+            return httpx.Response(404, json={"error": "Profile not found"})
         case "api.company-information.service.gov.uk":
             return httpx.Response(200, json=COMPANIES_HOUSE[url.path])
         case _:
@@ -913,7 +915,7 @@ class Removal:
 
 
 ALL_ADAPTERS = {
-    "email-recon": "user-scanner, email-domain, web-search",
+    "email-recon": "user-scanner, email-domain, web-search, gravatar",
     "infra-mapper": "dns, subfinder, crtsh, rdap",
     "org-profiler": "gleif, companies-house, web-search",
     "page-reader": "archive-page, fetch-page",
@@ -932,7 +934,7 @@ REMOVALS = [
         without_search_url,
         ALL_ADAPTERS
         | {
-            "email-recon": "user-scanner, email-domain",
+            "email-recon": "user-scanner, email-domain, gravatar",
             "org-profiler": "gleif, companies-house",
             "username-hunter": "maigret",
         },
@@ -943,7 +945,7 @@ REMOVALS = [
         without_image,
         ALL_ADAPTERS
         | {
-            "email-recon": f"user-scanner {NOT_PULLED}, email-domain, web-search",
+            "email-recon": f"user-scanner {NOT_PULLED}, email-domain, web-search, gravatar",
         },
         ("user-scanner", "its image isn't pulled; run `vante tools pull user-scanner`"),
     ),
@@ -951,7 +953,7 @@ REMOVALS = [
         "container runtime",
         without_runtime,
         {
-            "email-recon": "email-domain, web-search",
+            "email-recon": "email-domain, web-search, gravatar",
             "infra-mapper": "dns, crtsh, rdap",
             "org-profiler": "gleif, companies-house, web-search",
             "username-hunter": "web-search",
@@ -1019,6 +1021,7 @@ REACHED = {
     "rdap": {"data.iana.org", "rdap.verisign.com"},
     "web-search": {"search.example"},
     "gleif": {"api.gleif.org"},
+    "gravatar": {"api.gravatar.com"},
     "companies-house": {"api.company-information.service.gov.uk"},
     "email-domain": set(),  # It needs no network, so it has no egress either.
 }

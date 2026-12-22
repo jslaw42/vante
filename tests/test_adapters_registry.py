@@ -58,6 +58,7 @@ def test_the_registry_lists_native_and_container_adapters_each_with_its_kind() -
         ("dns", AdapterKind.NATIVE),
         ("email-domain", AdapterKind.NATIVE),
         ("gleif", AdapterKind.NATIVE),
+        ("gravatar", AdapterKind.NATIVE),
         ("holehe", AdapterKind.CONTAINER),
         ("maigret", AdapterKind.CONTAINER),
         ("rdap", AdapterKind.NATIVE),

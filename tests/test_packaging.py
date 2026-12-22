@@ -81,7 +81,8 @@ def test_the_installed_wheel_lists_its_container_adapters(wheel: Path, tmp_path:
         "('companies-house', 'native', True), ('crtsh', 'native', True), "
         "('dns', 'native', True), ('email-domain', 'native', True), "
         "('fetch-page', 'container', False), ('gleif', 'native', True), "
-        "('holehe', 'container', False), ('maigret', 'container', True), "
+        "('gravatar', 'native', True), ('holehe', 'container', False), "
+        "('maigret', 'container', True), "
         "('rdap', 'native', True), "
         "('subfinder', 'container', True), "
         "('user-scanner', 'container', False), ('web-search', 'native', True)]\n"
@@ -147,7 +148,10 @@ def test_the_installed_wheel_loads_its_builtin_specialists(wheel: Path, tmp_path
         check=True,
     ).stdout
 
-    assert "('email-recon', ['email'], ('user-scanner', 'email-domain', 'web-search'))" in loaded
+    assert (
+        "('email-recon', ['email'], ('user-scanner', 'email-domain', 'web-search', 'gravatar'))"
+        in loaded
+    )
     assert "('infra-mapper', ['domain', 'ip'], ('dns', 'subfinder', 'crtsh', 'rdap'))" in loaded
     assert "('page-reader', ['url'], ('archive-page', 'fetch-page'))" in loaded
     assert (
