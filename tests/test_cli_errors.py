@@ -19,17 +19,19 @@ from vante.agent_tools import AgentToolError
 from vante.agents.dispatcher import LeadDispatchError
 from vante.agents.lead import LeadAgentError
 from vante.approvals import ApprovalError, ProviderNotApproved
+from vante.claims import ClaimRefusal, ClaimRefusedError
 from vante.cli import app
 from vante.config import ConfigError
 from vante.container_runner import PullError
 from vante.egress import EgressError
 from vante.errors import VanteError
 from vante.ingest import IngestError
+from vante.leads import RunRefusedError
 from vante.llm import LlmError
 from vante.llm_transport import TransportError
 from vante.project import ProjectError
 from vante.redaction import RedactedError
-from vante.schema import InvalidIdentifierError, InvalidVanteIdError
+from vante.schema import IdKind, InvalidIdentifierError, InvalidVanteIdError, VanteId
 from vante.setup import SetupError
 from vante.specialists import SpecialistError, UnknownSpecialistError
 from vante.store import StoreError
@@ -50,6 +52,7 @@ ANALYST_ERRORS = (
     ProjectError,
     ProviderNotApproved,
     PullError,
+    RunRefusedError,
     RunnerError,
     SetupError,
     SpecialistError,
@@ -89,6 +92,7 @@ def fail_with(error: Exception, monkeypatch: pytest.MonkeyPatch) -> Result:
     "error",
     [
         *(kind("it broke") for kind in ANALYST_ERRORS),
+        ClaimRefusedError(ClaimRefusal(claim=VanteId(IdKind.CLAIM, 1), reason="it broke")),
         IngestError(3, "it broke"),
         PermissionError(errno.EACCES, "it broke", "file"),
     ],
@@ -157,7 +161,7 @@ def test_every_error_vante_defines_is_listed_here() -> None:
         found = set(kind.__subclasses__())
         return found.union(*(subclasses(child) for child in found))
 
-    assert set(VanteError.__subclasses__()) == {*ANALYST_ERRORS, IngestError}
+    assert set(VanteError.__subclasses__()) == {*ANALYST_ERRORS, ClaimRefusedError, IngestError}
     ours = {kind for kind in subclasses(Exception) if kind.__module__.startswith("vante.")}
 
     assert {kind for kind in ours if not issubclass(kind, VanteError)} == NOT_FOR_THE_ANALYST
