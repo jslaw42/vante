@@ -86,6 +86,7 @@ from vante.claim_review import (
     rejected_endpoints,
 )
 from vante.claims import (
+    ClaimRefusal,
     ClaimRefusedError,
     confirm_claim,
     preview_confirmation,
@@ -1375,7 +1376,7 @@ class Session:
                 self.store, parsed, investigation=self.investigation, merge=merge
             )
         except ClaimRefusedError as error:
-            self._show_claim_refusal(error)
+            self._show_claim_refusal(error.refusal)
             return True
         except StoreError as error:
             again = f"; run /confirm {parsed} to review it again" if merge else ""
@@ -1445,9 +1446,9 @@ class Session:
             if rejected.intersection(blocked):
                 self.echo(f"{dependent.id} is now {blocked_reason(blocked)}.", style="yellow")
 
-    def _show_claim_refusal(self, error: ClaimRefusedError) -> None:
-        hint = " Use /claims to list proposed claims." if error.unknown else ""
-        self.echo(f"{error}{hint}", style="red")
+    def _show_claim_refusal(self, refusal: ClaimRefusal) -> None:
+        hint = " Use /claims to list proposed claims." if refusal.unknown else ""
+        self.echo(f"{refusal.reason}{hint}", style="red")
 
     async def _claims(self) -> dict[VanteId, Claim]:
         return {claim.id: claim for claim in await self.store.claims()}

@@ -99,7 +99,10 @@ async def test_a_claim_that_cant_be_confirmed_is_refused_without_writing(store: 
             with pytest.raises(ClaimRefusedError) as refused:
                 await attempt
             assert str(refused.value).startswith(message)
-            assert (refused.value.claim, refused.value.unknown) == (claim_id, unknown)
+            assert (refused.value.refusal.claim, refused.value.refusal.unknown) == (
+                claim_id,
+                unknown,
+            )
     assert await store.audit_log() == before
     assert (await store.get_claim(C3)).status is ClaimStatus.PROPOSED
 

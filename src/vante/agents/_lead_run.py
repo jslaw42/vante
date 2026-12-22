@@ -1,4 +1,4 @@
-"""The lifecycle of one lead: what the lead dispatcher reads and writes around its job."""
+"""The lifecycle of one lead: its state changes around the job, and why a job can't start."""
 
 from vante.schema import VanteId
 from vante.specialists import SpecialistCapabilities

@@ -146,8 +146,8 @@ class LeadDispatcher:
         # The jobs with their steps, for the session's agent tabs and /jobs.
         self.progress = JobProgress()
         self._tasks: dict[VanteId, asyncio.Task[FinishedLead]] = {}
-        # Leads the analyst is cancelling whose audit entry isn't written yet.
-        self._analyst_cancels: set[VanteId] = set()
+        # Leads the analyst is cancelling, until the entry for it is written.
+        self._unaudited_cancels: set[VanteId] = set()
 
     def active_leads(self) -> tuple[VanteId, ...]:
         """IDs of leads currently tracked by this dispatcher (queued or running)."""
@@ -224,11 +224,11 @@ class LeadDispatcher:
         queued never left `approved` and gets only the entry. Returns `False`, without an
         entry, if there was nothing to cancel or the lead ended first.
         """
-        self._analyst_cancels.add(lead_id)
+        self._unaudited_cancels.add(lead_id)
         try:
             if not await self.cancel(lead_id):
                 return False
-            if lead_id not in self._analyst_cancels:
+            if lead_id not in self._unaudited_cancels:
                 return True  # Written with the reset to `approved`.
             async with self._store.write() as tx:
                 lead = await tx.get_lead(lead_id)
@@ -237,7 +237,7 @@ class LeadDispatcher:
                 await audit_analyst_cancel(tx, lead)
             return True
         finally:
-            self._analyst_cancels.discard(lead_id)
+            self._unaudited_cancels.discard(lead_id)
 
     async def cancel_all(self) -> None:
         """Cancel every active lead task and wait for all containers and state rollbacks."""
@@ -379,7 +379,7 @@ class LeadDispatcher:
                 )
             except (asyncio.CancelledError, NodeCancelledError):
                 await self._reset_to_approved(
-                    lead.id, reason="cancelled", by_analyst=lead.id in self._analyst_cancels
+                    lead.id, reason="cancelled", by_analyst=lead.id in self._unaudited_cancels
                 )
                 raise asyncio.CancelledError from None
             except BaseException:
@@ -514,6 +514,6 @@ class LeadDispatcher:
 
         async def _write_reset() -> None:
             if await return_to_approved(self._store, lead_id, reason=reason, by_analyst=by_analyst):
-                self._analyst_cancels.discard(lead_id)
+                self._unaudited_cancels.discard(lead_id)
 
         await finish_shielded(_write_reset())

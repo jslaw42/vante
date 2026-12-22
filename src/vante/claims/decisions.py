@@ -20,13 +20,21 @@ class _Reader(Protocol):
     async def get_claim(self, claim: VanteId) -> Claim: ...
 
 
-class ClaimRefusedError(VanteError):
-    """The analyst can't decide this claim: it is unknown, already decided or blocked."""
+@dataclass(frozen=True, kw_only=True)
+class ClaimRefusal:
+    """A claim the analyst can't decide, and why: it is unknown, already decided or blocked."""
 
-    def __init__(self, claim: VanteId, message: str, *, unknown: bool = False) -> None:
-        super().__init__(message)
-        self.claim = claim
-        self.unknown = unknown
+    claim: VanteId
+    reason: str
+    unknown: bool = False
+
+
+class ClaimRefusedError(VanteError):
+    """The analyst can't decide this claim. Nothing was written."""
+
+    def __init__(self, refusal: ClaimRefusal) -> None:
+        super().__init__(refusal.reason)
+        self.refusal = refusal
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -34,7 +42,7 @@ class ClaimRejections:
     """What rejecting several claims did to each of them."""
 
     rejected: tuple[Claim, ...]
-    refused: tuple[ClaimRefusedError, ...]
+    refused: tuple[ClaimRefusal, ...]
 
 
 async def preview_confirmation(
@@ -75,13 +83,13 @@ async def reject_claims(
     cascades: relation claims on a rejected one stay proposed, but blocked.
     """
     rejected: list[Claim] = []
-    refused: list[ClaimRefusedError] = []
+    refused: list[ClaimRefusal] = []
     async with store.write() as tx:
         for claim_id in claim_ids:
             try:
                 await _proposed(tx, claim_id)
             except ClaimRefusedError as error:
-                refused.append(error)
+                refused.append(error.refusal)
                 continue
             rejected.append(
                 await tx.reject_claim(claim_id, investigation=investigation, reason=reason)
@@ -93,11 +101,12 @@ async def _proposed(reader: _Reader, claim_id: VanteId) -> Claim:
     try:
         claim = await reader.get_claim(claim_id)
     except UnknownIdError:
-        raise ClaimRefusedError(claim_id, f"No claim {claim_id}.", unknown=True) from None
-    if claim.status is not ClaimStatus.PROPOSED:
         raise ClaimRefusedError(
-            claim_id, f"{claim_id} was already {claim.status.value}; a decision can't be changed."
-        )
+            ClaimRefusal(claim=claim_id, reason=f"No claim {claim_id}.", unknown=True)
+        ) from None
+    if claim.status is not ClaimStatus.PROPOSED:
+        reason = f"{claim_id} was already {claim.status.value}; a decision can't be changed."
+        raise ClaimRefusedError(ClaimRefusal(claim=claim_id, reason=reason))
     return claim
 
 
@@ -110,5 +119,6 @@ async def _confirmable(reader: _Reader, claim_id: VanteId) -> Claim:
     }
     rejected = rejected_endpoints(claim, dependencies)
     if rejected:
-        raise ClaimRefusedError(claim_id, f"{claim_id} is {blocked_reason(rejected)}.")
+        reason = f"{claim_id} is {blocked_reason(rejected)}."
+        raise ClaimRefusedError(ClaimRefusal(claim=claim_id, reason=reason))
     return claim
