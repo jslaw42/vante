@@ -261,11 +261,13 @@ class _Batch:
                 self.entities.append(record)
             case RelationRecord():
                 self.relations.append((line, record))
-            case ClaimRecord(asserts=EntityRecord() as entity):
-                self._define(line, entity, claimed=True)
-                self.entity_claims.append((record, entity))
-            case ClaimRecord(asserts=ClaimedRelationRecord() as relation):
-                self.relation_claims.append((line, record, relation))
+            case ClaimRecord():
+                match record.asserts:
+                    case EntityRecord() as entity:
+                        self._define(line, entity, claimed=True)
+                        self.entity_claims.append((record, entity))
+                    case ClaimedRelationRecord() as relation:
+                        self.relation_claims.append((line, record, relation))
             case SubjectOutcomeRecord():
                 if record.subject not in {e.id for e in self.run.inputs}:
                     raise IngestError(line, f"{record.subject} is not an input entity of this run")
