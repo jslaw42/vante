@@ -248,6 +248,7 @@ async def test_a_relation_that_is_already_a_fact_is_reused_not_claimed(
         (entity("person", "Jane Doe", rationale="   "), "rationale"),
         (relation("e1", "employed_by", "e999"), "e999"),
         (relation("e1", "employed_by", "c999"), "c999"),
+        (relation("e1", "employed_by", f"c{10**30}"), f"no claim c{10**30}"),
         (relation("e1", "employed_by", "l1"), "not an entity ID"),
         (relation("e1", "employed_by", "e1"), "not allowed"),
     ],

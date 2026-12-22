@@ -520,10 +520,12 @@ def propose_claim(
 
 
 def take_claim_notices(conn: sqlite3.Connection, lead: VanteId) -> list[Claim]:
+    lead_number = _rows.number(lead, IdKind.LEAD)
+    _rows.lead(conn, lead_number)  # raises UnknownIdError if there is none
     rows = conn.execute(
         "UPDATE claims SET notice_pending = 0 "
         "WHERE originating_lead_id = ? AND notice_pending = 1 RETURNING id",
-        (_rows.number(lead, IdKind.LEAD),),
+        (lead_number,),
     )
     return [_rows.claim(conn, number) for number in sorted(row["id"] for row in rows)]
 
@@ -591,7 +593,7 @@ def _claimed_relation_columns(conn: sqlite3.Connection, relation: Relation) -> d
     types: list[EntityType] = []
     for end, endpoint in (("source", relation.source), ("target", relation.target)):
         if endpoint.kind is IdKind.CLAIM:
-            claimed = _rows.claim(conn, endpoint.number)
+            claimed = _rows.claim(conn, _rows.number(endpoint, IdKind.CLAIM))
             if not isinstance(claimed.asserts, Entity):
                 raise StoreError(f"{endpoint} claims a relation, not an entity")
             if claimed.status is ClaimStatus.REJECTED:
