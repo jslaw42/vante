@@ -133,7 +133,7 @@ def snapshots(
     rows = conn.execute(
         """
         SELECT s.adapter, s.evidence_id, s.names, s.attributes, evidence.started_at
-        FROM snapshot_attributes s JOIN evidence ON evidence.id = s.evidence_id
+        FROM attribute_snapshots s JOIN evidence ON evidence.id = s.evidence_id
         WHERE s.entity_id = ?
         """,
         (entity_number,),

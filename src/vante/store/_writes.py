@@ -353,7 +353,7 @@ def upsert_entity(
 
     `snapshot_attributes` are the names the adapter behind the evidence owns: their
     values replace its earlier answer as a set, unless that one is newer (ADR-0039).
-    An empty collection says it owns none, which removes the earlier answer; `None` says
+    An empty collection says it owns none, which empties the earlier answer; `None` says
     nothing about them, as when a claim is confirmed.
     """
     evidence_numbers = _require_evidence(conn, evidence)
@@ -398,6 +398,7 @@ def upsert_entity(
             _snapshot_of_run(conn, evidence, snapshot_attributes),
             redactor.redact_attributes(values),
         )
+        _drop_undated_values(conn, entity_number)
     return _rows.entity(conn, entity_number)
 
 
@@ -420,26 +421,21 @@ def _store_snapshot(
     """Make `new` the entity's snapshot from its adapter, unless the stored one is newer.
 
     Two answers from one run, which returned the entity twice or returned two entities
-    merged since, are combined; the first value stored for a name wins. An undated value
-    stored for one of the names, from before it was a snapshot attribute, is dropped. A
-    `new` without names, from a release that names none, only removes the older one.
+    merged since, are combined; the first value stored for a name wins. A `new` without
+    names, from a release that names none, is stored only over an earlier snapshot: it
+    keeps a run from before that one from bringing the names back.
     """
-    for current, current_values in _rows.snapshots(conn, entity):
-        if current.adapter != new.adapter:
-            continue
+    earlier = [s for s in _rows.snapshots(conn, entity) if s[0].adapter == new.adapter]
+    if not earlier and not new.names:
+        return
+    for current, current_values in earlier:
         if current.evidence == new.evidence:
             values = values | current_values
         elif current.is_newer_than(new):
             return
-    if not new.names:
-        conn.execute(
-            "DELETE FROM snapshot_attributes WHERE entity_id = ? AND adapter = ?",
-            (entity, new.adapter),
-        )
-        return
     conn.execute(
         """
-        INSERT OR REPLACE INTO snapshot_attributes
+        INSERT OR REPLACE INTO attribute_snapshots
             (entity_id, adapter, evidence_id, names, attributes)
         VALUES (?, ?, ?, ?, ?)
         """,
@@ -451,10 +447,18 @@ def _store_snapshot(
             _rows.to_json(values),
         ),
     )
+
+
+def _drop_undated_values(conn: sqlite3.Connection, entity: int) -> None:
+    """Drop ordinary values a snapshot answers for, so that they never show again.
+
+    They come from before the name was a snapshot attribute, or from a merged entity.
+    """
+    names = {name for snapshot, _ in _rows.snapshots(conn, entity) for name in snapshot.names}
     row = conn.execute("SELECT attributes FROM entities WHERE id = ?", (entity,)).fetchone()
     stored = _rows.from_json(row["attributes"])
-    if not stored.keys().isdisjoint(new.names):
-        kept = {k: v for k, v in stored.items() if k not in new.names}
+    if not stored.keys().isdisjoint(names):
+        kept = {k: v for k, v in stored.items() if k not in names}
         conn.execute(
             "UPDATE entities SET attributes = ? WHERE id = ?", (_rows.to_json(kept), entity)
         )
@@ -887,7 +891,8 @@ def _merge(
         )
         for snapshot, values in _rows.snapshots(conn, merged):
             _store_snapshot(conn, survivor, snapshot, values)
-        conn.execute("DELETE FROM snapshot_attributes WHERE entity_id = ?", (merged,))
+        conn.execute("DELETE FROM attribute_snapshots WHERE entity_id = ?", (merged,))
+        _drop_undated_values(conn, survivor)
         conn.execute(
             "UPDATE entities SET merged_into = :survivor "
             "WHERE id = :merged OR merged_into = :merged",

@@ -118,7 +118,8 @@ class AttributeSnapshot:
 
     `observed_at` is when the adapter run in `evidence` started, so it never makes an
     answer look newer than it is. `names` are all the attributes the run answered for,
-    sorted; one the entity doesn't have had no value then.
+    sorted; one the entity doesn't have had no value then. They are empty if the adapter
+    stopped naming snapshot attributes in a newer release.
     """
 
     adapter: str

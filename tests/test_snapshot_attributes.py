@@ -259,7 +259,37 @@ async def test_an_adapter_that_stops_naming_snapshot_attributes_drops_its_old_sn
     await report(store, ran(plain, WEDNESDAY), ip({"ports": [443]}))
 
     [entity] = await store.find_entities(EntityType.IP, IP)
-    assert (entity.attributes, entity.snapshots) == ({"ports": [443]}, ())
+    assert entity.attributes == {"ports": [443]}
+    assert [s.names for s in entity.snapshots] == [()]
+
+    # A run from the release that named them, stored late, doesn't bring them back.
+    late = TUESDAY + timedelta(hours=1)
+    await report(store, ran(SCANNER, late), ip({"ports": [80]}))
+    assert await attributes(store) == {"ports": [443]}
+
+
+async def test_an_undated_value_that_arrives_behind_a_snapshot_never_shows(store: Store) -> None:
+    plain = manifest("scanner")
+    await report(store, ran(SCANNER, TUESDAY), ip({"ports": [80]}))
+    await report(store, ran(plain, MONDAY), ip({"ports": [22]}))
+
+    await report(store, ran(plain, WEDNESDAY), ip({"ports": [443]}))
+
+    assert await attributes(store) == {"ports": [443]}
+
+
+async def test_a_merge_drops_an_undated_value_the_survivors_snapshot_answers_for(
+    store: Store,
+) -> None:
+    officer = ("gb-coh-officer:Ab",)
+    first = await report(store, ran(SCANNER, MONDAY), person({"ports": [80]}, identifiers=officer))
+    second = await report(store, ran(OTHER, MONDAY), person({"ports": [22]}))
+    await merge(store, *first.new_entities, *second.new_entities)
+
+    only_tags = manifest("scanner", frozenset({"tags"}))
+    await report(store, ran(only_tags, TUESDAY), person({}, identifiers=officer))
+
+    assert (await store.get_entity(first.new_entities[0])).attributes == {}
 
 
 async def test_confirming_a_claim_from_a_later_run_leaves_the_snapshot_alone(
