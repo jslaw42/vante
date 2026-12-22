@@ -6,15 +6,17 @@ runs Docker.
 
 import os
 import platform
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from fake_containers import FakeContainerCli
-from fake_registry import KNOWN_ADAPTERS
+from fake_registry import KNOWN_ADAPTERS, adapters_with_terms
 from typer.testing import CliRunner
 
 import vante
 from vante import cli
+from vante.adapters.dns import DnsAdapter
 from vante.adapters.registry import load_registry
 from vante.cli import app
 
@@ -467,6 +469,37 @@ def test_info_on_an_adapter_without_network_shows_no_egress_whatever_is_pinned(
 
     assert result.exit_code == 0, result.output
     assert result.stdout.endswith("  egress         none: it sends no network traffic\n")
+
+
+TERMS = "No commercial use without a paid licence. Credit the source."
+
+
+@pytest.mark.parametrize("name", ["subfinder", "holehe"])
+def test_info_shows_the_terms_a_container_adapters_manifest_states_pinned_or_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    adapters = adapters_with_terms(tmp_path, name, TERMS)
+    monkeypatch.setattr(
+        cli,
+        "adapter_registry",
+        lambda: load_registry(adapters_dir=adapters, lock=REGISTRY_FIXTURES / "images.lock"),
+    )
+
+    result = runner.invoke(app, ["tools", "info", name])
+
+    assert result.exit_code == 0, result.output
+    assert f"  terms          {TERMS}\n" in result.stdout
+
+
+def test_info_shows_the_terms_a_native_adapters_manifest_states(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(DnsAdapter, "manifest", replace(DnsAdapter.manifest, terms=TERMS))
+
+    result = runner.invoke(app, ["tools", "info", "dns"])
+
+    assert result.exit_code == 0, result.output
+    assert f"  terms          {TERMS}\n" in result.stdout
 
 
 def test_info_on_an_unknown_name_is_an_error_naming_the_known_adapters() -> None:

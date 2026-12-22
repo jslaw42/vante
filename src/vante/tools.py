@@ -111,6 +111,8 @@ class ToolInfo:
     batch: bool
     proxy: bool
     required_keys: tuple[str, ...]
+    terms: str | None
+    """The source's terms of use, or `None` when the manifest states none."""
     timeout: timedelta
     image: PinnedImage | None
     download_size: int | None
@@ -153,6 +155,7 @@ def tool_info(registry: Registry, name: str, config: Config, source: SettingSour
             batch=manifest.batch,
             proxy=manifest.proxy,
             required_keys=tuple(sorted(manifest.required_keys)),
+            terms=manifest.terms,
             timeout=manifest.timeout,
             image=None,
             download_size=None,
@@ -173,6 +176,7 @@ def tool_info(registry: Registry, name: str, config: Config, source: SettingSour
         batch=manifest_file.batch,
         proxy=manifest_file.proxy,
         required_keys=tuple(sorted(manifest_file.required_keys)),
+        terms=manifest_file.terms,
         timeout=effective.timeout,
         image=image,
         download_size=None if image is None else download_size(image),

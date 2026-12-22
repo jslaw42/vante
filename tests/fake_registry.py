@@ -21,6 +21,14 @@ def active_subfinder_registry(tmp_path: Path) -> Registry:
     return load_registry(adapters_dir=adapters, lock=FIXTURES / "images.lock")
 
 
+def adapters_with_terms(tmp_path: Path, name: str, terms: str) -> Path:
+    """The fixture registry's adapters, but the manifest of `name` states its source's terms."""
+    adapters = shutil.copytree(FIXTURES / "adapters", tmp_path / "adapters")
+    manifest = adapters / name / "manifest.toml"
+    manifest.write_text(f'terms = "{terms}"\n' + manifest.read_text())
+    return adapters
+
+
 def adapters_with_holehe_keys(tmp_path: Path, required_keys: str) -> Path:
     """Keep the bundled specialists' manifests when changing holehe's required keys."""
     adapters = shutil.copytree(FIXTURES / "adapters", tmp_path / "adapters")

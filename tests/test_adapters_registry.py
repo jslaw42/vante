@@ -196,6 +196,12 @@ def test_a_manifest_missing_a_key_is_refused_naming_the_key(tmp_path: Path) -> N
             'required_keys = []\nhardening_exceptions = ["privileged"]',
             "hardening_exceptions",
         ),
+        ("required_keys = []", 'required_keys = []\nterms = ""', "terms"),
+        ("required_keys = []", 'required_keys = []\nterms = " "', "terms"),
+        # `vante tools info` shows the terms on one line.
+        ("required_keys = []", 'required_keys = []\nterms = "Credit it.\\nPay."', "terms"),
+        ("required_keys = []", 'required_keys = []\nterms = "Credit it.\\rPay."', "terms"),
+        ("required_keys = []", 'required_keys = []\nterms = "\\u001b[2JPay."', "terms"),
     ],
 )
 def test_a_manifest_with_an_invalid_value_is_refused_naming_the_key(
@@ -217,6 +223,25 @@ def test_manifest_sizes_are_read_as_bytes_like_config_limits(
     assert manifest is not None
     assert manifest.resources is not None
     assert manifest.resources.memory == size
+
+
+def test_a_container_manifest_can_state_the_sources_terms(tmp_path: Path) -> None:
+    content = GOOD_MANIFEST.replace(
+        "[resources]", 'terms = "No commercial use without a paid licence."\n\n[resources]'
+    )
+
+    adapter = registry_with_manifest(tmp_path, "subfinder", content).get("subfinder")
+
+    assert adapter.manifest is not None
+    assert adapter.manifest.terms == "No commercial use without a paid licence."
+
+
+def test_the_terms_vantes_adapters_state_are_one_line_of_text() -> None:
+    # A native adapter's manifest is code, so nothing checks it when the registry loads.
+    for adapter in bundled_registry():
+        if adapter.manifest is not None and (terms := adapter.manifest.terms) is not None:
+            assert terms.strip(), adapter.name
+            assert terms.isprintable(), adapter.name
 
 
 def test_a_manifest_that_isnt_toml_is_refused_naming_the_file(tmp_path: Path) -> None:
