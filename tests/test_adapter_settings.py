@@ -60,16 +60,27 @@ def fixture_registry(tmp_path: Path, declaration: str) -> Registry:
     return Registry({adapter.name: adapter})
 
 
-async def sent_settings(
+def shipped_registry(tmp_path: Path, adapter: str) -> Registry:
+    """A registry with the manifest vante ships for `adapter`, its image pinned."""
+    adapters = tmp_path / "adapters"
+    (adapters / adapter).mkdir(parents=True)
+    shutil.copy(ADAPTERS / adapter / "manifest.toml", adapters / adapter)
+    lock = tmp_path / "images.lock"
+    lock.write_text(f'[images]\n{adapter} = "example/{adapter}:1.0-0123456789ab@{DIGEST}"\n')
+
+    return load_registry(adapters_dir=adapters, lock=lock)
+
+
+async def sent_input(
     tmp_path: Path, registry: Registry, adapter: str, seed: str, config: Config | None = None
-) -> dict[str, JsonValue]:
-    """The settings a run of `adapter` against `seed` gets on stdin, with `vante.toml` read from
+) -> AdapterInput:
+    """What a run of `adapter` against `seed` gets on stdin, with `vante.toml` read from
     `tmp_path` when it is there."""
     project = await init_project(tmp_path / "case")
     if (extra := tmp_path / "vante.toml").exists():
         with (project / "vante.toml").open("a", encoding="utf-8") as file:
             file.write("\n" + extra.read_text())
-    await new_investigation(project, "acme", [seed])
+    await new_investigation(project, "acme", ["domain:acme.com", seed])
     async with await Store.open(project) as store:
         value = seed.partition(":")[2]
         [entity] = [e.id for e in (await store.snapshot()).entities if e.value == value]
@@ -83,17 +94,17 @@ async def sent_settings(
         project, adapter, entity, "acme", registry=registry, containers=containers, config=config
     )
     [run] = containers.runs
-    return AdapterInput.model_validate_json(run.stdin).settings
+    return AdapterInput.model_validate_json(run.stdin)
 
 
 async def test_an_adapter_receives_the_settings_it_declares_and_no_others(tmp_path: Path) -> None:
     registry = fixture_registry(tmp_path, 'settings = ["depth"]')
     config = _FixtureConfig(fixture_tool=_FixtureSection(depth=7))
 
-    settings = await sent_settings(tmp_path, registry, "fixture-tool", "domain:example.com", config)
+    sent = await sent_input(tmp_path, registry, "fixture-tool", "domain:example.com", config)
 
     # The fixture's timeout is 300 s; less the 10% shutdown margin gives 270 s.
-    assert settings == {"timeout_seconds": 270, "depth": 7}
+    assert sent.settings == {"timeout_seconds": 270, "depth": 7}
 
 
 @pytest.mark.parametrize("name", ["token", "url"])
@@ -103,9 +114,7 @@ async def test_a_run_never_sends_a_setting_that_could_carry_a_secret(
     registry = fixture_registry(tmp_path, f'settings = ["{name}"]')
 
     with pytest.raises(ValueError, match=f"fixture_tool.{name} isn't a plain") as caught:
-        await sent_settings(
-            tmp_path, registry, "fixture-tool", "domain:example.com", _FixtureConfig()
-        )
+        await sent_input(tmp_path, registry, "fixture-tool", "domain:example.com", _FixtureConfig())
 
     assert "hunter2" not in str(caught.value)
 
@@ -134,20 +143,23 @@ async def test_each_adapter_vante_ships_receives_exactly_its_settings(
     tmp_path: Path, adapter: str, seed: str, config: str, expected: dict[str, JsonValue]
 ) -> None:
     (tmp_path / "vante.toml").write_text(config)
-    adapters = tmp_path / "adapters"
-    (adapters / adapter).mkdir(parents=True)
-    shutil.copy(ADAPTERS / adapter / "manifest.toml", adapters / adapter)
-    lock = tmp_path / "images.lock"
-    lock.write_text(f'[images]\n{adapter} = "example/{adapter}:1.0-0123456789ab@{DIGEST}"\n')
+    sent = await sent_input(tmp_path, shipped_registry(tmp_path, adapter), adapter, seed)
 
-    settings = await sent_settings(
-        tmp_path, load_registry(adapters_dir=adapters, lock=lock), adapter, seed
-    )
-
-    assert settings == expected
+    assert sent.settings == expected
 
 
-def test_the_test_above_covers_every_container_adapter_vante_ships() -> None:
+async def test_a_passive_fetch_page_run_also_receives_the_projects_subject_hosts(
+    tmp_path: Path,
+) -> None:
+    registry = shipped_registry(tmp_path, "fetch-page")
+
+    sent = await sent_input(tmp_path, registry, "fetch-page", "url:https://news.example/story")
+
+    # news.example isn't a subject host, so the run is passive.
+    assert sent.subject_hosts == ("acme.com",)
+
+
+def test_the_adapters_vante_ships_declare_only_these_settings() -> None:
     declared = {
         adapter.name: adapter.manifest_file.settings
         for adapter in bundled_registry()

@@ -21,6 +21,8 @@
 The adapter's name is its directory's name. The manifest has no `version`: that comes from the
 image tag in `images.lock`, so the manifest alone isn't a full `AdapterManifest`. Every key is
 required except the ones marked optional, and unknown keys are errors.
+What `settings` may name is checked against the config when the registry loads: see
+`vante.adapters.settings`.
 """
 
 import tomllib

@@ -1,8 +1,9 @@
 """The config settings a container adapter's manifest declares it receives (ADR-0020).
 
 An adapter can declare keys of its own config section only: `[fetch_page]` for `fetch-page`. They
-travel on stdin, so none may be able to hold a secret. Plain values are allowed; a URL, which can
-carry credentials, and the config's secret type are not.
+travel on stdin, so a manifest can't declare one typed as a secret, or as a URL, which can carry
+credentials. Only plain values are allowed. The check goes by type, so it relies on `vante.config`
+giving every secret one of those types (ADR-0014).
 """
 
 from collections.abc import Sequence
@@ -21,7 +22,8 @@ _PLAIN_TYPES = (bool, int, float, str)
 def adapter_settings(manifest: AdapterManifest, config: Config) -> dict[str, JsonValue]:
     """The settings `manifest` declares, by name, with their values in the effective config.
 
-    Raises `ValueError` for a declaration `settings_problems` refuses.
+    `load_registry` has already refused a bad declaration. It is checked again because this is
+    the last step before stdin; `ValueError` then.
     """
     if problems := settings_problems(manifest.name, manifest.settings, type(config)):
         raise ValueError(f"{manifest.name}: {'; '.join(problems)}")
@@ -45,8 +47,8 @@ def settings_problems(
             problems.append(f"settings: the config has no {section}.{name}")
         elif fields[name].annotation not in _PLAIN_TYPES:
             problems.append(
-                f"settings: {section}.{name} isn't a plain string, number or boolean, "
-                "so it could carry a secret"
+                f"settings: {section}.{name} isn't a plain string, number or boolean; "
+                "only those can travel on stdin"
             )
     return problems
 
