@@ -17,7 +17,7 @@ from types import NoneType, UnionType
 from typing import Any, Literal, TypeAliasType, Union, get_args, get_origin, get_type_hints
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 
 from vante.redaction import Redactor
 from vante.schema import (
@@ -76,11 +76,10 @@ READ_BACK = (MergePreview,)
 
 def text_fields(annotation: Any) -> Iterator[Route]:
     """The path to each place in a value of this type that can hold free text."""
+    if annotation is JsonValue:  # recursive, so following its definition wouldn't end
+        yield from ((), (NESTED,))
+        return
     if isinstance(annotation, TypeAliasType):
-        # By name: JsonValue is recursive, so following its definition wouldn't end.
-        if annotation.__name__ == "JsonValue":
-            yield from ((), (NESTED,))
-            return
         annotation = annotation.__value__
     origin, args = get_origin(annotation), get_args(annotation)
     if annotation is str:
