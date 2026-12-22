@@ -475,6 +475,10 @@ _Avoid_: Message, event, row
 **Subject outcome**:
 An adapter's report that one input entity's results aren't complete: it failed, remained rate limited, or the source has more matches than the adapter keeps (`incomplete`). It carries the source's total when that is more than the run read. The run can still yield facts, for this subject and the others.
 
+**Name split**:
+One way to read a Person's name as first names and a family name, first names first. `recherche-entreprises` searches for each split, because the French register takes the two apart.
+_Avoid_: Name parse, name variant
+
 **Rate limited**:
 The **subject outcome** of a source that kept answering 429 after the adapter backed off and retried, or that blocks vante for going over its limits. It is not a failure. A specialist doesn't call that adapter again for the rest of its lead.
 _Avoid_: Throttled, quota exceeded

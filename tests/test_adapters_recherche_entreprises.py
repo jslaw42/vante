@@ -493,6 +493,7 @@ async def test_a_particle_stays_with_the_family_name(
         ("Zoé O'Exemple", "ZOÉ", "OEXEMPLE"),
         ("Zoe\u0301 Exemple", "ZOÉ", "EXEMPLE"),
         ("Zoé Boeuf-Exemple", "ZOÉ", "BŒUF EXEMPLE"),
+        ("Paul İnan", "PAUL", "INAN"),
         ("Exemple", "ZOÉ", "EXEMPLE"),
     ],
 )
@@ -530,8 +531,7 @@ async def test_people_beyond_the_limit_are_counted(tmp_path: Path) -> None:
     people = [r for r in records if r.kind == "entity" and r.type == "person"]
     assert [p.attributes["month_of_birth"] for p in people] == ["1950-01", "1950-01", "1960-01"]
     assert "THIRD" not in [value for _, value, _ in entities(records)]
-    # Five people in the three companies read, and at least one in each of the other 37.
-    assert totals(records) == [("e1", "incomplete", 42)]
+    assert totals(records) == [("e1", "incomplete", 40)]
 
 
 async def test_more_people_in_one_company_than_the_limit_are_incomplete(tmp_path: Path) -> None:
@@ -562,7 +562,7 @@ async def test_a_split_with_many_matches_doesnt_crowd_out_the_others(tmp_path: P
         f"fr-siren:{SIRENS[0]}",
         f"fr-siren:{SIRENS[2]}",
     ]
-    assert totals(records) == [("e1", "incomplete", 10)]
+    assert totals(records) == [("e1", "incomplete", 9)]
 
 
 async def test_a_rate_limit_partway_keeps_what_arrived_and_stops_the_run(tmp_path: Path) -> None:
@@ -614,6 +614,23 @@ async def test_what_a_person_search_cant_read_fails_the_subject(tmp_path: Path) 
     assert totals(records) == [("e1", "failed", None)]
 
 
+async def test_a_company_without_the_officers_it_was_found_by_fails_the_subject(
+    tmp_path: Path,
+) -> None:
+    records = await search_people(tmp_path, answer(found(match(dirigeants=None))), "Paul Fictif")
+
+    assert entities(records) == []
+    assert totals(records) == [("e1", "failed", None)]
+
+
+async def test_matches_whose_officers_only_resemble_the_name_are_no_result(tmp_path: Path) -> None:
+    similar = [match(dirigeants=[person(nom="FICTIFS")]), match(dirigeants=[person(prenoms="LUC")])]
+
+    records = await search_people(tmp_path, answer(found(*similar)), "Paul Fictif")
+
+    assert [r.kind for r in records] == ["header", "artifact"]
+
+
 async def test_a_long_name_fits_the_timeout_and_is_reported_failed(tmp_path: Path) -> None:
     asked: list[Split] = []
 
@@ -660,7 +677,7 @@ async def test_people_with_one_name_stay_apart_from_each_other_and_the_subject(
     assert not first.summary.claims
     assert not second.new_entities
     assert isinstance(evidence, AdapterRun)
-    assert [(o.status, o.total) for o in evidence.outcomes] == [("incomplete", 138)]
+    assert [(o.status, o.total) for o in evidence.outcomes] == [("incomplete", 137)]
 
 
 def test_max_people_is_10_unless_configured_and_fits_one_page(tmp_path: Path) -> None:

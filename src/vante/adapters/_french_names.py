@@ -30,9 +30,10 @@ _LETTERS = str.maketrans({"æ": "ae", "œ": "oe", "ø": "o", "ł": "l", "đ": "d
 
 def _words(text: str) -> frozenset[str]:
     """The words of `text` the source compares, without case, accents and punctuation."""
-    composed = unicodedata.normalize("NFC", text)  # So that an accent doesn't end a word.
+    composed = unicodedata.normalize("NFC", text)
     plain = _ELISION.sub("", composed).translate(_DROPPED).lower()
-    kept = [word for word in re.findall(r"\w+", plain) if word not in _IGNORED]
+    # Lowercasing can leave a combining accent, as for a Turkish capital I with its dot.
+    kept = [word for word in re.findall(r"[\w\u0300-\u036f]+", plain) if word not in _IGNORED]
     letters = unicodedata.normalize("NFKD", " ".join(kept).casefold().translate(_LETTERS))
     return frozenset("".join(c for c in letters if not unicodedata.combining(c)).split())
 
