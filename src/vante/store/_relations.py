@@ -1,7 +1,6 @@
 """Relations between entities, and the neighborhoods they form."""
 
 import sqlite3
-from collections import deque
 from collections.abc import Collection, Sequence
 
 from pydantic import JsonValue
@@ -20,20 +19,34 @@ from vante.store.models import (
 
 
 def read_relation(conn: sqlite3.Connection, row_number: int) -> StoredRelation:
-    row = conn.execute(
-        "SELECT type, source_id, target_id, attributes FROM relations WHERE id = ?",
-        (row_number,),
-    ).fetchone()
-    evidence = conn.execute(
-        "SELECT evidence_id FROM relation_evidence WHERE relation_id = ? ORDER BY evidence_id",
-        (row_number,),
-    ).fetchall()
+    return read_relations(conn, [row_number])[0]
+
+
+def read_relations(conn: sqlite3.Connection, row_numbers: Sequence[int]) -> list[StoredRelation]:
+    """The relations in these rows, which must exist, in this order."""
+    if not row_numbers:
+        return []
+    rows = {
+        _values.row_id(row): row
+        for row in conn.execute(
+            """
+            SELECT id, type, source_id, target_id, attributes FROM relations
+            WHERE id IN (SELECT value FROM json_each(?))
+            """,
+            (_values.id_list(row_numbers),),
+        )
+    }
+    evidence = _values.linked_evidence(conn, "relation_evidence", "relation_id", rows)
+    return [_relation_from_row(rows[n], evidence[n]) for n in row_numbers]
+
+
+def _relation_from_row(row: sqlite3.Row, evidence: tuple[VanteId, ...]) -> StoredRelation:
     return StoredRelation(
         type=RelationType(row["type"]),
         source=VanteId(IdKind.ENTITY, row["source_id"]),
         target=VanteId(IdKind.ENTITY, row["target_id"]),
         attributes=_values.from_json(row["attributes"]),
-        evidence=tuple(VanteId(IdKind.EVIDENCE, r["evidence_id"]) for r in evidence),
+        evidence=evidence,
     )
 
 
@@ -42,7 +55,7 @@ def relations_of(conn: sqlite3.Connection, entity_number: int) -> list[StoredRel
         "SELECT id FROM relations WHERE :entity IN (source_id, target_id) ORDER BY id",
         {"entity": _entities.resolve(conn, entity_number)},
     ).fetchall()
-    return [read_relation(conn, row["id"]) for row in rows]
+    return read_relations(conn, [_values.row_id(row) for row in rows])
 
 
 def neighbors(
@@ -58,44 +71,45 @@ def neighbors(
     allowed_types = None if relation_types is None else tuple(dict.fromkeys(relation_types))
     distances_by_row: dict[int, int] = {root_id: 0}
     traversed_relations: set[int] = set()
-    if allowed_types is None or allowed_types:
-        queue: deque[tuple[int, int]] = deque([(root_id, 0)])
-        while queue:
-            current, dist = queue.popleft()
-            if dist >= depth:
-                continue
-            for rel_id, source_id, target_id in _incident_relations(
-                conn, current, direction, allowed_types
-            ):
-                traversed_relations.add(rel_id)
-                other = target_id if source_id == current else source_id
-                if other not in distances_by_row:
-                    distances_by_row[other] = dist + 1
-                    if dist + 1 < depth:
-                        queue.append((other, dist + 1))
-    entities = tuple(_entities.read_entity(conn, n) for n in sorted(distances_by_row))
+    frontier = [root_id] if allowed_types is None or allowed_types else []
+    distance = 0
+    while frontier and distance < depth:
+        distance += 1
+        reached: list[int] = []
+        for rel_id, *ends in _incident_relations(conn, frontier, direction, allowed_types):
+            traversed_relations.add(rel_id)
+            # One end is in the frontier, so only the other can be new.
+            for end in ends:
+                if end not in distances_by_row:
+                    distances_by_row[end] = distance
+                    reached.append(end)
+        frontier = reached
+    entities = tuple(_entities.read_entities(conn, sorted(distances_by_row)))
     root = next(e for e in entities if e.id.number == root_id)
     distances = {VanteId(IdKind.ENTITY, n): d for n, d in sorted(distances_by_row.items())}
-    relations = tuple(read_relation(conn, rel_id) for rel_id in sorted(traversed_relations))
+    relations = tuple(read_relations(conn, sorted(traversed_relations)))
     return Subgraph(root=root, entities=entities, distances=distances, relations=relations)
 
 
 def _incident_relations(
     conn: sqlite3.Connection,
-    entity_number: int,
+    entity_numbers: Collection[int],
     direction: Direction,
     relation_types: tuple[RelationType, ...] | None,
 ) -> list[tuple[int, int, int]]:
-    params: list[object]
+    """The relations from, to or at any of these entities, as (relation, source, target) rows."""
+    entities = _values.id_list(entity_numbers)
+    params: list[object] = [entities]
     if direction is Direction.OUT:
-        where = "source_id = ?"
-        params = [entity_number]
+        where = "source_id IN (SELECT value FROM json_each(?))"
     elif direction is Direction.IN:
-        where = "target_id = ?"
-        params = [entity_number]
+        where = "target_id IN (SELECT value FROM json_each(?))"
     else:
-        where = "(source_id = ? OR target_id = ?)"
-        params = [entity_number, entity_number]
+        where = (
+            "(source_id IN (SELECT value FROM json_each(?)) "
+            "OR target_id IN (SELECT value FROM json_each(?)))"
+        )
+        params.append(entities)
     if relation_types is not None:
         placeholders = ", ".join("?" for _ in relation_types)
         where += f" AND type IN ({placeholders})"

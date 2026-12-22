@@ -3,6 +3,7 @@ small helpers on rows."""
 
 import json
 import sqlite3
+from collections.abc import Collection
 from datetime import UTC, datetime
 
 from pydantic import JsonValue, TypeAdapter
@@ -80,6 +81,29 @@ def investigation_number(conn: sqlite3.Connection, name: str) -> int:
     if row is None:
         raise UnknownIdError(f"no investigation named {name!r}")
     return row_id(row)
+
+
+def id_list(row_numbers: Collection[int]) -> str:
+    """Row numbers as one value to bind in `IN (SELECT value FROM json_each(?))`.
+
+    One variable each would hit SQLite's variable limit on a long list.
+    """
+    return json.dumps(list(row_numbers))
+
+
+def linked_evidence(
+    conn: sqlite3.Connection, table: str, owner: str, row_numbers: Collection[int]
+) -> dict[int, tuple[VanteId, ...]]:
+    """The evidence a link table holds for each of these owner rows, oldest first."""
+    found: dict[int, list[VanteId]] = {n: [] for n in row_numbers}
+    # The table and column names are ours, never input.
+    for row in conn.execute(
+        f"SELECT {owner}, evidence_id FROM {table} "  # noqa: S608
+        f"WHERE {owner} IN (SELECT value FROM json_each(?)) ORDER BY {owner}, evidence_id",
+        (id_list(row_numbers),),
+    ):
+        found[row_id(row, owner)].append(VanteId(IdKind.EVIDENCE, row_id(row, "evidence_id")))
+    return {n: tuple(evidence) for n, evidence in found.items()}
 
 
 def check_positive(name: str, value: int) -> int:
