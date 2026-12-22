@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import os
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import timedelta
@@ -10,9 +9,10 @@ from pathlib import Path
 
 import httpx2
 import pytest
+from config_support import global_config
+from fake_dns import RESOLVER, replay_fixtures
 from fake_proxy import FakeProxy, Tunnel
-from fake_registry import KNOWN_ADAPTERS
-from test_adapters_dns import RESOLVER, replay_fixtures
+from fake_registry import E1, KNOWN_ADAPTERS, REGISTRY_FIXTURES
 
 import vante
 from vante.adapters.base import AdapterManifest, AdapterRunError, AdapterScope, RunContext
@@ -24,24 +24,12 @@ from vante.runner import RunnerError, run_adapter
 from vante.schema import ContractRecord, EntityType, RelationType, VanteId
 from vante.store import AdapterRun, Snapshot, Store
 
-E1 = VanteId.parse("e1")
-
-
-@pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """No real global config or developer `VANTE_*` variables; the resolver is the fake one."""
-    for name in os.environ:
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setenv("VANTE_DNS__RESOLVER", f"{RESOLVER}?key=s3cret")
+pytestmark = pytest.mark.usefixtures("keyed_resolver")
 
 
 @pytest.fixture
-async def project(tmp_path: Path) -> Path:
-    directory = await init_project(tmp_path / "case")
-    await new_investigation(directory, "acme", ["domain:example.com"])
-    return directory
+def project(acme_project: Path) -> Path:
+    return acme_project
 
 
 def replay() -> httpx2.MockTransport:
@@ -115,9 +103,6 @@ async def test_an_unknown_adapter_is_refused_naming_the_known_ones(project: Path
     message = await refused_with_fixture_registry(project, "whois")
 
     assert message == f"no adapter named 'whois'; known adapters: {KNOWN_ADAPTERS}"
-
-
-REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 
 
 async def refused_with_fixture_registry(project: Path, adapter: str) -> str:
@@ -278,12 +263,6 @@ async def test_a_proxy_in_the_environment_refuses_a_direct_run_rather_than_bypas
 
     assert name in message
     assert "direct" in message
-
-
-def global_config(tmp_path: Path, text: str) -> None:
-    config = tmp_path / "xdg" / "vante" / "config.toml"
-    config.parent.mkdir(parents=True, exist_ok=True)
-    config.write_text(text, encoding="utf-8")
 
 
 TOR = '[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n'

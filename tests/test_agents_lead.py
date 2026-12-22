@@ -2,18 +2,24 @@
 
 import asyncio
 import json
-import os
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, override
 
 import pytest
 from fake_containers import FakeContainerCli
-from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn, graph_result
+from fake_llm import (
+    FAKE_LEAD,
+    ScriptedCall,
+    ScriptedChatModel,
+    ScriptedTurn,
+    graph_result,
+    install_model,
+)
 from fake_provider import FakeEndpoint, Reply, Status
 from fake_provider import ToolCall as ProviderToolCall
-from fake_registry import active_subfinder_registry
+from fake_registry import SUBFINDER_IMAGE, active_subfinder_registry, fixture_registry
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun
 from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import (
@@ -26,8 +32,6 @@ from langchain_core.messages import (
 )
 from langchain_core.outputs import ChatGenerationChunk
 
-from vante import llm
-from vante.adapters.registry import Registry, load_registry
 from vante.agents import (
     DEFAULT_MAX_MESSAGES,
     ChatTurnResult,
@@ -42,52 +46,23 @@ from vante.agents import (
 )
 from vante.agents import lead as lead_module
 from vante.config import AutoApprovePolicy, Config, ModelRole, load_config
-from vante.project import CHECKPOINTS_NAME, init_project, new_investigation
+from vante.project import CHECKPOINTS_NAME, new_investigation
 from vante.schema import Entity, EntityType, Scope, VanteId
 from vante.specialists import Specialist, specialist_capabilities
 from vante.store import Actor, AdapterRun, AnalystInput, LeadState, Store
 
-REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
-DIGEST = "sha256:" + "ab" * 32
-SUBFINDER_IMAGE = f"ghcr.io/jslaw42/vante-adapter-subfinder@{DIGEST}"
-
-
-@pytest.fixture(autouse=True)
-def environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
-) -> None:
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
+pytestmark = pytest.mark.usefixtures("session_environment")
 
 
 @pytest.fixture
-async def project(tmp_path: Path) -> Path:
-    directory = await init_project(tmp_path / "case")
+async def project(empty_project: Path) -> Path:
     await new_investigation(
-        directory,
+        empty_project,
         "acme",
         ["domain:example.com"],
         purpose="Map Acme's external perimeter",
     )
-    return directory
-
-
-def fixture_registry() -> Registry:
-    return load_registry(
-        adapters_dir=REGISTRY_FIXTURES / "adapters",
-        lock=REGISTRY_FIXTURES / "images.lock",
-    )
-
-
-def install_model(
-    monkeypatch: pytest.MonkeyPatch,
-    factory: Callable[[ModelRole, Config, str], ScriptedChatModel],
-) -> None:
-    monkeypatch.setattr(llm, "test_chat_model", factory)
-    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
+    return empty_project
 
 
 async def test_chat_turn_calls_graph_tool_streams_reply_records_usage_and_builds_system_prompt(

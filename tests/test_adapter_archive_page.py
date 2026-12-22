@@ -10,7 +10,7 @@ import importlib
 import io
 import json
 import subprocess
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
@@ -760,16 +760,6 @@ def test_a_proxy_the_wrapper_cant_use_is_refused_without_leaking_credentials(
 
 
 # --- Fixtures --------------------------------------------------------------------------------
-
-
-@pytest.fixture
-async def store(tmp_path: Path) -> AsyncIterator[Store]:
-    project = tmp_path / "project"
-    project.mkdir()
-    async with await Store.open(project) as store:
-        async with store.write() as tx:
-            await tx.add_investigation("acme")
-        yield store
 
 
 async def seed(store: Store, value: str) -> InputEntity:

@@ -5,10 +5,10 @@ import io
 from dataclasses import dataclass, field
 
 import pytest
+from panel_support import panel
 from rich.console import Console, RenderableType
 from rich.markdown import Markdown
 from rich.text import Text
-from test_panel import panel
 from textual.widgets import Static
 
 from vante.transcript import Reply, session_header

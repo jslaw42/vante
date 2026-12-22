@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
-from test_panel import panel, rows
+from panel_support import panel, rows
 from textual.pilot import Pilot
 
 from vante.agent_tabs import AgentView

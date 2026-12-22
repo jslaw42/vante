@@ -12,10 +12,13 @@ from pathlib import Path
 
 import httpx2
 import pytest
+from cli_support import ACCOUNT
 from conftest import MemoryKeyring
 from fake_containers import DAEMON_DOWN, DOCKER_INFO, FakeContainerCli
 from fake_proxy import FakeProxy
-from fake_registry import adapters_with_holehe_keys
+from fake_registry import FORWARDER_IMAGE as FORWARDER
+from fake_registry import SUBFINDER_IMAGE as SUBFINDER
+from fake_registry import adapters_with_holehe_keys, fixture_registry
 from keyring.backend import KeyringBackend
 
 from vante import container_runner
@@ -26,27 +29,14 @@ from vante.doctor import Check, Report, Status, diagnose
 from vante.schema import EntityType
 from vante.specialists import Specialist, bundled_specialists
 
-pytestmark = pytest.mark.usefixtures("registry_specialists")
+pytestmark = pytest.mark.usefixtures("registry_specialists", "provider_key")
 
-REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 MAIGRET = "ghcr.io/jslaw42/vante-adapter-maigret@sha256:" + "ef" * 32
-SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
-FORWARDER = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "1" * 64
-ACCOUNT = "providers.gateway.api_key@https://gateway.example/v1"
-
-
-@pytest.fixture(autouse=True)
-def provider_key(fake_keyring: MemoryKeyring) -> None:
-    """A key in the keychain, so only the tests about the LLM provider find none."""
-    fake_keyring.set_password("vante", ACCOUNT, "sk-gw-doctor-test-key")
-    fake_keyring.set_password("vante", "keys.companies_house", "doctor-api-key")
 
 
 @pytest.fixture
 def registry() -> Registry:
-    return load_registry(
-        adapters_dir=REGISTRY_FIXTURES / "adapters", lock=REGISTRY_FIXTURES / "images.lock"
-    )
+    return fixture_registry()
 
 
 @pytest.fixture

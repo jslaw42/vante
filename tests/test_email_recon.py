@@ -1,6 +1,5 @@
 """The built-in `email-recon` specialist, run end to end with a scripted model and fake adapters."""
 
-import os
 from pathlib import Path
 
 import httpx2
@@ -78,20 +77,15 @@ BREACHES = {
 
 
 @pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+def environment(clean_environment: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
     monkeypatch.setenv("VANTE_SEARCH__URL", SEARCH)
 
 
 @pytest.fixture
-async def project(tmp_path: Path) -> Path:
-    directory = await init_project(tmp_path / "case")
-    await new_investigation(directory, "acme", ["email:jane.doe@acme.com"])
-    return directory
+async def project(empty_project: Path) -> Path:
+    await new_investigation(empty_project, "acme", ["email:jane.doe@acme.com"])
+    return empty_project
 
 
 def pinned_registry(tmp_path: Path) -> Registry:

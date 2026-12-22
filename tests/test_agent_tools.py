@@ -1,7 +1,6 @@
 """`AgentTools`: the graph queries agents reach the knowledge base through."""
 
 import sqlite3
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -13,14 +12,6 @@ from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.store import Actor, AdapterRun, AnalystInput, ArtifactRef, LeadState, Relation, Store
 
 INVESTIGATION = "acme"
-
-
-@pytest.fixture
-async def store(tmp_path: Path) -> AsyncIterator[Store]:
-    async with await Store.open(tmp_path) as store:
-        async with store.write() as tx:
-            await tx.add_investigation(INVESTIGATION)
-        yield store
 
 
 @pytest.fixture

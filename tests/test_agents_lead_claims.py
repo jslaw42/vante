@@ -1,53 +1,37 @@
 """The lead agent proposes evidence-backed claims during an ordinary chat turn (M4, #141)."""
 
 import json
-import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fake_containers import FakeContainerCli
-from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_registry import fixture_registry
 from langchain_core.messages import AIMessage, ToolMessage
 
 from vante import llm
-from vante.adapters.registry import load_registry
 from vante.agents import ChatTurnResult, chat_turn, investigation_thread_id, open_checkpointer
 from vante.agents.claims import ClaimProposals
 from vante.config import Config, load_config
-from vante.project import init_project, new_investigation
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.specialists import SpecialistCapabilities, specialist_capabilities
 from vante.store import AnalystInput, ClaimStatus, EvidenceKind, Relation, Store
 
-REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 MESSAGE = "Jane Doe works at Acme"
 
 
-@pytest.fixture(autouse=True)
-def environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
-) -> None:
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
+pytestmark = pytest.mark.usefixtures("session_environment")
 
 
 @pytest.fixture
-async def project(tmp_path: Path) -> Path:
-    directory = await init_project(tmp_path / "case")
-    await new_investigation(directory, "acme", ["domain:example.com"])
-    return directory
+def project(acme_project: Path) -> Path:
+    return acme_project
 
 
 async def setup(project: Path) -> tuple[Config, tuple[SpecialistCapabilities, ...]]:
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
-    registry = load_registry(
-        adapters_dir=REGISTRY_FIXTURES / "adapters", lock=REGISTRY_FIXTURES / "images.lock"
-    )
-    return config, await specialist_capabilities(config, registry, FakeContainerCli())
+    return config, await specialist_capabilities(config, fixture_registry(), FakeContainerCli())
 
 
 def script(monkeypatch: pytest.MonkeyPatch, *turns: ScriptedTurn | str) -> ScriptedChatModel:

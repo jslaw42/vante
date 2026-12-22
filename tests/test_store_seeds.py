@@ -1,20 +1,9 @@
-from collections.abc import AsyncIterator
-from pathlib import Path
-
 import pytest
 
 from vante.schema import Entity, EntityType, IdKind, RelationType, VanteId
 from vante.store import AnalystInput, Relation, Store, StoredEntity, UnknownIdError
 
 INVESTIGATION = "acme"
-
-
-@pytest.fixture
-async def store(tmp_path: Path) -> AsyncIterator[Store]:
-    async with await Store.open(tmp_path) as store:
-        async with store.write() as tx:
-            await tx.add_investigation(INVESTIGATION)
-        yield store
 
 
 async def seed(store: Store, entity: Entity, investigation: str = INVESTIGATION) -> StoredEntity:

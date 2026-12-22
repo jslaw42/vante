@@ -2,12 +2,11 @@
 
 import asyncio
 import time
-from collections.abc import Callable
 from functools import partial
 from types import SimpleNamespace
 
 import pytest
-from prompt_toolkit.history import InMemoryHistory
+from panel_support import panel, rows
 from rich.console import RenderableType
 from rich.segment import Segment
 from rich.text import Text
@@ -22,24 +21,6 @@ from vante.progress import JobProgress
 from vante.schema import VanteId
 from vante.session import CompletionSnapshot, VanteCompleter
 from vante.transcript import BusyIndicator, Reply, reply_markdown
-
-
-def panel(
-    progress: JobProgress | None = None,
-    snapshot: CompletionSnapshot | None = None,
-    *,
-    status: Callable[[], str] = lambda: "",
-    completer: VanteCompleter | None = None,
-) -> SessionApp:
-    return SessionApp(
-        history=InMemoryHistory(),
-        completer=completer or VanteCompleter(snapshot),
-        model="sonnet",
-        investigation="acme",
-        policy=lambda: "off",
-        status=status,
-        progress=progress or JobProgress(),
-    )
 
 
 async def test_transcript_reflows_and_follows_only_at_bottom() -> None:
@@ -193,12 +174,6 @@ async def test_history_and_keys() -> None:
         reading = asyncio.create_task(app.read())
         await pilot.press("up", "home", "a", "end", "b", "enter")
         assert await reading == "ahib"
-
-
-def rows(app: SessionApp, name: str) -> str:
-    widget = app.query_one("#" + name, Static)
-    strips = widget.render_lines(widget.region.reset_offset)
-    return "\n".join(strip.text.rstrip() for strip in strips)
 
 
 async def test_filled_input_aligned_footer_jobs_and_shortcuts() -> None:

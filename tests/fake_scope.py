@@ -2,11 +2,11 @@
 
 from pathlib import Path
 
+from fake_registry import REGISTRY_FIXTURES
+
 from vante.adapters.registry import Registry, load_registry
 from vante.schema import EntityType
 from vante.specialists import Specialist
-
-REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 
 
 def per_host_reader(tmp_path: Path) -> tuple[Registry, Specialist]:

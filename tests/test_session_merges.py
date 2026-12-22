@@ -6,12 +6,11 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import override
 
 import pytest
 from fake_containers import FakeContainerCli
 from fake_registry import fixture_registry
-from fake_terminal import PanelOutput, Script
+from fake_terminal import Answer, Script
 from rich.console import Console
 from session_support import dump, review, setup_project
 
@@ -62,27 +61,6 @@ async def merge_claim(project: Path) -> Merge:
     return Merge(jane.id, j_doe.id, acme.id, same.id, page)
 
 
-class Answer(PanelOutput):
-    """Answer the first yes/no question once it is on screen, after `before` runs."""
-
-    def __init__(self, send: Callable[[str], None], answer: str, before: Callable[[], None]):
-        self.send = send
-        self.answer = answer
-        self.before = before
-        self.text = ""
-        self.answered = False
-
-    @override
-    def write(self, data: str) -> None:
-        if self.answered:
-            return
-        self.text += data
-        if QUESTION in self.text:
-            self.answered = True
-            self.before()
-            self.after_paint = lambda: self.send(self.answer)
-
-
 async def answered(
     project: Path,
     command: str,
@@ -96,7 +74,7 @@ async def answered(
     buf = io.StringIO()
     console = Console(file=buf, width=240, no_color=True)
     pipe = Script()
-    output = Answer(pipe.send_text, answer, before)
+    output = Answer(pipe.send_text, answer, QUESTION, before)
     task = asyncio.create_task(
         run_session(
             project,

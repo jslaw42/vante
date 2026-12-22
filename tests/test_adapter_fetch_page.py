@@ -8,20 +8,29 @@ server on the other end of a socket pair.
 
 import gzip
 import hashlib
-import importlib
 import io
 import itertools
 import json
 import socket
-import subprocess
 import threading
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import pytest
+from fake_fetch_page import (
+    FIXTURES,
+    TRAFILATURA_OUTPUT,
+    Answer,
+    Clock,
+    FakeNetwork,
+    FakeResolver,
+    FakeTrafilatura,
+    redirect,
+    status,
+    wrapper,
+)
 from jsonschema import Draft202012Validator
 
 from vante.adapters.base import AdapterScope, InputEntity
@@ -43,14 +52,9 @@ from vante.schema import (
 )
 from vante.store import AnalystInput, Store
 
-# The directory name has a hyphen, so it can't be imported with an import statement.
-wrapper: ModuleType = importlib.import_module("adapters.fetch-page.wrapper")
-
 ADAPTER = Path(__file__).parents[1] / "adapters" / "fetch-page"
-FIXTURES = Path(__file__).parent / "fixtures" / "fetch-page"
 REPLAY = FIXTURES / "replay.json"
 SMOKE = FIXTURES / "smoke.json"
-TRAFILATURA_OUTPUT = (FIXTURES / "trafilatura-example.com.json").read_bytes()
 SCHEMA = Path(__file__).parents[1] / "src" / "vante" / "schema" / "contract.schema.json"
 VERSION = "2.4.0"
 IMAGE = PinnedImage(
@@ -88,86 +92,6 @@ def adapter_input(
     return json.dumps(data)
 
 
-class FakeTrafilatura:
-    """Stands in for the trafilatura command: records each call and prints canned JSON."""
-
-    def __init__(self, stdout: bytes = TRAFILATURA_OUTPUT, *, returncode: int = 0) -> None:
-        self.stdout = stdout
-        self.returncode = returncode
-        self.calls: list[tuple[list[str], bytes, float]] = []
-
-    def __call__(
-        self, argv: Sequence[str], page: bytes, timeout: float
-    ) -> subprocess.CompletedProcess[bytes]:
-        self.calls.append((list(argv), page, timeout))
-        return subprocess.CompletedProcess(argv, self.returncode, self.stdout, b"")
-
-
-class Clock:
-    """A monotonic clock that only moves when the wrapper sleeps or a fake says so."""
-
-    def __init__(self) -> None:
-        self.now = 1000.0
-        self.slept: list[float] = []
-
-    def __call__(self) -> float:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        self.slept.append(seconds)
-        self.now += seconds
-
-
-type Answer = object
-"""A `wrapper.Response`, or an exception to raise."""
-
-
-class FakeNetwork:
-    """Answers each URL from a script of responses, in order, and records the requests."""
-
-    def __init__(
-        self,
-        script: dict[str, list[Answer]],
-        *,
-        clock: Clock | None = None,
-        takes: float = 0.0,
-    ) -> None:
-        self.script = {url: list(answers) for url, answers in script.items()}
-        self.requests: list[Any] = []
-        self.clock = clock
-        self.takes = takes
-
-    def __call__(self, request: Any) -> object:
-        self.requests.append(request)
-        if self.clock is not None:
-            self.clock.now += self.takes
-        answers = self.script.get(request.url)
-        assert answers is not None, f"unexpected request for {request.url}"
-        answer = answers.pop(0) if len(answers) > 1 else answers[0]
-        if isinstance(answer, BaseException):
-            raise answer
-        return answer
-
-    @property
-    def urls(self) -> list[str]:
-        return [request.url for request in self.requests]
-
-
-class FakeResolver:
-    """Answers host names from a table, and records the lookups."""
-
-    def __init__(self, table: dict[str, list[str]] | None = None) -> None:
-        self.table = table or {}
-        self.lookups: list[str] = []
-
-    def __call__(self, host: str, port: int) -> list[str]:
-        del port
-        self.lookups.append(host)
-        if host not in self.table:
-            raise OSError("no such host")
-        return self.table[host]
-
-
 def public(*hosts: str) -> FakeResolver:
     """Every host in `hosts` resolves to one public address."""
     return FakeResolver({host: [PUBLIC] for host in hosts})
@@ -178,14 +102,6 @@ def page(
 ) -> object:
     named = {name.replace("_", "-"): value for name, value in headers.items()}
     return wrapper.Response(200, {"content-type": content_type, **named}, body)
-
-
-def status(code: int, **headers: str) -> object:
-    return wrapper.Response(code, {name.replace("_", "-"): v for name, v in headers.items()}, b"")
-
-
-def redirect(location: str, code: int = 302, **headers: str) -> object:
-    return status(code, location=location, **headers)
 
 
 def run_wrapper(
@@ -1444,16 +1360,6 @@ def test_a_proxy_the_wrapper_cant_use_is_refused_without_leaking_credentials(
 
 
 # --- Fixtures --------------------------------------------------------------------------------
-
-
-@pytest.fixture
-async def store(tmp_path: Path) -> AsyncIterator[Store]:
-    project = tmp_path / "project"
-    project.mkdir()
-    async with await Store.open(project) as store:
-        async with store.write() as tx:
-            await tx.add_investigation("acme")
-        yield store
 
 
 async def seed(store: Store, value: str) -> InputEntity:

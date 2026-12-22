@@ -3,23 +3,20 @@
 import asyncio
 import io
 import json
-import os
 from pathlib import Path
 from threading import Timer
 from typing import Any, override
 
-import httpx2
 import keyring
 import pytest
+from cli_support import ACCOUNT, GLOBAL, KEY
 from fake_containers import FakeContainerCli
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn, graph_result
 from fake_provider import FakeEndpoint
-from fake_terminal import Script
+from fake_registry import SUBFINDER_IMAGE as SUBFINDER
+from fake_subfinder import FOUND_UNDER_EXAMPLE_COM, registry, subfinder_image
+from fake_terminal import PullAnswer, Script
 from rich.console import Console
-from test_adapters_dns import RESOLVER, replay_fixtures
-from test_cli_setup import ACCOUNT, GLOBAL, KEY
-from test_m2_walking_skeleton import FOUND_UNDER_EXAMPLE_COM, SUBFINDER, registry, subfinder_image
-from test_session import PullAnswer
 from typer.testing import CliRunner
 
 from vante import cli, llm
@@ -112,23 +109,18 @@ def agent() -> ScriptedChatModel:
 
 @pytest.fixture
 def supervised_loop(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent: ScriptedChatModel
+    global_config: Path,
+    dns_replay: None,
+    containers: FakeContainerCli,
+    cwd: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    agent: ScriptedChatModel,
 ) -> dict[str, Any]:
-    for name in list(os.environ):
-        if name.startswith(("VANTE_", "OPENAI_", "AZURE_OPENAI_")):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    global_config = tmp_path / "xdg" / "vante" / "config.toml"
-    global_config.parent.mkdir(parents=True)
     global_config.write_text(GLOBAL)
-    monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
-    monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx2.MockTransport(replay_fixtures))
-    containers = FakeContainerCli(stdout=subfinder_image(tmp_path), missing_images={SUBFINDER})
+    containers.stdout = subfinder_image(tmp_path)
+    containers.missing_images = {SUBFINDER}
     monkeypatch.setattr(cli, "adapter_registry", registry)
-    monkeypatch.setattr(cli, "container_cli", lambda: containers)
-    project = tmp_path / "case"
-    project.mkdir()
-    monkeypatch.chdir(project)
 
     with monkeypatch.context() as setup:
         FakeEndpoint().install(setup)

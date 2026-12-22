@@ -302,7 +302,7 @@ def test_cli_writing_commands_fail_when_locked_while_readers_still_work(
 
     import httpx2
     from fake_containers import FakeContainerCli
-    from test_adapters_dns import RESOLVER, replay_fixtures
+    from fake_dns import RESOLVER, replay_fixtures
     from typer.testing import CliRunner
 
     from vante import cli

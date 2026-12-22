@@ -22,7 +22,7 @@ from vante.adapters.registry import Registry
 from vante.cli import app
 from vante.container_runner import Completed
 
-pytestmark = pytest.mark.usefixtures("registry_specialists")
+pytestmark = pytest.mark.usefixtures("registry_specialists", "provider_key")
 
 
 @pytest.fixture(autouse=True)
@@ -36,13 +36,6 @@ def environment(
     monkeypatch.chdir(tmp_path)
     global_config.write_text(GLOBAL)
     monkeypatch.setattr(cli, "adapter_registry", pinned_registry)
-
-
-@pytest.fixture(autouse=True)
-def provider_key(fake_keyring: MemoryKeyring) -> None:
-    """A key in the keychain, so only the tests about the LLM provider find none."""
-    fake_keyring.set_password("vante", ACCOUNT, "sk-gw-doctor-test-key")
-    fake_keyring.set_password("vante", "keys.companies_house", "doctor-api-key")
 
 
 def pinned_registry() -> Registry:

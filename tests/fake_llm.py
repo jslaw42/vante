@@ -6,6 +6,7 @@ model name on every reply unless a turn or the model says the provider reports n
 integration tests inject it through ``vante.llm.test_chat_model``.
 """
 
+import asyncio
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -232,3 +233,24 @@ def install_model(
 ) -> None:
     monkeypatch.setattr(llm, "test_chat_model", factory)
     monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
+
+
+def models(
+    monkeypatch: pytest.MonkeyPatch, specialist: ScriptedChatModel, lead: ScriptedChatModel
+) -> None:
+    """Install one model for specialists and one for the lead agent."""
+    install_model(
+        monkeypatch, lambda role, *_: specialist if role is ModelRole.SPECIALIST else lead
+    )
+
+
+class GatedModel(ScriptedChatModel):
+    """A specialist that never answers, so its lead stays running until the session quits."""
+
+    started: asyncio.Event
+
+    @override
+    async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+        self.started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")

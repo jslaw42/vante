@@ -1,41 +1,35 @@
 """The lead dispatcher (`vante.agents.dispatcher`): lifecycle, concurrency, cancellation, resume."""
 
 import asyncio
-import os
 import sqlite3
 import threading
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any, override
 
 import httpx2
 import pytest
-from fake_containers import FakeContainerCli, jsonl
-from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
-from fake_registry import active_subfinder_registry
+from fake_containers import FakeContainerCli
+from fake_dns import dns_transport, replay_fixtures
+from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn, install_model
+from fake_registry import (
+    E1,
+    FOUND_WWW,
+    SUBFINDER_IMAGE,
+    active_subfinder_registry,
+    fixture_registry,
+)
 from fake_scope import per_host_reader
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
-from test_adapters_dns import RESOLVER, replay_fixtures
 
-from vante import llm
-from vante.adapters.registry import Registry, load_registry
 from vante.agents import dispatcher as dispatcher_module
 from vante.agents.checkpoints import open_checkpointer
 from vante.agents.dispatcher import LeadDispatcher, LeadDispatchError, LeadHeldError
 from vante.agents.specialist import STEP_LIMIT_ERROR, thread_id
-from vante.config import AutoApprovePolicy, Config, ModelRole
+from vante.config import AutoApprovePolicy, Config
 from vante.progress import Job
-from vante.project import init_project, new_investigation
 from vante.schema import (
-    AdapterInfo,
     Entity,
-    EntityRecord,
     EntityType,
-    HeaderRecord,
-    IdEndpoint,
-    RefEndpoint,
-    RelationRecord,
-    RelationType,
     Scope,
     VanteId,
 )
@@ -43,57 +37,12 @@ from vante.specialists import Specialist
 from vante.store import Actor, AnalystInput, Lead, LeadState, Store
 from vante.store import store as store_module
 
-E1 = VanteId.parse("e1")
-REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
-DIGEST = "sha256:" + "ab" * 32
-SUBFINDER_IMAGE = f"ghcr.io/jslaw42/vante-adapter-subfinder@{DIGEST}"
-
-HEADER = HeaderRecord(
-    contract_version="1.1", adapter=AdapterInfo(name="subfinder", version="2.6.7")
-)
-WWW = EntityRecord(ref="www", type=EntityType.DOMAIN, value="www.example.com")
-WWW_UNDER_E1 = RelationRecord(
-    type=RelationType.SUBDOMAIN_OF, source=RefEndpoint(ref="www"), target=IdEndpoint(id=E1)
-)
-FOUND_WWW = jsonl(HEADER, WWW, WWW_UNDER_E1)
-
-
-@pytest.fixture(autouse=True)
-def environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
-) -> None:
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
-    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
+pytestmark = pytest.mark.usefixtures("session_environment")
 
 
 @pytest.fixture
-async def project(tmp_path: Path) -> Path:
-    directory = await init_project(tmp_path / "case")
-    await new_investigation(directory, "acme", ["domain:example.com"])
-    return directory
-
-
-def fixture_registry() -> Registry:
-    return load_registry(
-        adapters_dir=REGISTRY_FIXTURES / "adapters",
-        lock=REGISTRY_FIXTURES / "images.lock",
-    )
-
-
-def dns_transport() -> httpx2.MockTransport:
-    return httpx2.MockTransport(replay_fixtures)
-
-
-def install_model(
-    monkeypatch: pytest.MonkeyPatch,
-    factory: Callable[[ModelRole, Config, str], Any],
-) -> None:
-    monkeypatch.setattr(llm, "test_chat_model", factory)
-    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
+def project(acme_project: Path) -> Path:
+    return acme_project
 
 
 async def create_approved_lead(

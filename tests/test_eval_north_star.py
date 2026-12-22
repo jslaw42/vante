@@ -11,16 +11,15 @@ from pathlib import Path
 
 import pytest
 from fake_containers import FakeContainerCli
-from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
-from test_session import FOUND_WWW, environment, fixture_registry, install_model
+from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn, install_model
+from fake_registry import FOUND_WWW, fixture_registry
 
 from evals.north_star.drive import INVESTIGATION, LEAD_REQUEST, EvalError, World
 from evals.north_star.run import run_eval
 from vante.config import ModelRole
 from vante.store import ClaimStatus, LeadState, Store
 
-pytestmark = pytest.mark.usefixtures("registry_specialists")
-__all__ = ["environment"]
+pytestmark = pytest.mark.usefixtures("session_environment")
 
 GROUND_TRUTH = """
 seeds = ["domain:example.com"]

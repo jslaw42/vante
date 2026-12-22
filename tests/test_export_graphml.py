@@ -1,17 +1,16 @@
 """The GraphML export: confirmed entities and relations for Gephi and graph tools."""
 
 import json
-import os
 from pathlib import Path
 
 import httpx2
 import pytest
+from fake_dns import RESOLVER, replay_fixtures
 from graphml_support import GRAPHML_NS, data_map, graph_of, parse_xml, tag
-from test_adapters_dns import RESOLVER, replay_fixtures
 
 import vante
 from vante.export import export_graphml
-from vante.project import init_project, new_investigation
+from vante.project import new_investigation
 from vante.runner import run_adapter
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.store import AnalystInput, Relation, Store
@@ -20,18 +19,12 @@ XSI_NS = "http://www.w3.org/2001/XMLSchema-instance"
 GRAPHML_SCHEMA_LOCATION = f"{GRAPHML_NS} http://graphml.graphdrawing.org/xmlns/1.0/graphml.xsd"
 
 
-@pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Isolate tests from global config and developer `VANTE_*` variables."""
-    for name in os.environ:
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+pytestmark = pytest.mark.usefixtures("clean_environment")
 
 
 @pytest.fixture
-async def project(tmp_path: Path) -> Path:
-    return await init_project(tmp_path / "case")
+def project(empty_project: Path) -> Path:
+    return empty_project
 
 
 async def test_an_empty_project_exports_valid_graphml_with_schema_and_versions(
