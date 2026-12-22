@@ -19,8 +19,9 @@ import httpx2
 from pydantic import AwareDatetime, BaseModel, Field, JsonValue, ValidationError
 
 from vante import __version__
-from vante.adapters.base import AdapterManifest, AdapterScope, InputEntity, RunContext, redact_url
+from vante.adapters.base import AdapterManifest, AdapterScope, InputEntity, RunContext
 from vante.adapters.http import SourceClient, SourceError
+from vante.redaction import redact_url
 from vante.schema import (
     ArtifactRecord,
     ContractRecord,

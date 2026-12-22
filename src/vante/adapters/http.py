@@ -62,7 +62,7 @@ from typing import Any
 
 import httpx2
 
-from vante.adapters.base import redact_url
+from vante.redaction import redact_url
 from vante.schema import SubjectOutcomeRecord, SubjectStatus, VanteId
 
 RETRIED_STATUSES = frozenset({429, *range(500, 600)})

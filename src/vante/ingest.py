@@ -47,9 +47,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from vante.adapters.base import AdapterManifest, InputEntity, redact_url
+from vante.adapters.base import AdapterManifest, InputEntity
 from vante.errors import VanteError
-from vante.redaction import Redactor
+from vante.redaction import Redactor, redact_url
 from vante.schema import (
     CONTRACT_VERSION,
     ArtifactRecord,

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import httpcore2
 
-from vante.adapters.base import RunnerError, redact_url
+from vante.adapters.base import RunnerError
 from vante.adapters.images import PinnedImage
 from vante.adapters.registry import (
     EGRESS_FORWARDER,
@@ -61,6 +61,7 @@ from vante.keys import (
 )
 from vante.llm_transport import ProbeResult, ProbeStatus, probe_provider
 from vante.providers import transport_description
+from vante.redaction import redact_url
 from vante.specialists import (
     AdapterState,
     Specialist,
