@@ -6,7 +6,7 @@ from typing import override
 
 import keyring
 import pytest
-from cli_support import ACCOUNT, runner
+from cli_support import ACCOUNT, replace_dependencies, runner
 from cli_support import new_investigation as run_inv_new
 from fake_containers import FakeContainerCli
 from fake_dns import RESOLVER, dns_transport
@@ -16,7 +16,6 @@ from fake_registry import REGISTRY_FIXTURES, fixture_registry
 from keyring.backend import KeyringBackend
 from provider_support import GLOBAL_CONFIG
 
-from vante import cli
 from vante.cli import app
 from vante.project import init_project, new_investigation
 from vante.store import Store
@@ -163,7 +162,7 @@ def registry_specialists(monkeypatch: pytest.MonkeyPatch) -> None:
 
     directory = REGISTRY_FIXTURES / "specialists"
     monkeypatch.setattr(definition, "bundled_specialists_dir", lambda: directory)
-    monkeypatch.setattr(cli, "specialists_dir", lambda: directory)
+    replace_dependencies(monkeypatch, specialists_dir=directory)
 
 
 @pytest.fixture
@@ -193,20 +192,20 @@ def keyed_resolver(clean_environment: None, monkeypatch: pytest.MonkeyPatch) -> 
 def dns_replay(clean_environment: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """The resolver is fake, and commands get its recorded answers."""
     monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
-    monkeypatch.setattr(cli, "dev_run_transport", dns_transport)
+    replace_dependencies(monkeypatch, transport=dns_transport())
 
 
 @pytest.fixture
 def cli_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     """Commands use the fixture registry instead of the shipped adapters."""
-    monkeypatch.setattr(cli, "adapter_registry", fixture_registry)
+    replace_dependencies(monkeypatch, registry=fixture_registry)
 
 
 @pytest.fixture
 def containers(monkeypatch: pytest.MonkeyPatch) -> FakeContainerCli:
     """The container CLI that commands use: it never runs Docker, and has every image."""
     fake = FakeContainerCli()
-    monkeypatch.setattr(cli, "container_cli", lambda: fake)
+    replace_dependencies(monkeypatch, containers=fake)
     return fake
 
 

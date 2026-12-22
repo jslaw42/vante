@@ -301,18 +301,17 @@ def test_cli_writing_commands_fail_when_locked_while_readers_still_work(
     import asyncio
 
     import httpx2
+    from cli_support import replace_dependencies, runner
     from fake_containers import FakeContainerCli
     from fake_dns import RESOLVER, replay_fixtures
-    from typer.testing import CliRunner
 
-    from vante import cli
     from vante.cli import app
 
-    runner = CliRunner()
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
-    monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx2.MockTransport(replay_fixtures))
-    monkeypatch.setattr(cli, "container_cli", FakeContainerCli)
+    replace_dependencies(
+        monkeypatch, transport=httpx2.MockTransport(replay_fixtures), containers=FakeContainerCli()
+    )
 
     project = asyncio.run(init_project(tmp_path / "case"))
     asyncio.run(new_investigation(project, "acme", ["domain:example.com"]))
@@ -352,15 +351,13 @@ def test_cli_writing_command_recovers_running_lead_and_truncates_wal(
 ) -> None:
     import asyncio
 
+    from cli_support import replace_dependencies, runner
     from fake_containers import FakeContainerCli
-    from typer.testing import CliRunner
 
-    from vante import cli
     from vante.cli import app
 
-    runner = CliRunner()
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setattr(cli, "container_cli", FakeContainerCli)
+    replace_dependencies(monkeypatch, containers=FakeContainerCli())
 
     project = asyncio.run(init_project(tmp_path / "case"))
     created = asyncio.run(new_investigation(project, "acme", ["domain:example.com"]))
@@ -536,19 +533,17 @@ def test_cli_readonly_commands_keep_leftover_run_dirs_while_writing_command_remo
 ) -> None:
     import asyncio
 
+    from cli_support import replace_dependencies, runner
     from fake_containers import FakeContainerCli
-    from typer.testing import CliRunner
 
-    from vante import cli
     from vante.cli import app
 
-    runner = CliRunner()
     for name in list(os.environ):
         if name.startswith("VANTE_"):
             monkeypatch.delenv(name)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("VANTE_KEYS__COMPANIES_HOUSE", "doctor-api-key")
-    monkeypatch.setattr(cli, "container_cli", FakeContainerCli)
+    replace_dependencies(monkeypatch, containers=FakeContainerCli())
     # The fixture registry's pinned adapters, so `doctor` doesn't depend on which real
     # adapters exist and whether images.lock pins them yet.
     fixtures = Path(__file__).parent / "fixtures" / "registry"
@@ -559,7 +554,7 @@ def test_cli_readonly_commands_keep_leftover_run_dirs_while_writing_command_remo
         {name: a for name, a in fixture_registry.adapters.items() if a.runnable},
         fixture_registry.images,
     )
-    monkeypatch.setattr(cli, "adapter_registry", lambda: pinned)
+    replace_dependencies(monkeypatch, registry=lambda: pinned)
 
     project = asyncio.run(init_project(tmp_path / "case"))
     asyncio.run(new_investigation(project, "acme", ["domain:example.com"]))

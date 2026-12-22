@@ -97,7 +97,7 @@ def test_chat_model(role: ModelRole, config: Config, model: str) -> BaseChatMode
     """A chat model injected by tests, or `None` to build the real provider client.
 
     This is the one seam for CLI and integration tests, which replace it via
-    ``monkeypatch.setattr(llm, "test_chat_model", ...)``, matching `vante.cli.dev_run_transport`.
+    ``monkeypatch.setattr(llm, "test_chat_model", ...)``.
     `model` is the model reference the role or override selects.
     """
     return None

@@ -22,14 +22,13 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
-from cli_support import runner
+from cli_support import replace_dependencies, runner
 from fake_containers import FakeContainerCli, FakeRun
 from fake_registry import FORWARDER_IMAGE as FORWARDER
 from fake_registry import SUBFINDER_IMAGE as SUBFINDER
 from fake_subfinder import FOUND_UNDER_EXAMPLE_COM, UNDER_EXAMPLE_COM, registry, subfinder_image
 
 from adapters.subfinder import wrapper
-from vante import cli
 from vante.cli import app
 from vante.store import Store
 
@@ -78,7 +77,7 @@ def environment(
     """vante's own adapters, and a container CLI that has none of the pinned images yet."""
     containers.stdout = subfinder_image(tmp_path)
     containers.missing_images = {SUBFINDER, FORWARDER}
-    monkeypatch.setattr(cli, "adapter_registry", registry)
+    replace_dependencies(monkeypatch, registry=registry)
 
 
 def invoke(*args: str) -> str:

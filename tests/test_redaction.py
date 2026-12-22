@@ -1054,11 +1054,11 @@ def test_cli_redacts_secrets_from_error_output(
     import asyncio
     import os
 
+    from cli_support import replace_dependencies, runner
     from fake_containers import FakeContainerCli
-    from typer.testing import CliRunner
 
-    from vante import cli as cli_module
     from vante.adapters.registry import Registry
+    from vante.cli import app
     from vante.project import init_project, new_investigation
 
     for name in list(os.environ):
@@ -1082,15 +1082,14 @@ def test_cli_redacts_secrets_from_error_output(
         exit_status=2,
         stderr=f"boom: {secret}\n".encode(),
     )
-    monkeypatch.setattr(cli_module, "adapter_registry", lambda: registry)
-    monkeypatch.setattr(cli_module, "container_cli", lambda: failing_cli)
+    replace_dependencies(monkeypatch, registry=lambda: registry, containers=failing_cli)
     # The built-in specialists name adapters this fake registry lacks; `dev run`'s blackboard
     # (ADR-0023) would refuse them before the run.
     no_specialists = tmp_path / "specialists"
     no_specialists.mkdir()
-    monkeypatch.setattr(cli_module, "specialists_dir", lambda: no_specialists)
+    replace_dependencies(monkeypatch, specialists_dir=no_specialists)
 
-    result = CliRunner().invoke(cli_module.app, ["dev", "run", "leaky-tool", "e1"])
+    result = runner.invoke(app, ["dev", "run", "leaky-tool", "e1"])
 
     assert result.exit_code == 1
     assert secret not in result.output
@@ -1585,9 +1584,9 @@ def test_unexpected_cli_errors_reach_the_traceback_redacted(
 ) -> None:
     import traceback
 
-    from typer.testing import CliRunner
+    from cli_support import replace_dependencies, runner
 
-    from vante import cli as cli_module
+    from vante.cli import app
 
     secret = "fixture-unexpected-secret-1"
     _global_config(tmp_path, monkeypatch, f'[keys]\nhibp = "{secret}"\n')
@@ -1598,9 +1597,9 @@ def test_unexpected_cli_errors_reach_the_traceback_redacted(
         except LookupError as inner:
             raise ValueError(f"outer {secret}") from inner
 
-    monkeypatch.setattr(cli_module, "diagnose", explode)
+    replace_dependencies(monkeypatch, registry=explode)
 
-    result = CliRunner().invoke(cli_module.app, ["doctor"])
+    result = runner.invoke(app, ["doctor"])
 
     assert isinstance(result.exception, ValueError)
     shown = "".join(traceback.format_exception(result.exception))
@@ -1939,16 +1938,16 @@ def test_an_invalid_global_config_still_redacts_its_and_the_keychains_secrets(
 def test_the_cli_registers_the_keys_of_the_adapters_it_knows_at_start(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_keyring: MemoryKeyring
 ) -> None:
-    from typer.testing import CliRunner
+    from cli_support import replace_dependencies, runner
 
-    from vante import cli as cli_module
+    from vante.cli import app
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setattr(cli_module, "adapter_registry", lambda: _registry_needing_keys("hibp"))
+    replace_dependencies(monkeypatch, registry=lambda: _registry_needing_keys("hibp"))
     fake_keyring.set_password(KEYRING_SERVICE, "keys.hibp", "hibp-keychain-only-15")
 
-    CliRunner().invoke(cli_module.app, ["ls"])
+    runner.invoke(app, ["ls"])
 
     assert process_redactor().redact_text("hibp-keychain-only-15") == "[REDACTED:keys.hibp]"
 

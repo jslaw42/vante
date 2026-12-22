@@ -9,7 +9,7 @@ from typing import Any, override
 
 import keyring
 import pytest
-from cli_support import ACCOUNT, GLOBAL, KEY
+from cli_support import ACCOUNT, GLOBAL, KEY, replace_dependencies, runner
 from fake_containers import FakeContainerCli
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn, graph_result
 from fake_provider import FakeEndpoint
@@ -17,9 +17,9 @@ from fake_registry import SUBFINDER_IMAGE as SUBFINDER
 from fake_subfinder import FOUND_UNDER_EXAMPLE_COM, registry, subfinder_image
 from fake_terminal import PullAnswer, Script
 from rich.console import Console
-from typer.testing import CliRunner
 
-from vante import cli, llm
+from vante import llm
+from vante.cli import app
 from vante.config import ModelRole
 from vante.store import Lead, Store
 
@@ -30,7 +30,7 @@ ANSWER = "e1 resolves to 192.0.2.1 (e2, v2)."
 
 
 def invoke(*args: str, stdin: str | None = None) -> str:
-    result = CliRunner().invoke(cli.app, list(args), input=stdin)
+    result = runner.invoke(app, list(args), input=stdin)
     assert result.exit_code == 0, result.output
     return result.stdout
 
@@ -55,7 +55,7 @@ def session(monkeypatch: pytest.MonkeyPatch, commands: str) -> str:
     transcript = Transcript()
     console = Console(file=transcript, width=140, no_color=True, highlight=False)
     output = PullAnswer(pipe.send_text, "yes")
-    monkeypatch.setattr(cli, "interactive_terminal", lambda: True)
+    replace_dependencies(monkeypatch, can_run_session=lambda: True)
     monkeypatch.setattr("vante.session.run_app", pipe.drive(output, console))
     pipe.send_text(commands)
     # A missing prompt or report must fail the test instead of hanging CI.
@@ -120,7 +120,7 @@ def supervised_loop(
     global_config.write_text(GLOBAL)
     containers.stdout = subfinder_image(tmp_path)
     containers.missing_images = {SUBFINDER}
-    monkeypatch.setattr(cli, "adapter_registry", registry)
+    replace_dependencies(monkeypatch, registry=registry)
 
     with monkeypatch.context() as setup:
         FakeEndpoint().install(setup)

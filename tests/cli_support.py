@@ -1,12 +1,35 @@
 """Run vante's commands as the analyst does, and read what they print."""
 
 import re
+from dataclasses import replace
+from typing import Any, override
 
-from typer.testing import CliRunner
+import pytest
+from typer.testing import CliRunner, Result
 
 from vante.cli import app
+from vante.cli._dependencies import Dependencies
 
-runner = CliRunner()
+
+class CommandRunner(CliRunner):
+    """Runs commands with `dependencies`, the real ones until a test replaces some."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.dependencies = Dependencies()
+
+    @override
+    def invoke(self, *args: Any, **kwargs: Any) -> Result:
+        return super().invoke(*args, obj=self.dependencies, **kwargs)
+
+
+runner = CommandRunner()
+
+
+def replace_dependencies(monkeypatch: pytest.MonkeyPatch, **changes: Any) -> None:
+    """Give the commands that `runner` runs these `Dependencies` for the rest of the test."""
+    monkeypatch.setattr(runner, "dependencies", replace(runner.dependencies, **changes))
+
 
 KEY = "sk-gw-fake-key-for-tests-0123456789"
 LABEL = "providers.gateway.api_key"

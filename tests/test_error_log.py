@@ -11,9 +11,11 @@ from pathlib import Path
 from typing import override
 
 import pytest
-from typer.testing import CliRunner
+from cli_support import replace_dependencies, runner
 
-from vante import cli, error_log
+from vante import error_log
+from vante.adapters.registry import Registry
+from vante.cli import app
 from vante.config import user_state_dir
 from vante.error_log import error_log_path, install_error_log
 from vante.redaction import register_secret
@@ -154,14 +156,13 @@ def test_an_error_a_command_only_shows_reaches_the_log(
 ) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("VANTE_KEYS__COMPANIES_HOUSE", SECRET)
-    monkeypatch.setattr(cli, "interactive", lambda: True)
 
-    def broken_setup() -> bool:
+    def broken_setup() -> Registry:
         raise RuntimeError(f"the keychain broke on {SECRET}")
 
-    monkeypatch.setattr(cli, "_run_setup", broken_setup)
+    replace_dependencies(monkeypatch, can_ask=lambda: True, registry=broken_setup)
 
-    result = CliRunner().invoke(cli.app, ["init", str(tmp_path / "project")], input="y\n")
+    result = runner.invoke(app, ["init", str(tmp_path / "project")], input="y\n")
 
     assert result.exit_code == 0
     assert "error: RuntimeError: the keychain broke on [REDACTED:" in result.stderr

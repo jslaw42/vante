@@ -3,12 +3,11 @@
 from pathlib import Path
 
 import pytest
-from cli_support import runner
+from cli_support import replace_dependencies, runner
 from fake_containers import FakeContainerCli
 from fake_registry import REGISTRY_FIXTURES
 from fake_registry import SUBFINDER_IMAGE as SUBFINDER
 
-from vante import cli
 from vante.adapters.registry import load_registry
 from vante.cli import app
 
@@ -76,10 +75,9 @@ def test_dev_specialists_shows_unavailable_adapter_with_reason(
 ) -> None:
     lock = tmp_path / "images.lock"
     lock.write_text("[images]\n", encoding="utf-8")
-    monkeypatch.setattr(
-        cli,
-        "adapter_registry",
-        lambda: load_registry(adapters_dir=REGISTRY_FIXTURES / "adapters", lock=lock),
+    replace_dependencies(
+        monkeypatch,
+        registry=lambda: load_registry(adapters_dir=REGISTRY_FIXTURES / "adapters", lock=lock),
     )
 
     result = runner.invoke(app, ["dev", "specialists"])
@@ -105,7 +103,7 @@ def test_dev_specialists_shows_disabled_specialist_with_reason(
         "Run holehe and report.\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(cli, "specialists_dir", lambda: specs_dir)
+    replace_dependencies(monkeypatch, specialists_dir=specs_dir)
 
     result = runner.invoke(app, ["dev", "specialists"])
 
@@ -169,7 +167,7 @@ def test_dev_specialists_fails_on_invalid_specialist_definition(
     specs_dir.mkdir()
     broken = specs_dir / "broken.md"
     broken.write_text("not front matter\n", encoding="utf-8")
-    monkeypatch.setattr(cli, "specialists_dir", lambda: specs_dir)
+    replace_dependencies(monkeypatch, specialists_dir=specs_dir)
 
     result = runner.invoke(app, ["dev", "specialists"])
 

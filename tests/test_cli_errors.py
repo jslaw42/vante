@@ -6,10 +6,10 @@ import pkgutil
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner, Result
+from cli_support import replace_dependencies, runner
+from typer.testing import Result
 
 import vante
-from vante import cli
 from vante.adapters.base import AdapterRunError, RunnerError
 from vante.adapters.http import RateLimitedError, SourceError
 from vante.adapters.images import ImagesLockError
@@ -19,6 +19,7 @@ from vante.agent_tools import AgentToolError
 from vante.agents.dispatcher import LeadDispatchError
 from vante.agents.lead import LeadAgentError
 from vante.approvals import ApprovalError, ProviderNotApproved
+from vante.cli import app
 from vante.config import ConfigError
 from vante.container_runner import PullError
 from vante.egress import EgressError
@@ -33,8 +34,6 @@ from vante.setup import SetupError
 from vante.specialists import SpecialistError, UnknownSpecialistError
 from vante.store import StoreError
 from vante.tools import UnknownToolError
-
-runner = CliRunner()
 
 SECRET = "sk-very-secret-value"  # noqa: S105 - a made-up key
 
@@ -82,8 +81,8 @@ def fail_with(error: Exception, monkeypatch: pytest.MonkeyPatch) -> Result:
     def broken_registry() -> None:
         raise error
 
-    monkeypatch.setattr(cli, "adapter_registry", broken_registry)
-    return runner.invoke(cli.app, ["tools", "list"])
+    replace_dependencies(monkeypatch, registry=broken_registry)
+    return runner.invoke(app, ["tools", "list"])
 
 
 @pytest.mark.parametrize(
@@ -140,9 +139,9 @@ def test_a_closed_output_ends_the_command_without_a_message(
 
 
 def test_an_argument_that_is_not_utf_8_is_reported_without_a_traceback() -> None:
-    assert runner.invoke(cli.app, ["init"]).exit_code == 0
+    assert runner.invoke(app, ["init"]).exit_code == 0
 
-    result = runner.invoke(cli.app, ["ls", "--inv", "\udcff"])
+    result = runner.invoke(app, ["ls", "--inv", "\udcff"])
 
     assert result.exit_code == 1
     assert isinstance(result.exception, SystemExit)

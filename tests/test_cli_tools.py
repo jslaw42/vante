@@ -9,14 +9,13 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from cli_support import runner
+from cli_support import replace_dependencies, runner
 from fake_containers import FakeContainerCli
 from fake_registry import FORWARDER_IMAGE as FORWARDER
 from fake_registry import KNOWN_ADAPTERS, REGISTRY_FIXTURES, adapters_with_terms
 from fake_registry import SUBFINDER_IMAGE as SUBFINDER
 
 import vante
-from vante import cli
 from vante.adapters.dns import DnsAdapter
 from vante.adapters.registry import load_registry
 from vante.cli import app
@@ -111,10 +110,9 @@ def test_list_shows_download_size_for_the_hosts_architecture(
         (REGISTRY_FIXTURES / "images.lock").read_text()
         + "\n[sizes.subfinder]\namd64 = 31457280\narm64 = 29884416\n"
     )
-    monkeypatch.setattr(
-        cli,
-        "adapter_registry",
-        lambda: load_registry(adapters_dir=REGISTRY_FIXTURES / "adapters", lock=lock),
+    replace_dependencies(
+        monkeypatch,
+        registry=lambda: load_registry(adapters_dir=REGISTRY_FIXTURES / "adapters", lock=lock),
     )
     monkeypatch.setattr(platform, "machine", lambda: machine)
 
@@ -321,10 +319,9 @@ def test_info_shows_download_size_for_the_hosts_architecture(
         (REGISTRY_FIXTURES / "images.lock").read_text()
         + "\n[sizes.subfinder]\namd64 = 31457280\narm64 = 29884416\n"
     )
-    monkeypatch.setattr(
-        cli,
-        "adapter_registry",
-        lambda: load_registry(adapters_dir=REGISTRY_FIXTURES / "adapters", lock=lock),
+    replace_dependencies(
+        monkeypatch,
+        registry=lambda: load_registry(adapters_dir=REGISTRY_FIXTURES / "adapters", lock=lock),
     )
     monkeypatch.setattr(platform, "machine", lambda: machine)
 
@@ -452,10 +449,11 @@ def test_info_shows_the_terms_a_container_adapters_manifest_states_pinned_or_not
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
     adapters = adapters_with_terms(tmp_path, name, TERMS)
-    monkeypatch.setattr(
-        cli,
-        "adapter_registry",
-        lambda: load_registry(adapters_dir=adapters, lock=REGISTRY_FIXTURES / "images.lock"),
+    replace_dependencies(
+        monkeypatch,
+        registry=lambda: load_registry(
+            adapters_dir=adapters, lock=REGISTRY_FIXTURES / "images.lock"
+        ),
     )
 
     result = runner.invoke(app, ["tools", "info", name])
