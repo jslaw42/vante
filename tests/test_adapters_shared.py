@@ -56,7 +56,7 @@ def test_the_contract_version_is_the_wrappers_own() -> None:
 
 
 def test_an_artifact_that_cant_be_written_fails_the_run(tmp_path: Path) -> None:
-    with pytest.raises(WrapperError, match="could not write to /artifacts"):
+    with pytest.raises(WrapperError, match=r"could not write raw\.json to /artifacts"):
         write_artifacts(tmp_path / "missing", [Artifact("raw.json", "application/json", b"{}")])
 
 

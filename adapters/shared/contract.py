@@ -148,11 +148,11 @@ def outcome(subject: str, status: Literal["failed", "rate_limited"]) -> Record:
 
 
 def write_artifacts(directory: Path, files: Iterable[Artifact]) -> None:
-    try:
-        for file in files:
+    for file in files:
+        try:
             (directory / file.path).write_bytes(file.content)
-    except OSError as error:
-        raise WrapperError(f"could not write to /artifacts: {error}") from None
+        except OSError as error:
+            raise WrapperError(f"could not write {file.path} to /artifacts: {error}") from None
 
 
 def write_records(
