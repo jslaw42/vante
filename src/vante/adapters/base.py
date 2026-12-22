@@ -74,6 +74,9 @@ class AdapterManifest:
     """The pinned image a container adapter runs; `None` for a native adapter."""
     resources: Resources | None = None
     """A container adapter's default limits; `None` for a native adapter."""
+    settings: tuple[str, ...] = ()
+    """The keys of its own config section a container adapter receives on stdin. A native
+    adapter's settings come from its registry entry instead."""
     network: bool = True
     """Whether a run sends any network traffic. A native adapter that sends none, such as
     email-domain, takes the egress ``none``: no egress profile, proxy or proxy variable

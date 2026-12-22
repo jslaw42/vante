@@ -53,7 +53,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any, Protocol
 
-from pydantic import JsonValue, ValidationError
+from pydantic import ValidationError
 
 from vante.adapters.base import (
     AdapterManifest,
@@ -63,6 +63,7 @@ from vante.adapters.base import (
     RunnerError,
 )
 from vante.adapters.images import PinnedImage
+from vante.adapters.settings import TIMEOUT_SETTING, adapter_settings
 from vante.config import Config
 from vante.egress import Egress, is_loopback, proxy_address, proxy_via, shown_proxy
 from vante.errors import VanteError
@@ -389,8 +390,8 @@ async def container_run(
             stdin = AdapterInput(
                 inputs=tuple(inputs),
                 settings={
-                    "timeout_seconds": _timeout_budget(limits.timeout),
-                    **_adapter_settings(manifest.name, config),
+                    TIMEOUT_SETTING: _timeout_budget(limits.timeout),
+                    **adapter_settings(manifest, config),
                 },
                 subject_hosts=None if subject_hosts is None else tuple(subject_hosts),
             )
@@ -531,15 +532,6 @@ async def check_mount(cli: ContainerCli, config: Config, project: Path, image: P
             )
     finally:
         await asyncio.to_thread(_remove, run_dir)
-
-
-def _adapter_settings(name: str, config: Config) -> dict[str, JsonValue]:
-    """Only non-secret settings may travel to an adapter on stdin."""
-    if name == "maigret":
-        return {"top_sites": config.maigret.top_sites}
-    if name == "fetch-page":
-        return {"user_agent": config.fetch_page.user_agent}
-    return {}
 
 
 def _timeout_budget(timeout: timedelta) -> int:

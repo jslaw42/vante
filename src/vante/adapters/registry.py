@@ -30,6 +30,7 @@ from vante.adapters.images import ADAPTER_NAME, PinnedImage, read_images_lock
 from vante.adapters.manifest import MANIFEST_FILE, ManifestError, ManifestFile, read_manifest_file
 from vante.adapters.rdap import RdapAdapter, RdapRunSettings
 from vante.adapters.recherche_entreprises import COMPANY_SEARCH, RechercheEntreprisesAdapter
+from vante.adapters.settings import settings_problems
 from vante.adapters.shodan import INTERNETDB, ShodanAdapter
 from vante.adapters.web_search import WebSearchAdapter, WebSearchOptions, search_refusal
 from vante.adapters.xposedornot import BREACH_ANALYTICS, XposedOrNotAdapter
@@ -358,6 +359,8 @@ def load_registry(*, adapters_dir: Path, lock: Path) -> Registry:
         if name in NATIVE_ADAPTERS:
             raise ManifestError(f"{path}:\n  - a native adapter is already called {name!r}")
         manifest_file = read_manifest_file(path)
+        if problems := settings_problems(name, manifest_file.settings):
+            raise ManifestError("\n  - ".join([f"{path}:", *problems]))
         image = images.get(name)
         manifest = None if image is None else manifest_file.adapter_manifest(name, image)
         adapters[name] = ContainerAdapter(name=name, manifest_file=manifest_file, manifest=manifest)
