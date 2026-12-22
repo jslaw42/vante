@@ -81,6 +81,7 @@ class ConfigError(VanteError):
 
 
 class _Section(BaseModel):
+    # Keep it the same as in `_sections.py`, which says why there are two.
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 

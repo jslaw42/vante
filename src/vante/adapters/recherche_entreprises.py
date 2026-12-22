@@ -33,13 +33,17 @@ from vante.schema import (
 )
 from vante.schema.entities import normalize_registry_identifier
 
-SEARCH = "https://recherche-entreprises.api.gouv.fr/search"
+COMPANY_SEARCH = "https://recherche-entreprises.api.gouv.fr/search"
 """The company search, whose results carry each company's officers."""
 
 PACE = RequestPace(7, period=1)
 """The source's rate limit, which every run in this process keeps to together."""
 
 _ARTIFACT = "recherche-entreprises.json"
+_MASK = re.compile(r"\[(?:PROTÉGÉ|NON-DIFFUSIBLE)\]|^\[[^\]]+\]$")
+"""What the register writes for a value it withholds, alone or before a trade name. Any other
+value that is nothing but a bracketed word counts too, in case it adds one."""
+
 _STATUSES = {"A": "active", "C": "ceased"}
 
 
@@ -55,8 +59,8 @@ type _Text = Annotated[str | None, AfterValidator(_clean)]
 
 
 def _masked(*texts: str | None) -> bool:
-    """Whether the register withholds any of `texts`, as in `[PROTÉGÉ]` or `[NON-DIFFUSIBLE]`."""
-    return any(text is not None and re.fullmatch(r"\[[^\]]+\]", text) for text in texts)
+    """Whether the register withholds any of `texts`."""
+    return any(text is not None and _MASK.search(text) is not None for text in texts)
 
 
 def _identifiers(*identifiers: str) -> tuple[str, ...]:
@@ -186,13 +190,13 @@ class RechercheEntreprisesAdapter:
     Organizations of their own with their SIREN, never the subject: whether one is the same
     organization is the analyst's call. Each officer is `officer_of` their company: a Person
     with their month of birth, or an Organization with its SIREN. The register gives people no
-    ID, so their name and month of birth within the company identify them, and one without a
-    month of birth is recorded anew by every run (ADR-0035).
+    ID, so their name and month of birth within the company identify them. A person without a month
+    of birth and an organization without a SIREN are recorded anew by every run (ADR-0035).
 
     The store keeps one relation per pair, so several roles of one officer at a company go into
     the relation's `appointments`, which a rerun doesn't update. Officers who opted out of
     publication are left out. So is a match whose own name is withheld, which is a sole trader
-    who opted out. Every answer goes into one JSON artifact.
+    who opted out. Every successful JSON answer goes into one artifact.
 
     A subject the source won't answer is reported failed or rate limited. One with a match or
     an officer vante can't read is reported failed too, keeping everything else.
@@ -267,13 +271,13 @@ class _Register:
             raise unread
 
     async def _search(self, params: dict[str, str]) -> list[object]:
-        """The matches for `params`; the answer goes into the artifact."""
+        """The matches for `params`; a successful JSON answer goes into the artifact."""
         params = {**params, "minimal": "true", "include": "siege,dirigeants"}
-        reply = await self._source.send("GET", SEARCH, params=params, timeout=30)
+        reply = await self._source.send("GET", COMPANY_SEARCH, params=params, timeout=30)
         if not reply.is_success:
-            raise SourceError(f"GET {SEARCH} answered {reply.status_code}")
+            raise SourceError(f"GET {COMPANY_SEARCH} answered {reply.status_code}")
         body = reply.json()
-        self.captured.append({"url": SEARCH, "params": dict(params), "response": body})
+        self.captured.append({"url": COMPANY_SEARCH, "params": dict(params), "response": body})
         return _Answer.model_validate(body).results
 
 
@@ -298,16 +302,21 @@ class _Officers:
         key = entity.identifiers[0] if entity.identifiers else ref
         self._entities.setdefault(key, entity)
         roles = self._roles.setdefault(key, [])
-        if officer.role is not None and officer.role not in roles:
-            roles.append(officer.role)
+        role = officer.role
+        if role is not None and not _masked(role) and role not in roles:
+            roles.append(role)
 
     def records(self) -> Iterator[ContractRecord]:
         for key, entity in self._entities.items():
             yield entity
-            held: list[dict[str, JsonValue]] = [{"role": role} for role in self._roles[key]]
-            attributes: dict[str, JsonValue] = {"appointments": list[JsonValue](held)}
-            if len(held) < 2:
-                attributes = held[0] if len(held) == 1 else {}
+            attributes: dict[str, JsonValue]
+            match self._roles[key]:
+                case []:
+                    attributes = {}
+                case [role]:
+                    attributes = {"role": role}
+                case roles:
+                    attributes = {"appointments": [{"role": role} for role in roles]}
             yield RelationRecord(
                 type=RelationType.OFFICER_OF,
                 source=RefEndpoint(ref=entity.ref),

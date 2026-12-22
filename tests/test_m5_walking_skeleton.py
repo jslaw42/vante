@@ -288,6 +288,7 @@ def sources(request: httpx.Request) -> httpx.Response:
             name = url.params["filter[entity.legalName]"]
             return httpx.Response(200, json={"data": [ACME_RECORD] if "Acme" in name else []})
         case "recherche-entreprises.api.gouv.fr":
+            assert url.path == "/search", url
             return httpx.Response(200, json={"results": []})
         case "api.xposedornot.com":
             return httpx.Response(200, json={"ExposedBreaches": None})

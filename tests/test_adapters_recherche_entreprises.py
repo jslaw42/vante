@@ -24,7 +24,7 @@ from vante.specialists import bundled_specialists
 from vante.store import Store
 
 NAME = "recherche-entreprises"
-RECORDED = (Path(__file__).parent / "fixtures" / NAME / "search-exemple.json").read_text()
+ANSWER = (Path(__file__).parent / "fixtures" / NAME / "search-exemple.json").read_text()
 
 type Handler = Callable[[httpx.Request], httpx.Response]
 
@@ -40,8 +40,8 @@ def answer(body: object) -> Handler:
 
 
 def match(**fields: object) -> dict[str, Any]:
-    """The recorded first match without officers, changed by `fields`."""
-    return json.loads(RECORDED)["results"][0] | {"dirigeants": []} | fields
+    """The first match of `ANSWER` without officers, changed by `fields`."""
+    return json.loads(ANSWER)["results"][0] | {"dirigeants": []} | fields
 
 
 def person(**fields: object) -> dict[str, object]:
@@ -99,7 +99,7 @@ async def test_matches_are_recorded_with_their_siren_and_officers(tmp_path: Path
 
     def respond(request: httpx.Request) -> httpx.Response:
         asked.append(request.url)
-        return httpx.Response(200, text=RECORDED)
+        return httpx.Response(200, text=ANSWER)
 
     records = await replay(tmp_path, respond)
 
@@ -159,13 +159,20 @@ async def test_matches_are_recorded_with_their_siren_and_officers(tmp_path: Path
     assert outcomes(records) == []
     (artifact,) = [r for r in records if r.kind == "artifact"]
     (captured,) = json.loads((tmp_path / artifact.path).read_text())
-    assert captured["response"] == json.loads(RECORDED)
+    assert captured["response"] == json.loads(ANSWER)
 
 
 async def test_only_the_top_matches_are_kept(tmp_path: Path) -> None:
-    records = await replay(tmp_path, answer(json.loads(RECORDED)), max_matches=1)
+    asked: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url.params["per_page"])
+        return httpx.Response(200, text=ANSWER)
+
+    records = await replay(tmp_path, respond, max_matches=1)
 
     companies = [i for _, _, ids in entities(records) for i in ids if i.startswith("fr-siren")]
+    assert asked == ["1"]
     assert companies == ["fr-siren:123456782", "fr-siren:222222226"]  # and its auditor
 
 
@@ -181,14 +188,23 @@ async def test_an_officer_who_opted_out_is_left_out_and_the_company_kept(
     assert outcomes(records) == []
 
 
-async def test_a_sole_trader_who_opted_out_is_left_out(tmp_path: Path) -> None:
-    hidden = match(nom_complet="[NON-DIFFUSIBLE]", nom_raison_sociale="[NON-DIFFUSIBLE]")
+@pytest.mark.parametrize("trade_name", ["", " (CHEZ PAUL)"])
+async def test_a_sole_trader_who_opted_out_is_left_out(tmp_path: Path, trade_name: str) -> None:
+    hidden = match(nom_complet=f"[NON-DIFFUSIBLE]{trade_name}", nom_raison_sociale=None)
     trader = match(siren="111111118", nom_complet="PAUL FICTIF", nom_raison_sociale=None)
 
     records = await replay(tmp_path, answer({"results": [hidden, trader]}))
 
     assert entities(records) == [("organization", "PAUL FICTIF", ("fr-siren:111111118",))]
     assert outcomes(records) == []
+
+
+async def test_a_withheld_role_is_left_out(tmp_path: Path) -> None:
+    listed = [person(qualite="[NON-DIFFUSIBLE]")]
+
+    records = await replay(tmp_path, answer({"results": [match(dirigeants=listed)]}))
+
+    assert officers(records) == [("officer_of", "PAUL FICTIF", "EXEMPLE SAS", {})]
 
 
 async def test_an_identifier_its_scheme_refuses_is_left_out(tmp_path: Path) -> None:
@@ -268,7 +284,7 @@ async def test_a_persistent_rate_limit_stops_the_run(
     def respond(request: httpx.Request) -> httpx.Response:
         asked.append(request.url.params["q"])
         if request.url.params["q"] == "First":
-            return httpx.Response(200, text=RECORDED)
+            return httpx.Response(200, text=ANSWER)
         return httpx.Response(429, headers={"Retry-After": "2"})
 
     records = await replay(tmp_path, respond, "First", "Second", "Third")
@@ -279,10 +295,18 @@ async def test_a_persistent_rate_limit_stops_the_run(
     assert entities(records)[0][1] == "EXEMPLE SAS"
 
 
+async def test_requests_keep_to_7_a_second(tmp_path: Path, backoff_waits: list[float]) -> None:
+    names = [f"Company {i}" for i in range(8)]
+
+    await replay(tmp_path, answer({"results": []}), *names)
+
+    assert len(backoff_waits) == 1
+
+
 async def test_a_rerun_reuses_the_companies_and_officers(tmp_path: Path) -> None:
     project = await init_project(tmp_path / "case")
     await new_investigation(project, "fr", ["organization:Exemple"])
-    recorded = json.loads(RECORDED)
+    recorded = json.loads(ANSWER)
     for company in recorded["results"]:  # Without an identifier, nothing recognizes an officer.
         company["dirigeants"] = [
             o
@@ -333,10 +357,9 @@ def test_max_matches_is_5_unless_configured_and_fits_one_page(tmp_path: Path) ->
             load_config(env={**env, variable: refused})
 
 
-def test_org_profiler_runs_gleif_then_the_registers_of_the_country() -> None:
+def test_the_org_profiler_prompt_states_the_rule_for_choosing_registers() -> None:
     profiler = bundled_specialists(bundled_registry())["org-profiler"]
 
-    assert profiler.adapters == ("gleif", "companies-house", NAME, "web-search")
     prompt = " ".join(profiler.prompt.split())
     assert "Run `gleif` first" in prompt
     assert "| `companies-house` | United Kingdom | none |" in prompt

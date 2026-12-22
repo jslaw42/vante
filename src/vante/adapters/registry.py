@@ -29,7 +29,7 @@ from vante.adapters.gravatar import PROFILES, GravatarAdapter
 from vante.adapters.images import ADAPTER_NAME, PinnedImage, read_images_lock
 from vante.adapters.manifest import MANIFEST_FILE, ManifestError, ManifestFile, read_manifest_file
 from vante.adapters.rdap import RdapAdapter, RdapRunSettings
-from vante.adapters.recherche_entreprises import SEARCH, RechercheEntreprisesAdapter
+from vante.adapters.recherche_entreprises import COMPANY_SEARCH, RechercheEntreprisesAdapter
 from vante.adapters.shodan import INTERNETDB, ShodanAdapter
 from vante.adapters.web_search import WebSearchAdapter, WebSearchOptions, search_refusal
 from vante.adapters.xposedornot import BREACH_ANALYTICS, XposedOrNotAdapter
@@ -210,7 +210,7 @@ def _recherche_entreprises_settings(config: Config) -> RechercheEntreprisesSetti
 
 
 def _recherche_entreprises_endpoint(settings: RechercheEntreprisesSettings) -> str:
-    return SEARCH
+    return COMPANY_SEARCH
 
 
 def _shodan_endpoint(settings: None) -> str:
