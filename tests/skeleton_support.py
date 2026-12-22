@@ -1,8 +1,8 @@
-"""What the walking skeletons share: vante's own adapters and specialists run against fakes, models
-that follow scripted plans, and a session driven from outside.
+"""What the M5 and M6 walking skeletons share: vante's own adapters and specialists run against
+fakes, models that follow scripted plans, and a session driven from outside.
 
 Each skeleton brings its own sources, the function that answers every request a native adapter
-sends, and what the adapter images print.
+sends, and what the adapter images print if it runs any.
 """
 
 import asyncio

@@ -8,13 +8,13 @@ person, company, breach and address here is invented.
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
-from fake_companies_house import company_register, officer_register
+from fake_companies_house import both_registers
 from fake_llm import FAKE_LEAD, graph_result, models
 from skeleton_support import (
     LeadModel,
@@ -53,7 +53,7 @@ def environment(clean_environment: None, tmp_path: Path, monkeypatch: pytest.Mon
 
 
 def by_host(sources: Mapping[str, Source]) -> Source:
-    """Every source a test's adapters ask, by host. Any other request fails the test."""
+    """Every source a test's adapters ask, by host. Any other request fails its adapter run."""
 
     def answer(request: httpx2.Request) -> httpx2.Response:
         assert request.url.host in sources, f"no fake answers {request.url}"
@@ -131,33 +131,40 @@ NAMESAKES = (
 
 
 def french_register(
-    companies: tuple[dict[str, Any], ...] = (),
-    people: tuple[dict[str, Any], ...] = (),
+    companies: Mapping[str, Sequence[dict[str, Any]]] | None = None,
+    people: Mapping[tuple[str, str], Sequence[dict[str, Any]]] | None = None,
     *,
-    people_total: int = 0,
+    people_total: int | None = None,
 ) -> Source:
-    """The French search: `companies` for any company name, `people` for any officer's name."""
+    """The French search: the companies for each company name, and for each officer's first and
+    family names. Any other name finds nothing. `people_total` is the total it reports for a
+    person when that is more than it lists."""
 
     def answer(request: httpx2.Request) -> httpx2.Response:
+        params = request.url.params
         assert request.url.path == "/search", request.url
-        if "nom_personne" in request.url.params:
-            return httpx2.Response(
-                200, json={"results": list(people), "total_results": people_total}
-            )
-        assert "q" in request.url.params, request.url
+        total = None
+        if "nom_personne" in params:
+            found = (people or {}).get((params["prenoms_personne"], params["nom_personne"]), ())
+            total = people_total if found else None
+        else:
+            found = (companies or {}).get(params["q"], ())
         return httpx2.Response(
-            200, json={"results": list(companies), "total_results": len(companies)}
+            200, json={"results": list(found), "total_results": total or len(found)}
         )
 
     return answer
 
 
-def uk_register(request: httpx2.Request) -> httpx2.Response:
-    """Companies House: Example Limited for any company name, the recorded officers for any
-    person's."""
-    if request.url.path == "/search/companies" or request.url.path.startswith("/company/"):
-        return company_register(request)
-    return officer_register(request)
+def uk_register(name: str, *more: str) -> Source:
+    """Companies House's recorded replies, for searches of these names only."""
+
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.startswith("/search/") and request.url.params["q"] not in (name, *more):
+            return httpx2.Response(200, json={"items": [], "total_results": 0})
+        return both_registers(request)
+
+    return answer
 
 
 # ---------------------------------------------------------------------------------------------
@@ -176,12 +183,15 @@ async def test_a_second_shodan_run_shows_the_newer_ports_and_keeps_both_answers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Exit criterion 2."""
-    older = host(ports=[22, 80], tags=["vpn"])
+    older = host(ports=[22, 80], tags=["vpn"], hostnames=["stranger.example"])
     newer = host(ports=[80, 443])
     answers = [older, newer]
-    world = World.shipped(
-        tmp_path, by_host({SHODAN: lambda _: httpx2.Response(200, json=answers.pop(0))})
-    )
+
+    def shodan(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == f"/{IP}", request.url
+        return httpx2.Response(200, json=answers.pop(0))
+
+    world = World.shipped(tmp_path, by_host({SHODAN: shodan}))
     project = await init_project(tmp_path / "case")
     created = await new_investigation(
         project, "acme", [f"ip:{IP}"], blackboard=lambda: world.blackboard(project)
@@ -198,15 +208,19 @@ async def test_a_second_shodan_run_shows_the_newer_ports_and_keeps_both_answers(
         """The ports the specialist is shown after its run, and the attributes stored."""
         await session(project, "acme", world, f"{command}\n", finished=1)
         [shown] = graph_result(tool_answers(specialists)[-1])["entities"]
-        [stored] = (await snapshot(project)).entities  # No Domain or other entity came of it.
+        [stored] = (await snapshot(project)).entities  # The hostname became no Domain.
         assert stored.id == subject
         return shown["attributes"]["shodan_ports"], stored.attributes
 
     assert await ports_after(f"/approve {first.id}") == (
         [22, 80],
-        {"shodan_ports": [22, 80], "shodan_tags": ["vpn"]},
+        {
+            "shodan_ports": [22, 80],
+            "shodan_tags": ["vpn"],
+            "shodan_hostnames": ["stranger.example"],
+        },
     )
-    # The tag that is gone goes too.
+    # The tag and hostname that are gone go too.
     assert await ports_after(f"/run infra-mapper {subject}") == (
         [80, 443],
         {"shodan_ports": [80, 443]},
@@ -321,8 +335,9 @@ async def test_only_a_seeded_officer_proposes_a_person_search_and_its_results_pr
     namesake = french_company(
         "111111118", "AUTRE SAS", french_officer("LEE", "SMITH", "1960-12", "Gérant")
     )
-    french = french_register((EXEMPLE,), (namesake,), people_total=1)
-    world = World.shipped(tmp_path, by_host({COMPANIES_HOUSE: uk_register, RECHERCHE: french}))
+    french = french_register({"Example": [EXEMPLE]}, {("Lee", "SMITH"): [namesake]})
+    british = uk_register("Example", "SMITH, Lee")
+    world = World.shipped(tmp_path, by_host({COMPANIES_HOUSE: british, RECHERCHE: french}))
     project = await init_project(tmp_path / "case")
     (project / "vante.toml").write_text('auto_approve = "passive"\n')
     created = await new_investigation(
@@ -375,7 +390,8 @@ async def test_only_a_seeded_officer_proposes_a_person_search_and_its_results_pr
     await session(project, "acme", world, f"/seed {officer}\n", finished=1)
 
     *earlier, search = await leads(project)
-    assert earlier == found
+    # Not the whole leads: a report turn may have been left for this session.
+    assert [(lead.id, lead.state) for lead in earlier] == [(lead.id, lead.state) for lead in found]
     assert (search.specialist, search.subjects) == ("person-profiler", (officer,))
     assert (search.proposed_by, search.state) == (Actor.BLACKBOARD, LeadState.DONE)
     assert search.rationale == "1 Person from new seeds"
@@ -398,8 +414,10 @@ async def test_people_with_one_name_stay_apart_from_each_other_and_from_the_subj
         tmp_path,
         by_host(
             {
-                COMPANIES_HOUSE: uk_register,
-                RECHERCHE: french_register(people=NAMESAKES, people_total=40),
+                COMPANIES_HOUSE: uk_register("Robin Sample"),
+                RECHERCHE: french_register(
+                    people={("Robin", "Sample"): NAMESAKES}, people_total=40
+                ),
             }
         ),
     )
@@ -432,7 +450,7 @@ async def test_people_with_one_name_stay_apart_from_each_other_and_from_the_subj
         claims = await store.claims()
     [unchanged] = [e for e in known.entities if e.id == subject]
     assert unchanged == before
-    # Each match is a Person with companies of its own, and the French colleague isn't recorded.
+    # Each match is a Person of its own with its companies, and the French colleague isn't recorded.
     names = {e.id: e.value for e in known.entities}
     companies = {
         (*e.identifiers, e.attributes.get("month_of_birth")): sorted(
@@ -475,7 +493,7 @@ async def test_a_french_rerun_adds_no_copies_and_an_opted_out_officer_is_absent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Exit criterion 6."""
-    world = World.shipped(tmp_path, by_host({RECHERCHE: french_register((EXEMPLE,))}))
+    world = World.shipped(tmp_path, by_host({RECHERCHE: french_register({"Exemple": [EXEMPLE]})}))
     project = await init_project(tmp_path / "case")
     created = await new_investigation(
         project, "acme", ["organization:Exemple"], blackboard=lambda: world.blackboard(project)
