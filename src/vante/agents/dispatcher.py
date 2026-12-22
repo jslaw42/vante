@@ -13,6 +13,10 @@ auto-approvals and every audit entry in one transaction).
 - Cancelling a running lead task kills any running containers (handled by `container_runner`)
   and resets the lead back to `approved` with a `system` audit entry. When the analyst asked for
   it (`cancel_as_analyst`), their own entry joins that transaction (ADR-0041).
+
+The dispatcher owns the tasks, their turns and their cancellation. Each job goes through
+`_holds` (scope), `_pulls` (missing images) and `_lead_run` (the lead's states around the
+specialist's run).
 """
 
 import asyncio
@@ -25,63 +29,31 @@ from typing import Any
 import httpcore2
 import httpx2
 from langgraph.checkpoint.base import BaseCheckpointSaver
-from langgraph.errors import NodeCancelledError
 
-from vante.adapters.base import RunnerError
 from vante.adapters.registry import Registry, bundled_registry
-from vante.agents._lead_run import (
-    audit_analyst_cancel,
-    return_to_approved,
-    unstartable_reason,
-)
-from vante.agents.specialist import (
-    SpecialistOutcome,
-    SpecialistRequest,
-    finish_shielded,
-    resolve_lead_subjects,
-    run_specialist,
-    thread_id,
-)
-from vante.approvals import ProviderGate, provider_use, trusted_providers
-from vante.blackboard import Blackboard, FinishedLead, finish_lead, hold_reason
-from vante.config import AutoApprovePolicy, Config, ModelRole, load_config, setting_source
-from vante.container_runner import ContainerCli, DockerCli, PullError
-from vante.errors import VanteError
-from vante.lead_scope import lead_scope
+from vante.agents._holds import LeadDispatchError, LeadHeldError, ScopeCheck, refuse_unapproved
+from vante.agents._lead_run import LeadJobs, audit_analyst_cancel
+from vante.agents._pulls import ImagePulls, JobSettings
+from vante.agents.specialist import resolve_lead_subjects, thread_id
+from vante.approvals import ProviderGate, trusted_providers
+from vante.blackboard import FinishedLead
+from vante.config import AutoApprovePolicy, Config, load_config, setting_source
+from vante.container_runner import ContainerCli
 from vante.progress import JobProgress
 from vante.project import INVESTIGATIONS_DIR
-from vante.redaction import process_redactor, sync_redactor
+from vante.redaction import sync_redactor
 from vante.runner import AdapterRunner
 from vante.schema import VanteId
-from vante.specialists import (
-    SessionPulls,
-    Specialist,
-    SpecialistCapabilities,
-    allowlist_manifests,
-    bundled_specialists,
-    specialist_capabilities,
-)
-from vante.store import Actor, Lead, LeadState, Store, UnknownIdError
-from vante.tools import SettingSource, pull_image
+from vante.specialists import SessionPulls, Specialist, SpecialistCapabilities
+from vante.store import Lead, LeadState, Store, UnknownIdError
+from vante.tools import SettingSource
+
+__all__ = ["LeadDispatchError", "LeadDispatcher", "LeadHeldError"]
 
 _logger = logging.getLogger(__name__)
 
 type OnLeadFinished = Callable[[FinishedLead], Awaitable[None] | None]
 type OnLeadError = Callable[[VanteId, BaseException], None]
-
-
-class LeadDispatchError(VanteError):
-    """A lead cannot be dispatched (unknown lead ID or not in `approved` state)."""
-
-
-class LeadHeldError(LeadDispatchError):
-    """An approved lead went back to `proposed` before it started, because the investigation
-    scope doesn't permit it or its scope widened since approval (ADR-0031, ADR-0033)."""
-
-    def __init__(self, lead: VanteId, reason: str) -> None:
-        super().__init__(f"held {lead} for review: {reason}")
-        self.lead = lead
-        self.reason = reason
 
 
 class LeadDispatcher:
@@ -111,42 +83,46 @@ class LeadDispatcher:
     ) -> None:
         self._project = project.resolve()
         self._store = store
-        self._checkpointer = checkpointer
         self._config = config
-        self._registry = bundled_registry() if registry is None else registry
-        self._containers = containers
-        self._specialists = specialists
-        self._session_pulls = session_pulls
-        self._on_capabilities = on_capabilities
-        self._confirm_pull = confirm_pull
-        self._pull_lock = asyncio.Lock()
-        self._auto_approve = auto_approve
         self._setting_source = setting_source
+        self._on_finish = on_finish
+        self._on_error = on_error
+        registry = bundled_registry() if registry is None else registry
         self._runner = AdapterRunner(
             project=self._project,
             store=store,
-            registry=self._registry,
+            registry=registry,
             containers=containers,
             network=network,
             transport=transport,
         )
-        self._llm_network = llm_network
-        self._on_finish = on_finish
-        self._on_error = on_error
+        self._scope = ScopeCheck(store=store, registry=registry, specialists=specialists)
+        self._pulls = ImagePulls(
+            registry=registry,
+            specialists=specialists,
+            session_pulls=session_pulls,
+            confirm=confirm_pull,
+        )
 
         project_config = config if config is not None else load_config(project_dir=self._project)
         # Without a gate that can ask, no one can approve a provider: fail closed (ADR-0028).
-        self._provider_gate = (
-            ProviderGate(self._project, trusted=trusted_providers(project_config))
-            if provider_gate is None
-            else provider_gate
-        )
+        if provider_gate is None:
+            provider_gate = ProviderGate(self._project, trusted=trusted_providers(project_config))
         self._specialist_semaphore = asyncio.Semaphore(project_config.concurrency.specialists)
         # The jobs with their steps, for the session's agent tabs and /jobs.
         self.progress = JobProgress()
+        self._jobs = LeadJobs(
+            store=store,
+            checkpointer=checkpointer,
+            runner=self._runner,
+            pulls=self._pulls,
+            provider_gate=provider_gate,
+            progress=self.progress,
+            auto_approve=auto_approve,
+            on_capabilities=on_capabilities,
+            llm_network=llm_network,
+        )
         self._tasks: dict[VanteId, asyncio.Task[FinishedLead]] = {}
-        # Leads the analyst is cancelling, until the entry for it is written.
-        self._unaudited_cancels: set[VanteId] = set()
 
     def active_leads(self) -> tuple[VanteId, ...]:
         """IDs of leads currently tracked by this dispatcher (queued or running)."""
@@ -223,11 +199,10 @@ class LeadDispatcher:
         queued never left `approved` and gets only the entry. Returns `False`, without an
         entry, if there was nothing to cancel or the lead ended first.
         """
-        self._unaudited_cancels.add(lead_id)
-        try:
+        with self._jobs.cancelled_by_analyst(lead_id) as audited:
             if not await self.cancel(lead_id):
                 return False
-            if lead_id not in self._unaudited_cancels:
+            if audited():
                 return True  # Written with the reset to `approved`.
             async with self._store.write() as tx:
                 lead = await tx.get_lead(lead_id)
@@ -235,8 +210,6 @@ class LeadDispatcher:
                     return False
                 await audit_analyst_cancel(tx, lead)
             return True
-        finally:
-            self._unaudited_cancels.discard(lead_id)
 
     async def cancel_all(self) -> None:
         """Cancel every active lead task and wait for all containers and state rollbacks."""
@@ -253,49 +226,28 @@ class LeadDispatcher:
             return []
         return list(await asyncio.gather(*tasks))
 
-    def _context(self, investigation: str) -> tuple[Config, ContainerCli, SettingSource]:
+    def _settings(self, investigation: str) -> JobSettings:
         inv_dir = self._project / INVESTIGATIONS_DIR / investigation
         current = load_config(project_dir=self._project, investigation_dir=inv_dir)
         # Recheck investigation scope at dispatch while retaining session provider choices.
-        effective_config = (
+        config = (
             current
             if self._config is None
             else self._config.model_copy(update={"allow_active": current.allow_active})
         )
-        cli = (
-            self._containers
-            if self._containers is not None
-            else DockerCli(effective_config.container.cli)
+
+        def source(key: str) -> str | None:
+            return setting_source(key, project_dir=self._project, investigation_dir=inv_dir)
+
+        return JobSettings(
+            config=config,
+            containers=self._runner.container_cli(config),
+            source=source if self._setting_source is None else self._setting_source,
         )
-        source = self._setting_source
-        if source is None:
-
-            def source(key: str) -> str | None:
-                return setting_source(key, project_dir=self._project, investigation_dir=inv_dir)
-
-        return effective_config, cli, source
 
     async def current_capabilities(self, investigation: str) -> tuple[SpecialistCapabilities, ...]:
         """Check local availability with session declines, without prompting or pulling."""
-        config, cli, source = self._context(investigation)
-        return await self._capabilities(config, cli, source)
-
-    async def _capabilities(
-        self, config: Config, cli: ContainerCli, source: SettingSource
-    ) -> tuple[SpecialistCapabilities, ...]:
-        # A concurrent lead can decline an image while the runtime checks are in flight.
-        while True:
-            pulls = self._session_pulls
-            current = await specialist_capabilities(
-                config,
-                self._registry,
-                cli,
-                specialists=self._specialists,
-                source=source,
-                session=pulls,
-            )
-            if pulls is self._session_pulls:
-                return current
+        return await self._pulls.capabilities(self._settings(investigation))
 
     async def _describe(self, lead_id: VanteId) -> None:
         """Show what the queued job will do. A failure here never stops the job."""
@@ -315,75 +267,15 @@ class LeadDispatcher:
 
     async def _run_in_turn(self, lead_id: VanteId) -> FinishedLead:
         async with self._specialist_semaphore:
-            try:
-                lead = await self._store.get_lead(lead_id)
-            except UnknownIdError as error:
-                raise LeadDispatchError(str(error)) from None
-            if lead.state is not LeadState.APPROVED:
-                raise LeadDispatchError(f"lead {lead.id} is {lead.state.value}, not approved")
-
-            effective_config, cli, source = self._context(lead.investigation)
-            sync_redactor(effective_config)
+            lead = await self._approved_lead(lead_id)
+            settings = self._settings(lead.investigation)
+            sync_redactor(settings.config)
             # Before anything is pulled, asked or run: the scope as it is now (ADR-0031).
-            permitted = await self._hold_out_of_scope(lead, effective_config)
-            caps_list, pull_error = await self._prepare_capabilities(
-                lead, effective_config, cli, source, permitted
+            permitted = await self._scope.permitted_adapters(
+                lead, allow_active=settings.config.allow_active
             )
-            if self._on_capabilities is not None:
-                self._on_capabilities(caps_list)
-            caps = next((c for c in caps_list if c.specialist.name == lead.specialist), None)
-
-            if await self._store.is_retried_lead(lead.id):
-                await self._checkpointer.adelete_thread(thread_id(lead.id))
-
-            # From the move to `running` until `finish_lead` commits, the lead is only `running`
-            # while this task owns it: anything that ends the task early (a cancellation, even
-            # one arriving while a shielded commit lands, or a failing finish) resets it to
-            # `approved`. The reset is a no-op if the lead never reached `running` or already
-            # finished.
-            try:
-                async with self._store.write() as tx:
-                    running_lead = await tx.transition_lead(
-                        lead.id, LeadState.RUNNING, actor=Actor.SYSTEM
-                    )
-                subjects = await resolve_lead_subjects(self._store, running_lead)
-                with self.progress.running(running_lead, subjects):
-                    if pull_error is not None:
-                        outcome = SpecialistOutcome(error=pull_error)
-                    else:
-                        outcome = await self._run_specialist(
-                            running_lead, caps, effective_config, source
-                        )
-                # Proposals use current availability, independent of the starting allowlist.
-                caps_list = await self._capabilities(effective_config, cli, source)
-                if self._on_capabilities is not None:
-                    self._on_capabilities(caps_list)
-                policy = (
-                    self._auto_approve()
-                    if self._auto_approve is not None
-                    else effective_config.auto_approve
-                )
-                blackboard = Blackboard(
-                    specialists=caps_list,
-                    policy=policy,
-                    max_depth=effective_config.blackboard.max_depth,
-                    allow_active=effective_config.allow_active,
-                )
-                finished = await finish_lead(
-                    self._store,
-                    lead.id,
-                    blackboard,
-                    report=outcome.report,
-                    error=outcome.error,
-                )
-            except (asyncio.CancelledError, NodeCancelledError):
-                await self._reset_to_approved(
-                    lead.id, reason="cancelled", by_analyst=lead.id in self._unaudited_cancels
-                )
-                raise asyncio.CancelledError from None
-            except BaseException:
-                await self._reset_to_approved(lead.id, reason="dispatcher error")
-                raise
+            prepared = await self._pulls.prepare(lead, settings, permitted)
+            finished = await self._jobs.run(lead, settings, prepared)
             # Before the finish callback, so the job no longer shows as running.
             self.progress.finish(
                 finished.lead, proposals=len(finished.proposals), claims=len(finished.claims)
@@ -394,125 +286,10 @@ class LeadDispatcher:
                     await callback_result
             return finished
 
-    async def _hold_out_of_scope(self, lead: Lead, config: Config) -> set[str]:
-        """Return permitted adapter names, or hold the lead and raise `LeadHeldError`.
-
-        The lead is classified per adapter and subject from the manifests of the specialist's
-        whole allowlist and the project's subject hosts now (ADR-0033), so classifying it
-        checks no container image.
-        """
-        catalog = (
-            bundled_specialists(self._registry) if self._specialists is None else self._specialists
-        )
-        specialist = catalog.get(lead.specialist)
-        if specialist is None:
-            return set()  # An unknown specialist fails the lead without running anything.
-        adapters = allowlist_manifests(specialist, self._registry)
-        allowed = config.allow_active
-        current = await lead_scope(self._store, adapters, lead.subjects, allow_active=allowed)
-        reason = hold_reason(lead, current, allow_active=allowed)
-        if reason is None:
-            return {pair.adapter for pair in current.pairs}
-        async with self._store.write() as tx:
-            latest = await tx.get_lead(lead.id)
-            if latest.state is not LeadState.APPROVED:
-                raise LeadDispatchError(f"lead {lead.id} is {latest.state.value}, not approved")
-            await tx.hold_lead(lead.id, scope=current.scope, reason=reason)
-        raise LeadHeldError(lead.id, process_redactor().redact_text(reason))
-
-    async def _prepare_capabilities(
-        self,
-        lead: Lead,
-        config: Config,
-        cli: ContainerCli,
-        source: SettingSource,
-        permitted: set[str],
-    ) -> tuple[tuple[SpecialistCapabilities, ...], str | None]:
-        """Resolve missing images before starting the lead, returning any pull failure."""
-
-        async def refresh() -> tuple[SpecialistCapabilities, ...]:
-            return await self._capabilities(config, cli, source)
-
-        if self._confirm_pull is None:
-            return await refresh(), None
-        # Check inside the lock so waiting leads see the preceding answer.
-        async with self._pull_lock:
-            capabilities = await refresh()
-            missing = [
-                a.name
-                for caps in capabilities
-                if caps.specialist.name == lead.specialist
-                for a in caps.proposing_allowlist
-                if a.pullable and a.name in permitted
-            ]
-            for name in missing:
-                if not await self._confirm_pull(name):
-                    pulls = self._session_pulls or SessionPulls()
-                    self._session_pulls = SessionPulls(
-                        approved=pulls.approved - {name},
-                        declined=pulls.declined | {name},
-                    )
-                    continue
-                try:
-                    await pull_image(
-                        cli, self._registry.images[name], platform=config.container.platform
-                    )
-                except (PullError, RunnerError) as error:
-                    detail = process_redactor().redact_text(str(error))
-                    return (
-                        await refresh(),
-                        f"couldn't pull {name}: {detail} (run `vante tools pull {name}`)",
-                    )
-            return (await refresh() if missing else capabilities), None
-
-    async def _run_specialist(
-        self,
-        lead: Lead,
-        caps: SpecialistCapabilities | None,
-        config: Config,
-        source: SettingSource,
-    ) -> SpecialistOutcome:
-        """Run `lead`'s specialist, turning any failure other than cancellation into an error.
-
-        The specialist's provider is cleared first, so a provider that isn't approved fails
-        the lead before anything is sent to it, however the lead was approved.
-        """
-        if caps is None:
-            return SpecialistOutcome(error=f"unknown specialist {lead.specialist!r}")
-        if not caps.starting_allowlist:
-            return SpecialistOutcome(error=unstartable_reason(caps))
-        specialist = caps.specialist
+    async def _approved_lead(self, lead_id: VanteId) -> Lead:
         try:
-            await self._provider_gate.clear(
-                provider_use(
-                    config,
-                    ModelRole.SPECIALIST,
-                    purpose=f"the {specialist.name} specialist",
-                    source=source,
-                    model=specialist.model,
-                    model_source=f"the {specialist.name} specialist definition (model)",
-                )
-            )
-            return await run_specialist(
-                SpecialistRequest(lead=lead, capabilities=caps, config=config),
-                runner=self._runner,
-                checkpointer=self._checkpointer,
-                llm_network=self._llm_network,
-            )
-        except NodeCancelledError:
-            raise
-        except Exception as error:
-            _logger.exception("The %s specialist failed on lead %s", specialist.name, lead.id)
-            message = str(error) or type(error).__name__
-            return SpecialistOutcome(error=process_redactor().redact_text(message))
-
-    async def _reset_to_approved(
-        self, lead_id: VanteId, *, reason: str, by_analyst: bool = False
-    ) -> None:
-        """Reset a lead this task left `running`, even if the task is cancelled again."""
-
-        async def _write_reset() -> None:
-            if await return_to_approved(self._store, lead_id, reason=reason, by_analyst=by_analyst):
-                self._unaudited_cancels.discard(lead_id)
-
-        await finish_shielded(_write_reset())
+            lead = await self._store.get_lead(lead_id)
+        except UnknownIdError as error:
+            raise LeadDispatchError(str(error)) from None
+        refuse_unapproved(lead)
+        return lead
