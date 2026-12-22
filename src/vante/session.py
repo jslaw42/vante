@@ -174,7 +174,9 @@ SAVED_TRANSCRIPT_NAME = "transcript.txt"
 type ChatHandler = Callable[["Session", str], Awaitable[None]]
 type LeadFinishedHandler = Callable[["Session", FinishedLead], Awaitable[None]]
 type SessionOpenedHandler = Callable[["Session"], None]
-type CommandHandler = Callable[[list[str]], Awaitable[bool]]
+type CommandHandler = Callable[["Session", list[str]], Awaitable[bool]]
+type CompletionSource = Callable[["CompletionSnapshot", Sequence[str]], Iterable[tuple[str, str]]]
+"""What may follow a command's earlier arguments: each text with its description."""
 
 _LEAD_STATE_ORDER = (
     LeadState.PROPOSED,
@@ -189,67 +191,20 @@ _OPEN_LEAD_STATES = frozenset(
 )
 _SUBJECT_PREVIEW_LIMIT = 3
 
-_COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
-    (
-        "/leads",
-        "/leads [state]",
-        "List leads (filter: proposed|approved|running|done|failed|dismissed|open)",
-    ),
-    ("/approve", "/approve <ids>", "Approve one or more leads or ranges (e.g. l1 l3-l7)"),
-    ("/dismiss", "/dismiss <ids>", "Dismiss proposed or approved leads or ranges (e.g. l3-l7)"),
-    (
-        "/auto",
-        "/auto [off|passive|on]",
-        "Show or change the auto-approve policy for this session only",
-    ),
-    (
-        "/run",
-        "/run <specialist> <ids>",
-        "Create and approve a lead as analyst for one or more entities or ranges (e.g. e1 e3-e7)",
-    ),
-    ("/jobs", "/jobs [<lead-id>]", "List jobs or show progress and evidence for one lead"),
-    ("/cancel", "/cancel <l-id>", "Cancel a running job and return its lead to approved"),
-    ("/entity", "/entity <e-id>", "Show an entity's details, relations and evidence"),
-    (
-        "/seed",
-        "/seed <type:value|e-id>",
-        "Add a seed to this investigation, typed or by a confirmed entity's ID",
-    ),
-    (
-        "/claims",
-        "/claims [all|confirmed|rejected|<c-id>|<l-id>]",
-        "List proposed claims, filter by decision or lead, or inspect a claim",
-    ),
-    (
-        "/confirm",
-        "/confirm <c-id>",
-        "Confirm one proposed claim (same_as previews the merge first); it starts no work",
-    ),
-    (
-        "/reject",
-        "/reject <ids> [reason]",
-        "Reject IDs or ranges (c1 c3-c7). Use -- before a reason starting with an ID",
-    ),
-    (
-        "/usage",
-        "/usage [models|adapters|<l-id>]",
-        "Show LLM calls and tokens by role, by endpoint and model or for one lead, or adapter runs",
-    ),
-    (
-        "/status",
-        "/status",
-        "Show investigation status, models, specialists, leads, usage and proposed claims",
-    ),
-    (
-        "/find",
-        "/find <text>",
-        "Search the transcript (also ctrl+f); ↑/↓ step through matches, esc returns",
-    ),
-    ("/help", "/help", "Show available commands"),
-    ("/quit", "/quit", "Exit the session (asks before cancelling running jobs)"),
-)
-
-_CLAIMS_USAGE = "/claims [all|confirmed|rejected|<claim-id>|<lead-id>]"
+# The words a command accepts as its argument, with their completion summaries.
+_LEAD_FILTERS = {
+    word: f"Show {word} leads" for word in (*(s.value for s in _LEAD_STATE_ORDER), "open", "all")
+}
+_AUTO_POLICIES = {
+    AutoApprovePolicy.OFF.value: "Require review",
+    AutoApprovePolicy.PASSIVE.value: "Approve passive leads",
+    AutoApprovePolicy.ON.value: "Approve every permitted lead",
+}
+_CLAIM_FILTERS = {
+    word: f"Show {word} claims"
+    for word in ("all", ClaimStatus.CONFIRMED.value, ClaimStatus.REJECTED.value)
+}
+_USAGE_VIEWS = {"models": "Show usage by model", "adapters": "Show usage by adapter"}
 
 _FUTURE_MILESTONE_COMMANDS: Mapping[str, str] = {
     "/graph": "M7 (Graph view and reports)",
@@ -280,12 +235,66 @@ class CompletionSnapshot:
     specialists: tuple[str, ...] = ()
 
 
-def _command_argument(name: str, usage: str) -> Argument:
-    """Read a command's usage: `<ids>` is a required argument and `[state]` an optional one."""
-    argument = usage.removeprefix(name).strip()
-    if not argument:
-        return "none"
-    return "required" if argument.startswith("<") else "optional"
+@dataclass(frozen=True, slots=True)
+class SessionCommand:
+    """A slash command. Help, usage errors, completion and dispatch all come from it."""
+
+    name: str
+    arguments: str
+    """As help shows them, separated by spaces: `<ids>` is required and `[state]` optional."""
+    summary: str
+    handler: CommandHandler
+    """Runs the command. Returns `False` when the session should exit."""
+    hint: str = ""
+    """An example or restriction that help and usage errors add in parentheses."""
+    candidates: CompletionSource | None = None
+    """What completion offers for an argument, given those before it."""
+    repeats: bool = False
+    """Whether more words may follow than `arguments` names."""
+    free_text: bool = False
+    """Whether the handler gets everything after the name as typed, in one argument."""
+
+    @property
+    def usage(self) -> str:
+        return f"{self.name} {self.arguments}".rstrip()
+
+    @property
+    def help(self) -> str:
+        return self._with_hint(self.summary)
+
+    @property
+    def usage_error(self) -> str:
+        return self._with_hint(f"Usage: {self.usage}")
+
+    @property
+    def argument(self) -> Argument:
+        if not self.arguments:
+            return "none"
+        return "optional" if self.accepts(0) else "required"
+
+    def accepts(self, count: int) -> bool:
+        """Whether the command runs with `count` arguments."""
+        arguments = self.arguments.split()
+        required = sum(argument.startswith("<") for argument in arguments)
+        return required <= count and (self.repeats or count <= len(arguments))
+
+    def completions(
+        self, snapshot: CompletionSnapshot, before: Sequence[str]
+    ) -> Iterable[tuple[str, str]]:
+        """What the argument after `before` may be."""
+        full = not self.repeats and len(before) >= len(self.arguments.split())
+        return () if full or self.candidates is None else self.candidates(snapshot, before)
+
+    def _with_hint(self, text: str) -> str:
+        return f"{text} ({self.hint})" if self.hint else text
+
+
+def _find_command(name: str) -> SessionCommand | None:
+    return next((command for command in SESSION_COMMANDS if command.name == name), None)
+
+
+def _proposed_claim_ids(snapshot: CompletionSnapshot) -> list[tuple[str, str]]:
+    return [(cid, status) for cid, status in snapshot.claim_ids if status == ClaimStatus.PROPOSED]
 
 
 class VanteCompleter(Completer):
@@ -303,13 +312,13 @@ class VanteCompleter(Completer):
 
         if not stripped or (stripped.startswith("/") and " " not in stripped):
             prefix = stripped.lower()
-            for name, usage, summary in _COMMAND_HELP:
-                if name.startswith(prefix):
+            for command in SESSION_COMMANDS:
+                if command.name.startswith(prefix):
                     yield CommandCompletion(
-                        name,
+                        command.name,
                         start_position=-len(stripped),
-                        summary=summary,
-                        argument=_command_argument(name, usage),
+                        summary=command.help,
+                        argument=command.argument,
                     )
             return
 
@@ -321,107 +330,25 @@ class VanteCompleter(Completer):
         # sigil too, so the lead agent sees the bare vante ID.
         word = document.get_word_before_cursor(WORD=True)
         if word.startswith("@"):
-            yield from self._complete_ids(
-                word[1:], include_entities=True, include_leads=False, sigil="@"
-            )
+            yield from _matching(self.snapshot.entity_ids, word[1:], sigil="@")
         elif word.startswith("$"):
-            yield from self._complete_ids(
-                word[1:], include_entities=False, include_leads=True, sigil="$"
-            )
+            yield from _matching(self.snapshot.lead_ids, word[1:], sigil="$")
 
     def _complete_command_args(self, stripped: str) -> Iterator[Completion]:
-        trailing_space = stripped.endswith(" ")
-        parts = stripped.split()
-        command = parts[0].lower()
-        word = "" if trailing_space else parts[-1]
-        arg_index = len(parts) - 1 if trailing_space else len(parts) - 2
+        name, *before = stripped.split()
+        word = "" if stripped[-1].isspace() else before.pop()
+        command = _find_command(name.lower())
+        if command is not None:
+            yield from _matching(command.completions(self.snapshot, before), word)
 
-        if command == "/leads" and arg_index == 0:
-            options = [*(s.value for s in _LEAD_STATE_ORDER), "open", "all"]
-            for opt in options:
-                if opt.startswith(word.lower()):
-                    yield Completion(
-                        opt, start_position=-len(word), display_meta=f"Show {opt} leads"
-                    )
-            return
 
-        if command == "/auto" and arg_index == 0:
-            summaries = {
-                AutoApprovePolicy.OFF: "Require review",
-                AutoApprovePolicy.PASSIVE: "Approve passive leads",
-                AutoApprovePolicy.ON: "Approve every permitted lead",
-            }
-            for policy in AutoApprovePolicy:
-                if policy.value.startswith(word.lower()):
-                    yield Completion(
-                        policy.value, start_position=-len(word), display_meta=summaries[policy]
-                    )
-            return
-
-        if command in ("/approve", "/dismiss") or (command == "/jobs" and arg_index == 0):
-            yield from self._complete_ids(word, include_entities=False, include_leads=True)
-            return
-
-        if command == "/usage" and arg_index == 0:
-            for opt, summary in (
-                ("models", "Show usage by model"),
-                ("adapters", "Show usage by adapter"),
-            ):
-                if opt.startswith(word.lower()):
-                    yield Completion(opt, start_position=-len(word), display_meta=summary)
-            yield from self._complete_ids(word, include_entities=False, include_leads=True)
-            return
-
-        if command == "/claims" and arg_index == 0:
-            for opt in ("all", ClaimStatus.CONFIRMED.value, ClaimStatus.REJECTED.value):
-                if opt.startswith(word.lower()):
-                    yield Completion(
-                        opt, start_position=-len(word), display_meta=f"Show {opt} claims"
-                    )
-            yield from self._complete_ids(word, include_entities=False, include_leads=True)
-
-        if (command in ("/claims", "/confirm") and arg_index == 0) or (
-            command == "/reject" and all(is_id_argument(t) for t in parts[1 : 1 + arg_index])
-        ):
-            for cid, status in self.snapshot.claim_ids:
-                if command != "/claims" and status != ClaimStatus.PROPOSED.value:
-                    continue
-                if cid.startswith(word.lower()):
-                    yield Completion(cid, start_position=-len(word), display_meta=status)
-            return
-
-        if command == "/cancel" and arg_index == 0:
-            for lid in self.snapshot.active_lead_ids:
-                if lid.startswith(word.lower()):
-                    yield Completion(lid, start_position=-len(word), display_meta="active")
-            return
-
-        if command == "/run":
-            if arg_index == 0:
-                for spec in self.snapshot.specialists:
-                    if spec.startswith(word.lower()):
-                        yield Completion(spec, start_position=-len(word), display_meta="specialist")
-            else:
-                yield from self._complete_ids(word, include_entities=True, include_leads=False)
-            return
-
-        if command in ("/entity", "/seed") and arg_index == 0:
-            yield from self._complete_ids(word, include_entities=True, include_leads=False)
-
-    def _complete_ids(
-        self, word: str, *, include_entities: bool, include_leads: bool, sigil: str = ""
-    ) -> Iterator[Completion]:
-        """Complete IDs starting with `word`, replacing it and any `sigil` typed before it."""
-        prefix = word.lower()
-        start = -len(sigil + word)
-        if include_entities:
-            for eid, meta in self.snapshot.entity_ids:
-                if eid.startswith(prefix):
-                    yield Completion(eid, start_position=start, display_meta=meta)
-        if include_leads:
-            for lid, meta in self.snapshot.lead_ids:
-                if lid.startswith(prefix):
-                    yield Completion(lid, start_position=start, display_meta=meta)
+def _matching(
+    candidates: Iterable[tuple[str, str]], word: str, *, sigil: str = ""
+) -> Iterator[Completion]:
+    """The candidates starting with `word`, replacing it and any `sigil` typed before it."""
+    for text, meta in candidates:
+        if text.startswith(word.lower()):
+            yield Completion(text, start_position=-len(sigil + word), display_meta=meta)
 
 
 def _usage_line(sums: UsageTotals) -> str:
@@ -515,25 +442,6 @@ class Session:
         self._stream_done.set()
         self._notices: list[RenderableType] = []
         self._running = False
-        self._commands: dict[str, CommandHandler] = {
-            "/leads": self._cmd_leads,
-            "/approve": self._cmd_approve,
-            "/dismiss": self._cmd_dismiss,
-            "/auto": self._cmd_auto,
-            "/run": self._cmd_run,
-            "/jobs": self._cmd_jobs,
-            "/cancel": self._cmd_cancel,
-            "/entity": self._cmd_entity,
-            "/seed": self._cmd_seed,
-            "/claims": self._cmd_claims,
-            "/confirm": self._cmd_confirm,
-            "/reject": self._cmd_reject,
-            "/status": self._cmd_status,
-            "/usage": self._cmd_usage,
-            "/find": self._cmd_find,
-            "/help": self._cmd_help,
-            "/quit": self._cmd_quit,
-        }
 
     def echo(self, text: str, *, style: str | None = None) -> None:
         """Show one redacted line of command output."""
@@ -1016,38 +924,40 @@ class Session:
             # Rejection reasons and search text are free text. Preserve punctuation and
             # internal whitespace, so the audit log can redact the original reason.
             parts = line.split(maxsplit=1)
-            if not parts or parts[0].lower() not in ("/reject", "/find"):
+            command = _find_command(parts[0].lower())
+            if command is None or not command.free_text:
                 parts = shlex.split(line)
         except ValueError as error:
             self.echo(f"Invalid command syntax: {error}", style="red")
             return True
-        command = parts[0].lower()
-        args = parts[1:]
-        handler = self._commands.get(command)
-        if handler is not None:
-            return await handler(args)
-        milestone = _FUTURE_MILESTONE_COMMANDS.get(command)
+        name, args = parts[0].lower(), parts[1:]
+        command = _find_command(name)
+        if command is not None:
+            if command.accepts(len(args)):
+                return await command.handler(self, args)
+            self.echo(command.usage_error, style="red")
+            return True
+        milestone = _FUTURE_MILESTONE_COMMANDS.get(name)
         if milestone is not None:
             self.echo(
-                f"{command} is not implemented yet; it arrives in {milestone}.",
+                f"{name} is not implemented yet; it arrives in {milestone}.",
                 style="yellow",
             )
             return True
-        matches = difflib.get_close_matches(command, self._commands.keys(), n=1, cutoff=0.6)
+        matches = difflib.get_close_matches(
+            name, [known.name for known in SESSION_COMMANDS], n=1, cutoff=0.6
+        )
         if matches:
             self.echo(
-                f"Unknown command {command!r}. Did you mean {matches[0]!r}? "
+                f"Unknown command {name!r}. Did you mean {matches[0]!r}? "
                 "Use /help to list commands.",
                 style="red",
             )
         else:
-            self.echo(f"Unknown command {command!r}. Use /help to list commands.", style="red")
+            self.echo(f"Unknown command {name!r}. Use /help to list commands.", style="red")
         return True
 
     async def _cmd_leads(self, args: list[str]) -> bool:
-        if len(args) > 1:
-            self.echo("Usage: /leads [state]", style="red")
-            return True
         state_filter: LeadState | frozenset[LeadState] | None = None
         label = ""
         if args:
@@ -1060,7 +970,7 @@ class Session:
                     state_filter = LeadState(raw)
                     label = f"{state_filter.value} "
                 except ValueError:
-                    valid = ", ".join([*(s.value for s in _LEAD_STATE_ORDER), "open", "all"])
+                    valid = ", ".join(_LEAD_FILTERS)
                     self.echo(
                         f"Unknown lead state {args[0]!r}; use one of: {valid}",
                         style="red",
@@ -1094,11 +1004,6 @@ class Session:
         return True
 
     async def _cmd_approve(self, args: list[str]) -> bool:
-        if not args:
-            self.echo(
-                "Usage: /approve <lead-id…> (e.g. /approve l1 or /approve l3-l7)", style="red"
-            )
-            return True
         try:
             lead_ids = parse_ids(args, IdKind.LEAD)
         except InvalidVanteIdError as error:
@@ -1162,11 +1067,6 @@ class Session:
         return reason
 
     async def _cmd_dismiss(self, args: list[str]) -> bool:
-        if not args:
-            self.echo(
-                "Usage: /dismiss <lead-id…> (e.g. /dismiss l1 or /dismiss l3-l7)", style="red"
-            )
-            return True
         try:
             lead_ids = parse_ids(args, IdKind.LEAD)
         except InvalidVanteIdError as error:
@@ -1212,9 +1112,6 @@ class Session:
         if not args:
             self.echo(f"Auto-approve policy: {self.policy.value} (this session)")
             return True
-        if len(args) > 1:
-            self.echo("Usage: /auto [off|passive|on]", style="red")
-            return True
         raw = args[0].lower()
         try:
             new_policy = AutoApprovePolicy(raw)
@@ -1242,13 +1139,6 @@ class Session:
         return True
 
     async def _cmd_run(self, args: list[str]) -> bool:
-        if len(args) < 2:
-            self.echo(
-                "Usage: /run <specialist> <entity-id…> (e.g. /run infra-mapper e1 or "
-                "/run infra-mapper e3-e7)",
-                style="red",
-            )
-            return True
         specialist_name = args[0]
         self.capabilities = await self.dispatcher.current_capabilities(self.investigation)
         caps_by_name = {c.specialist.name: c for c in self.capabilities}
@@ -1343,9 +1233,6 @@ class Session:
         return lead
 
     async def _cmd_jobs(self, args: list[str]) -> bool:
-        if len(args) > 1:
-            self.echo("Usage: /jobs [<lead-id>]", style="red")
-            return True
         if args:
             lead = await self._lead_in_investigation(args[0])
             if lead is not None:
@@ -1392,9 +1279,6 @@ class Session:
         return True
 
     async def _cmd_cancel(self, args: list[str]) -> bool:
-        if len(args) != 1:
-            self.echo("Usage: /cancel <lead-id>", style="red")
-            return True
         lead = await self._lead_in_investigation(args[0])
         if lead is None:
             return True
@@ -1418,9 +1302,6 @@ class Session:
         return True
 
     async def _cmd_entity(self, args: list[str]) -> bool:
-        if len(args) != 1:
-            self.echo("Usage: /entity <entity-id>", style="red")
-            return True
         try:
             entity_id = parse_id(args[0], IdKind.ENTITY)
         except InvalidVanteIdError as error:
@@ -1493,9 +1374,6 @@ class Session:
         return True
 
     async def _cmd_seed(self, args: list[str]) -> bool:
-        if not args:
-            self.echo("Usage: /seed <type:value> or /seed <entity-id>", style="red")
-            return True
         # One seed per command, so a soft value such as `person:Jane Doe` needs no quotes.
         text = " ".join(args)
         try:
@@ -1528,9 +1406,6 @@ class Session:
         return True
 
     async def _cmd_claims(self, args: list[str]) -> bool:
-        if len(args) > 1:
-            self.echo(f"Usage: {_CLAIMS_USAGE}", style="red")
-            return True
         raw = args[0].lower() if args else ClaimStatus.PROPOSED.value
         lead = None
         if is_id_argument(raw):
@@ -1587,9 +1462,6 @@ class Session:
         return True
 
     async def _cmd_confirm(self, args: list[str]) -> bool:
-        if len(args) != 1:
-            self.echo("Usage: /confirm <claim-id> (one claim at a time)", style="red")
-            return True
         try:
             parsed = parse_id(args[0], IdKind.CLAIM)
         except InvalidVanteIdError as error:
@@ -1653,9 +1525,6 @@ class Session:
         return preview
 
     async def _cmd_reject(self, args: list[str]) -> bool:
-        if not args:
-            self.echo("Usage: /reject <ids> [reason]", style="red")
-            return True
         tokens = []
         reason = None
         for match in re.finditer(r"\S+", args[0]):
@@ -1773,9 +1642,6 @@ class Session:
         return True
 
     async def _cmd_status(self, args: list[str]) -> bool:
-        if args:
-            self.echo("Usage: /status", style="red")
-            return True
         inv = await self.store.get_investigation(self.investigation)
         seeds = await self.store.seeds(self.investigation)
         leads = await self.store.list_leads(self.investigation)
@@ -1807,9 +1673,6 @@ class Session:
         return True
 
     async def _cmd_usage(self, args: list[str]) -> bool:
-        if len(args) > 1:
-            self.echo("Usage: /usage [models|adapters|<lead-id>]", style="red")
-            return True
         if args and args[0].lower() == "adapters":
             await self._show_adapter_usage()
             return True
@@ -1901,21 +1764,15 @@ class Session:
         return True
 
     async def _cmd_help(self, args: list[str]) -> bool:
-        if args:
-            self.echo("Usage: /help", style="red")
-            return True
         table = Table(show_edge=False)
         table.add_column("Command", no_wrap=True)
         table.add_column("Description")
-        for _name, usage, summary in _COMMAND_HELP:
-            table.add_row(Text(usage), Text(summary))
+        for command in SESSION_COMMANDS:
+            table.add_row(Text(command.usage), Text(command.help))
         self.print(table)
         return True
 
     async def _cmd_quit(self, args: list[str]) -> bool:
-        if args:
-            self.echo("Usage: /quit", style="red")
-            return True
         return not await self._confirm_quit()
 
     async def confirm_pull(self, name: str, size: int | None) -> bool:
@@ -2078,6 +1935,140 @@ class Session:
             await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             await self.dispatcher.cancel_all()
+
+
+SESSION_COMMANDS: tuple[SessionCommand, ...] = (
+    SessionCommand(
+        "/leads",
+        "[state]",
+        f"List leads (filter: {'|'.join(_LEAD_FILTERS)})",
+        Session._cmd_leads,
+        candidates=lambda _snapshot, _before: _LEAD_FILTERS.items(),
+    ),
+    SessionCommand(
+        "/approve",
+        "<ids>",
+        "Approve one or more leads or ranges",
+        Session._cmd_approve,
+        hint="e.g. /approve l1 l3-l7",
+        candidates=lambda snapshot, _before: snapshot.lead_ids,
+        repeats=True,
+    ),
+    SessionCommand(
+        "/dismiss",
+        "<ids>",
+        "Dismiss proposed or approved leads or ranges",
+        Session._cmd_dismiss,
+        hint="e.g. /dismiss l1 l3-l7",
+        candidates=lambda snapshot, _before: snapshot.lead_ids,
+        repeats=True,
+    ),
+    SessionCommand(
+        "/auto",
+        f"[{'|'.join(_AUTO_POLICIES)}]",
+        "Show or change the auto-approve policy for this session only",
+        Session._cmd_auto,
+        candidates=lambda _snapshot, _before: _AUTO_POLICIES.items(),
+    ),
+    SessionCommand(
+        "/run",
+        "<specialist> <ids>",
+        "Create and approve a lead as analyst for one or more entities or ranges",
+        Session._cmd_run,
+        hint="e.g. /run infra-mapper e1 e3-e7",
+        candidates=lambda snapshot, before: (
+            snapshot.entity_ids if before else ((s, "specialist") for s in snapshot.specialists)
+        ),
+        repeats=True,
+    ),
+    SessionCommand(
+        "/jobs",
+        "[<lead-id>]",
+        "List jobs or show progress and evidence for one lead",
+        Session._cmd_jobs,
+        candidates=lambda snapshot, _before: snapshot.lead_ids,
+    ),
+    SessionCommand(
+        "/cancel",
+        "<lead-id>",
+        "Cancel a running job and return its lead to approved",
+        Session._cmd_cancel,
+        candidates=lambda snapshot, _before: ((lid, "active") for lid in snapshot.active_lead_ids),
+    ),
+    SessionCommand(
+        "/entity",
+        "<entity-id>",
+        "Show an entity's details, relations and evidence",
+        Session._cmd_entity,
+        candidates=lambda snapshot, _before: snapshot.entity_ids,
+    ),
+    SessionCommand(
+        "/seed",
+        "<type:value|entity-id>",
+        "Add a seed to this investigation, typed or by a confirmed entity's ID",
+        Session._cmd_seed,
+        candidates=lambda snapshot, before: () if before else snapshot.entity_ids,
+        repeats=True,
+    ),
+    SessionCommand(
+        "/claims",
+        f"[{'|'.join(_CLAIM_FILTERS)}|<claim-id>|<lead-id>]",
+        "List proposed claims, filter by decision or lead, or inspect a claim",
+        Session._cmd_claims,
+        candidates=lambda snapshot, _before: (
+            *_CLAIM_FILTERS.items(),
+            *snapshot.lead_ids,
+            *snapshot.claim_ids,
+        ),
+    ),
+    SessionCommand(
+        "/confirm",
+        "<claim-id>",
+        "Confirm a proposed claim and start no work; same_as previews the merge first",
+        Session._cmd_confirm,
+        hint="one claim at a time",
+        candidates=lambda snapshot, _before: _proposed_claim_ids(snapshot),
+    ),
+    SessionCommand(
+        "/reject",
+        "<ids> [reason]",
+        "Reject IDs or ranges (c1 c3-c7). Use -- before a reason starting with an ID",
+        Session._cmd_reject,
+        candidates=lambda snapshot, before: (
+            _proposed_claim_ids(snapshot) if all(map(is_id_argument, before)) else ()
+        ),
+        repeats=True,
+        free_text=True,
+    ),
+    SessionCommand(
+        "/usage",
+        f"[{'|'.join(_USAGE_VIEWS)}|<lead-id>]",
+        "Show LLM calls and tokens by role, by endpoint and model or for one lead, or adapter runs",
+        Session._cmd_usage,
+        candidates=lambda snapshot, _before: (*_USAGE_VIEWS.items(), *snapshot.lead_ids),
+    ),
+    SessionCommand(
+        "/status",
+        "",
+        "Show investigation status, models, specialists, leads, usage and proposed claims",
+        Session._cmd_status,
+    ),
+    SessionCommand(
+        "/find",
+        "[text]",
+        "Search the transcript (also ctrl+f); ↑/↓ step through matches, esc returns",
+        Session._cmd_find,
+        free_text=True,
+    ),
+    SessionCommand("/help", "", "Show available commands", Session._cmd_help),
+    SessionCommand(
+        "/quit",
+        "",
+        "Exit the session (asks before cancelling running jobs)",
+        Session._cmd_quit,
+    ),
+)
+"""Every session command, in the order help and completion show them."""
 
 
 def _alias(model: str) -> str | None:
