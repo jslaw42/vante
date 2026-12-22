@@ -10,6 +10,7 @@ known, but can't run.
 from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from itertools import product
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -323,15 +324,17 @@ def load_registry(*, adapters_dir: Path, lock: Path) -> Registry:
         manifest = None if image is None else manifest_file.adapter_manifest(name, image)
         adapters[name] = ContainerAdapter(name=name, manifest_file=manifest_file, manifest=manifest)
     registry = Registry(adapters, images)
+    owners: dict[tuple[EntityType, str], str] = {}
     for adapter in registry:
-        owners = registry.snapshot_owners(other_than=adapter.name)
-        for entity_type in sorted(adapter.produces):
-            for attribute in sorted(adapter.snapshot_attributes):
-                if (owner := owners.get((entity_type, attribute))) is not None:
-                    raise ManifestError(
-                        f"the {adapter.name} and {owner} adapters both name {attribute!r} on "
-                        f"{entity_type} entities as a snapshot attribute; only one may write it"
-                    )
+        for entity_type, attribute in product(
+            sorted(adapter.produces), sorted(adapter.snapshot_attributes)
+        ):
+            owner = owners.setdefault((entity_type, attribute), adapter.name)
+            if owner != adapter.name:
+                raise ManifestError(
+                    f"the {owner} and {adapter.name} adapters both name {attribute!r} on "
+                    f"{entity_type} entities as a snapshot attribute; only one may write it"
+                )
     return registry
 
 

@@ -127,7 +127,7 @@ class AdapterRunMetadata:
     is the API a native adapter queried; ingest redacts its userinfo and query
     string before storing it (ADR-0014). `image_digest` is `None` for a native
     adapter. `artifacts` are the ones vante captured itself (`RunnerArtifact`).
-    `reserved_attributes` are other adapters' snapshot attributes, by entity type and
+    `snapshot_owners` are other adapters' snapshot attributes, by entity type and
     name, with the adapter that owns each: a run that returns one is refused.
     """
 
@@ -142,7 +142,7 @@ class AdapterRunMetadata:
     image_digest: str | None
     exit_status: int
     artifacts: Sequence[RunnerArtifact] = ()
-    reserved_attributes: Mapping[tuple[EntityType, str], str] = field(default_factory=dict)
+    snapshot_owners: Mapping[tuple[EntityType, str], str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -329,7 +329,7 @@ class _Batch:
                 f"the {manifest.name} adapter's manifest doesn't produce {entity.type} entities",
             )
         for name in entity.attributes:
-            owner = self.run.reserved_attributes.get((entity.type, name))
+            owner = self.run.snapshot_owners.get((entity.type, name))
             if owner is not None:
                 raise IngestError(
                     line,

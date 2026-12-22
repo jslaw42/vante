@@ -139,13 +139,18 @@ class Transaction:
         )
 
     async def upsert_entity(
-        self, entity: Entity, *, evidence: VanteId, snapshot_attributes: Collection[str] = ()
+        self,
+        entity: Entity,
+        *,
+        evidence: VanteId,
+        snapshot_attributes: Collection[str] | None = None,
     ) -> StoredEntity:
         """Store an entity resting on `evidence` and return it as stored.
 
         An entity already known keeps its attribute values. `snapshot_attributes` are the
         exception: they belong to the adapter whose run is the `evidence`, and that run's
-        values, also when absent, replace the adapter's earlier ones (ADR-0039).
+        values, also when absent, replace the adapter's earlier ones (ADR-0039). Pass an
+        empty collection for an adapter that has none, and leave it out for other writes.
         """
         return await self._run(
             lambda conn: _writes.upsert_entity(
@@ -162,7 +167,7 @@ class Transaction:
         record: EntityRecord,
         *,
         evidence: VanteId,
-        snapshot_attributes: Collection[str] = (),
+        snapshot_attributes: Collection[str] | None = None,
     ) -> tuple[StoredEntity, tuple[VanteId, ...]]:
         """Attach a registry fact to its oldest match and return other matches for review.
 

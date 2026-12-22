@@ -408,7 +408,7 @@ async def _run_container(
             image_digest=run.image_digest,
             exit_status=run.exit_status,
             artifacts=_stderr_artifact(run.stderr),
-            reserved_attributes=registry.snapshot_owners(other_than=manifest.name),
+            snapshot_owners=registry.snapshot_owners(other_than=manifest.name),
         )
         return await ingest(store, metadata, run.records, artifact_dir=run.run_dir, after=after)
 
@@ -466,7 +466,7 @@ async def _run[S](
             endpoint=native.endpoint(settings),
             image_digest=None,
             exit_status=0,
-            reserved_attributes=registry.snapshot_owners(other_than=manifest.name),
+            snapshot_owners=registry.snapshot_owners(other_than=manifest.name),
         )
         return await ingest(store, run, records, artifact_dir=artifact_dir, after=after)
 

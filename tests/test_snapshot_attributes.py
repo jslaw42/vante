@@ -32,9 +32,9 @@ from vante.schema import (
 from vante.store import (
     AdapterRun,
     AnalystInput,
+    AttributeSnapshot,
     MergePreview,
     Relation,
-    SnapshotAttributes,
     Store,
     StoreError,
 )
@@ -123,7 +123,7 @@ async def test_a_later_run_replaces_the_set_and_records_when_it_was_observed(
     [entity] = await store.find_entities(EntityType.IP, IP)
     assert entity.attributes == {"ports": [443]}
     assert entity.snapshots == (
-        SnapshotAttributes(
+        AttributeSnapshot(
             adapter="scanner",
             observed_at=TUESDAY,
             evidence=later.evidence,
@@ -196,7 +196,7 @@ async def test_each_answer_stays_in_its_runs_artifact(store: Store, tmp_path: Pa
 @pytest.mark.parametrize("claimed", [False, True])
 async def test_another_adapter_cant_write_a_snapshot_attribute(store: Store, claimed: bool) -> None:
     await report(store, ran(SCANNER, MONDAY), ip({"ports": [22]}))
-    run = replace(ran(OTHER, TUESDAY), reserved_attributes={(EntityType.IP, "ports"): SCANNER.name})
+    run = replace(ran(OTHER, TUESDAY), snapshot_owners={(EntityType.IP, "ports"): SCANNER.name})
     record: ContractRecord = ip({"ports": [80]})
     if claimed:
         record = ClaimRecord(asserts=ip({"ports": [80]}), confidence=0.5, rationale="a guess")
@@ -228,8 +228,62 @@ async def test_a_value_stored_before_the_attribute_was_a_snapshot_never_shows_ag
 ) -> None:
     await report(store, ran(manifest("scanner"), MONDAY), ip({"ports": [22]}))
     await report(store, ran(SCANNER, TUESDAY), ip({}))
-
     assert await attributes(store) == {}
+
+    only_tags = manifest("scanner", frozenset({"tags"}))
+    await report(store, ran(only_tags, WEDNESDAY), ip({}))
+    assert await attributes(store) == {}
+
+
+async def test_a_name_that_moved_to_another_adapter_shows_the_newest_answer(
+    store: Store,
+) -> None:
+    await report(store, ran(SCANNER, MONDAY), ip({"ports": [22]}))
+    successor = manifest("another", PORTS_AND_TAGS)
+    await report(store, ran(successor, TUESDAY), ip({"ports": [443]}))
+    assert await attributes(store) == {"ports": [443]}
+
+    await report(store, ran(successor, WEDNESDAY), ip({}))
+    assert await attributes(store) == {}
+
+
+async def test_an_adapter_that_stops_naming_snapshot_attributes_drops_its_old_snapshot(
+    store: Store,
+) -> None:
+    await report(store, ran(SCANNER, TUESDAY), ip({"ports": [22]}))
+    plain = manifest("scanner")
+    await report(store, ran(plain, MONDAY), ip({}))
+    await report(store, ran(OTHER, WEDNESDAY), ip({}))
+    assert await attributes(store) == {"ports": [22]}
+
+    await report(store, ran(plain, WEDNESDAY), ip({"ports": [443]}))
+
+    [entity] = await store.find_entities(EntityType.IP, IP)
+    assert (entity.attributes, entity.snapshots) == ({"ports": [443]}, ())
+
+
+async def test_confirming_a_claim_from_a_later_run_leaves_the_snapshot_alone(
+    store: Store,
+) -> None:
+    await report(store, ran(SCANNER, MONDAY), ip({"ports": [22]}))
+    claim = ClaimRecord(asserts=ip({"org": "Acme"}), confidence=0.5, rationale="a guess")
+    [proposed] = (await report(store, ran(SCANNER, TUESDAY), claim)).claims
+
+    async with store.write() as tx:
+        await tx.confirm_claim(proposed, investigation=INVESTIGATION)
+
+    [entity] = await store.find_entities(EntityType.IP, IP)
+    assert entity.attributes == {"ports": [22], "org": "Acme"}
+    assert [s.observed_at for s in entity.snapshots] == [MONDAY]
+
+
+async def test_of_two_runs_that_started_together_the_later_stored_is_current(
+    store: Store,
+) -> None:
+    await report(store, ran(SCANNER, MONDAY), ip({"ports": [22]}))
+    await report(store, ran(SCANNER, MONDAY), ip({"ports": [443]}))
+
+    assert await attributes(store) == {"ports": [443]}
 
 
 async def test_snapshot_attributes_need_an_adapter_run_as_evidence(store: Store) -> None:

@@ -28,6 +28,7 @@ from vante.store.models import (
     Actor,
     AdapterRun,
     AnalystInput,
+    AttributeSnapshot,
     AuditEntry,
     Claim,
     ClaimProposal,
@@ -41,7 +42,6 @@ from vante.store.models import (
     ProposalOutcome,
     Relation,
     SeedAddition,
-    SnapshotAttributes,
     StoredEntity,
     StoredRelation,
     StoreError,
@@ -301,7 +301,7 @@ def upsert_registry_entity(
     record: EntityRecord,
     evidence: VanteId,
     redactor: Redactor,
-    snapshot_attributes: Collection[str] = (),
+    snapshot_attributes: Collection[str] | None = None,
 ) -> tuple[StoredEntity, tuple[VanteId, ...]]:
     """One authority can link records, but only the analyst can combine existing owners."""
     identifiers = record.normalized_identifiers
@@ -342,7 +342,7 @@ def upsert_entity(
     *,
     existing: sqlite3.Row | None = None,
     prior: set[VanteId] | None = None,
-    snapshot_attributes: Collection[str] = (),
+    snapshot_attributes: Collection[str] | None = None,
 ) -> StoredEntity:
     """Insert the entity, or for a known hard identifier attach the evidence to the existing one.
 
@@ -353,11 +353,13 @@ def upsert_entity(
 
     `snapshot_attributes` are the names the adapter behind the evidence owns: their
     values replace its earlier answer as a set, unless that one is newer (ADR-0039).
+    An empty collection says it owns none, which removes the earlier answer; `None` says
+    nothing about them, as when a claim is confirmed.
     """
     evidence_numbers = _require_evidence(conn, evidence)
     value, normalized = _redacted_identifier(entity, redactor)
     attributes = redactor.redact_attributes(
-        {k: v for k, v in entity.attributes.items() if k not in snapshot_attributes}
+        {k: v for k, v in entity.attributes.items() if k not in (snapshot_attributes or ())}
     )
     if normalized is not None:
         row = conn.execute(
@@ -386,7 +388,9 @@ def upsert_entity(
         "INSERT OR IGNORE INTO entity_evidence (entity_id, evidence_id) VALUES (?, ?)",
         [(entity_number, e) for e in evidence_numbers],
     )
-    if snapshot_attributes:
+    if snapshot_attributes is not None and (
+        snapshot_attributes or _rows.snapshots(conn, entity_number)
+    ):
         values = {k: v for k, v in entity.attributes.items() if k in snapshot_attributes}
         _store_snapshot(
             conn,
@@ -399,24 +403,26 @@ def upsert_entity(
 
 def _snapshot_of_run(
     conn: sqlite3.Connection, evidence: Sequence[VanteId], names: Collection[str]
-) -> SnapshotAttributes:
+) -> AttributeSnapshot:
     """What a snapshot resting on `evidence`, which must be one adapter run, says of itself."""
     run = _rows.evidence(conn, evidence[0].number).record
     if len(evidence) != 1 or not isinstance(run, AdapterRun):
         raise StoreError("snapshot attributes must rest on exactly one adapter run")
-    return SnapshotAttributes(run.adapter, run.started_at, evidence[0], tuple(sorted(names)))
+    return AttributeSnapshot(run.adapter, run.started_at, evidence[0], tuple(sorted(names)))
 
 
 def _store_snapshot(
     conn: sqlite3.Connection,
     entity: int,
-    new: SnapshotAttributes,
+    new: AttributeSnapshot,
     values: dict[str, JsonValue],
 ) -> None:
     """Make `new` the entity's snapshot from its adapter, unless the stored one is newer.
 
     Two answers from one run, which returned the entity twice or returned two entities
-    merged since, are combined; the first value stored for a name wins.
+    merged since, are combined; the first value stored for a name wins. An undated value
+    stored for one of the names, from before it was a snapshot attribute, is dropped. A
+    `new` without names, from a release that names none, only removes the older one.
     """
     for current, current_values in _rows.snapshots(conn, entity):
         if current.adapter != new.adapter:
@@ -425,6 +431,12 @@ def _store_snapshot(
             values = values | current_values
         elif current.is_newer_than(new):
             return
+    if not new.names:
+        conn.execute(
+            "DELETE FROM snapshot_attributes WHERE entity_id = ? AND adapter = ?",
+            (entity, new.adapter),
+        )
+        return
     conn.execute(
         """
         INSERT OR REPLACE INTO snapshot_attributes
@@ -439,6 +451,13 @@ def _store_snapshot(
             _rows.to_json(values),
         ),
     )
+    row = conn.execute("SELECT attributes FROM entities WHERE id = ?", (entity,)).fetchone()
+    stored = _rows.from_json(row["attributes"])
+    if not stored.keys().isdisjoint(new.names):
+        kept = {k: v for k, v in stored.items() if k not in new.names}
+        conn.execute(
+            "UPDATE entities SET attributes = ? WHERE id = ?", (_rows.to_json(kept), entity)
+        )
 
 
 def upsert_relation(

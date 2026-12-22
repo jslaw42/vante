@@ -104,6 +104,10 @@ A Person or Organization holds or held a registered office in an Organization. T
 An attribute that describes an entity at the time of a lookup, such as an IP's open ports. A later run of the same adapter replaces it; the earlier answer stays in that run's **artifact** (ADR-0039).
 _Avoid_: Live data, volatile field
 
+**Attribute snapshot**:
+One adapter's newest answer for all its **snapshot attributes** on one entity, with the time of the lookup and the adapter run it rests on. An attribute it names but the entity lacks had no value then. "Snapshot" for short in output and exports.
+_Avoid_: Observation, scan result
+
 **Evidence**:
 The record of where a piece of knowledge came from: an adapter run, an analyst input or a note, with its time, source and artifact.
 _Avoid_: Source, proof, log entry

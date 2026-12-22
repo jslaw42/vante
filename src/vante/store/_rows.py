@@ -26,6 +26,7 @@ from vante.store.models import (
     AdapterRun,
     AnalystInput,
     ArtifactRef,
+    AttributeSnapshot,
     AuditEntry,
     Claim,
     ClaimStatus,
@@ -39,7 +40,6 @@ from vante.store.models import (
     LeadState,
     Relation,
     Snapshot,
-    SnapshotAttributes,
     StoredEntity,
     StoredRelation,
     StoreError,
@@ -128,19 +128,19 @@ def resolve(conn: sqlite3.Connection, row_number: int) -> int:
 
 def snapshots(
     conn: sqlite3.Connection, entity_number: int
-) -> list[tuple[SnapshotAttributes, dict[str, JsonValue]]]:
-    """Each adapter's snapshot of the entity row with its values, by adapter name."""
+) -> list[tuple[AttributeSnapshot, dict[str, JsonValue]]]:
+    """Each adapter's attribute snapshot of the entity row with its values, oldest first."""
     rows = conn.execute(
         """
         SELECT s.adapter, s.evidence_id, s.names, s.attributes, evidence.started_at
         FROM snapshot_attributes s JOIN evidence ON evidence.id = s.evidence_id
-        WHERE s.entity_id = ? ORDER BY s.adapter
+        WHERE s.entity_id = ?
         """,
         (entity_number,),
     )
-    return [
+    found = [
         (
-            SnapshotAttributes(
+            AttributeSnapshot(
                 adapter=row["adapter"],
                 observed_at=from_text(row["started_at"]),
                 evidence=VanteId(IdKind.EVIDENCE, row["evidence_id"]),
@@ -150,6 +150,7 @@ def snapshots(
         )
         for row in rows
     ]
+    return sorted(found, key=lambda item: item[0].age_key)
 
 
 def entity(conn: sqlite3.Connection, row_number: int) -> StoredEntity:
@@ -166,7 +167,8 @@ def entity(conn: sqlite3.Connection, row_number: int) -> StoredEntity:
     attributes = from_json(row["attributes"])
     observed = snapshots(conn, current)
     for snapshot, values in observed:
-        # A name the snapshot answers for never shows a value stored outside it.
+        # The newest snapshot that names an attribute answers for it, also with no value: a
+        # name can have moved here from another adapter in a newer release.
         attributes = {k: v for k, v in attributes.items() if k not in snapshot.names} | values
     return StoredEntity(
         id=VanteId(IdKind.ENTITY, row["id"]),

@@ -150,8 +150,10 @@ def merge_preview_lines(claim: Claim, preview: MergePreview) -> list[str]:
         f"  Merges {_entity_label(merged)}; {merged.id} will redirect to {survivor.id}",
         f"  Evidence {survivor.id} gains: " + (", ".join(map(str, preview.evidence)) or "none"),
     ]
-    observed = {n for e in (survivor, merged) for s in e.snapshots for n in s.names}
-    copied = merged.attributes.keys() - observed
+    in_snapshots = {
+        name for snapshot in survivor.snapshots + merged.snapshots for name in snapshot.names
+    }
+    copied = merged.attributes.keys() - in_snapshots
     if added := sorted(copied - survivor.attributes.keys()):
         lines.append("  Copies attributes: " + ", ".join(added))
     if kept := sorted(copied & survivor.attributes.keys()):
