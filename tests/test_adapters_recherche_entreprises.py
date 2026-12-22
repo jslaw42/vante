@@ -352,13 +352,13 @@ type Split = tuple[str | None, str | None]
 def register(answers: dict[Split, object], asked: list[Split] | None = None) -> Handler:
     """The person search: the answer for each split, and no match for any other."""
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         params = request.url.params
         split = (params.get("prenoms_personne"), params.get("nom_personne"))
         if asked is not None:
             asked.append(split)
         found = answers.get(split, {"results": [], "total_results": 0})
-        return found if isinstance(found, httpx.Response) else httpx.Response(200, json=found)
+        return found if isinstance(found, httpx2.Response) else httpx2.Response(200, json=found)
 
     return respond
 
@@ -397,9 +397,9 @@ async def test_a_person_search_records_only_the_officers_who_match(tmp_path: Pat
         auditor,
     ]
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         asked.append(dict(request.url.params))
-        return httpx.Response(200, json=found(match(dirigeants=listed)))
+        return httpx2.Response(200, json=found(match(dirigeants=listed)))
 
     records = await search_people(tmp_path, respond, "Paul Fictif")
 
@@ -570,7 +570,7 @@ async def test_a_rate_limit_partway_keeps_what_arrived_and_stops_the_run(tmp_pat
     listed = match(dirigeants=[person(prenoms="ANNE", nom="LUCE EXEMPLE")])
     answers: dict[Split, object] = {
         ("Anne", "Luce Exemple"): found(listed, total=30),
-        ("Anne Luce", "Exemple"): httpx.Response(429),
+        ("Anne Luce", "Exemple"): httpx2.Response(429),
     }
 
     records = await search_people(
@@ -583,10 +583,10 @@ async def test_a_rate_limit_partway_keeps_what_arrived_and_stops_the_run(tmp_pat
 
 
 @pytest.mark.parametrize(
-    "response", [httpx.Response(400), httpx.Response(503), httpx.Response(200, text="<html>")]
+    "response", [httpx2.Response(400), httpx2.Response(503), httpx2.Response(200, text="<html>")]
 )
 async def test_a_split_that_fails_keeps_the_others(
-    tmp_path: Path, response: httpx.Response
+    tmp_path: Path, response: httpx2.Response
 ) -> None:
     listed = match(dirigeants=[person(prenoms="ANNE LUCE", nom="EXEMPLE")])
     answers: dict[Split, object] = {
@@ -656,7 +656,7 @@ async def test_people_with_one_name_stay_apart_from_each_other_and_the_subject(
     ]
 
     async def lookup() -> AdapterRunResult:
-        transport = httpx.MockTransport(answer(found(*results, total=137)))
+        transport = httpx2.MockTransport(answer(found(*results, total=137)))
         return await run_adapter(project, NAME, subject, "fr", transport=transport)
 
     async with await Store.open(project) as store:
