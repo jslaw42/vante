@@ -89,7 +89,7 @@ src/vante/blackboard.py::Blackboard._propose arguments 6
 src/vante/blackboard.py::load_blackboard arguments 7
 src/vante/blackboard.py::propose_lead arguments 10
 
-src/vante/cli.py lines 1522
+src/vante/cli.py lines 1524
 src/vante/cli.py::_offer_setup complexity 11
 src/vante/cli.py::dev_chat complexity 12
 src/vante/cli.py::ls_main arguments 6
@@ -107,7 +107,7 @@ src/vante/doctor.py::_mount_check arguments 6
 src/vante/doctor.py::_profile arguments 10
 src/vante/doctor.py::diagnose arguments 9
 
-src/vante/ingest.py lines 549
+src/vante/ingest.py lines 554
 src/vante/ingest.py::_Batch.add complexity 13
 src/vante/ingest.py::_Batch.check_relations complexity 11
 
@@ -240,17 +240,19 @@ tests/test_cli_inv.py lines 618
 tests/test_cli_setup.py lines 1179
 tests/test_cli_setup.py::test_init_creates_the_project_when_setup_fails_with_an_error arguments 6
 
+tests/test_cli_tools.py lines 509
+
 tests/test_config.py lines 1705
 
 tests/test_container_cli.py lines 650
 
 tests/test_container_runner.py lines 1796
 
-tests/test_doctor.py lines 1376
+tests/test_doctor.py lines 1382
 
 tests/test_egress.py::egress_for arguments 8
 
-tests/test_ingest.py lines 1051
+tests/test_ingest.py lines 1103
 
 tests/test_llm.py lines 903
 tests/test_llm.py::_config arguments 6
@@ -262,9 +264,9 @@ tests/test_m4_walking_skeleton.py::session arguments 6
 tests/test_m4_walking_skeleton.py::test_auto_approval_follows_policy_and_scope_and_blocked_work_calls_nothing statements 55
 tests/test_m4_walking_skeleton.py::test_claims_from_one_message_are_reviewed_elsewhere_and_survive_checkpoint_loss statements 57
 
-tests/test_m5_walking_skeleton.py lines 1318
+tests/test_m5_walking_skeleton.py lines 1321
 tests/test_m5_walking_skeleton.py::session arguments 6
-tests/test_m5_walking_skeleton.py::sources complexity 11
+tests/test_m5_walking_skeleton.py::sources complexity 12
 tests/test_m5_walking_skeleton.py::test_an_email_seed_leads_to_a_confirmed_employer_infrastructure_officers_and_a_merge statements 109
 
 tests/test_panel.py lines 1247
@@ -285,7 +287,7 @@ tests/test_session_merges.py::answered arguments 6
 tests/test_session_usage.py::record arguments 9
 tests/test_session_usage.py::record_run arguments 6
 
-tests/test_specialists_capabilities.py lines 866
+tests/test_specialists_capabilities.py lines 884
 
 tests/test_store.py lines 727
 
