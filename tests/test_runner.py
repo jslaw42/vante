@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import re
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import timedelta
@@ -328,8 +329,10 @@ async def test_evidence_of_a_proxied_run_names_the_profile_and_scheme_but_not_th
     assert evidence.record.egress == "tor (socks5h)"
     assert set(proxy.credentials) == {("user", "pa55")}
     exported = await export_json(project)
-    for secret in ("proxy.example", "9050", "user", "pa55"):
+    for secret in ("proxy.example", "user", "pa55"):
         assert secret not in exported
+    # As a number of its own: a timestamp or a hash can contain the digits by chance.
+    assert not re.search(r"\b9050\b", exported)
 
 
 async def test_an_unreachable_proxy_refuses_the_run_with_nothing_stored(
