@@ -100,10 +100,12 @@ select = [
     "F",       # pyflakes
     "I",       # isort
     "B",       # bugbear
+    "BLE",     # blind except: log the error, raise it, or `# noqa: BLE001 - <why not>`
     "UP",      # pyupgrade
     "SIM",     # simplify
     "RUF",     # ruff-specific
     "PT",      # pytest style
+    "PGH004",  # a noqa names its rule
     "S",       # bandit (security)
 ]
 # The bottom panel prompts with `❯`; the transcript marks the analyst's lines with `›`.
@@ -111,6 +113,9 @@ allowed-confusables = ["❯", "›"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]  # asserts are how pytest works
+# `_within` hands the error to the waiting thread, which raises it. A noqa in the file saying so
+# would change the image's tag and rebuild it.
+"adapters/fetch-page/wrapper.py" = ["BLE001"]
 
 [tool.ty.rules]
 # Treat every diagnostic as an error so warnings can't pile up unnoticed.

@@ -26,7 +26,9 @@ hosts in its input, so it can refuse a redirect into one.
 """
 
 import asyncio
+import logging
 import tempfile
+import traceback
 from collections.abc import Sequence
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
@@ -100,6 +102,9 @@ def _container_semaphore(limit: int) -> asyncio.Semaphore:
         entry = (limit, asyncio.Semaphore(limit))
         _CONTAINER_SEMAPHORES[loop] = entry
     return entry[1]
+
+
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -500,7 +505,10 @@ async def _collect[S](
         raise AdapterRunError(
             f"the {manifest.name} adapter run timed out after {seconds:g} s"
         ) from None
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - logged as text, without the proxy's credentials
+        # Callers show the message only, so this is where a bug's traceback would be lost.
+        trace = egress.redact("".join(traceback.format_exception(error)))
+        _logger.error("The %s adapter run failed\n%s", manifest.name, trace.rstrip())
         message = egress.redact(str(error))
         failed = AdapterRunError(f"the {manifest.name} adapter run failed: {message}")
         raise failed from (error if message == str(error) else None)

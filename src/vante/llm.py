@@ -296,7 +296,7 @@ class _ProviderChatModel(ChatOpenAI):
         while True:
             try:
                 return super()._generate(messages, stop, run_manager, **kwargs)
-            except Exception as error:
+            except Exception as error:  # raised again unless a retry follows
                 wait = _retry_wait(error, retries)
                 if wait is None:
                     raise
@@ -315,7 +315,7 @@ class _ProviderChatModel(ChatOpenAI):
         while True:
             try:
                 return await super()._agenerate(messages, stop, run_manager, **kwargs)
-            except Exception as error:
+            except Exception as error:  # raised again unless a retry follows
                 wait = _retry_wait(error, retries)
                 if wait is None:
                     raise
@@ -338,7 +338,7 @@ class _ProviderChatModel(ChatOpenAI):
                     began = True
                     yield chunk
                 return
-            except Exception as error:
+            except Exception as error:  # raised again unless a retry follows
                 wait = None if began else _retry_wait(error, retries)
                 if wait is None:
                     raise
@@ -361,7 +361,7 @@ class _ProviderChatModel(ChatOpenAI):
                     began = True
                     yield chunk
                 return
-            except Exception as error:
+            except Exception as error:  # raised again unless a retry follows
                 wait = None if began else _retry_wait(error, retries)
                 if wait is None:
                     raise

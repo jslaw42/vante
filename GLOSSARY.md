@@ -468,6 +468,10 @@ _Avoid_: Token, credential, secret (for this meaning)
 Replacing every configured secret of at least 8 characters, an **adapter key** or **provider key** resolved from the keychain included, with `[REDACTED:<config key>]` before vante stores, logs or shows anything. It also catches the secret percent-encoded in a URL (ADR-0014).
 _Avoid_: Masking, scrubbing, sanitizing
 
+**Error log**:
+The file in the analyst's user-local state, `vante.log`, that keeps the traceback of each unexpected error vante only shows as a message. It is redacted, readable only by its owner and never part of a project (ADR-0014).
+_Avoid_: Session log, debug log
+
 **Contract record**:
 One line of an adapter's JSONL output: a header, entity, relation, claim, outcome or artifact record.
 _Avoid_: Message, event, row

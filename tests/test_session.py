@@ -30,6 +30,7 @@ from vante.adapters.registry import load_registry
 from vante.agents import LeadDispatcher
 from vante.config import ModelRole
 from vante.container_runner import Completed
+from vante.error_log import error_log_path, install_error_log
 from vante.panel import SessionApp
 from vante.progress import JobProgress, job_detail, track_step
 from vante.project import (
@@ -1003,6 +1004,7 @@ async def test_failing_command_prints_redacted_error_and_keeps_session_alive(
     api_key = "sk-ant-command-failure-key-55555"
     monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__BASE_URL", "https://gateway.example/v1")
     monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", api_key)
+    install_error_log()
     project = await setup_project(tmp_path)
     console, buf = capture_console()
 
@@ -1025,7 +1027,47 @@ async def test_failing_command_prints_redacted_error_and_keeps_session_alive(
     out = buf.getvalue()
     assert "error: store exploded with [REDACTED:" in out
     assert api_key not in out
+    assert "Traceback" not in out
+    log = error_log_path().read_text()
+    assert "in broken_get_entity" in log
+    assert "RuntimeError: store exploded with [REDACTED:" in log
+    assert api_key not in log
     assert "Active jobs: none" in out
+
+
+async def test_a_failed_turn_is_shown_as_a_message_and_logged_with_its_traceback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api_key = "sk-ant-turn-failure-key-66666"
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", api_key)
+    install_error_log()
+    project = await setup_project(tmp_path)
+
+    async def broken_chat(_session: Any, _text: str) -> None:
+        raise RuntimeError(f"the turn broke on {api_key}")
+
+    console, buf = capture_console()
+    pipe = Script()
+    pipe.send_text("a question about the case\n/quit\n")
+    await run_session(
+        project,
+        "acme",
+        registry=fixture_registry(),
+        containers=FakeContainerCli(),
+        transport=dns_transport(),
+        driver=pipe.drive(PanelOutput(), console),
+        on_chat=broken_chat,
+    )
+
+    out = buf.getvalue()
+    assert "the turn broke on [REDACTED:" in out
+    assert "Traceback" not in out
+    log = error_log_path().read_text()
+    assert "in broken_chat" in log
+    assert "RuntimeError: the turn broke on [REDACTED:" in log
+    assert api_key not in log
+    assert "a question about the case" not in log
 
 
 async def test_cancel_on_failed_background_task_keeps_session_alive(
@@ -1210,6 +1252,7 @@ async def test_failed_background_task_is_reported_redacted_in_session(
     api_key = "sk-ant-bg-failure-key-77777"
     monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__BASE_URL", "https://gateway.example/v1")
     monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", api_key)
+    install_error_log()
     project = await setup_project(tmp_path)
     fake = ScriptedChatModel(
         script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
@@ -1243,6 +1286,10 @@ async def test_failed_background_task_is_reported_redacted_in_session(
     out = buf.getvalue()
     assert "⎿ Lead l1 failed to finish: report hook failed with [REDACTED:" in out
     assert api_key not in out
+    log = error_log_path().read_text()
+    assert "Lead l1 failed to finish\nTraceback" in log
+    assert "in exploding_on_finish" in log
+    assert api_key not in log
 
 
 async def test_entity_loads_all_data_before_printing_so_background_output_never_interleaves(

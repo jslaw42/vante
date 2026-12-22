@@ -23,7 +23,7 @@ from vante.redaction import process_redactor
 from vante.schema import VanteId
 from vante.store import AdapterRun, Lead, Store, StoredEntity
 
-_log = logging.getLogger(__name__)
+_logger = logging.getLogger(__name__)
 
 
 type JobState = Literal["queued", "running", "done", "failed"]
@@ -213,7 +213,7 @@ class JobProgress:
             try:
                 listener()
             except Exception:
-                _log.exception("A job progress listener failed")
+                _logger.exception("A job progress listener failed")
 
 
 _current: ContextVar[tuple[JobProgress, VanteId] | None] = ContextVar(

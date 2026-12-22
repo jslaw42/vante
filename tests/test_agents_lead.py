@@ -1654,7 +1654,7 @@ async def _chat_against(
                 "What do we have?",
                 TurnCallbacks(on_text=shown.append),
             )
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - the tests check it
             result = error
         usage = await store.list_usage("acme")
     return result, shown, usage

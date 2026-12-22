@@ -10,6 +10,7 @@ reports before queued messages while the panel continues to accept input.
 
 import asyncio
 import difflib
+import logging
 import re
 import shlex
 import time
@@ -171,6 +172,8 @@ HISTORY_NAME = ".history"
 
 SAVED_TRANSCRIPT_NAME = "transcript.txt"
 """Per-investigation saved transcript filename under `<project>/investigations/<name>/`."""
+
+_logger = logging.getLogger(__name__)
 
 type ChatHandler = Callable[["Session", str], Awaitable[None]]
 type LeadFinishedHandler = Callable[["Session", FinishedLead], Awaitable[None]]
@@ -735,6 +738,7 @@ class Session:
             # Only this turn is blocked; the session goes on (ADR-0028).
             self._notice_now(f"Lead agent: {error}", style="red")
         except Exception as error:
+            _logger.exception("A lead agent turn failed")
             detail = str(error) or type(error).__name__
             self._notice_now(
                 f"Lead agent: {detail} Check your provider with `vante setup`.", style="red"
@@ -845,6 +849,7 @@ class Session:
                         await self._refresh_panel()
                 except Exception as error:
                     # A failed dispatch or panel refresh must not strand later messages.
+                    _logger.exception("The turn loop hit an error")
                     self._notice_now(f"error: {error}", style="red")
 
     async def _run_chat(self, text: str) -> None:
@@ -1900,6 +1905,7 @@ class Session:
                 try:
                     await self._refresh_panel()
                 except Exception as error:
+                    _logger.exception("Refreshing the panel failed")
                     self._notice_now(f"error: {error}", style="red")
                 try:
                     async with self._input():
@@ -1917,6 +1923,7 @@ class Session:
                 try:
                     should_continue = await self.handle_line(line)
                 except Exception as error:
+                    _logger.exception("Handling the analyst's input failed")
                     self.echo(f"error: {error}", style="red")
                     continue
                 if not should_continue:
@@ -2285,8 +2292,7 @@ async def run_session(
             try:
                 await (driver or run_app)(panel, start)
             except BaseException:
-                # The session's own error matters more than a summary that fails or is cancelled.
-                with suppress(BaseException):
+                with suppress(BaseException):  # the session's own error matters more
                     await print_summary()
                 raise
             await print_summary()

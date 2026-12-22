@@ -21,7 +21,7 @@ LAYERS: tuple[Mapping[str, tuple[str, ...]], ...] = (
     {"errors": ()},
     {"config": (), "schema": ()},
     {"redaction": ()},
-    {"egress": (), "keys": (), "store": ()},
+    {"egress": (), "error_log": (), "keys": (), "store": ()},
     {
         "adapters": (),
         "export": ("vante.usage",),

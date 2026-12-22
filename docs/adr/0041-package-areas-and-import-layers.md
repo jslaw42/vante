@@ -24,6 +24,7 @@ Most of vante's modules sit side by side in `src/vante`, several of them over a 
 | 4 | `export` | Stored data as output: serialization, exports, usage totals |
 | 4 | `providers` | Provider approvals, transport and summaries, without LangChain |
 | 3 | `egress` | Routes and the HTTP transport that takes them |
+| 3 | `error_log` | The error log file: its place, permissions and size |
 | 3 | `keys` | API keys from config and keychain |
 | 3 | `store` | The knowledge base: all SQL, models, artifacts |
 | 2 | `redaction` | Removing secrets from text, bytes, logs and errors |
