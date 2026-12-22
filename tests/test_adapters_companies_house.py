@@ -8,17 +8,15 @@ from pathlib import Path
 import httpx2
 import pytest
 from fake_companies_house import PEOPLE, officer_register
-from fake_containers import FakeContainerCli
 
 from vante.adapters.base import AdapterRunError, InputEntity, RunContext
-from vante.adapters.registry import NATIVE_ADAPTERS, bundled_registry
-from vante.blackboard import Blackboard, load_blackboard
-from vante.config import AutoApprovePolicy, Config
+from vante.adapters.registry import NATIVE_ADAPTERS
+from vante.config import Config
 from vante.ingest import AdapterRunSummary
 from vante.project import init_project, new_investigation
 from vante.runner import AdapterRunResult, run_adapter
 from vante.schema import ContractRecord, EntityType, VanteId
-from vante.store import AdapterRun, LeadState, Store
+from vante.store import AdapterRun, Store
 
 KEY = "test-api-key"
 REPLIES = json.loads((Path(__file__).parent / "fixtures/companies_house/replies.json").read_text())
@@ -595,58 +593,3 @@ async def test_people_with_one_name_stay_apart_from_each_other_and_the_subject(
     assert not second.new_entities
     assert isinstance(evidence, AdapterRun)
     assert [(o.status, o.total) for o in evidence.outcomes] == [("incomplete", 137)]
-
-
-async def test_the_shipped_specialists_start_no_person_search(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Only a specialist that declares ADR-0038's rule may search for people."""
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setenv("VANTE_KEYS__COMPANIES_HOUSE", KEY)
-    project = await init_project(tmp_path / "case")
-    board = await load_blackboard(
-        people_config().model_copy(update={"auto_approve": AutoApprovePolicy.PASSIVE}),
-        bundled_registry(),
-        FakeContainerCli(),
-        env={},
-        uid=1000,
-    )
-    (profiler,) = [c for c in board.specialists if c.specialist.name == "org-profiler"]
-    assert "companies-house" in [a.name for a in profiler.starting_allowlist]
-
-    async def shipped() -> Blackboard:
-        return board
-
-    await new_investigation(
-        project, "uk", ["organization:Example", "person:Robin Sample"], blackboard=shipped
-    )
-
-    def respond(request: httpx2.Request) -> httpx2.Response:
-        match request.url.path:
-            case "/search/companies":
-                return httpx2.Response(200, json={"items": REPLIES["search"]["items"][:1]})
-            case "/company/01234567":
-                return httpx2.Response(200, json=REPLIES["profile"])
-            case "/company/01234567/officers":
-                page = "current" if request.url.params["start_index"] == "0" else "resigned"
-                return httpx2.Response(200, json=REPLIES[page])
-            case _:
-                pytest.fail(str(request.url))
-
-    result = await run_adapter(
-        project,
-        "companies-house",
-        VanteId.parse("e1"),
-        "uk",
-        transport=httpx2.MockTransport(respond),
-        blackboard=board,
-    )
-
-    assert "person" in [e.type for e in result.new_entities]
-    async with await Store.open(project) as store:
-        leads = await store.list_leads("uk")
-        types = [[(await store.get_entity(s)).type for s in lead.subjects] for lead in leads]
-    assert [(lead.specialist, lead.state) for lead in leads] == [
-        ("org-profiler", LeadState.APPROVED)
-    ] * 2
-    assert types == [["organization"], ["organization", "organization"]]

@@ -164,4 +164,5 @@ def test_the_installed_wheel_loads_its_builtin_specialists(wheel: Path, tmp_path
         "('org-profiler', ['organization'], "
         "('gleif', 'companies-house', 'recherche-entreprises', 'web-search'))" in loaded
     )
+    assert "('person-profiler', ['person'], ('companies-house', 'recherche-entreprises'))" in loaded
     assert "('username-hunter', ['username'], ('maigret', 'web-search'))" in loaded

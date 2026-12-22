@@ -154,8 +154,9 @@ async def run_adapter(
     `containers` is the container CLI a container adapter runs through; `None` is the
     configured `container.cli`.
     `blackboard` proposes leads for the run's new entities, in the run's transaction, for a
-    run outside any lead such as ``vante dev run``; `None` proposes nothing, as for a run
-    inside a lead, whose proposals come when the lead finishes (ADR-0023).
+    run outside any lead such as ``vante dev run``, except for a search whose results propose
+    nothing (ADR-0038); `None` proposes nothing, as for a run inside a lead, whose proposals
+    come when the lead finishes (ADR-0023).
     `lead` links the run's evidence record to that lead inside the ingest transaction, and
     cannot be combined with `blackboard`.
     `store` and `config` reuse an already-open store or loaded effective config when given.
@@ -272,6 +273,7 @@ async def _run_adapter(
                         tx,
                         investigation,
                         adapter=manifest.name,
+                        subjects=targets,
                         evidence=summary.evidence,
                         new_entities=summary.new_entities,
                     )

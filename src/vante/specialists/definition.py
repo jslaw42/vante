@@ -10,19 +10,24 @@ A specialist definition is one file, ``specialists/<name>.md``: TOML front matte
     adapters = ["dns", "subfinder"]
     # model = "provider:…"    optional, overrides the specialist role's model
     # max_steps = 20          optional, the agent's step limit (default 20)
+    # proposed_for = "seeds"  optional, the entities the blackboard proposes it for (default "any")
+    # results_propose = false optional, whether what it finds proposes leads (default true)
     +++
     You map infrastructure…
 
 The front matter is validated by a strict Pydantic model: unknown keys, unknown entity types
 (ADR-0017), unknown adapters and ``accepts`` entries no allowlisted adapter takes are errors
 that name the file and the offending key or type.
+
+``proposed_for`` and ``results_propose`` limit the blackboard only (ADR-0038). The analyst and the
+lead agent can still propose any specialist for any entity it accepts.
 """
 
 import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, Strict, ValidationError, field_validator
 from pydantic_core import ErrorDetails, PydanticCustomError
@@ -34,6 +39,9 @@ from vante.schema import EntityType
 
 DEFAULT_MAX_STEPS = 20
 """Default step limit for a specialist run when its definition omits ``max_steps``."""
+
+type ProposedFor = Literal["any", "seeds"]
+"""Which entities the blackboard proposes a specialist for: every new one, or seeds only."""
 
 _DELIMITER = "+++"
 
@@ -58,6 +66,8 @@ class _FrontMatter(BaseModel):
     adapters: Annotated[list[str], Field(min_length=1)]
     model: ModelReference | None = None
     max_steps: Annotated[int, Field(gt=0)] = DEFAULT_MAX_STEPS
+    proposed_for: ProposedFor = "any"
+    results_propose: bool = True
 
     @field_validator("description")
     @classmethod
@@ -78,6 +88,9 @@ class Specialist:
     adapters: tuple[str, ...]
     model: str | None = None
     max_steps: int = DEFAULT_MAX_STEPS
+    proposed_for: ProposedFor = "any"
+    results_propose: bool = True
+    """Whether the blackboard proposes leads for what its leads find."""
     prompt: str
 
 
@@ -130,6 +143,8 @@ def read_specialist_file(path: Path, registry: Registry) -> Specialist:
         adapters=tuple(dict.fromkeys(front.adapters)),
         model=front.model,
         max_steps=front.max_steps,
+        proposed_for=front.proposed_for,
+        results_propose=front.results_propose,
         prompt=prompt,
     )
 

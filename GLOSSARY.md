@@ -265,7 +265,7 @@ A subagent described by a specialist definition, with a prompt, the entity types
 _Avoid_: Worker, tool agent, subagent (when a defined role is meant)
 
 **Specialist definition**:
-The file that declares a specialist: its name, the entity types it accepts, its adapter allowlist and optional model, followed by its prompt.
+The file that declares a specialist: its name, the entity types it accepts, its adapter allowlist, optional model and optional limits on what the **blackboard** proposes, followed by its prompt.
 _Avoid_: Specialist config, agent spec, manifest
 
 **Effective allowlist**:
@@ -289,7 +289,7 @@ The one extra model call an agent gets after a reply with a malformed tool call 
 _Avoid_: Retry, repair, re-prompt
 
 **Blackboard**:
-The project knowledge base in its role as the coordination medium. It proposes **leads** by a fixed rule for new **entities** found by adapters and for newly added **seeds** in an **investigation**, even when the project already knows those seeds.
+The project knowledge base in its role as the coordination medium. It proposes **leads** by a fixed rule for new **entities** found by adapters and for newly added **seeds** in an **investigation**, even when the project already knows those seeds. A **specialist definition** can narrow the rule (ADR-0038).
 _Avoid_: Event bus, queue
 
 ## Models

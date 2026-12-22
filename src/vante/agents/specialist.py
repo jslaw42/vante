@@ -728,7 +728,7 @@ async def _check_subject_entities(
         raise ToolException(
             f"entity ID(s) outside this lead's subjects: {bad_list}. "
             f"Only this lead's subjects ({allowed_list}) may be passed to run_adapter; "
-            "newly discovered entities become follow-up leads when this lead finishes."
+            "leave newly discovered entities to other leads."
         )
     return requested
 

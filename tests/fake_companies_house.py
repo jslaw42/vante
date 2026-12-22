@@ -1,11 +1,26 @@
-"""Companies House's officer register, from recorded replies."""
+"""Companies House's company and officer registers, from recorded replies."""
 
 import json
 from pathlib import Path
 
 import httpx2
 
-PEOPLE = json.loads((Path(__file__).parent / "fixtures/companies_house/people.json").read_text())
+FIXTURES = Path(__file__).parent / "fixtures/companies_house"
+PEOPLE = json.loads((FIXTURES / "people.json").read_text())
+COMPANY = json.loads((FIXTURES / "replies.json").read_text())
+
+
+def company_register(request: httpx2.Request) -> httpx2.Response:
+    """Companies House's company search, with one match, its profile and its two officers."""
+    match request.url.path:
+        case "/search/companies":
+            return httpx2.Response(200, json={"items": COMPANY["search"]["items"][:1]})
+        case "/company/01234567":
+            return httpx2.Response(200, json=COMPANY["profile"])
+        case path:
+            assert path == "/company/01234567/officers"
+            page = "current" if request.url.params["start_index"] == "0" else "resigned"
+            return httpx2.Response(200, json=COMPANY[page])
 
 
 def officer_register(request: httpx2.Request) -> httpx2.Response:
