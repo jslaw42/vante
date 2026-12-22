@@ -10,9 +10,10 @@ The lock is TOML with an `[images]` table and optional `[sizes.<name>]` tables, 
     amd64 = <bytes>
     arm64 = <bytes>
 
-`<tree>` is the first 12 hex digits of the git tree hash of `adapters/<name>/`, so the
-adapter's version is the tag up to its last `-`. Each `[sizes.<name>]` records the compressed
-download size in bytes per published platform (layers plus config blob, excluding attestations).
+`<tree>` is 12 hex digits that identify the image's source: `adapters/<name>/` and, for an image
+that takes it, `adapters/shared/` (ADR-0040). The adapter's version is the tag up to its last `-`.
+Each `[sizes.<name>]` records the compressed download size in bytes per published platform (layers
+plus config blob, excluding attestations).
 Not every pinned image is an adapter: the egress forwarder is pinned here too but has no
 manifest (ADR-0021).
 """

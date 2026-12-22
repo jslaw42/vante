@@ -8,7 +8,7 @@ Pass a `RetryPolicy` only when the source needs one, such as crt.sh retrying 404
 
 ## Adapter images
 
-Each container adapter lives in `adapters/<name>/`, where `<name>` matches `[a-z0-9][a-z0-9-]*`. How vante runs the image (flags, mounts, stdin and stdout) is ADR-0020; `subfinder/` is the reference adapter.
+Each container adapter lives in `adapters/<name>/`, where `<name>` matches `[a-z0-9][a-z0-9-]*`. How vante runs the image (flags, mounts, stdin and stdout) is ADR-0020; `subfinder/` is the reference for wrapping a command-line tool, `archive-page/` for taking the shared wrapper code.
 
 - `manifest.toml`: the adapter manifest, the single source of truth for what the adapter accepts and produces, its scope, batching, timeout, proxy support, required keys, default `[resources]` and, where the source restricts commercial use or requires credit, its `terms` of use. The format and its strict checks are documented in `src/vante/adapters/manifest.py`. It has no `version`; vante takes that from the image tag in `src/vante/images.lock` (ADR-0020). Each manifest ships in vante's wheel. A directory without one, such as `egress-forwarder/`, is an image but not an adapter.
 - `Dockerfile`: a multi-stage build that copies the wrapped tool onto the shared Python base, `python:<version>-slim` pinned by digest, in the same version and digest as every other adapter, so Renovate moves them together. Pin every base image by digest. The image must work as any UID with a read-only root, all capabilities dropped and only `/tmp` writable: set `ENV HOME=/tmp`, and make the default `USER` non-root (vante passes the analyst's UID).
@@ -20,10 +20,24 @@ Each container adapter lives in `adapters/<name>/`, where `<name>` matches `[a-z
   ```
 
 - `wrapper.py`: the wrapper, stdlib-only Python. It reads an `AdapterInput` on stdin, writes contract records as JSONL on stdout (header first) and writes the raw tool output to `/artifacts`, declared with an artifact record (ADR-0002, ADR-0016). It maps `ADAPTER_PROXY`, when set, to the tool's own proxy option, keeping it out of argv because the URL may carry credentials. When `ADAPTER_REPLAY` names a file of recorded tool output, it uses that instead of running the tool. Importing it has no side effects: host pytest imports it as `adapters.<name>.wrapper` (with `importlib.import_module` when the name has a `-`), and ruff and ty check it like vante's code.
+- `adapters/shared/`: the shared wrapper code (ADR-0040), one stdlib-only package that wrappers import as `adapters.shared.<module>`. It is neither an image nor an adapter. Use it instead of repeating code, and put code there once a second wrapper needs it:
+  - `contract.py`: reading the `AdapterInput`, the time budget, artifact and outcome records, writing the output, and the entrypoint's exit status. Nothing in it is about one tool.
+  - `proxy.py`: parsing `ADAPTER_PROXY`, and HTTP and SOCKS5 proxies for a wrapper that sends its own requests.
+  - `responses.py` and `extraction.py`: HTTP responses, their replay and text extraction, for the wrappers that read pages.
+
+  An image takes it with these lines in its Dockerfile's final stage. The wrapper is installed as `__main__.py` and Python runs the directory, which makes the import work under `-I`:
+
+  ```dockerfile
+  COPY wrapper.py /opt/vante/__main__.py
+  COPY --from=shared *.py /opt/vante/adapters/shared/
+  ENTRYPOINT ["python3", "-I", "-B", "/opt/vante"]
+  ```
+
+  `shared` is a named build context, so a local build names it: `docker build --build-context shared=adapters/shared adapters/<name>`. Never copy the files into an adapter's directory.
 
 Every adapter has tests in `tests/test_adapter_<name>.py`: golden tests that replay recorded tool output from `tests/fixtures/<name>/` through the wrapper and check the records against vante's contract models and ingest. `tests/fixtures/<name>/smoke.json` drives the image's smoke test in `images.yml`; its format is described above the `smoke` job there.
 
-Image tags are computed, never written by hand: `<TOOL_VERSION>-<tree>`. `TOOL_VERSION` may use letters, digits, `.`, `_` and `-`, and `<tree>` is the first 12 characters of the git tree hash of `adapters/<name>/`. Any change to the directory gives a new tag, so a published tag never changes content.
+Image tags are computed, never written by hand: `<TOOL_VERSION>-<tree>`. `TOOL_VERSION` may use letters, digits, `.`, `_` and `-`, and `<tree>` is 12 hex digits from `.github/scripts/adapter_tree.py`: the start of the git tree hash of `adapters/<name>/` or, for an image that takes the shared wrapper code, of a hash over that and the tree hash of `adapters/shared/`. Any change to what an image is built from gives a new tag, so a published tag never changes content. A change to the shared code therefore rebuilds every image that takes it.
 
 Before adding an adapter, confirm the wrapped tool's license allows redistributing it in an image, and ship the license file in the image.
 

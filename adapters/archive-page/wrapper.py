@@ -16,38 +16,70 @@ a bounded number of times, and when the limit persists it reports the URL and ev
 as `rate_limited` without asking again. Network errors are retried the same way
 and end in `failed`.
 
-Stdlib-only, so it runs on the shared Python base as is; trafilatura runs as its own command.
-Importing it has no side effects: host pytest imports it for the golden tests.
+Stdlib-only, with the shared wrapper code from `adapters.shared` (ADR-0040), so it runs on the
+shared Python base as is; trafilatura runs as its own command. Importing it has no side effects:
+host pytest imports it for the golden tests.
 """
 
-import base64
-import hashlib
 import http.client
-import ipaddress
 import json
-import math
 import os
 import re
-import socket
 import ssl
-import subprocess
 import sys
 import time
-import zlib
-from collections import deque
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import NamedTuple, TextIO, override
-from urllib.parse import unquote, urlencode, urljoin, urlsplit
+from typing import TextIO, override
+from urllib.parse import urlencode, urljoin, urlsplit
+
+from adapters.shared.contract import (
+    ARTIFACTS,
+    Artifact,
+    Record,
+    SubjectFailed,
+    WrapperError,
+    adapter_version,
+    note,
+    outcome,
+    parse_timeout,
+    read_input,
+    run_main,
+    write_artifacts,
+    write_records,
+)
+from adapters.shared.extraction import (
+    EXTRACT_TIMEOUT_SECONDS,
+    ExtractionError,
+    Trafilatura,
+    exec_trafilatura,
+    extract_text,
+)
+from adapters.shared.proxy import (
+    Proxy,
+    parse_proxy,
+    socks_connection,
+    tunnel_connection,
+)
+from adapters.shared.responses import (
+    LIMIT_STATUSES,
+    MAX_BODY_BYTES,
+    MAX_REDIRECTS,
+    REDIRECT_STATUSES,
+    Replay,
+    Response,
+    decode,
+    describe,
+    media_type_of,
+    retry_after,
+)
 
 CONTRACT_VERSION = "1.2"
 """The adapter contract version this wrapper writes. vante takes any 1.x minor up to its own."""
 
 NAME = "archive-page"
-TRAFILATURA = "/opt/venv/bin/trafilatura"
 USER_AGENT = "vante-archive-page (+https://github.com/jslaw42/vante)"
 
 CDX_API = "https://web.archive.org/cdx/search/cdx"
@@ -58,37 +90,15 @@ HTML_TYPES = ("text/html", "application/xhtml+xml")
 DEFAULT_TIMEOUT_SECONDS = 540.0
 """Default budget for the whole run, leaving headroom under the 600 s manifest timeout."""
 REQUEST_TIMEOUT_SECONDS = 30.0
-EXTRACT_TIMEOUT_SECONDS = 60.0
-MAX_BODY_BYTES = 5 * 1024 * 1024
-"""The most of a response, and of a decompressed capture, the wrapper reads."""
-MAX_REDIRECTS = 5
-
 MAX_ATTEMPTS = 4
 """Tries per request: the first and three retries."""
 BACKOFF_SECONDS = (5.0, 10.0, 20.0)
 """Waits before each retry when the answer gives no usable `Retry-After`."""
 MAX_RETRY_AFTER_SECONDS = 120.0
 """A longer `Retry-After` is a persistent limit: the wrapper stops instead of waiting."""
-LIMIT_STATUSES = frozenset({429, *range(500, 600)})
-"""Answers that ask the client to slow down. When they persist, the subject is rate limited."""
 
-_PROXY_SCHEMES = frozenset({"http", "socks5h"})
 _TIMESTAMP = re.compile(r"[0-9]{14}")
 _CAPTURE_PATH = re.compile(r"/web/(?P<timestamp>[0-9]{14})id_/(?P<original>.+)", re.DOTALL)
-_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
-
-type Record = dict[str, object]
-
-
-@dataclass(frozen=True)
-class Response:
-    """An HTTP response, its body cut off after `MAX_BODY_BYTES + 1` bytes."""
-
-    status: int
-    headers: Mapping[str, str] = field(default_factory=dict)
-    """Header names in lowercase."""
-    body: bytes = b""
-
 
 type Fetch = Callable[[str, float], Response]
 """GETs a URL with a timeout (seconds). Raises `OSError` or `http.client.HTTPException`."""
@@ -96,13 +106,6 @@ type Fetch = Callable[[str, float], Response]
 type Sleep = Callable[[float], None]
 type Clock = Callable[[], float]
 """Monotonic seconds."""
-
-type Trafilatura = Callable[[Sequence[str], bytes, float], subprocess.CompletedProcess[bytes]]
-"""Runs trafilatura with an argv, the page on stdin and a timeout, returning its output."""
-
-
-class WrapperError(Exception):
-    """The adapter run failed. `main()` reports it on stderr and exits non-zero."""
 
 
 def run(
@@ -126,129 +129,57 @@ def run(
 
     Raises `WrapperError`, having written no records, when the run can't be done.
     """
-    version = env.get("ADAPTER_VERSION", "")
-    if not version:
-        raise WrapperError("ADAPTER_VERSION isn't set")
-    subjects, timeout_seconds = _read_input(stdin)
+    version = adapter_version(env)
+    given = read_input(stdin, CONTRACT_VERSION)
+    given.require_type("url", f"{NAME} takes URLs")
+    subjects = {entity.id: entity.value for entity in given.entities}
+    timeout_seconds = parse_timeout(given.settings, DEFAULT_TIMEOUT_SECONDS)
     if fetch is None:
         replay = env.get("ADAPTER_REPLAY")
         if replay is not None:
-            fetch, trafilatura = replay_tools(Path(replay))
+            recorded = Replay.read(Path(replay))
+            trafilatura = recorded.trafilatura
+
+            def fetch(url: str, timeout: float) -> Response:
+                del timeout
+                return recorded.answer(url)
+
         else:
             proxy = env.get("ADAPTER_PROXY", "")
             fetch = live_fetch(parse_proxy(proxy) if proxy else None)
     client = _Client(fetch, sleep, clock, deadline=clock() + timeout_seconds)
-    reader = _Reader(client, trafilatura or _exec_trafilatura)
-    files: dict[str, bytes] = {}
+    reader = _Reader(client, trafilatura or exec_trafilatura)
+    files: list[Artifact] = []
     records: list[Record] = []
     limited = False
     for number, (subject, url) in enumerate(subjects.items(), start=1):
         if limited:
-            records.append(_outcome(subject, "rate_limited"))
+            records.append(outcome(subject, "rate_limited"))
             continue
         try:
             read = reader.read(subject, url)
         except _RateLimited as error:
             _note(f"{url}: the Internet Archive kept limiting requests ({error}); stopping")
             limited = True
-            records.append(_outcome(subject, "rate_limited"))
+            records.append(outcome(subject, "rate_limited"))
             continue
-        except _Failed as error:
+        except SubjectFailed as error:
             _note(f"{url}: {error}")
-            records.append(_outcome(subject, "failed"))
+            records.append(outcome(subject, "failed"))
             continue
-        for artifact in read.artifacts:
-            files[artifact.path] = artifact.content
-            records.append(artifact.record())
+        files.extend(read.artifacts)
+        records.extend(artifact.record() for artifact in read.artifacts)
         if read.capture is not None:
             records.append(_entity(f"u{number}", url, read.capture))
-    try:
-        for path, content in files.items():
-            (artifacts / path).write_bytes(content)
-    except OSError as error:
-        raise WrapperError(f"could not write to /artifacts: {error}") from None
-    header: Record = {
-        "kind": "header",
-        "contract_version": CONTRACT_VERSION,
-        "adapter": {"name": NAME, "version": version},
-    }
-    for record in [header, *records]:
-        stdout.write(json.dumps(record, separators=(",", ":")) + "\n")
-
-
-def _read_input(stdin: TextIO) -> tuple[dict[str, str], float]:
-    """The input URLs by vante ID, and the run's time budget."""
-    try:
-        data = json.load(stdin)
-    except ValueError as error:
-        raise WrapperError(f"stdin is not an AdapterInput: {error}") from None
-    version = data.get("contract_version") if isinstance(data, dict) else None
-    entities = data.get("inputs") if isinstance(data, dict) else None
-    settings = data.get("settings", {}) if isinstance(data, dict) else None
-    if (
-        not isinstance(version, str)
-        or not isinstance(entities, list)
-        or not isinstance(settings, dict)
-        or not all(_is_input_entity(entity) for entity in entities)
-    ):
-        raise WrapperError("stdin is not an AdapterInput")
-    if version.partition(".")[0] != CONTRACT_VERSION.partition(".")[0]:
-        raise WrapperError(
-            f"contract version {version} isn't supported; this wrapper speaks {CONTRACT_VERSION}"
-        )
-    subjects: dict[str, str] = {}
-    for entity in entities:
-        if entity["type"] != "url":
-            raise WrapperError(f"archive-page takes URLs, not {entity['type']}")
-        subjects[entity["id"]] = entity["value"]
-    return subjects, _parse_timeout(settings)
-
-
-def _is_input_entity(entity: object) -> bool:
-    return isinstance(entity, dict) and all(
-        isinstance(entity.get(key), str) for key in ("id", "type", "value")
-    )
-
-
-def _parse_timeout(settings: Mapping[str, object]) -> float:
-    if "timeout_seconds" not in settings:
-        return DEFAULT_TIMEOUT_SECONDS
-    raw = settings["timeout_seconds"]
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        raise WrapperError("settings.timeout_seconds must be a positive number")
-    try:
-        value = float(raw)
-    except OverflowError:
-        raise WrapperError("settings.timeout_seconds must be a positive number") from None
-    if not math.isfinite(value) or value <= 0:
-        raise WrapperError("settings.timeout_seconds must be a positive number")
-    return value
+    write_artifacts(artifacts, files)
+    write_records(stdout, records, name=NAME, version=version, contract_version=CONTRACT_VERSION)
 
 
 # --- Reading one URL -------------------------------------------------------------------------
 
 
-class _Failed(Exception):
-    """This subject can't be read. The message says why; it never carries proxy credentials."""
-
-
 class _RateLimited(Exception):
     """The Internet Archive kept limiting requests."""
-
-
-@dataclass(frozen=True)
-class _Artifact:
-    path: str
-    media_type: str
-    content: bytes
-
-    def record(self) -> Record:
-        return {
-            "kind": "artifact",
-            "sha256": _sha256(self.content),
-            "path": self.path,
-            "media_type": self.media_type,
-        }
 
 
 @dataclass(frozen=True)
@@ -264,7 +195,7 @@ class Capture:
         try:
             datetime.strptime(self.timestamp, "%Y%m%d%H%M%S")
         except ValueError:
-            raise _Failed("invalid capture timestamp") from None
+            raise SubjectFailed("invalid capture timestamp") from None
 
     @property
     def raw_url(self) -> str:
@@ -291,7 +222,7 @@ class _ReadCapture:
 
 @dataclass(frozen=True)
 class _Read:
-    artifacts: list[_Artifact]
+    artifacts: list[Artifact]
     capture: _ReadCapture | None
 
 
@@ -301,23 +232,23 @@ class _Reader:
         self._trafilatura = trafilatura
 
     def read(self, subject: str, url: str) -> _Read:
-        """The newest HTML capture of `url`, if any. Raises `_Failed` or `_RateLimited`."""
+        """The newest HTML capture of `url`, if any. Raises `SubjectFailed` or `_RateLimited`."""
         if not _is_web_url(url):
-            raise _Failed("not an http or https URL")
+            raise SubjectFailed("not an http or https URL")
         answer = self._client.get(cdx_url(url))
         if answer.status != 200:
-            raise _Failed(f"the CDX API answered HTTP {answer.status}")
-        listing = _decode(answer, "the CDX API's answer")
-        cdx = _Artifact(f"{subject}-cdx.json", "application/json", listing)
+            raise SubjectFailed(f"the CDX API answered HTTP {answer.status}")
+        listing = decode(answer, "the CDX API's answer")
+        cdx = Artifact(f"{subject}-cdx.json", "application/json", listing)
         capture = newest_capture(listing)
         if capture is None:
             _note(f"{url}: no capture with status 200 and an HTML type")
             return _Read([cdx], None)
         capture, media_type, page = self._fetch_capture(capture)
-        artifacts = [cdx, _Artifact(f"{subject}-capture.{_suffix(media_type)}", media_type, page)]
+        artifacts = [cdx, Artifact(f"{subject}-capture.{_suffix(media_type)}", media_type, page)]
         remaining = self._client.remaining()
         if remaining <= 0:
-            raise _Failed("the run's time budget ran out")
+            raise SubjectFailed("the run's time budget ran out")
         try:
             extracted = extract_text(
                 page,
@@ -325,15 +256,13 @@ class _Reader:
                 trafilatura=self._trafilatura,
             )
         except ExtractionError as error:
-            raise _Failed(str(error)) from None
+            raise SubjectFailed(str(error)) from None
         if extracted is None:
             _note(f"{url}: trafilatura found no text in the capture")
             return _Read(artifacts, _ReadCapture(capture, None))
-        artifacts.append(
-            _Artifact(f"{subject}-trafilatura.json", "application/json", extracted.raw)
-        )
+        artifacts.append(Artifact(f"{subject}-trafilatura.json", "application/json", extracted.raw))
         if extracted.text:
-            text = _Artifact(f"{subject}-text.txt", "text/plain", extracted.text.encode())
+            text = Artifact(f"{subject}-text.txt", "text/plain", extracted.text.encode())
             artifacts.append(text)
         return _Read(artifacts, _ReadCapture(capture, extracted.title))
 
@@ -343,23 +272,23 @@ class _Reader:
         url = capture.raw_url
         for _ in range(MAX_REDIRECTS + 1):
             response = self._client.get(url)
-            if response.status in _REDIRECT_STATUSES and "location" in response.headers:
+            if response.status in REDIRECT_STATUSES and "location" in response.headers:
                 try:
                     url = urljoin(url, response.headers["location"])
                     target = _capture_at(url)
                 except ValueError:
-                    raise _Failed("invalid capture redirect") from None
+                    raise SubjectFailed("invalid capture redirect") from None
                 if target.original != capture.original:
-                    raise _Failed("the capture redirected to a different page")
+                    raise SubjectFailed("the capture redirected to a different page")
                 capture = target
                 continue
             if response.status != 200:
-                raise _Failed(f"the capture answered HTTP {response.status}")
-            media_type = _media_type(response.headers.get("content-type", ""))
+                raise SubjectFailed(f"the capture answered HTTP {response.status}")
+            media_type = media_type_of(response.headers.get("content-type", ""))
             if media_type not in HTML_TYPES:
-                raise _Failed(f"the capture is {media_type or 'untyped'}, not HTML")
-            return capture, media_type, _decode(response, "the capture")
-        raise _Failed(f"the capture redirected more than {MAX_REDIRECTS} times")
+                raise SubjectFailed(f"the capture is {media_type or 'untyped'}, not HTML")
+            return capture, media_type, decode(response, "the capture")
+        raise SubjectFailed(f"the capture redirected more than {MAX_REDIRECTS} times")
 
 
 def cdx_url(url: str) -> str:
@@ -382,14 +311,14 @@ def cdx_url(url: str) -> str:
 def newest_capture(body: bytes) -> Capture | None:
     """The newest capture in a CDX API JSON answer, or `None` if it lists none.
 
-    Raises `_Failed` for an answer that isn't the CDX API's JSON.
+    Raises `SubjectFailed` for an answer that isn't the CDX API's JSON.
     """
     try:
         rows = json.loads(body) if body.strip() else []
     except ValueError:
-        raise _Failed("the CDX API's answer isn't JSON") from None
+        raise SubjectFailed("the CDX API's answer isn't JSON") from None
     if not isinstance(rows, list) or not all(isinstance(row, list) for row in rows):
-        raise _Failed("the CDX API's answer isn't a list of rows")
+        raise SubjectFailed("the CDX API's answer isn't a list of rows")
     if not rows:
         return None
     fields, *matches = rows
@@ -399,7 +328,7 @@ def newest_capture(body: bytes) -> Capture | None:
         "statuscode",
         "mimetype",
     }.issubset(fields):
-        raise _Failed("missing or invalid CDX fields")
+        raise SubjectFailed("missing or invalid CDX fields")
     captures = []
     for row in matches:
         values = dict(zip(fields, row, strict=False))
@@ -422,7 +351,7 @@ def _capture_at(url: str) -> Capture:
     parts = urlsplit(url)
     match = _CAPTURE_PATH.fullmatch(parts.path + (f"?{parts.query}" if parts.query else ""))
     if f"{parts.scheme}://{parts.netloc}/web/" != WAYBACK or match is None:
-        raise _Failed("the capture redirected away from the Wayback Machine's raw captures")
+        raise SubjectFailed("the capture redirected away from the Wayback Machine's raw captures")
     return Capture(match["timestamp"], match["original"])
 
 
@@ -436,35 +365,8 @@ def _is_web_url(url: str) -> bool:
     return parts.scheme.lower() in {"http", "https"} and bool(parts.hostname)
 
 
-def _media_type(content_type: str) -> str:
-    return content_type.partition(";")[0].strip().lower()
-
-
 def _suffix(media_type: str) -> str:
     return "xhtml" if media_type == "application/xhtml+xml" else "html"
-
-
-def _decode(response: Response, what: str) -> bytes:
-    """The body without its content encoding, at most `MAX_BODY_BYTES`. `what` names it."""
-    if len(response.body) > MAX_BODY_BYTES:
-        raise _Failed(f"{what} is larger than {MAX_BODY_BYTES} bytes")
-    encoding = response.headers.get("content-encoding", "identity").strip().lower()
-    if encoding in {"", "identity"}:
-        return response.body
-    if encoding in {"gzip", "x-gzip"}:
-        wbits = 16 + zlib.MAX_WBITS
-    elif encoding == "deflate":
-        wbits = zlib.MAX_WBITS
-    else:
-        raise _Failed(f"{what} has an unsupported content encoding {encoding!r}")
-    decompressor = zlib.decompressobj(wbits)
-    try:
-        page = decompressor.decompress(response.body, MAX_BODY_BYTES + 1)
-    except zlib.error:
-        raise _Failed(f"{what} isn't valid {encoding}") from None
-    if len(page) > MAX_BODY_BYTES:
-        raise _Failed(f"{what} is larger than {MAX_BODY_BYTES} bytes decompressed")
-    return page
 
 
 def _entity(ref: str, url: str, read: _ReadCapture) -> Record:
@@ -475,81 +377,6 @@ def _entity(ref: str, url: str, read: _ReadCapture) -> Record:
     if read.title is not None:
         attributes["archive_title"] = read.title
     return {"kind": "entity", "ref": ref, "type": "url", "value": url, "attributes": attributes}
-
-
-def _outcome(subject: str, status: str) -> Record:
-    return {"kind": "outcome", "subject": subject, "status": status}
-
-
-def _sha256(content: bytes) -> str:
-    return hashlib.sha256(content).hexdigest()
-
-
-# --- Text extraction -------------------------------------------------------------------------
-# fetch-page extracts text the same way; keep this part free of anything archive-specific.
-
-
-@dataclass(frozen=True)
-class ExtractedText:
-    """What trafilatura takes from a page: its main text and, if it finds one, its title."""
-
-    text: str
-    title: str | None
-    raw: bytes
-
-
-class ExtractionError(Exception):
-    """trafilatura failed on a page."""
-
-
-def extract_text(page: bytes, *, timeout: float, trafilatura: Trafilatura) -> ExtractedText | None:
-    """The main text and title of an HTML page, or `None` when trafilatura finds no text.
-
-    trafilatura runs as its own command with the page on stdin, so it reads no file and fetches
-    nothing, and detects the page's character set itself. `trafilatura` runs it, given the
-    argv, the page and `timeout`. Raises `ExtractionError` when it fails or times out.
-    """
-    argv = [TRAFILATURA, "--output-format", "json", "--with-metadata"]
-    try:
-        result = trafilatura(argv, page, timeout)
-    except subprocess.TimeoutExpired:
-        raise ExtractionError(f"trafilatura took longer than {timeout:g}s") from None
-    except OSError as error:
-        raise ExtractionError(f"trafilatura didn't run: {error}") from None
-    if result.returncode != 0:
-        raise ExtractionError(f"trafilatura exited with status {result.returncode}")
-    output = result.stdout.strip()
-    if not output:
-        return None
-    try:
-        data = json.loads(output)
-    except ValueError:
-        raise ExtractionError("trafilatura's output isn't JSON") from None
-    text = data.get("text") if isinstance(data, dict) else None
-    title = data.get("title") if isinstance(data, dict) else None
-    if not isinstance(text, str):
-        raise ExtractionError("trafilatura's output has no text")
-    if not text.strip():
-        return None
-    if not isinstance(title, str) or not title.strip():
-        title = None
-    return ExtractedText(text=text, title=title, raw=result.stdout)
-
-
-def _exec_trafilatura(
-    argv: Sequence[str], page: bytes, timeout: float
-) -> subprocess.CompletedProcess[bytes]:
-    # trafilatura's stderr (warnings, "file size" notes) goes to the wrapper's stderr, which vante
-    # keeps as an artifact; its stdout is the JSON the wrapper reads. It gets a minimal
-    # environment: it fetches nothing, so it has no use for ADAPTER_PROXY. urllib3, which it
-    # imports but doesn't use here, warns about its missing SOCKS support on every start.
-    env = {
-        "HOME": os.environ.get("HOME", "/tmp"),  # noqa: S108 - the container's own tmpfs
-        "PYTHONWARNINGS": "ignore::Warning:urllib3.contrib.socks",
-    }
-    return subprocess.run(  # noqa: S603 - a fixed argv, the page goes on stdin
-        argv, input=page, stdout=subprocess.PIPE, env=env, timeout=timeout, check=False
-    )
 
 
 # --- HTTP ------------------------------------------------------------------------------------
@@ -570,7 +397,7 @@ class _Client:
     def get(self, url: str) -> Response:
         """The first answer that isn't a limit, a 5xx or a network error.
 
-        Raises `_RateLimited` when the last try was a 429 or 5xx, and `_Failed` when it was
+        Raises `_RateLimited` when the last try was a 429 or 5xx, and `SubjectFailed` when it was
         a network error, or when the run's time budget runs out.
         """
         problem: str | None = None
@@ -579,12 +406,12 @@ class _Client:
             remaining = self.remaining()
             if remaining <= 0:
                 after = "" if problem is None else f" after {problem}"
-                raise _Failed(f"the run's time budget ran out{after}")
+                raise SubjectFailed(f"the run's time budget ran out{after}")
             wait: float | None = None
             try:
                 response = self._fetch(url, min(REQUEST_TIMEOUT_SECONDS, remaining))
             except (OSError, http.client.HTTPException) as error:
-                problem, limited = _describe(error), False
+                problem, limited = describe(error), False
             else:
                 if response.status not in LIMIT_STATUSES:
                     return response
@@ -600,84 +427,7 @@ class _Client:
             self._sleep(delay)
         if limited:
             raise _RateLimited(problem)
-        raise _Failed(problem or "no answer")
-
-
-def retry_after(headers: Mapping[str, str]) -> float | None:
-    """The wait `Retry-After` asks for, in seconds, or `None` without a usable one.
-
-    An HTTP date counts from the answer's `Date`, so a skewed local clock doesn't matter.
-    """
-    value = headers.get("retry-after", "").strip()
-    if not value:
-        return None
-    if value.isascii() and value.isdigit():
-        return float(value)
-    try:
-        until = parsedate_to_datetime(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    try:
-        now = parsedate_to_datetime(headers.get("date", ""))
-    except (TypeError, ValueError, OverflowError):
-        now = datetime.now(UTC)
-    if until.tzinfo is None:
-        until = until.replace(tzinfo=UTC)
-    if now.tzinfo is None:
-        now = now.replace(tzinfo=UTC)
-    return max(0.0, (until - now).total_seconds())
-
-
-def _describe(error: BaseException) -> str:
-    # Never the error's arguments: a proxy error could carry the proxy's address.
-    if isinstance(error, TimeoutError):
-        return "the request timed out"
-    if isinstance(error, ProxyError):
-        return str(error)
-    if isinstance(error, ssl.SSLError):
-        return "TLS failed"
-    return f"network error ({type(error).__name__})"
-
-
-class Proxy(NamedTuple):
-    """`ADAPTER_PROXY`, parsed."""
-
-    scheme: str
-    host: str
-    port: int
-    username: str | None
-    password: str | None
-
-
-class ProxyError(OSError):
-    """The proxy refused or broke the connection. The message never names the proxy."""
-
-
-def parse_proxy(value: str) -> Proxy:
-    """`ADAPTER_PROXY` as the wrapper uses it: an `http` or `socks5h` proxy.
-
-    vante refuses `https` proxies for container adapters (ADR-0021), and `socks5` would resolve
-    names locally. Errors never repeat the value, which may carry credentials.
-    """
-    if any(char.isspace() or not char.isprintable() for char in value):
-        raise WrapperError("ADAPTER_PROXY is not a valid proxy URL")
-    try:
-        parts = urlsplit(value)
-        port = parts.port
-    except ValueError:
-        raise WrapperError("ADAPTER_PROXY is not a valid proxy URL") from None
-    scheme = parts.scheme.lower()
-    if parts.hostname is None or parts.hostname == "":
-        raise WrapperError("ADAPTER_PROXY is not a valid proxy URL")
-    if scheme not in _PROXY_SCHEMES:
-        raise WrapperError(f"ADAPTER_PROXY's scheme {scheme or '(none)'!r} isn't supported")
-    return Proxy(
-        scheme=scheme,
-        host=parts.hostname,
-        port=port if port is not None else (8080 if scheme == "http" else 1080),
-        username=None if parts.username is None else unquote(parts.username),
-        password=None if parts.password is None else unquote(parts.password),
-    )
+        raise SubjectFailed(problem or "no answer")
 
 
 def live_fetch(proxy: Proxy | None) -> Fetch:
@@ -719,16 +469,7 @@ def _connection(
         return http.client.HTTPSConnection(host, port, timeout=timeout, context=context)
     if proxy.scheme == "socks5h":
         return _SocksHTTPSConnection(host, port, proxy=proxy, timeout=timeout, context=context)
-    # An HTTP proxy: CONNECT through it, then TLS to the host inside the tunnel.
-    connection = http.client.HTTPSConnection(
-        proxy.host, proxy.port, timeout=timeout, context=context
-    )
-    headers = {}
-    if proxy.username is not None or proxy.password is not None:
-        credentials = f"{proxy.username or ''}:{proxy.password or ''}".encode()
-        headers["Proxy-Authorization"] = "Basic " + base64.b64encode(credentials).decode()
-    connection.set_tunnel(host, port, headers=headers)
-    return connection
+    return tunnel_connection(proxy, host, port, timeout=timeout, tls=context)
 
 
 class _SocksHTTPSConnection(http.client.HTTPSConnection):
@@ -739,139 +480,26 @@ class _SocksHTTPSConnection(http.client.HTTPSConnection):
     ) -> None:
         super().__init__(host, port, timeout=timeout, context=context)
         self._proxy = proxy
+        self._open_timeout = timeout
         self._tls = context
 
     @override
     def connect(self) -> None:
-        sock = socket.create_connection((self._proxy.host, self._proxy.port), self.timeout)
+        sock = socks_connection(self._proxy, self.host, self.port, self._open_timeout)
         try:
-            socks5_connect(sock, self.host, self.port, self._proxy.username, self._proxy.password)
             self.sock = self._tls.wrap_socket(sock, server_hostname=self.host)
         except BaseException:
             sock.close()
             raise
 
 
-_SOCKS_REPLIES = {
-    1: "general failure",
-    2: "connection not allowed",
-    3: "network unreachable",
-    4: "host unreachable",
-    5: "connection refused",
-    6: "TTL expired",
-    7: "command not supported",
-    8: "address type not supported",
-}
-
-
-def socks5_connect(
-    sock: socket.socket, host: str, port: int, username: str | None, password: str | None
-) -> None:
-    """Ask the SOCKS5 proxy on `sock` to connect to `host`:`port` by name (RFC 1928, 1929)."""
-    auth = username is not None or password is not None
-    sock.sendall(b"\x05\x02\x00\x02" if auth else b"\x05\x01\x00")
-    version, method = _receive(sock, 2)
-    if version != 5:
-        raise ProxyError("the SOCKS proxy doesn't speak SOCKS5")
-    if method == 2 and auth:
-        user = (username or "").encode()
-        secret = (password or "").encode()
-        if len(user) > 255 or len(secret) > 255:
-            raise ProxyError("the SOCKS proxy's credentials are too long")
-        sock.sendall(b"\x01" + bytes([len(user)]) + user + bytes([len(secret)]) + secret)
-        if _receive(sock, 2)[1] != 0:
-            raise ProxyError("the SOCKS proxy refused the credentials")
-    elif method != 0:
-        raise ProxyError("the SOCKS proxy accepts none of the offered authentication methods")
-    name = host.encode("idna")
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        address = b"\x03" + bytes([len(name)]) + name
-    else:
-        packed = ipaddress.ip_address(host).packed
-        address = (b"\x01" if len(packed) == 4 else b"\x04") + packed
-    sock.sendall(b"\x05\x01\x00" + address + port.to_bytes(2, "big"))
-    version, reply, _, kind = _receive(sock, 4)
-    if version != 5:
-        raise ProxyError("the SOCKS proxy doesn't speak SOCKS5")
-    if reply != 0:
-        raise ProxyError(f"the SOCKS proxy couldn't connect: {_SOCKS_REPLIES.get(reply, reply)}")
-    if kind == 1:
-        _receive(sock, 4 + 2)
-    elif kind == 4:
-        _receive(sock, 16 + 2)
-    elif kind == 3:
-        _receive(sock, _receive(sock, 1)[0] + 2)
-    else:
-        raise ProxyError("the SOCKS proxy sent an unknown address type")
-
-
-def _receive(sock: socket.socket, size: int) -> bytes:
-    data = b""
-    while len(data) < size:
-        chunk = sock.recv(size - len(data))
-        if not chunk:
-            raise ProxyError("the SOCKS proxy closed the connection")
-        data += chunk
-    return data
-
-
-def replay_tools(path: Path) -> tuple[Fetch, Trafilatura]:
-    """Replay HTTP exchanges and trafilatura stdout keyed by the decoded page digest.
-
-    The file is JSON, `{"exchanges": [{"url", "status", "headers", "body"}]}`, where `body`
-    names a file next to it holding the recorded body as it came over the wire. A URL recorded
-    more than once gets its answers in order. A request with no recorded answer left fails
-    the run, so a replay can't silently drift from what the wrapper asks.
-    """
-    try:
-        recorded = json.loads(path.read_text())
-        outputs = {
-            digest: (path.parent / filename).read_bytes()
-            for digest, filename in recorded["trafilatura"].items()
-        }
-        answers: dict[str, deque[Response]] = {}
-        for exchange in recorded["exchanges"]:
-            body = (path.parent / exchange["body"]).read_bytes() if exchange.get("body") else b""
-            headers = {name.lower(): value for name, value in exchange.get("headers", {}).items()}
-            response = Response(int(exchange["status"]), headers, body)
-            answers.setdefault(exchange["url"], deque()).append(response)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        raise WrapperError(f"could not read ADAPTER_REPLAY {str(path)!r}: {error}") from None
-
-    def fetch(url: str, timeout: float) -> Response:
-        del timeout
-        queue = answers.get(url)
-        if queue is None or len(queue) == 0:
-            raise WrapperError(f"ADAPTER_REPLAY has no recorded answer for {url}")
-        return queue.popleft()
-
-    def extract(
-        argv: Sequence[str], page: bytes, timeout: float
-    ) -> subprocess.CompletedProcess[bytes]:
-        del timeout
-        try:
-            output = outputs[_sha256(page)]
-        except KeyError:
-            raise WrapperError("no recorded trafilatura output for this capture") from None
-        return subprocess.CompletedProcess(argv, 0, stdout=output)
-
-    return fetch, extract
-
-
 def _note(message: str) -> None:
-    print(f"archive-page adapter: {message}", file=sys.stderr)
+    note(NAME, message)
 
 
 def main() -> int:
     """The image's entrypoint: one run on the container's stdio and `/artifacts`."""
-    try:
-        run(sys.stdin, sys.stdout, env=os.environ, artifacts=Path("/artifacts"))
-    except WrapperError as error:
-        _note(str(error))
-        return 1
-    return 0
+    return run_main(NAME, lambda: run(sys.stdin, sys.stdout, env=os.environ, artifacts=ARTIFACTS))
 
 
 if __name__ == "__main__":

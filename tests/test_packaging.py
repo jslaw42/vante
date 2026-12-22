@@ -34,6 +34,7 @@ def wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
         directory.mkdir()
         shutil.copy(ROOT / "adapters" / name / "manifest.toml", directory)
     (source / "adapters" / "subfinder" / "wrapper.py").write_text("print('not shipped')\n")
+    shutil.copytree(ROOT / "adapters" / "shared", source / "adapters" / "shared")
     (source / "adapters" / "AGENTS.md").write_text("Not shipped either.\n")
     shutil.copy(FIXTURES / "images.lock", source / "src" / "vante" / "images.lock")
 

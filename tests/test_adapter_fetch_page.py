@@ -59,6 +59,9 @@ IMAGE = PinnedImage(
     digest="sha256:" + "ab" * 32,
 )
 
+USER_AGENT = FetchPageSettings().user_agent
+"""What vante sends unless configured otherwise."""
+
 PAGE = "https://example.com/"
 REDIRECTING = "http://iana.org/"
 IANA = "https://www.iana.org/"
@@ -78,7 +81,7 @@ def adapter_input(
             {"id": f"e{number}", "type": "url", "value": url}
             for number, url in enumerate(urls, start=1)
         ],
-        "settings": {} if settings is None else settings,
+        "settings": {"user_agent": USER_AGENT, **(settings or {})},
     }
     if subject_hosts is not None:
         data["subject_hosts"] = subject_hosts
@@ -280,7 +283,7 @@ def test_the_page_is_recorded_on_its_url_with_status_content_type_title_and_user
         "fetch_status": 200,
         "fetch_content_type": "text/html",
         "fetch_title": "Example Domain",
-        "fetch_user_agent": wrapper.DEFAULT_USER_AGENT,
+        "fetch_user_agent": USER_AGENT,
     }
     assert outcomes(records) == {}
 
@@ -313,7 +316,7 @@ def test_the_exchange_records_the_user_agent_and_every_hop(tmp_path: Path) -> No
     recorded = exchange(tmp_path)
     assert recorded["url"] == REDIRECTING
     assert recorded["request_headers"] == {
-        "User-Agent": wrapper.DEFAULT_USER_AGENT,
+        "User-Agent": USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1",
         "Accept-Encoding": "gzip",
         "Connection": "close",
@@ -337,7 +340,7 @@ def test_a_redirected_page_is_recorded_on_its_final_url_and_named_on_the_input(
         "fetch_status": 200,
         "fetch_content_type": "text/html",
         "fetch_title": "Internet Assigned Numbers Authority",
-        "fetch_user_agent": wrapper.DEFAULT_USER_AGENT,
+        "fetch_user_agent": USER_AGENT,
     }
 
 
@@ -361,7 +364,10 @@ def test_trafilatura_reads_the_decompressed_page_as_json_with_metadata(tmp_path:
 async def test_the_records_pass_ingest_into_a_store(store: Store, tmp_path: Path) -> None:
     inputs = [await seed(store, PAGE), await seed(store, REDIRECTING)]
     stdin = AdapterInput.model_validate(
-        {"inputs": [{"id": str(i.id), "type": "url", "value": i.value} for i in inputs]}
+        {
+            "inputs": [{"id": str(i.id), "type": "url", "value": i.value} for i in inputs],
+            "settings": {"user_agent": USER_AGENT},
+        }
     ).model_dump_json()
     records = replay(stdin, tmp_path)
     now = datetime.now(UTC)
@@ -714,7 +720,7 @@ def test_a_final_url_vante_wouldnt_take_is_left_out_and_its_page_recorded_on_the
         "fetch_status": 200,
         "fetch_content_type": "text/html",
         "fetch_title": "Example Domain",
-        "fetch_user_agent": wrapper.DEFAULT_USER_AGENT,
+        "fetch_user_agent": USER_AGENT,
     }
     assert "vante wouldn't take it as a URL" in capsys.readouterr().err
 
@@ -1013,8 +1019,14 @@ def test_a_user_agent_that_cant_be_a_header_fails_the_run(agent: object, tmp_pat
         )
 
 
-def test_vantes_default_user_agent_is_the_wrappers() -> None:
-    assert FetchPageSettings().user_agent == wrapper.DEFAULT_USER_AGENT
+def test_without_a_user_agent_the_run_fails_since_only_vante_has_the_default(
+    tmp_path: Path,
+) -> None:
+    stdin = json.loads(adapter_input(TEAM))
+    del stdin["settings"]["user_agent"]
+
+    with pytest.raises(wrapper.WrapperError, match="user_agent"):
+        records_of(json.dumps(stdin), tmp_path, fetch=FakeNetwork({}))
 
 
 def test_no_cookie_is_sent_even_after_a_hop_sets_one(tmp_path: Path) -> None:
@@ -1116,15 +1128,6 @@ def test_a_retry_after_beyond_a_minute_is_a_persistent_limit_without_waiting(
 
     assert outcomes(records) == {"e1": "rate_limited"}
     assert clock.slept == []
-
-
-def test_a_retry_after_date_counts_from_the_answers_date() -> None:
-    headers = {
-        "retry-after": "Mon, 21 Dec 2026 10:00:30 GMT",
-        "date": "Mon, 21 Dec 2026 10:00:00 GMT",
-    }
-
-    assert wrapper.retry_after(headers) == 30
 
 
 def test_subjects_left_when_the_time_budget_runs_out_fail(tmp_path: Path) -> None:
@@ -1438,79 +1441,6 @@ def test_a_proxy_the_wrapper_cant_use_is_refused_without_leaking_credentials(
 
     assert "hunter2" not in str(raised.value)
     assert "proxy.example" not in str(raised.value)
-
-
-class SocksServer:
-    """The proxy's end of a socket pair: checks the handshake and answers it."""
-
-    def __init__(self, sock: socket.socket, *, method: int = 0, reply: int = 0) -> None:
-        self.sock = sock
-        self.method = method
-        self.reply = reply
-        self.received: list[bytes] = []
-        self.thread = threading.Thread(target=self.serve)
-        self.thread.start()
-
-    def read(self, size: int) -> bytes:
-        data = b""
-        while len(data) < size:
-            data += self.sock.recv(size - len(data))
-        self.received.append(data)
-        return data
-
-    def serve(self) -> None:
-        _, count = self.read(2)
-        self.read(count)
-        self.sock.sendall(bytes([5, self.method]))
-        if self.method == 2:
-            _, user_length = self.read(2)
-            self.read(user_length)
-            (password_length,) = self.read(1)
-            self.read(password_length)
-            self.sock.sendall(b"\x01\x00")
-        elif self.method == 0xFF:
-            return
-        *_, length = self.read(5)
-        self.read(length + 2)
-        self.sock.sendall(bytes([5, self.reply, 0, 1, 10, 0, 0, 2, 0x1F, 0x90]))
-
-
-def test_socks5_connect_sends_the_host_name_for_the_proxy_to_resolve() -> None:
-    client, server = socket.socketpair()
-    with client, server:
-        proxy = SocksServer(server)
-        wrapper.socks5_connect(client, "acme.example", 443, None, None)
-        proxy.thread.join()
-
-    assert proxy.received == [
-        b"\x05\x01",
-        b"\x00",
-        b"\x05\x01\x00\x03\x0c",
-        b"acme.example\x01\xbb",
-    ]
-
-
-def test_socks5_connect_authenticates_with_the_proxys_credentials() -> None:
-    client, server = socket.socketpair()
-    with client, server:
-        proxy = SocksServer(server, method=2)
-        wrapper.socks5_connect(client, "acme.example", 443, "user", "secret")
-        proxy.thread.join()
-
-    assert proxy.received[:2] == [b"\x05\x02", b"\x00\x02"]
-    assert proxy.received[2:6] == [b"\x01\x04", b"user", b"\x06", b"secret"]
-
-
-@pytest.mark.parametrize(("method", "reply"), [(0xFF, 0), (0, 5)])
-def test_socks5_connect_reports_a_refusal_without_naming_the_proxy(method: int, reply: int) -> None:
-    client, server = socket.socketpair()
-    with client, server:
-        proxy = SocksServer(server, method=method, reply=reply)
-        with pytest.raises(wrapper.ProxyError, match="SOCKS proxy") as raised:
-            wrapper.socks5_connect(client, "acme.example", 443, None, None)
-        proxy.thread.join()
-
-    assert isinstance(raised.value, OSError)
 
 
 # --- Fixtures --------------------------------------------------------------------------------

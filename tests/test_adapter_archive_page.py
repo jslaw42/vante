@@ -9,9 +9,7 @@ import hashlib
 import importlib
 import io
 import json
-import socket
 import subprocess
-import threading
 from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,6 +19,7 @@ from typing import override
 import pytest
 from jsonschema import Draft202012Validator
 
+from adapters.shared.responses import MAX_BODY_BYTES
 from vante.adapters.base import AdapterScope, InputEntity
 from vante.adapters.images import PinnedImage
 from vante.adapters.manifest import read_manifest_file
@@ -468,7 +467,7 @@ def test_an_xhtml_capture_is_kept_as_xhtml(tmp_path: Path) -> None:
 
 
 def test_a_capture_larger_than_5_mb_fails_the_subject(tmp_path: Path) -> None:
-    big = b"x" * (wrapper.MAX_BODY_BYTES + 1)
+    big = b"x" * (MAX_BODY_BYTES + 1)
     network = FakeNetwork({**found(), CAPTURE: [ok(big)]})
 
     records = records_of(adapter_input(PAGE), tmp_path, fetch=network)
@@ -479,7 +478,7 @@ def test_a_capture_larger_than_5_mb_fails_the_subject(tmp_path: Path) -> None:
 def test_a_capture_that_decompresses_past_5_mb_fails_the_subject(tmp_path: Path) -> None:
     import gzip
 
-    bomb = gzip.compress(b"\0" * (wrapper.MAX_BODY_BYTES + 1))
+    bomb = gzip.compress(b"\0" * (MAX_BODY_BYTES + 1))
     network = FakeNetwork({**found(), CAPTURE: [ok(bomb, content_encoding="gzip")]})
 
     records = records_of(adapter_input(PAGE), tmp_path, fetch=network)
@@ -524,47 +523,6 @@ def test_a_trafilatura_failure_fails_the_subject(tmp_path: Path) -> None:
     assert entities(records) == []
 
 
-# --- Text extraction, shared in approach with fetch-page -------------------------------------
-
-
-def test_extract_text_returns_trafilaturas_text_and_title() -> None:
-    extracted = wrapper.extract_text(HTML, timeout=5, trafilatura=FakeTrafilatura())
-
-    assert extracted == wrapper.ExtractedText(
-        text=json.loads(TRAFILATURA_OUTPUT)["text"], title="Example Domain", raw=TRAFILATURA_OUTPUT
-    )
-
-
-@pytest.mark.parametrize(
-    "stdout",
-    [b"", b"  \n", b'{"text": "", "title": "Empty"}'],
-)
-def test_extract_text_finds_nothing_in_an_empty_result(stdout: bytes) -> None:
-    assert wrapper.extract_text(HTML, timeout=5, trafilatura=FakeTrafilatura(stdout)) is None
-
-
-def test_extract_text_drops_a_blank_title() -> None:
-    fake = FakeTrafilatura(b'{"text": "Body", "title": "  "}')
-
-    assert wrapper.extract_text(HTML, timeout=5, trafilatura=fake) == wrapper.ExtractedText(
-        text="Body", title=None, raw=b'{"text": "Body", "title": "  "}'
-    )
-
-
-@pytest.mark.parametrize("stdout", [b"not json", b"[]", b'{"title": "x"}'])
-def test_extract_text_refuses_output_it_cant_read(stdout: bytes) -> None:
-    with pytest.raises(wrapper.ExtractionError):
-        wrapper.extract_text(HTML, timeout=5, trafilatura=FakeTrafilatura(stdout))
-
-
-def test_extract_text_reports_a_timeout() -> None:
-    def slow(argv: Sequence[str], page: bytes, timeout: float) -> object:
-        raise subprocess.TimeoutExpired(argv, timeout)
-
-    with pytest.raises(wrapper.ExtractionError, match="longer than 5s"):
-        wrapper.extract_text(HTML, timeout=5, trafilatura=slow)
-
-
 # --- Rate limits and retries -----------------------------------------------------------------
 
 
@@ -581,17 +539,6 @@ def test_a_429_is_retried_after_the_wait_retry_after_asks_for(tmp_path: Path) ->
     assert network.urls == [cdx, cdx, CAPTURE]
     assert outcomes(records) == {}
     assert len(entities(records)) == 1
-
-
-def test_a_retry_after_date_counts_from_the_answers_date() -> None:
-    headers = {
-        "retry-after": "Sun, 20 Dec 2026 12:00:30 GMT",
-        "date": "Sun, 20 Dec 2026 12:00:00 GMT",
-    }
-
-    assert wrapper.retry_after(headers) == 30.0
-    assert wrapper.retry_after({"retry-after": "Sat, 01 Jan 2000 00:00:00 GMT"}) == 0
-    assert wrapper.retry_after({"retry-after": "soon"}) is None
 
 
 def test_without_retry_after_a_5xx_is_retried_with_growing_backoff(tmp_path: Path) -> None:
@@ -810,79 +757,6 @@ def test_a_proxy_the_wrapper_cant_use_is_refused_without_leaking_credentials(
 
     assert "hunter2" not in str(raised.value)
     assert "proxy.example" not in str(raised.value)
-
-
-class SocksServer:
-    """The proxy's end of a socket pair: checks the handshake and answers it."""
-
-    def __init__(self, sock: socket.socket, *, method: int = 0, reply: int = 0) -> None:
-        self.sock = sock
-        self.method = method
-        self.reply = reply
-        self.received: list[bytes] = []
-        self.thread = threading.Thread(target=self.serve)
-        self.thread.start()
-
-    def read(self, size: int) -> bytes:
-        data = b""
-        while len(data) < size:
-            data += self.sock.recv(size - len(data))
-        self.received.append(data)
-        return data
-
-    def serve(self) -> None:
-        _, count = self.read(2)
-        self.read(count)
-        self.sock.sendall(bytes([5, self.method]))
-        if self.method == 2:
-            _, user_length = self.read(2)
-            self.read(user_length)
-            (password_length,) = self.read(1)
-            self.read(password_length)
-            self.sock.sendall(b"\x01\x00")
-        elif self.method == 0xFF:
-            return
-        *_, length = self.read(5)
-        self.read(length + 2)
-        self.sock.sendall(bytes([5, self.reply, 0, 1, 10, 0, 0, 2, 0x1F, 0x90]))
-
-
-def test_socks5_connect_sends_the_host_name_for_the_proxy_to_resolve() -> None:
-    client, server = socket.socketpair()
-    with client, server:
-        proxy = SocksServer(server)
-        wrapper.socks5_connect(client, "web.archive.org", 443, None, None)
-        proxy.thread.join()
-
-    assert proxy.received == [
-        b"\x05\x01",
-        b"\x00",
-        b"\x05\x01\x00\x03\x0f",
-        b"web.archive.org\x01\xbb",
-    ]
-
-
-def test_socks5_connect_authenticates_with_the_proxys_credentials() -> None:
-    client, server = socket.socketpair()
-    with client, server:
-        proxy = SocksServer(server, method=2)
-        wrapper.socks5_connect(client, "web.archive.org", 443, "user", "secret")
-        proxy.thread.join()
-
-    assert proxy.received[:2] == [b"\x05\x02", b"\x00\x02"]
-    assert proxy.received[2:6] == [b"\x01\x04", b"user", b"\x06", b"secret"]
-
-
-@pytest.mark.parametrize(("method", "reply"), [(0xFF, 0), (0, 5)])
-def test_socks5_connect_reports_a_refusal_without_naming_the_proxy(method: int, reply: int) -> None:
-    client, server = socket.socketpair()
-    with client, server:
-        proxy = SocksServer(server, method=method, reply=reply)
-        with pytest.raises(wrapper.ProxyError, match="SOCKS proxy") as raised:
-            wrapper.socks5_connect(client, "web.archive.org", 443, None, None)
-        proxy.thread.join()
-
-    assert isinstance(raised.value, OSError)
 
 
 # --- Fixtures --------------------------------------------------------------------------------

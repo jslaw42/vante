@@ -150,7 +150,7 @@ DEFAULT_USER_AGENT = (
     "Chrome/159.0.0.0 Safari/537.36"
 )
 """A current desktop browser's User-Agent, which fetch-page sends unless configured otherwise.
-Keep it in step with `DEFAULT_USER_AGENT` in `adapters/fetch-page/wrapper.py`."""
+The only copy: the wrapper has no default and takes what vante sends it."""
 
 
 class FetchPageSettings(_Section):
