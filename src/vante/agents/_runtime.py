@@ -7,6 +7,7 @@ import re
 from collections.abc import Awaitable, Callable, Coroutine, Generator, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
 from langchain_core.exceptions import ContextOverflowError
@@ -24,7 +25,7 @@ from langchain_core.runnables import Runnable, RunnableConfig
 from langsmith import tracing_context
 
 from vante.agents.thinking import Thoughts, without_reasoning
-from vante.config import ModelRole
+from vante.config import Config, ModelRole, model_endpoint
 from vante.llm import UNREPORTED_TOKENS, error_chain
 from vante.redaction import process_redactor
 from vante.schema import VanteId
@@ -253,40 +254,58 @@ def returned_model(message: AIMessage) -> str | None:
     return None
 
 
-async def record_llm_usage(
-    store: Store,
-    investigation: str,
-    *,
-    role: ModelRole,
-    model: str,
-    message: AIMessage,
-    endpoint: str | None = None,
-    lead: VanteId | None = None,
-) -> None:
-    """Persist token usage for one LLM call, shielded against cancellation.
+@dataclass(frozen=True, kw_only=True)
+class ModelCalls:
+    """How an agent asks its model, and what each call's usage is recorded under."""
 
-    `model` is the configured model and `endpoint` its provider's normalized ``base_url``; the
-    model the provider reports is recorded next to them.
-    """
-    input_tokens, output_tokens = token_counts(message)
-    reported_model = returned_model(message)
-    if observer := _token_observer.get():
-        observer((input_tokens or 0) + (output_tokens or 0))
+    store: Store
+    investigation: str
+    config: Config
+    role: ModelRole
+    model_reference: str
+    """The configured model."""
+    lead: VanteId | None = None
+    """The lead a specialist works on, or `None` for the lead agent."""
 
-    async def _write() -> None:
-        async with store.write() as tx:
-            await tx.record_usage(
-                investigation,
-                role=role.value,
-                model=model,
-                returned_model=reported_model,
-                endpoint=endpoint,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                lead=lead,
-            )
+    async def ask(
+        self,
+        model: Runnable[LanguageModelInput, BaseMessage],
+        messages: Sequence[BaseMessage],
+        on_text: OnText | None = None,
+    ) -> AIMessage | None:
+        """One reply from `model`, as `ask_model` returns it. The caller records its usage."""
+        source = "lead" if self.lead is None else str(self.lead)
+        return await ask_model(
+            model,
+            messages,
+            on_text=on_text,
+            thought_source=source if self.config.thinking.is_on(self.role) else None,
+        )
 
-    await finish_shielded(_write())
+    async def record(self, reply: AIMessage) -> None:
+        """Persist the token usage of the call `reply` answers.
+
+        The provider has charged for the call, so a cancellation doesn't lose its row. The
+        model the provider reports is recorded next to the configured one.
+        """
+        input_tokens, output_tokens = token_counts(reply)
+        if observer := _token_observer.get():
+            observer((input_tokens or 0) + (output_tokens or 0))
+
+        async def _write() -> None:
+            async with self.store.write() as tx:
+                await tx.record_usage(
+                    self.investigation,
+                    role=self.role.value,
+                    model=self.model_reference,
+                    returned_model=returned_model(reply),
+                    endpoint=model_endpoint(self.config, self.model_reference),
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    lead=self.lead,
+                )
+
+        await finish_shielded(_write())
 
 
 # Wording servers use when a request exceeds the context window, for errors that don't come

@@ -363,3 +363,45 @@ async def test_checkpointer_with_allowlist_preserves_redaction(tmp_path: Path) -
         assert state.values["messages"][0].content == "val=[REDACTED:keys.allow]"
 
     assert key_value.encode("utf-8") not in _all_checkpoint_bytes(project)
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        pytest.param(
+            b"\xc7w\x02\x93\xb1vante.agents.lead\xaa_LeadState\x86\xa8messages\x90\xa4mode"
+            b"\xa6report\xafdecision_cursor\x07\xafgenerated_brief\xa1b\xabcorrections\x01"
+            b"\xaftool_call_error\xa1t",
+            {
+                "messages": [],
+                "mode": "report",
+                "decision_cursor": 7,
+                "generated_brief": "b",
+                "corrections": 1,
+                "tool_call_error": "t",
+            },
+            id="lead-agent",
+        ),
+        pytest.param(
+            b"\xc7y\x02\x93\xb7vante.agents.specialist\xb0_SpecialistState\x86\xa8messages\x90"
+            b"\xa5steps\x03\xa6report\xa1r\xb3step_limit_exceeded\xc3\xabcorrections\x01"
+            b"\xaftool_call_error\xa1t",
+            {
+                "messages": [],
+                "steps": 3,
+                "report": "r",
+                "step_limit_exceeded": True,
+                "corrections": 1,
+                "tool_call_error": "t",
+            },
+            id="specialist",
+        ),
+    ],
+)
+def test_agent_state_stored_by_version_0_3_still_loads(
+    stored: bytes, expected: dict[str, Any]
+) -> None:
+    """The bytes hold the state class's module, name and fields, so moving any breaks threads."""
+    state = RedactingSerializer().loads_typed(("msgpack", stored))
+
+    assert vars(state) == expected

@@ -10,7 +10,7 @@ of an exception.
 """
 
 import json
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from enum import StrEnum
 from typing import Any, get_args
 
@@ -24,6 +24,7 @@ from vante.agent_tools import (
     AgentTools,
     ToolResult,
 )
+from vante.redaction import process_redactor
 from vante.schema import EntityType, RelationType
 
 _ENTITY_ID = "An entity's vante ID, such as e42."
@@ -235,6 +236,18 @@ def _tool(
         args_schema=args_schema,
         handle_tool_error=True,
         handle_validation_error=lambda error: invalid_arguments(error, args_schema),
+    )
+
+
+def tool_error(message: str) -> ToolException:
+    """The error a tool answers the model with, secrets redacted."""
+    return ToolException(process_redactor().redact_text(message))
+
+
+def tool_payload(data: Mapping[str, object]) -> str:
+    """A tool's answer as compact JSON, secrets redacted."""
+    return process_redactor().redact_text(
+        json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     )
 
 
