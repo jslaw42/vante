@@ -6,12 +6,11 @@ from pathlib import Path
 
 import httpx2
 import pytest
-from cli_support import new_investigation, runner
+from cli_support import new_investigation, replace_dependencies, runner
 from fake_companies_house import officer_register
 from fake_containers import FakeContainerCli
 from fake_registry import FOUND_WWW, KNOWN_ADAPTERS, REGISTRY_FIXTURES
 
-from vante import cli
 from vante.adapters.registry import load_registry
 from vante.cli import app
 from vante.schema import IdKind, VanteId
@@ -200,7 +199,7 @@ def test_a_failed_adapter_run_is_an_error_and_stores_nothing(
 ) -> None:
     new_investigation("acme", "domain:example.com")
     unavailable = httpx2.MockTransport(lambda request: httpx2.Response(503))
-    monkeypatch.setattr(cli, "dev_run_transport", lambda: unavailable)
+    replace_dependencies(monkeypatch, transport=unavailable)
     before = snapshot(project)
 
     result = runner.invoke(app, ["dev", "run", "dns", "e1"])
@@ -253,7 +252,7 @@ def test_a_run_whose_source_has_more_matches_says_the_list_is_incomplete(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("VANTE_KEYS__COMPANIES_HOUSE", "test-api-key")
-    monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx2.MockTransport(officer_register))
+    replace_dependencies(monkeypatch, transport=httpx2.MockTransport(officer_register))
     new_investigation("acme", "person:Robin Sample")
 
     result = runner.invoke(app, ["dev", "run", "companies-house", "e1"])
@@ -264,8 +263,8 @@ def test_a_run_whose_source_has_more_matches_says_the_list_is_incomplete(
 
 def use_registry(monkeypatch: pytest.MonkeyPatch, adapters_dir: Path) -> None:
     lock = REGISTRY_FIXTURES / "images.lock"
-    monkeypatch.setattr(
-        cli, "adapter_registry", lambda: load_registry(adapters_dir=adapters_dir, lock=lock)
+    replace_dependencies(
+        monkeypatch, registry=lambda: load_registry(adapters_dir=adapters_dir, lock=lock)
     )
 
 
@@ -291,7 +290,7 @@ def test_dev_run_runs_a_container_adapter_and_prints_what_it_found(
 ) -> None:
     use_registry(monkeypatch, REGISTRY_FIXTURES / "adapters")
     containers = FakeContainerCli(stdout=FOUND_WWW, stderr=b"[INF] Found 1 subdomain\n")
-    monkeypatch.setattr(cli, "container_cli", lambda: containers)
+    replace_dependencies(monkeypatch, containers=containers)
     new_investigation("acme", "domain:example.com")
 
     result = runner.invoke(app, ["dev", "run", "subfinder", "e1"])

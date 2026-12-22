@@ -13,7 +13,7 @@ from typing import Any, override
 import keyring
 import pytest
 import typer
-from cli_support import ACCOUNT, GLOBAL, KEY, LABEL, lines, runner
+from cli_support import ACCOUNT, GLOBAL, KEY, LABEL, lines, replace_dependencies, runner
 from fake_containers import FakeContainerCli
 from fake_provider import FakeEndpoint
 from fake_proxy import FakeProxy, Tunnel
@@ -25,7 +25,7 @@ from keyring.backends import chainer, fail
 from keyring.compat import properties
 from keyring.errors import PasswordSetError
 
-from vante import cli, llm_transport
+from vante import llm_transport
 from vante.adapters.images import ImagesLockError
 from vante.adapters.manifest import ManifestError
 from vante.adapters.registry import Registry, load_registry
@@ -56,7 +56,7 @@ def environment(
     def registry() -> Registry:
         return load_registry(adapters_dir=REGISTRY_FIXTURES / "adapters", lock=lock)
 
-    monkeypatch.setattr(cli, "adapter_registry", registry)
+    replace_dependencies(monkeypatch, registry=registry)
 
 
 CONNECTED = (
@@ -667,7 +667,7 @@ def test_setup_refuses_to_rewrite_a_config_it_cant_extend_without_changing_it(
 
 @pytest.fixture
 def interactive(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli, "interactive", lambda: True)
+    replace_dependencies(monkeypatch, can_ask=lambda: True)
 
 
 @pytest.mark.usefixtures("interactive")
@@ -842,7 +842,7 @@ def test_init_creates_the_project_when_setup_fails_with_an_error(
     def broken() -> Registry:
         raise error
 
-    monkeypatch.setattr(cli, "adapter_registry", broken)
+    replace_dependencies(monkeypatch, registry=broken)
 
     result = runner.invoke(app, ["init", "case"], input="y\n")
 

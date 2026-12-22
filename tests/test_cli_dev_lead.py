@@ -4,13 +4,13 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from cli_support import new_investigation, runner
+from cli_support import new_investigation, replace_dependencies, runner
 from fake_containers import FakeContainerCli
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
 from fake_registry import FOUND_WWW, SUBFINDER_IMAGE
 from langchain_core.messages import ToolMessage
 
-from vante import cli, llm
+from vante import llm
 from vante.cli import app
 from vante.schema import VanteId
 from vante.store import Actor, AdapterRun, LeadState, Store
@@ -32,7 +32,7 @@ def test_dev_lead_runs_dns_and_subfinder_prints_report_links_evidence_and_propos
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     containers = FakeContainerCli(stdout=FOUND_WWW)
-    monkeypatch.setattr(cli, "container_cli", lambda: containers)
+    replace_dependencies(monkeypatch, containers=containers)
     fake = ScriptedChatModel(
         script=[
             ScriptedTurn(
@@ -113,7 +113,7 @@ def test_dev_lead_treats_pullable_adapters_as_unavailable_with_pull_hint(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     containers = FakeContainerCli(stdout=FOUND_WWW, missing_images={SUBFINDER_IMAGE})
-    monkeypatch.setattr(cli, "container_cli", lambda: containers)
+    replace_dependencies(monkeypatch, containers=containers)
     fake = ScriptedChatModel(
         script=[
             ScriptedTurn(
@@ -153,7 +153,7 @@ def test_dev_lead_exits_nonzero_when_lead_fails(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     containers = FakeContainerCli(stderr=b"crash\n", exit_status=2)
-    monkeypatch.setattr(cli, "container_cli", lambda: containers)
+    replace_dependencies(monkeypatch, containers=containers)
     fake = ScriptedChatModel(
         script=[
             ScriptedTurn(
@@ -179,7 +179,7 @@ def test_dev_lead_exits_nonzero_when_lead_fails(
 def test_dev_lead_refuses_invalid_unknown_or_unapproved_lead(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "container_cli", FakeContainerCli)
+    replace_dependencies(monkeypatch, containers=FakeContainerCli())
     new_investigation("acme", "domain:example.com")
 
     bad_id = runner.invoke(app, ["dev", "lead", "e1"])

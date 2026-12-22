@@ -6,10 +6,9 @@ from pathlib import Path
 from typing import override
 
 import pytest
-from cli_support import COMMENTED_SETTING, runner
+from cli_support import COMMENTED_SETTING, replace_dependencies, runner
 from fake_containers import FakeContainerCli
 
-from vante import cli
 from vante.blackboard import Blackboard
 from vante.cli import app
 from vante.config import Config, load_config
@@ -517,7 +516,7 @@ def test_inv_new_proposes_for_a_specialist_whose_only_image_isnt_pulled(
         '+++\nname = "finder"\ndescription = "Finds subdomains"\naccepts = ["domain"]\n'
         'adapters = ["subfinder"]\n+++\nRun subfinder and report.\n'
     )
-    monkeypatch.setattr(cli, "specialists_dir", lambda: specialists)
+    replace_dependencies(monkeypatch, specialists_dir=specialists)
     containers.missing_images.add(SUBFINDER)
 
     result = runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"])

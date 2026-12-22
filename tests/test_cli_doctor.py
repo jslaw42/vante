@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx2
 import pytest
-from cli_support import ACCOUNT, GLOBAL, lines, runner
+from cli_support import ACCOUNT, GLOBAL, lines, replace_dependencies, runner
 from conftest import MemoryKeyring
 from fake_containers import DAEMON_DOWN, FakeContainerCli
 from fake_provider import FakeEndpoint
@@ -17,7 +17,6 @@ from fake_proxy import FakeProxy
 from fake_registry import REGISTRY_FIXTURES, fixture_registry
 from fake_registry import SUBFINDER_IMAGE as SUBFINDER
 
-from vante import cli
 from vante.adapters.registry import Registry
 from vante.cli import app
 from vante.container_runner import Completed
@@ -35,7 +34,7 @@ def environment(
     monkeypatch.setenv("COLUMNS", "400")
     monkeypatch.chdir(tmp_path)
     global_config.write_text(GLOBAL)
-    monkeypatch.setattr(cli, "adapter_registry", pinned_registry)
+    replace_dependencies(monkeypatch, registry=pinned_registry)
 
 
 def pinned_registry() -> Registry:
@@ -47,7 +46,7 @@ def pinned_registry() -> Registry:
 @pytest.fixture
 def network(monkeypatch: pytest.MonkeyPatch) -> FakeProxy:
     fake = FakeProxy(handler=lambda request: httpx2.Response(200), protocol="http")
-    monkeypatch.setattr(cli, "egress_network", lambda: fake)
+    replace_dependencies(monkeypatch, network=fake)
     return fake
 
 
@@ -486,8 +485,9 @@ def test_doctor_reports_disabled_container_only_specialist_when_runtime_is_unava
     expected_reason: str,
 ) -> None:
     monkeypatch.setenv("COLUMNS", "500")
-    monkeypatch.setattr(cli, "container_cli", lambda: fake_cli)
-    monkeypatch.setattr(cli, "specialists_dir", lambda: specialists_with_container_only(tmp_path))
+    replace_dependencies(
+        monkeypatch, containers=fake_cli, specialists_dir=specialists_with_container_only(tmp_path)
+    )
 
     result = runner.invoke(app, ["doctor"])
 
@@ -508,7 +508,7 @@ def test_doctor_reports_disabled_container_only_specialist_when_runtime_is_unava
 def test_doctor_reports_container_only_specialist_enabled_when_runtime_is_running(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, containers: FakeContainerCli
 ) -> None:
-    monkeypatch.setattr(cli, "specialists_dir", lambda: specialists_with_container_only(tmp_path))
+    replace_dependencies(monkeypatch, specialists_dir=specialists_with_container_only(tmp_path))
 
     result = runner.invoke(app, ["doctor"])
 
@@ -525,7 +525,7 @@ def test_doctor_honors_project_specialists_config_and_fails_on_unknown_specialis
 ) -> None:
     monkeypatch.setenv("COLUMNS", "500")
     specs = specialists_with_container_only(tmp_path)
-    monkeypatch.setattr(cli, "specialists_dir", lambda: specs)
+    replace_dependencies(monkeypatch, specialists_dir=specs)
     assert runner.invoke(app, ["init", "case"]).exit_code == 0
     project_toml = tmp_path / "case" / "vante.toml"
     project_toml.write_text('specialists = ["infra-mapper"]\n', encoding="utf-8")

@@ -5,14 +5,14 @@ import io
 from pathlib import Path
 
 import pytest
-from cli_support import new_investigation, runner
+from cli_support import new_investigation, replace_dependencies, runner
 from fake_containers import FakeContainerCli
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
 from fake_registry import FOUND_WWW
 from fake_terminal import PanelOutput, Script
 from rich.console import Console
 
-from vante import cli, llm
+from vante import llm
 from vante.cli import app
 from vante.project import project_lock
 from vante.schema import VanteId
@@ -23,7 +23,7 @@ pytestmark = pytest.mark.usefixtures("session_environment", "cli_registry")
 
 @pytest.fixture
 def in_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli, "interactive_terminal", lambda: True)
+    replace_dependencies(monkeypatch, can_run_session=lambda: True)
 
 
 def test_vante_open_help() -> None:
@@ -37,7 +37,7 @@ def test_vante_open_runs_scripted_session_and_defaults_to_only_investigation(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     containers = FakeContainerCli(stdout=FOUND_WWW)
-    monkeypatch.setattr(cli, "container_cli", lambda: containers)
+    replace_dependencies(monkeypatch, containers=containers)
     fake = ScriptedChatModel(
         script=[
             ScriptedTurn(
@@ -93,7 +93,7 @@ async def test_vante_open_fails_when_project_is_locked_by_another_session(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """AC #3: a second `vante open` on the same project fails with a lock error."""
-    monkeypatch.setattr(cli, "container_cli", lambda: FakeContainerCli())
+    replace_dependencies(monkeypatch, containers=FakeContainerCli())
     await asyncio.to_thread(new_investigation, "acme", "domain:example.com")
 
     async with project_lock(project):
@@ -106,7 +106,7 @@ async def test_vante_open_fails_when_project_is_locked_by_another_session(
 def test_vante_open_fails_for_unknown_investigation_and_outside_project(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "interactive_terminal", lambda: True)
+    replace_dependencies(monkeypatch, can_run_session=lambda: True)
     outside = tmp_path / "empty"
     outside.mkdir()
     monkeypatch.chdir(outside)
@@ -118,7 +118,7 @@ def test_vante_open_fails_for_unknown_investigation_and_outside_project(
     case.mkdir()
     monkeypatch.chdir(case)
     assert runner.invoke(app, ["init"]).exit_code == 0
-    monkeypatch.setattr(cli, "container_cli", lambda: FakeContainerCli())
+    replace_dependencies(monkeypatch, containers=FakeContainerCli())
     missing = runner.invoke(app, ["open", "does-not-exist"])
     assert missing.exit_code == 1
     assert "does-not-exist" in missing.output
@@ -128,7 +128,7 @@ def test_vante_open_fails_for_unknown_investigation_and_outside_project(
 def test_vante_open_multi_investigation_hint_names_positional_arg(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli, "container_cli", lambda: FakeContainerCli())
+    replace_dependencies(monkeypatch, containers=FakeContainerCli())
     new_investigation("acme", "domain:example.com")
     new_investigation("beta", "domain:example.org")
 
@@ -147,7 +147,7 @@ def test_vante_open_handles_keyboard_interrupt_without_traceback(
 ) -> None:
     import vante.session as session_mod
 
-    monkeypatch.setattr(cli, "container_cli", lambda: FakeContainerCli())
+    replace_dependencies(monkeypatch, containers=FakeContainerCli())
     new_investigation("acme", "domain:example.com")
 
     async def _interrupted(*_args: object, **_kwargs: object) -> None:
