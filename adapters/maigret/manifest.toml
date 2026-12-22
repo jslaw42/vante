@@ -6,6 +6,7 @@ batch = true
 timeout = 900
 proxy = true
 required_keys = []
+settings = ["top_sites"]
 
 [resources]
 memory = "1g"

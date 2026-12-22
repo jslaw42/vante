@@ -44,3 +44,9 @@ The lazy pull lands in M3, in the session only. Before the lead dispatcher start
 ## Amendment (2026-12-22): the image tag covers shared wrapper code
 
 Wrappers may share code from `adapters/shared/`. For an image that takes it, `<tree>` in the tag covers that directory as well as the adapter's own (ADR-0040).
+
+## Amendment (2026-12-22): the manifest declares an adapter's settings
+
+A container adapter's manifest names the config settings the adapter receives, `settings = ["top_sites"]`, and the runner sends exactly those plus its own `timeout_seconds`. Before, the runner knew the adapters by name. An adapter can declare only keys of its own config section, and only plain strings, numbers and booleans: a field typed as a secret or a URL, which can carry credentials, is refused when the registry loads. This keeps secrets off stdin as long as the config types them as such (ADR-0014).
+
+A table in the registry would have avoided new image tags for the adapters that declare settings. It was rejected because the manifest is the single source of truth for a container adapter. vante reads the manifest it ships with and not the image's, so the declaration works with the images pinned before the change.

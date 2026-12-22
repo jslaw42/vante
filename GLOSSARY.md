@@ -353,7 +353,7 @@ One execution of an adapter against a batch of input entities. It is the evidenc
 _Avoid_: Job, scan, execution
 
 **Adapter manifest**:
-An adapter's description of itself: its name and version, the entity types it accepts and produces, its scope, whether it takes a batch, and its timeout. It also lists the API keys it requires, whether it can run behind a proxy and, for a native adapter, whether it sends network traffic at all. It can state the source's **terms of use**. A container adapter's manifest adds its image and resource limits but has no version: a container adapter's version comes from its pinned image tag.
+An adapter's description of itself: its name and version, the entity types it accepts and produces, its scope, whether it takes a batch, and its timeout. It also lists the API keys it requires, whether it can run behind a proxy and, for a native adapter, whether it sends network traffic at all. It can state the source's **terms of use**. A container adapter's manifest adds its image, its resource limits and the config settings it receives, but has no version: a container adapter's version comes from its pinned image tag.
 _Avoid_: Descriptor, metadata, spec
 
 **Terms of use**:
