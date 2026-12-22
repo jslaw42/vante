@@ -1,5 +1,56 @@
 # Changelog
 
+## [0.3.0](https://github.com/jslaw42/vante/compare/v0.2.0...v0.3.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* /reject consumes consecutive claim IDs as targets. Use -- before a reason that starts with an ID.
+
+### Features
+
+* **adapters:** add the archive-page adapter ([#221](https://github.com/jslaw42/vante/issues/221)) ([d1662ba](https://github.com/jslaw42/vante/commit/d1662ba051d72b91a5f53a5b7a83d6a656a7b815))
+* **adapters:** add the fetch-page adapter ([#228](https://github.com/jslaw42/vante/issues/228)) ([eee4458](https://github.com/jslaw42/vante/commit/eee44583eac0d99b9954217f3f60a6fb850af7f3))
+* **adapters:** add the user-scanner adapter for email checks ([#222](https://github.com/jslaw42/vante/issues/222)) ([9a6e355](https://github.com/jslaw42/vante/commit/9a6e355c7c44f75eb53510fa879e770ab6ba3063))
+* **adapters:** derive domains from email addresses without network access ([#216](https://github.com/jslaw42/vante/issues/216)) ([8e80cec](https://github.com/jslaw42/vante/commit/8e80cec8a1d142ec73bd6203572a865acb067e2f))
+* add platforms, registry identifiers and adapter contract 1.2 ([#209](https://github.com/jslaw42/vante/issues/209)) ([046cc33](https://github.com/jslaw42/vante/commit/046cc3315d6f943c20bbc37767fd521df7f0f24d))
+* add RDAP registration lookups and accept IPs in infra-mapper ([#230](https://github.com/jslaw42/vante/issues/230)) ([d0acc4b](https://github.com/jslaw42/vante/commit/d0acc4b6f70f3e9b7172ce0c868c95adb731d511))
+* add the companies-house adapter ([#223](https://github.com/jslaw42/vante/issues/223)) ([e97e3af](https://github.com/jslaw42/vante/commit/e97e3af8367909d4250f56ab427a934b23161fef))
+* add the crtsh certificate transparency adapter ([#225](https://github.com/jslaw42/vante/issues/225)) ([16918fb](https://github.com/jslaw42/vante/commit/16918fb210b416de6de58cf6fbaf9faca7a3ec42))
+* add the email-recon specialist ([#240](https://github.com/jslaw42/vante/issues/240)) ([a5c4ff1](https://github.com/jslaw42/vante/commit/a5c4ff1bac696c74e6f3a423d632ddaa1faea2a3)), refs [#200](https://github.com/jslaw42/vante/issues/200)
+* add the gleif adapter for LEI records ([#224](https://github.com/jslaw42/vante/issues/224)) ([0a76b91](https://github.com/jslaw42/vante/commit/0a76b91eac5901d8abd0b79aca50e25fc83a79af))
+* add the maigret username adapter ([#218](https://github.com/jslaw42/vante/issues/218)) ([fa85013](https://github.com/jslaw42/vante/commit/fa85013c4b48f8a690a573ef1b84be5f773977c2))
+* add the org-profiler specialist ([#233](https://github.com/jslaw42/vante/issues/233)) ([c2fd8cb](https://github.com/jslaw42/vante/commit/c2fd8cbfff21d10c1bf74515f4cba7cb8d429185)), refs [#199](https://github.com/jslaw42/vante/issues/199)
+* add the page-reader specialist ([#234](https://github.com/jslaw42/vante/issues/234)) ([da3a469](https://github.com/jslaw42/vante/commit/da3a46934ee3147aa1d1bea2f3d8a0a9b8c0d5f4))
+* add the username-hunter specialist ([#231](https://github.com/jslaw42/vante/issues/231)) ([a107d9c](https://github.com/jslaw42/vante/commit/a107d9c7b35cf4f125455da72712de852243671e))
+* add the web-search adapter backed by SearXNG ([#226](https://github.com/jslaw42/vante/issues/226)) ([d15985a](https://github.com/jslaw42/vante/commit/d15985a09b424c950d29b674d5f3b91a3f483d9a)), refs [#191](https://github.com/jslaw42/vante/issues/191)
+* back off on rate limits and show adapter usage per investigation ([#217](https://github.com/jslaw42/vante/issues/217)) ([e1e046b](https://github.com/jslaw42/vante/commit/e1e046bf9a3b1d4313705206a1066064dcd20632))
+* decide lead scope per adapter and subject ([#219](https://github.com/jslaw42/vante/issues/219)) ([1854d4e](https://github.com/jslaw42/vante/commit/1854d4ef708c9a14ef56d4127046b9b180b0153b))
+* hold lead agent proposals for analyst review and surface claim decisions ([#208](https://github.com/jslaw42/vante/issues/208)) ([b119c49](https://github.com/jslaw42/vante/commit/b119c49d24f4ea3c7a40f266b3f168c00566f046))
+* let specialists propose claims and read artifact text ([#207](https://github.com/jslaw42/vante/issues/207)) ([31d2c89](https://github.com/jslaw42/vante/commit/31d2c891b4932ca03f2db635cf18efcfc0e7802e))
+* list a lead's claims and reject claims in bulk ([#211](https://github.com/jslaw42/vante/issues/211)) ([87927f7](https://github.com/jslaw42/vante/commit/87927f7ba94ef6619adac26c87562fd34b4f9995))
+* **session:** complete IDs only after @ or $ ([#239](https://github.com/jslaw42/vante/issues/239)) ([5d2983d](https://github.com/jslaw42/vante/commit/5d2983df136baf08ef86914860d0054ef74933a6))
+* **session:** fill the input background and align the footer with it ([#213](https://github.com/jslaw42/vante/issues/213)) ([73c8e1e](https://github.com/jslaw42/vante/commit/73c8e1e7a45fdf46315bbe64b3d8a10cd7efbc44))
+* **session:** keep the reading position while new output arrives ([#215](https://github.com/jslaw42/vante/issues/215)) ([4945a6d](https://github.com/jslaw42/vante/commit/4945a6dc9942fb45cd634805674a24a71616e5a0))
+* **session:** pick completions with the arrow keys ([#251](https://github.com/jslaw42/vante/issues/251)) ([7076c1a](https://github.com/jslaw42/vante/commit/7076c1a596d3a89811c0103a4bd6ab855eb0793d))
+* **session:** print a session summary on quit ([#237](https://github.com/jslaw42/vante/issues/237)) ([68b8ae6](https://github.com/jslaw42/vante/commit/68b8ae6b3ca6bc297927e36f1c5ddbcec5962e83))
+* **session:** restyle the session in gray and align wrapped input ([#250](https://github.com/jslaw42/vante/issues/250)) ([b34c578](https://github.com/jslaw42/vante/commit/b34c578e028e4bd23d0bc69710355ed843dddcdf))
+* **session:** run vante open on the alternate screen with Textual ([#212](https://github.com/jslaw42/vante/issues/212)) ([78bc1a0](https://github.com/jslaw42/vante/commit/78bc1a0a656de16c50b3d02aedf6135d1fc12219))
+* **session:** save the session transcript to a file ([#245](https://github.com/jslaw42/vante/issues/245)) ([901b673](https://github.com/jslaw42/vante/commit/901b6738206541117e67d37802456a3f0d12fa60))
+* **session:** search the transcript ([#246](https://github.com/jslaw42/vante/issues/246)) ([9a31af0](https://github.com/jslaw42/vante/commit/9a31af081c5c501c8f6448c35d5616aaefbc511c))
+* **session:** show completions above the fixed session input ([#232](https://github.com/jslaw42/vante/issues/232)) ([5ac7147](https://github.com/jslaw42/vante/commit/5ac7147bf95ed2b01cd2032596eaa6b71dcc4d05))
+* **session:** show live thinking above the streamed reply ([#235](https://github.com/jslaw42/vante/issues/235)) ([f484e91](https://github.com/jslaw42/vante/commit/f484e91807a81ac340797ab27aae57c014b7996c))
+* **session:** show working agents as tabs with a full view each ([#252](https://github.com/jslaw42/vante/issues/252)) ([e4bd789](https://github.com/jslaw42/vante/commit/e4bd78903d67363c6ab9fa916ba72b80ff02ab48))
+
+
+### Bug Fixes
+
+* **session:** keep the input on screen after a question at startup ([#220](https://github.com/jslaw42/vante/issues/220)) ([70bfcde](https://github.com/jslaw42/vante/commit/70bfcdedd6bb19c577ae97698d554c0c95a3f27e))
+* **session:** keep the session open when it asks a question ([#249](https://github.com/jslaw42/vante/issues/249)) ([318c105](https://github.com/jslaw42/vante/commit/318c105dd31376fcf68ec76aeb47947752fba2cc))
+* **session:** return to the transcript as soon as a message is sent ([#253](https://github.com/jslaw42/vante/issues/253)) ([f0e2ad6](https://github.com/jslaw42/vante/commit/f0e2ad6a287f27701176c6e3b4fdd48342678e98))
+* **session:** separate and mark the turn timing line ([#229](https://github.com/jslaw42/vante/issues/229)) ([40ad13a](https://github.com/jslaw42/vante/commit/40ad13a45803404c2536d162cb77c2ce3dc185b7))
+* **session:** start a short transcript at the top of the screen ([#248](https://github.com/jslaw42/vante/issues/248)) ([b228fc6](https://github.com/jslaw42/vante/commit/b228fc668c2ddd38c2be08bc7e787f969f7fec19))
+
 ## [0.2.0](https://github.com/jslaw42/vante/compare/v0.1.0...v0.2.0) (2026-12-20)
 
 
