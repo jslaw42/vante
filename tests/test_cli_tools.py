@@ -265,8 +265,8 @@ def test_pulling_an_unknown_name_is_an_error_and_pulls_nothing(
     assert containers.pulls == []
     assert result.stderr == (
         "error: no adapter or image named 'whois'; "
-        "known: companies-house, crtsh, dns, egress-forwarder, email-domain, gleif, holehe, "
-        "maigret, rdap, subfinder, "
+        "known: companies-house, crtsh, dns, egress-forwarder, email-domain, gleif, "
+        "gravatar, holehe, maigret, rdap, subfinder, "
         "web-search\n"
     )
 

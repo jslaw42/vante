@@ -24,6 +24,7 @@ from vante.adapters.crtsh import CRTSH_URL, CrtshAdapter
 from vante.adapters.dns import DnsAdapter
 from vante.adapters.email_domain import EmailDomainAdapter
 from vante.adapters.gleif import LEI_RECORDS, GleifAdapter
+from vante.adapters.gravatar import PROFILES, GravatarAdapter
 from vante.adapters.images import ADAPTER_NAME, PinnedImage, read_images_lock
 from vante.adapters.manifest import MANIFEST_FILE, ManifestError, ManifestFile, read_manifest_file
 from vante.adapters.rdap import RdapAdapter, RdapRunSettings
@@ -168,6 +169,10 @@ def _gleif_endpoint(settings: GleifSettings) -> str:
     return LEI_RECORDS
 
 
+def _gravatar_endpoint(settings: None) -> str:
+    return PROFILES
+
+
 def _rdap_settings(config: Config) -> RdapRunSettings:
     return RdapRunSettings(user_cache_dir() / "rdap")
 
@@ -204,6 +209,9 @@ NATIVE_ADAPTERS: Mapping[str, NativeAdapter[Any]] = {
     ),
     "gleif": NativeAdapter(
         adapter=GleifAdapter(), settings=_gleif_settings, endpoint=_gleif_endpoint
+    ),
+    "gravatar": NativeAdapter(
+        adapter=GravatarAdapter(), settings=_no_settings, endpoint=_gravatar_endpoint
     ),
     "rdap": NativeAdapter(adapter=RdapAdapter(), settings=_rdap_settings, endpoint=_rdap_endpoint),
     "web-search": NativeAdapter(

@@ -9,7 +9,8 @@ FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 
 
 KNOWN_ADAPTERS = (
-    "companies-house, crtsh, dns, email-domain, gleif, holehe, maigret, rdap, subfinder, web-search"
+    "companies-house, crtsh, dns, email-domain, gleif, gravatar, holehe, maigret, rdap, "
+    "subfinder, web-search"
 )
 
 
