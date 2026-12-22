@@ -590,9 +590,9 @@ class Session:
         thread = {"configurable": {"thread_id": investigation_thread_id(self.investigation)}}
         if await self.checkpointer.aget_tuple(thread) is None:
             return None
-        usage = await self.store.list_usage(self.investigation)
-        lead_calls = [u for u in usage if u.role == ModelRole.LEAD.value and u.lead is None]
-        return lead_calls[-1] if lead_calls else None
+        return await self.store.latest_usage_outside_leads(
+            self.investigation, role=ModelRole.LEAD.value
+        )
 
     def _show_endpoints(self) -> None:
         """Each model's endpoint, route and approval, as the session resolved them at open."""
@@ -1731,7 +1731,7 @@ class Session:
 
     async def session_summary(self) -> Text:
         """The redacted line printed on the normal screen once the session has ended."""
-        leads = await self.store.list_leads(self.investigation, state=LeadState.PROPOSED)
+        leads = await self.store.count_leads(self.investigation)
         claims = await self.store.count_claims(ClaimStatus.PROPOSED)
 
         def awaiting(count: int, noun: str) -> tuple[str, str]:
@@ -1740,7 +1740,7 @@ class Session:
         return Text.assemble(
             _redact(self.investigation),
             f" · {self._panel.tokens:,} session tokens · ",
-            awaiting(len(leads), "lead"),
+            awaiting(leads[LeadState.PROPOSED], "lead"),
             " · ",
             awaiting(claims, "claim"),
             " in the project",
@@ -1748,19 +1748,18 @@ class Session:
 
     async def _refresh_panel(self) -> None:
         """Refresh the footer counts and the completion snapshot."""
-        leads = await self.store.list_leads(self.investigation)
-        self._panel.update_proposed(sum(lead.state is LeadState.PROPOSED for lead in leads))
+        items = await self.store.completion_items(self.investigation)
+        self._panel.update_proposed(sum(lead.state is LeadState.PROPOSED for lead in items.leads))
         if self._completer is None:
             return
-        entities = await self.store.list_entities()
         active = tuple(str(lid) for lid in self.dispatcher.active_leads())
         specialists = tuple(c.specialist.name for c in self.capabilities if c.enabled)
         self._completer.snapshot = CompletionSnapshot(
-            entity_ids=tuple((str(e.id), _redact(f"{e.type.value}: {e.value}")) for e in entities),
+            entity_ids=tuple((str(e.id), _redact(f"{e.type}: {e.value}")) for e in items.entities),
             lead_ids=tuple(
-                (str(lead.id), _redact(f"{lead.state.value} · {lead.specialist}")) for lead in leads
+                (str(i.id), _redact(f"{i.state} · {i.specialist}")) for i in items.leads
             ),
-            claim_ids=tuple((str(c.id), c.status.value) for c in await self.store.claims()),
+            claim_ids=tuple((str(c.id), c.status.value) for c in items.claims),
             active_lead_ids=active,
             specialists=specialists,
         )

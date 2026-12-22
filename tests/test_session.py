@@ -1045,11 +1045,13 @@ async def test_a_failed_turn_is_shown_as_a_message_and_logged_with_its_traceback
     project = await setup_project(tmp_path)
 
     async def broken_chat(_session: Any, _text: str) -> None:
+        # Only now: `/quit` cancels a turn that hasn't failed yet.
+        pipe.send_text("/quit\n")
         raise RuntimeError(f"the turn broke on {api_key}")
 
     console, buf = capture_console()
     pipe = Script()
-    pipe.send_text("a question about the case\n/quit\n")
+    pipe.send_text("a question about the case\n")
     await run_session(
         project,
         "acme",

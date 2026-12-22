@@ -215,3 +215,36 @@ async def test_a_claim_decided_before_decisions_were_audited_has_no_known_decisi
     async with await Store.open(project) as store:
         assert (await store.get_claim(claim.id)).status is ClaimStatus.REJECTED
         assert await store.claim_decision(claim.id) is None
+
+
+async def test_new_decisions_are_those_made_in_or_on_claims_of_the_investigation(
+    store: Store,
+) -> None:
+    assert await store.new_claim_decisions(ACME, after=0) == (0, [])
+    source = await said(store)
+    people = [Entity(type=EntityType.PERSON, value=f"Person {n}") for n in range(4)]
+    ours, theirs, elsewhere, late = [
+        await propose(store, person, source, investigation=origin)
+        for person, origin in zip(people, (ACME, BETA, BETA, ACME), strict=True)
+    ]
+    async with store.write() as tx:
+        await tx.confirm_claim(ours.id, investigation=BETA)
+        await tx.reject_claim(theirs.id, investigation=ACME)
+        await tx.reject_claim(elsewhere.id, investigation=BETA)
+        # An entry that names neither investigation is nobody's news.
+        await tx.append_audit(None, actor=Actor.ANALYST, action="claim_rejected", subject=late.id)
+        await tx.append_audit(ACME, actor=Actor.SYSTEM, action="session_started")
+
+    cursor, decisions = await store.new_claim_decisions(ACME, after=0)
+    assert [(d.subject, d.action) for d in decisions] == [
+        (ours.id, "claim_confirmed"),
+        (theirs.id, "claim_rejected"),
+    ]
+    # The cursor passes entries that aren't decisions too.
+    assert cursor == (await store.audit_log())[-1].id
+    assert await store.new_claim_decisions(ACME, after=cursor) == (cursor, [])
+
+    async with store.write() as tx:
+        await tx.reject_claim(late.id, investigation=ACME)
+    _, decisions = await store.new_claim_decisions(ACME, after=cursor)
+    assert [d.subject for d in decisions] == [late.id]

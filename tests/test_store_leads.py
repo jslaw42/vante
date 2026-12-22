@@ -236,3 +236,26 @@ async def test_create_lead_and_add_lead_run_validate_inputs(store: Store) -> Non
     with pytest.raises(UnknownIdError, match="no lead l99"):
         async with store.write() as tx:
             await tx.add_lead_run(VanteId(IdKind.LEAD, 99), other_run)
+
+
+async def test_counting_leads_by_state_covers_one_investigation(store: Store) -> None:
+    domain = await add_entity(store, Entity(type=EntityType.DOMAIN, value="acme.com"))
+    async with store.write() as tx:
+        await tx.add_investigation("other")
+        leads = [
+            await tx.create_lead(
+                investigation,
+                specialist="infra-mapper",
+                subjects=[domain],
+                rationale="Map infra",
+                proposed_by=Actor.ANALYST,
+            )
+            for investigation in (INVESTIGATION, INVESTIGATION, INVESTIGATION, "other")
+        ]
+        await tx.transition_lead(leads[0].id, LeadState.DISMISSED, actor=Actor.ANALYST)
+
+    counts = await store.count_leads(INVESTIGATION)
+    assert counts == {LeadState.PROPOSED: 2, LeadState.DISMISSED: 1}
+    assert counts[LeadState.DONE] == 0
+    with pytest.raises(UnknownIdError, match="no investigation named 'nope'"):
+        await store.count_leads("nope")

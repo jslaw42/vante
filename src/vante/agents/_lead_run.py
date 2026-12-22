@@ -38,15 +38,6 @@ async def audit_analyst_cancel(tx: Transaction, lead: Lead) -> None:
     )
 
 
-async def is_retried_failed_lead(store: Store, lead: Lead) -> bool:
-    """Whether `lead` reached its current `approved` state from `failed`."""
-    entries = await store.audit_log(lead.investigation)
-    for entry in reversed(entries):
-        if entry.subject == lead.id and entry.action == "lead_approved":
-            return entry.details.get("from") == LeadState.FAILED.value
-    return False
-
-
 def unstartable_reason(capabilities: SpecialistCapabilities) -> str:
     """Explain why a specialist has no adapters on its effective allowlist for starting."""
     if capabilities.deselected_by is not None:

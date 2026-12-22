@@ -6,10 +6,13 @@ import pytest
 
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.store import (
+    Actor,
     AdapterRun,
     AnalystInput,
+    ClaimStatus,
     Direction,
     EvidenceKind,
+    LeadState,
     Relation,
     Store,
     UnknownIdError,
@@ -413,3 +416,52 @@ async def test_subject_hosts_are_the_projects_domains_and_ips_held_as_facts(
     assert hosts == in_transaction
     assert hosts.domains == {"acme.com", "acme.io"}
     assert hosts.ips == {"192.0.2.1"}
+
+
+async def test_completion_items_are_current_entities_one_investigations_leads_and_all_claims(
+    store: Store,
+) -> None:
+    evidence = await analyst_input(store)
+    async with store.write() as tx:
+        await tx.add_investigation("other")
+        jane, duplicate = [
+            await tx.upsert_entity(Entity(type=EntityType.PERSON, value=name), evidence=evidence)
+            for name in ("Jane Doe", "J. Doe")
+        ]
+        lead, _ = [
+            await tx.create_lead(
+                investigation,
+                specialist="person-profiler",
+                subjects=[jane.id],
+                rationale="Look Jane up",
+                proposed_by=Actor.ANALYST,
+            )
+            for investigation in (INVESTIGATION, "other")
+        ]
+        same, pending = [
+            await tx.propose_claim(
+                asserts,
+                investigation="other",
+                confidence=0.9,
+                rationale="it looks that way",
+                evidence=[evidence],
+            )
+            for asserts in (
+                Relation(RelationType.SAME_AS, jane.id, duplicate.id),
+                Entity(type=EntityType.ORGANIZATION, value="Acme"),
+            )
+        ]
+
+    preview = await store.merge_preview(same.id)
+    async with store.write() as tx:
+        await tx.confirm_claim(same.id, investigation=INVESTIGATION, merge=preview)
+
+    items = await store.completion_items(INVESTIGATION)
+    assert items.entities == ((jane.id, EntityType.PERSON, "Jane Doe"),)
+    assert items.leads == ((lead.id, LeadState.PROPOSED, "person-profiler"),)
+    assert items.claims == (
+        (same.id, ClaimStatus.CONFIRMED),
+        (pending.id, ClaimStatus.PROPOSED),
+    )
+    with pytest.raises(UnknownIdError, match="no investigation named 'nope'"):
+        await store.completion_items("nope")

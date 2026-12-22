@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
+from typing import NamedTuple
 
 from pydantic import JsonValue
 
@@ -405,3 +406,36 @@ class Snapshot:
     evidence: list[Evidence]
     run_leads: dict[VanteId, VanteId]
     claims: list[Claim]
+
+
+class EntityItem(NamedTuple):
+    """What completions show of an entity."""
+
+    id: VanteId
+    type: EntityType
+    value: str
+
+
+class LeadItem(NamedTuple):
+    """What completions show of a lead."""
+
+    id: VanteId
+    state: LeadState
+    specialist: str
+
+
+class ClaimItem(NamedTuple):
+    """What completions show of a claim."""
+
+    id: VanteId
+    status: ClaimStatus
+
+
+@dataclass(frozen=True, slots=True)
+class CompletionItems:
+    """What completions offer, oldest first: the project's current entities and its claims, and
+    one investigation's leads."""
+
+    entities: tuple[EntityItem, ...]
+    leads: tuple[LeadItem, ...]
+    claims: tuple[ClaimItem, ...]

@@ -31,7 +31,6 @@ from vante.adapters.base import RunnerError
 from vante.adapters.registry import Registry, bundled_registry
 from vante.agents._lead_run import (
     audit_analyst_cancel,
-    is_retried_failed_lead,
     return_to_approved,
     unstartable_reason,
 )
@@ -334,7 +333,7 @@ class LeadDispatcher:
                 self._on_capabilities(caps_list)
             caps = next((c for c in caps_list if c.specialist.name == lead.specialist), None)
 
-            if await is_retried_failed_lead(self._store, lead):
+            if await self._store.is_retried_lead(lead.id):
                 await self._checkpointer.adelete_thread(thread_id(lead.id))
 
             # From the move to `running` until `finish_lead` commits, the lead is only `running`
