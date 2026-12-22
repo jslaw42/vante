@@ -10,6 +10,7 @@ from typing import Any, cast, override
 
 import httpx2
 import pytest
+from adapter_runs import run_adapter
 from config_support import global_config
 from fake_dns import RESOLVER, replay_fixtures
 from fake_proxy import FakeProxy, Tunnel
@@ -19,12 +20,13 @@ from pydantic import AnyUrl
 import vante
 from vante.adapters.base import AdapterManifest, AdapterRunError, AdapterScope, RunContext
 from vante.adapters.registry import NATIVE_ADAPTERS, NativeAdapter, load_registry
+from vante.adapters.run import AdapterRunRequest
 from vante.adapters.web_search import NO_SEARCH_INSTANCE
 from vante.egress import Egress
 from vante.error_log import error_log_path, install_error_log
 from vante.export import export_json
 from vante.project import init_project, new_investigation
-from vante.runner import RunnerError, _collect, run_adapter
+from vante.runner import AdapterRunner, RunnerError, _collect
 from vante.schema import ContractRecord, EntityType, RelationType, VanteId
 from vante.store import AdapterRun, Snapshot, Store
 
@@ -581,8 +583,8 @@ async def test_run_adapter_links_evidence_to_lead_and_refuses_lead_with_blackboa
                 proposed_by=Actor.ANALYST,
             )
 
-        result = await run_adapter(
-            project, "dns", E1, "acme", transport=replay(), lead=lead.id, store=store
+        result = await AdapterRunner(project=project, store=store, transport=replay()).run(
+            AdapterRunRequest(adapter="dns", entities=(E1,), investigation="acme", lead=lead.id)
         )
 
         updated = await store.get_lead(lead.id)
@@ -590,15 +592,10 @@ async def test_run_adapter_links_evidence_to_lead_and_refuses_lead_with_blackboa
 
         bb = Blackboard(specialists=(), policy=AutoApprovePolicy.OFF, max_depth=2)
         with pytest.raises(RunnerError, match="blackboard"):
-            await run_adapter(
-                project,
-                "dns",
-                E1,
-                "acme",
-                transport=replay(),
-                lead=lead.id,
-                blackboard=bb,
-                store=store,
+            await AdapterRunner(
+                project=project, store=store, transport=replay(), blackboard=bb
+            ).run(
+                AdapterRunRequest(adapter="dns", entities=(E1,), investigation="acme", lead=lead.id)
             )
 
 

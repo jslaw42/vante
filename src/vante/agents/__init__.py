@@ -23,6 +23,7 @@ from vante.agents.lead import (
 from vante.agents.specialist import (
     STEP_LIMIT_ERROR,
     SpecialistOutcome,
+    SpecialistRequest,
     finish_shielded,
     run_specialist,
     thread_id,
@@ -42,6 +43,7 @@ __all__ = [
     "RedactingSerializer",
     "ReportTurnResult",
     "SpecialistOutcome",
+    "SpecialistRequest",
     "TurnCallbacks",
     "TurnSetup",
     "chat_turn",

@@ -8,12 +8,12 @@ from typing import Any
 
 import httpx2
 import pytest
+from adapter_runs import run_adapter
 from fake_dns import RESOLVER, replay_fixtures
 
 import vante
 from vante.export import export_json
 from vante.project import new_investigation
-from vante.runner import run_adapter
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.store import AdapterRun, AnalystInput, Relation, Store
 

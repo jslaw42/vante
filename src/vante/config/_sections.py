@@ -90,7 +90,7 @@ DEFAULT_CONCURRENCY_SPECIALISTS = 3
 """How many specialists the lead dispatcher runs at once by default (ADR-0022)."""
 
 DEFAULT_CONCURRENCY_CONTAINERS = 4
-"""How many adapter containers run at once across the process by default (ADR-0022)."""
+"""How many adapter containers one adapter runner runs at once by default (ADR-0022)."""
 
 
 class ConcurrencySettings(Section):
@@ -103,7 +103,7 @@ class ConcurrencySettings(Section):
     specialists: PositiveInt = DEFAULT_CONCURRENCY_SPECIALISTS
     """Maximum leads running at once."""
     containers: PositiveInt = DEFAULT_CONCURRENCY_CONTAINERS
-    """Maximum adapter containers running at once across the process."""
+    """Maximum adapter containers one adapter runner, such as a session's, runs at once."""
 
 
 class LlmSettings(Section):

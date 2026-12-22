@@ -11,9 +11,10 @@ from langchain_core.messages import SystemMessage, ToolMessage
 from vante import llm
 from vante.adapters.registry import Registry, bundled_adapters_dir, load_registry
 from vante.agents.checkpoints import open_checkpointer
-from vante.agents.specialist import run_specialist
+from vante.agents.specialist import SpecialistRequest, run_specialist
 from vante.config import load_config
 from vante.project import init_project, new_investigation
+from vante.runner import AdapterRunner
 from vante.schema import (
     CONTRACT_VERSION,
     AdapterInfo,
@@ -196,15 +197,15 @@ async def test_email_recon_runs_its_adapters_and_proposes_usernames_from_the_ema
         lead = await running_lead(store, E1)
 
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=recon,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=recon, config=config),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=registry,
+                containers=containers,
+                transport=httpx2.MockTransport(sources),
+            ),
             checkpointer=checkpointer,
-            registry=registry,
-            containers=containers,
-            transport=httpx2.MockTransport(sources),
         )
 
         assert outcome.succeeded, outcome.error
@@ -297,15 +298,19 @@ async def test_email_recon_stops_asking_xposedornot_once_it_is_rate_limited(
     ]
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=await running_lead(store, E1, VanteId.parse("e2")),
-            capabilities=recon,
-            config=config,
+            SpecialistRequest(
+                lead=await running_lead(store, E1, VanteId.parse("e2")),
+                capabilities=recon,
+                config=config,
+            ),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=registry,
+                containers=containers,
+                transport=httpx2.MockTransport(limited),
+            ),
             checkpointer=checkpointer,
-            registry=registry,
-            containers=containers,
-            transport=httpx2.MockTransport(limited),
         )
 
     assert outcome.succeeded, outcome.error

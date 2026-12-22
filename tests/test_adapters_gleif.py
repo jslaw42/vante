@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx2
 import pytest
+from adapter_runs import run_adapter
 from fake_gleif import FIXTURES, fixture_name, recorded
 
 from vante.adapters import gleif, http
@@ -19,7 +20,6 @@ from vante.adapters.gleif import GleifAdapter
 from vante.adapters.http import RequestPace
 from vante.config import GleifSettings
 from vante.project import init_project, new_investigation
-from vante.runner import run_adapter
 from vante.schema import (
     ArtifactRecord,
     ContractRecord,

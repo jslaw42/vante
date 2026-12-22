@@ -11,10 +11,11 @@ from pydantic import BaseModel, HttpUrl, JsonValue, SecretStr
 from vante.adapters.images import PinnedImage
 from vante.adapters.manifest import ManifestError, read_manifest_file
 from vante.adapters.registry import ContainerAdapter, Registry, bundled_registry, load_registry
+from vante.adapters.run import AdapterRunRequest
 from vante.adapters.settings import settings_problems
 from vante.config import Config
 from vante.project import init_project, new_investigation
-from vante.runner import run_adapter
+from vante.runner import AdapterRunner
 from vante.schema import AdapterInfo, AdapterInput, HeaderRecord
 from vante.store import Store
 
@@ -81,9 +82,14 @@ async def sent_input(
         contract_version="1.2", adapter=AdapterInfo(name=adapter, version=manifest.version)
     )
     containers = FakeContainerCli(stdout=jsonl(header))
-    await run_adapter(
-        project, adapter, entity, "acme", registry=registry, containers=containers, config=config
+    request = AdapterRunRequest(
+        adapter=adapter, entities=(entity,), investigation="acme", config=config
     )
+    async with await Store.open(project) as store:
+        runner = AdapterRunner(
+            project=project, store=store, registry=registry, containers=containers
+        )
+        await runner.run(request)
     [run] = containers.runs
     return AdapterInput.model_validate_json(run.stdin)
 

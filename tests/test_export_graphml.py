@@ -5,13 +5,13 @@ from pathlib import Path
 
 import httpx2
 import pytest
+from adapter_runs import run_adapter
 from fake_dns import RESOLVER, replay_fixtures
 from graphml_support import GRAPHML_NS, data_map, graph_of, parse_xml, tag
 
 import vante
 from vante.export import export_graphml
 from vante.project import new_investigation
-from vante.runner import run_adapter
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.store import AnalystInput, Relation, Store
 

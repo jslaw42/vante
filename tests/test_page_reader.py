@@ -12,12 +12,13 @@ from langchain_core.messages import ToolMessage
 
 from vante import llm
 from vante.adapters.registry import bundled_adapters_dir, load_registry
+from vante.adapters.run import AdapterRunRequest
 from vante.agents import open_checkpointer
-from vante.agents.specialist import run_specialist
+from vante.agents.specialist import SpecialistRequest, run_specialist
 from vante.blackboard import load_blackboard
 from vante.config import load_config
 from vante.project import init_project, new_investigation
-from vante.runner import run_adapter
+from vante.runner import AdapterRunner
 from vante.schema import (
     CONTRACT_VERSION,
     AdapterInfo,
@@ -79,17 +80,22 @@ async def test_passive_search_result_yields_claims_citing_only_the_archive_captu
         "content": "Contact Jane",
         "engines": ["bing"],
     }
-    result = await run_adapter(
-        project,
-        "web-search",
-        VanteId.parse("e2"),
-        "acme",
-        transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json={"results": [hit]})),
-        registry=registry,
-        containers=containers,
-        blackboard=board,
-        config=config,
-    )
+    async with await Store.open(project) as store:
+        result = await AdapterRunner(
+            project=project,
+            store=store,
+            transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json={"results": [hit]})),
+            registry=registry,
+            containers=containers,
+            blackboard=board,
+        ).run(
+            AdapterRunRequest(
+                adapter="web-search",
+                entities=(VanteId.parse("e2"),),
+                investigation="acme",
+                config=config,
+            )
+        )
     [lead] = result.proposals
     assert lead.specialist == "page-reader"
     assert lead.subjects == tuple(result.summary.new_entities)
@@ -122,14 +128,11 @@ async def test_passive_search_result_yields_claims_citing_only_the_archive_captu
             await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
             running = await tx.transition_lead(lead.id, LeadState.RUNNING, actor=Actor.SYSTEM)
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=running,
-            capabilities=reader,
-            config=config,
+            SpecialistRequest(lead=running, capabilities=reader, config=config),
+            runner=AdapterRunner(
+                project=project, store=store, registry=registry, containers=containers
+            ),
             checkpointer=checkpointer,
-            registry=registry,
-            containers=containers,
         )
         assert outcome.succeeded, outcome.error
         claims = await store.claims()

@@ -11,6 +11,7 @@ from typing import Any
 
 import httpx2
 import pytest
+from adapter_runs import run_adapter
 
 from vante.adapters import recherche_entreprises
 from vante.adapters.base import InputEntity, RunContext
@@ -18,7 +19,7 @@ from vante.adapters.http import RequestPace
 from vante.adapters.registry import NATIVE_ADAPTERS, bundled_registry
 from vante.config import Config, ConfigError, load_config
 from vante.project import init_project, new_investigation
-from vante.runner import AdapterRunResult, run_adapter
+from vante.runner import AdapterRunResult
 from vante.schema import ContractRecord, EntityType, VanteId
 from vante.specialists import bundled_specialists
 from vante.store import AdapterRun, Store
