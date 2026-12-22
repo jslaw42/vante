@@ -456,10 +456,18 @@ class SessionApp(App[None], inherit_bindings=False):
             # `App.wait_for_refresh` asserts here because `run_async` leaves the app's task unset,
             # and the screen's own can return before the question is painted.
             painted = asyncio.Event()
-            self.call_after_refresh(painted.set)
+            painted_at = 0.0
+
+            def note_paint() -> None:
+                # Not once this task resumes: the first key of an answer can come before that.
+                nonlocal painted_at
+                painted_at = time.monotonic()
+                painted.set()
+
+            self.call_after_refresh(note_paint)
             await painted.wait()
             # Key events may still be in Textual's event queue when consent becomes visible.
-            since = time.monotonic() if default or drop_typeahead else 0
+            since = painted_at if default or drop_typeahead else 0
             result = await self._read_line(self._answer, since=since)
             if result is None:
                 return False
