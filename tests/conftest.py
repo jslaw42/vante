@@ -1,12 +1,13 @@
 import os
 import sys
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import override
 
 import keyring
 import pytest
-from cli_support import new_investigation, runner
+from cli_support import ACCOUNT, runner
+from cli_support import new_investigation as run_inv_new
 from fake_containers import FakeContainerCli
 from fake_dns import RESOLVER, dns_transport
 from fake_llm import FAKE_LEAD
@@ -17,6 +18,8 @@ from provider_support import GLOBAL_CONFIG
 
 from vante import cli
 from vante.cli import app
+from vante.project import init_project, new_investigation
+from vante.store import Store
 
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
 
@@ -172,6 +175,12 @@ def global_config(tmp_path: Path, clean_environment: None) -> Path:
 
 
 @pytest.fixture
+def keyed_resolver(clean_environment: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The resolver is the fake one, and its URL holds a key that must not be shown."""
+    monkeypatch.setenv("VANTE_DNS__RESOLVER", f"{RESOLVER}?key=s3cret")
+
+
+@pytest.fixture
 def dns_replay(clean_environment: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """The resolver is fake, and commands get its recorded answers."""
     monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
@@ -239,4 +248,36 @@ def project(cwd: Path) -> Path:
 @pytest.fixture
 def acme(project: Path) -> None:
     """The investigation `acme` in `project`, with example.com as its seed."""
-    new_investigation("acme", "domain:example.com")
+    run_inv_new("acme", "domain:example.com")
+
+
+@pytest.fixture
+async def empty_project(tmp_path: Path) -> Path:
+    """A project without investigations, made without the CLI."""
+    return await init_project(tmp_path / "case")
+
+
+@pytest.fixture
+async def acme_project(empty_project: Path) -> Path:
+    """`empty_project` with the investigation `acme`, whose seed example.com started no leads."""
+    await new_investigation(empty_project, "acme", ["domain:example.com"])
+    return empty_project
+
+
+@pytest.fixture
+async def store(tmp_path: Path) -> AsyncIterator[Store]:
+    """The store in `tmp_path / "project"`, with the investigation `acme` in it."""
+    project = tmp_path / "project"
+    project.mkdir()
+    async with await Store.open(project) as store:
+        async with store.write() as tx:
+            await tx.add_investigation("acme")
+        yield store
+
+
+@pytest.fixture
+def provider_key(fake_keyring: MemoryKeyring) -> None:
+    """The LLM provider's and Companies House's keys in the keychain, so only the tests about a
+    missing key find none."""
+    fake_keyring.set_password("vante", ACCOUNT, "sk-gw-doctor-test-key")
+    fake_keyring.set_password("vante", "keys.companies_house", "doctor-api-key")

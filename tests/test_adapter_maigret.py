@@ -10,7 +10,7 @@ import hashlib
 import io
 import json
 import sys
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -304,16 +304,6 @@ def test_a_stable_id_adds_an_account_that_uses_the_username_as_alias(tmp_path: P
     records = replay(adapter_input(("e1", "blue")), tmp_path)
 
     assert aliases(records) == dict.fromkeys(ACCOUNTS, "e1")
-
-
-@pytest.fixture
-async def store(tmp_path: Path) -> AsyncIterator[Store]:
-    project = tmp_path / "project"
-    project.mkdir()
-    async with await Store.open(project) as store:
-        async with store.write() as tx:
-            await tx.add_investigation("acme")
-        yield store
 
 
 async def seed(store: Store, value: str) -> InputEntity:

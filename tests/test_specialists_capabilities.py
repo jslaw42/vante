@@ -7,7 +7,14 @@ from typing import override
 
 import pytest
 from fake_containers import DAEMON_DOWN, FakeContainerCli
-from fake_registry import adapters_with_holehe_keys, adapters_with_terms
+from fake_registry import FORWARDER_IMAGE as FORWARDER
+from fake_registry import (
+    REGISTRY_FIXTURES,
+    adapters_with_holehe_keys,
+    adapters_with_terms,
+    fixture_registry,
+)
+from fake_registry import SUBFINDER_IMAGE as SUBFINDER
 from keyring.backend import KeyringBackend
 from pydantic import SecretStr
 
@@ -31,17 +38,7 @@ from vante.specialists import (
 
 pytestmark = pytest.mark.usefixtures("registry_specialists")
 
-REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
-SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
-FORWARDER = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "11" * 32
 HOLEHE = "ghcr.io/jslaw42/vante-adapter-holehe@sha256:" + "cd" * 32
-
-
-def fixture_registry() -> Registry:
-    return load_registry(
-        adapters_dir=REGISTRY_FIXTURES / "adapters",
-        lock=REGISTRY_FIXTURES / "images.lock",
-    )
 
 
 def registry_with_lock(tmp_path: Path, lock_text: str) -> Registry:

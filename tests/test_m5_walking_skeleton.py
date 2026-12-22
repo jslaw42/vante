@@ -11,7 +11,6 @@ import asyncio
 import hashlib
 import io
 import json
-import os
 import re
 import sys
 from collections.abc import Callable, Mapping
@@ -26,14 +25,21 @@ import dns.rdatatype
 import dns.rrset
 import httpx2
 import pytest
+from config_support import global_config
+from fake_certificates import certificate
 from fake_containers import FakeContainerCli, FakeRun, jsonl
+from fake_dns import RESOLVER
+from fake_fetch_page import FakeNetwork, FakeResolver, FakeTrafilatura, redirect
+from fake_fetch_page import wrapper as fetch_page
 from fake_llm import (
     FAKE_LEAD,
+    GatedModel,
     RecordedCall,
     ScriptedCall,
     ScriptedChatModel,
     ScriptedTurn,
     graph_result,
+    models,
 )
 from fake_proxy import FakeProxy
 from fake_terminal import PanelOutput, Script
@@ -41,11 +47,6 @@ from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, To
 from langchain_core.outputs import ChatResult
 from pydantic import Field, PrivateAttr, SkipValidation
 from rich.console import Console
-from test_adapter_crtsh import certificate
-from test_adapter_fetch_page import FakeNetwork, FakeResolver, FakeTrafilatura, redirect
-from test_adapter_fetch_page import wrapper as fetch_page
-from test_m4_walking_skeleton import GatedModel, models
-from test_runner import global_config
 
 from vante.adapters.base import RunnerError
 from vante.adapters.registry import Registry, bundled_adapters_dir, load_registry
@@ -77,7 +78,6 @@ from vante.store import Actor, AdapterRun, Claim, ClaimStatus, Lead, LeadState, 
 
 EMAIL = "jane@acme.com"
 SEARCH = "https://search.example/"
-RESOLVER = "https://doh.example/dns-query"
 CH_KEY = "ch-test-key"
 TEAM = "https://acme.com/team"
 FORUM = "https://forum.example/u/jane"
@@ -328,11 +328,7 @@ class World:
 
 
 @pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+def environment(clean_environment: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
     monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)

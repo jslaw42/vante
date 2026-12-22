@@ -12,10 +12,8 @@ import pytest
 from cli_support import runner
 from fake_provider import FakeEndpoint, Reply
 from provider_support import (
-    GLOBAL_CONFIG,
     HOME,
     OTHER,
-    Answer,
     override_models,
     questions,
     reached,
@@ -25,9 +23,6 @@ from provider_support import (
 from vante.cli import app
 from vante.schema import VanteId
 from vante.store import Actor, LeadState, Store
-
-# Old homes of these helpers: importable here until #280.
-__all__ = ["GLOBAL_CONFIG", "Answer"]
 
 
 @pytest.fixture(autouse=True)

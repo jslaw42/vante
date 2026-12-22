@@ -3,8 +3,9 @@
 from pathlib import Path
 
 import pytest
+from fake_registry import fixture_registry
 
-from vante.adapters.registry import Registry, bundled_registry, load_registry
+from vante.adapters.registry import bundled_registry
 from vante.schema import EntityType
 from vante.specialists import (
     DEFAULT_MAX_STEPS,
@@ -13,16 +14,6 @@ from vante.specialists import (
     load_specialists,
     read_specialist_file,
 )
-
-REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
-
-
-def fixture_registry() -> Registry:
-    return load_registry(
-        adapters_dir=REGISTRY_FIXTURES / "adapters",
-        lock=REGISTRY_FIXTURES / "images.lock",
-    )
-
 
 GOOD_SPECIALIST = """\
 +++

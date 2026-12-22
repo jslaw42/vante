@@ -12,14 +12,10 @@ from fake_containers import DAEMON_DOWN, FakeContainerCli
 from fake_dns import dns_transport
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn, install_model
 from fake_registry import (
-    DIGEST,
     E1,
     FOUND_WWW,
-    HEADER,
     REGISTRY_FIXTURES,
     SUBFINDER_IMAGE,
-    WWW,
-    WWW_UNDER_E1,
     active_subfinder_registry,
     fixture_registry,
 )
@@ -56,14 +52,6 @@ pytestmark = pytest.mark.usefixtures("session_environment")
 
 HUGE = 10**30
 """An ID number too large for SQLite's integers."""
-
-# Old homes of these helpers: importable here until #280.
-__all__ = ["DIGEST", "HEADER", "WWW", "WWW_UNDER_E1"]
-
-
-@pytest.fixture(autouse=True)
-def environment(session_environment: None) -> None:
-    """Old name of `session_environment` for the modules that import it; goes with #280."""
 
 
 async def test_session_opens_with_compact_header_and_keeps_detail_in_status(

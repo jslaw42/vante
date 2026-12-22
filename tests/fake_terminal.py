@@ -132,12 +132,21 @@ def capture_console() -> tuple[Console, io.StringIO]:
     return Console(file=buf, width=120, no_color=True), buf
 
 
-class PullAnswer(PanelOutput):
-    """Send one answer on the event loop after the question has been rendered."""
+class Answer(PanelOutput):
+    """Send `answer` on the event loop once `question` has been rendered. `before` runs while the
+    question is still being drawn."""
 
-    def __init__(self, send: Callable[[str], None], answer: str):
+    def __init__(
+        self,
+        send: Callable[[str], None],
+        answer: str,
+        question: str,
+        before: Callable[[], None] = lambda: None,
+    ) -> None:
         self.send = send
         self.answer = answer
+        self.question = question
+        self.before = before
         self.text = ""
         self.answered = False
 
@@ -146,6 +155,14 @@ class PullAnswer(PanelOutput):
         if self.answered:
             return
         self.text += data
-        if "[Y/n]" in self.text:
+        if self.question in self.text:
             self.answered = True
-            self.after_paint = lambda: self.send(self.answer + "\n")
+            self.before()
+            self.after_paint = lambda: self.send(self.answer)
+
+
+class PullAnswer(Answer):
+    """Answers the question whether to pull an image."""
+
+    def __init__(self, send: Callable[[str], None], answer: str) -> None:
+        super().__init__(send, f"{answer}\n", "[Y/n]")

@@ -1,6 +1,5 @@
 """The built-in `infra-mapper` specialist on an IP, run with a scripted model and fake sources."""
 
-import os
 from pathlib import Path
 from typing import Any
 
@@ -33,11 +32,7 @@ HOST: dict[str, Any] = {
 
 
 @pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+def environment(clean_environment: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
 
 
