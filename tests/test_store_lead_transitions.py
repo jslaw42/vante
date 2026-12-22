@@ -3,8 +3,17 @@
 import pytest
 from store_support import INVESTIGATION, add_entity
 
-from vante.schema import Entity, EntityType, Scope
-from vante.store import Actor, InvalidTransitionError, Lead, LeadState, Store, StoreError
+from vante.schema import Entity, EntityType, IdKind, Scope, VanteId
+from vante.store import (
+    Actor,
+    InvalidTransitionError,
+    Lead,
+    LeadState,
+    Store,
+    StoreError,
+    Transaction,
+    UnknownIdError,
+)
 
 # Independent spec of the lead lifecycle from ADR-0007 / ADR-0023 / issue #43.
 _TRANSITION_CASES = [
@@ -279,3 +288,46 @@ async def test_only_a_lead_waiting_for_review_can_be_held(
 
     assert await store.get_lead(lead.id) == lead
     assert await store.audit_log(INVESTIGATION) == audit_before
+
+
+async def test_only_a_lead_approved_after_failing_is_a_retry(store: Store) -> None:
+    domain = await add_entity(store, Entity(type=EntityType.DOMAIN, value="acme.com"))
+
+    async def approved_lead(tx: Transaction) -> VanteId:
+        lead = await tx.create_lead(
+            INVESTIGATION,
+            specialist="infra-mapper",
+            subjects=[domain],
+            rationale="Map infra",
+            proposed_by=Actor.ANALYST,
+        )
+        await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
+        return lead.id
+
+    async def fail(tx: Transaction, lead: VanteId) -> None:
+        await tx.transition_lead(lead, LeadState.RUNNING, actor=Actor.SYSTEM)
+        await tx.transition_lead(lead, LeadState.FAILED, actor=Actor.SYSTEM, error="timeout")
+
+    async with store.write() as tx:
+        lead = await approved_lead(tx)
+        other = await approved_lead(tx)
+        await fail(tx, other)
+        await tx.transition_lead(other, LeadState.APPROVED, actor=Actor.ANALYST)
+    assert not await store.is_retried_lead(lead)
+    assert await store.is_retried_lead(other)
+
+    # Interrupted: approved again, but from running, so it resumes.
+    async with store.write() as tx:
+        await tx.transition_lead(other, LeadState.RUNNING, actor=Actor.SYSTEM)
+        await tx.transition_lead(other, LeadState.APPROVED, actor=Actor.SYSTEM)
+    assert not await store.is_retried_lead(other)
+
+    # An approval that doesn't say what it came from isn't a retry.
+    async with store.write() as tx:
+        await tx.append_audit(
+            INVESTIGATION, actor=Actor.SYSTEM, action="lead_approved", subject=other
+        )
+    assert not await store.is_retried_lead(other)
+
+    with pytest.raises(UnknownIdError, match="no lead l99"):
+        await store.is_retried_lead(VanteId(IdKind.LEAD, 99))

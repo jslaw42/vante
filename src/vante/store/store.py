@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+from collections import Counter
 from collections.abc import AsyncGenerator, Callable, Collection
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -32,6 +33,7 @@ from vante.store.models import (
     AuditEntry,
     Claim,
     ClaimStatus,
+    CompletionItems,
     Direction,
     Evidence,
     EvidenceKind,
@@ -282,6 +284,17 @@ class Store(SharedReads):
         """
         return await self._run(_claim_decisions.claim_decision, claim)
 
+    async def new_claim_decisions(
+        self, investigation: str, *, after: int
+    ) -> tuple[int, list[AuditEntry]]:
+        """The claim decisions audited since the entry `after`, oldest first, and the ID of the
+        newest audit entry, to pass as `after` next time.
+
+        Covers decisions made in `investigation` and, wherever they were made, those on claims
+        that originate from it.
+        """
+        return await self._run(_claim_decisions.new_claim_decisions, investigation, after)
+
     async def count_claims(self, status: ClaimStatus) -> int:
         """Count project claims in one state without loading their assertions and evidence."""
         return await self._run(_claims.count_claims, status)
@@ -296,6 +309,11 @@ class Store(SharedReads):
         """Current entities and confirmed relations in one snapshot, without evidence or claims."""
         return await self._run(_snapshot.graph_snapshot, relation_types=relation_types)
 
+    async def completion_items(self, investigation: str) -> CompletionItems:
+        """What completions show of the project's entities and claims and of the leads of
+        `investigation`, in one snapshot and without loading the records themselves."""
+        return await self._run(_snapshot.completion_items, investigation)
+
     async def list_leads(
         self,
         investigation: str,
@@ -304,6 +322,17 @@ class Store(SharedReads):
     ) -> list[Lead]:
         """Leads of `investigation`, oldest first, optionally filtered by state(s)."""
         return await self._run(_leads.list_leads, investigation, state=state)
+
+    async def count_leads(self, investigation: str) -> Counter[LeadState]:
+        """How many leads of `investigation` are in each state, without loading them."""
+        return await self._run(_leads.count_leads, investigation)
+
+    async def is_retried_lead(self, lead: VanteId) -> bool:
+        """Whether the lead's latest approval came after it failed, not after an interruption.
+
+        Raises `UnknownIdError` if there is no such lead.
+        """
+        return await self._run(_leads.is_retried_lead, _values.number(lead, IdKind.LEAD))
 
     async def audit_log(
         self, investigation: str | None = None, *, limit: int | None = None
@@ -316,6 +345,12 @@ class Store(SharedReads):
     ) -> list[UsageRecord]:
         """LLM token usage records for `investigation`, oldest first, optionally for one `lead`."""
         return await self._run(_usage.list_usage, investigation, lead=lead)
+
+    async def latest_usage_outside_leads(
+        self, investigation: str, *, role: str
+    ) -> UsageRecord | None:
+        """The newest usage record of `role` in `investigation` that belongs to no lead."""
+        return await self._run(_usage.latest_usage_outside_leads, investigation, role)
 
     async def merged_values(self) -> dict[VanteId, str]:
         """Original values of merged-away entities, for reviewing same_as decisions."""

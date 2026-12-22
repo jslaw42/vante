@@ -147,3 +147,43 @@ async def test_usage_keeps_the_returned_model_and_unknown_counts_apart_from_zero
     assert unreported.returned_model is None
     assert (unreported.input_tokens, unreported.output_tokens) == (None, None)
     assert await store.list_usage(INVESTIGATION) == [reported, unreported]
+
+
+async def test_the_latest_usage_of_a_role_skips_calls_made_for_leads(store: Store) -> None:
+    domain = await add_entity(store, Entity(type=EntityType.DOMAIN, value="acme.com"))
+    assert await store.latest_usage_outside_leads(INVESTIGATION, role="lead") is None
+    async with store.write() as tx:
+        await tx.add_investigation("other")
+        lead = await tx.create_lead(
+            INVESTIGATION,
+            specialist="infra-mapper",
+            subjects=[domain],
+            rationale="Map infra",
+            proposed_by=Actor.BLACKBOARD,
+        )
+
+        async def call(
+            model: str,
+            *,
+            investigation: str = INVESTIGATION,
+            role: str = "lead",
+            lead: VanteId | None = None,
+        ) -> UsageRecord:
+            return await tx.record_usage(
+                investigation,
+                role=role,
+                model=model,
+                input_tokens=1,
+                output_tokens=1,
+                lead=lead,
+            )
+
+        await call("acme:first")
+        latest = await call("acme:second")
+        await call("acme:for-a-lead", lead=lead.id)
+        await call("acme:report", role="report")
+        await call("acme:elsewhere", investigation="other")
+
+    assert await store.latest_usage_outside_leads(INVESTIGATION, role="lead") == latest
+    with pytest.raises(UnknownIdError, match="no investigation named 'nope'"):
+        await store.latest_usage_outside_leads("nope", role="lead")

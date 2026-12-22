@@ -3,9 +3,21 @@
 import sqlite3
 from collections.abc import Collection
 
-from vante.schema import IdKind, RelationType, VanteId
+from vante.schema import EntityType, IdKind, RelationType, VanteId
 from vante.store import _claims, _entities, _evidence, _investigations, _relations, _values
-from vante.store.models import Evidence, GraphSnapshot, Relation, Snapshot, StoredRelation
+from vante.store.models import (
+    ClaimItem,
+    ClaimStatus,
+    CompletionItems,
+    EntityItem,
+    Evidence,
+    GraphSnapshot,
+    LeadItem,
+    LeadState,
+    Relation,
+    Snapshot,
+    StoredRelation,
+)
 
 
 def evidence_for(
@@ -41,6 +53,31 @@ def graph_snapshot(
             ).fetchall()
     relations = tuple(_relations.read_relations(conn, [_values.row_id(row) for row in rel_rows]))
     return GraphSnapshot(entities=entities, relations=relations)
+
+
+def completion_items(conn: sqlite3.Connection, investigation: str) -> CompletionItems:
+    entities = conn.execute(
+        "SELECT id, type, value FROM entities WHERE merged_into IS NULL ORDER BY id"
+    )
+    leads = conn.execute(
+        "SELECT id, state, specialist FROM leads WHERE investigation_id = ? ORDER BY id",
+        (_values.investigation_number(conn, investigation),),
+    )
+    claims = conn.execute("SELECT id, status FROM claims ORDER BY id")
+    return CompletionItems(
+        entities=tuple(
+            EntityItem(VanteId(IdKind.ENTITY, number), EntityType(kind), value)
+            for number, kind, value in entities
+        ),
+        leads=tuple(
+            LeadItem(VanteId(IdKind.LEAD, number), LeadState(state), specialist)
+            for number, state, specialist in leads
+        ),
+        claims=tuple(
+            ClaimItem(VanteId(IdKind.CLAIM, number), ClaimStatus(status))
+            for number, status in claims
+        ),
+    )
 
 
 def snapshot(conn: sqlite3.Connection) -> Snapshot:

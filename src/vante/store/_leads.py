@@ -1,6 +1,7 @@
 """Leads: their subjects, runs and lifecycle."""
 
 import sqlite3
+from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 
@@ -105,6 +106,32 @@ def list_leads(
         where += f" AND leads.state IN ({placeholders})"
         params.extend(LeadState(s).value for s in wanted)
     return _select_leads(conn, where, params)
+
+
+def count_leads(conn: sqlite3.Connection, investigation: str) -> Counter[LeadState]:
+    rows = conn.execute(
+        "SELECT state, count(*) FROM leads WHERE investigation_id = ? GROUP BY state",
+        (_values.investigation_number(conn, investigation),),
+    )
+    return Counter({LeadState(state): count for state, count in rows})
+
+
+def is_retried_lead(conn: sqlite3.Connection, lead_number: int) -> bool:
+    lead = conn.execute(
+        "SELECT investigation_id FROM leads WHERE id = ?", (lead_number,)
+    ).fetchone()
+    lead_id = VanteId(IdKind.LEAD, lead_number)
+    if lead is None:
+        raise UnknownIdError(f"no lead {lead_id}")
+    approval = conn.execute(
+        """
+        SELECT json_extract(details, '$.from') AS from_state FROM audit_log
+        WHERE investigation_id = ? AND subject_id = ? AND action = ?
+        ORDER BY id DESC LIMIT 1
+        """,
+        (lead["investigation_id"], str(lead_id), f"lead_{LeadState.APPROVED.value}"),
+    ).fetchone()
+    return approval is not None and bool(approval["from_state"] == LeadState.FAILED.value)
 
 
 def lead_subjects_of_specialist(

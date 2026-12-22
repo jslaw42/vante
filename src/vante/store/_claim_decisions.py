@@ -40,6 +40,32 @@ def claim_decision(conn: sqlite3.Connection, claim_id: VanteId) -> AuditEntry | 
     return None if row is None else _audit.audit_entry_from_row(row)
 
 
+def new_claim_decisions(
+    conn: sqlite3.Connection, investigation: str, after: int
+) -> tuple[int, list[AuditEntry]]:
+    newest = conn.execute("SELECT id FROM audit_log ORDER BY id DESC LIMIT 1").fetchone()
+    rows = conn.execute(
+        """
+        SELECT audit_log.*, investigations.name AS investigation
+        FROM audit_log
+        LEFT JOIN investigations ON investigations.id = audit_log.investigation_id
+        WHERE audit_log.id > :after AND audit_log.action IN (:confirmed, :rejected)
+            AND :investigation IN (
+                investigations.name, json_extract(audit_log.details, '$.origin')
+            )
+        ORDER BY audit_log.id
+        """,
+        {
+            "after": after,
+            "confirmed": CLAIM_CONFIRMED,
+            "rejected": CLAIM_REJECTED,
+            "investigation": investigation,
+        },
+    )
+    decisions = [_audit.audit_entry_from_row(row) for row in rows]
+    return (after if newest is None else _values.row_id(newest)), decisions
+
+
 def confirm_claim(
     conn: sqlite3.Connection,
     artifacts: ArtifactDirectory,

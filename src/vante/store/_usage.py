@@ -22,6 +22,20 @@ def list_usage(
     return [_usage_record_from_row(row) for row in conn.execute(sql + " ORDER BY id", params)]
 
 
+def latest_usage_outside_leads(
+    conn: sqlite3.Connection, investigation: str, role: str
+) -> UsageRecord | None:
+    row = conn.execute(
+        """
+        SELECT *, ? AS investigation FROM usage
+        WHERE investigation_id = ? AND role = ? AND lead_id IS NULL
+        ORDER BY id DESC LIMIT 1
+        """,
+        (investigation, _values.investigation_number(conn, investigation), role),
+    ).fetchone()
+    return None if row is None else _usage_record_from_row(row)
+
+
 def _usage_record(conn: sqlite3.Connection, row_number: int) -> UsageRecord:
     row = conn.execute(
         """

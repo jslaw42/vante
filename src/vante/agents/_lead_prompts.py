@@ -1,6 +1,5 @@
 """What the lead agent's model reads: system prompt, recent messages, reports and brief request."""
 
-from collections import Counter
 from collections.abc import Sequence
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -10,7 +9,7 @@ from vante.agents.untrusted import UNTRUSTED_RULE, untrusted, untrusted_result
 from vante.redaction import process_redactor
 from vante.specialists import SpecialistCapabilities
 from vante.store import Investigation, Lead, LeadState, Store, StoredEntity
-from vante.store.models import CLAIM_CONFIRMED, CLAIM_REJECTED
+from vante.store.models import CLAIM_CONFIRMED
 
 _BRIEF_ENTITY_LIMIT = 50
 _BRIEF_OPEN_LEAD_LIMIT = 50
@@ -47,8 +46,7 @@ async def build_system_prompt(
     inv = await store.get_investigation(investigation_name)
     seeds = await store.seeds(investigation_name)
     brief = inv.brief if inv.brief is not None else initial_brief(inv, seeds)
-    leads = await store.list_leads(investigation_name)
-    counts = Counter(lead.state for lead in leads)
+    counts = await store.count_leads(investigation_name)
 
     purpose = inv.purpose.strip() or "(none set)"
     enabled = [cap for cap in capabilities if cap.enabled]
@@ -137,19 +135,15 @@ def prompt_message(message: BaseMessage) -> BaseMessage:
 
 async def claim_decisions(store: Store, investigation: str, after: int) -> tuple[int, str]:
     """Include decisions made here or on this investigation's claims elsewhere."""
-    entries = await store.audit_log()
+    cursor, entries = await store.new_claim_decisions(investigation, after=after)
     lines = []
     for entry in entries:
-        if entry.id <= after or entry.action not in (CLAIM_CONFIRMED, CLAIM_REJECTED):
-            continue
-        if investigation not in (entry.investigation, entry.details.get("origin")):
-            continue
         if entry.action == CLAIM_CONFIRMED:
             lines.append(f"- {entry.subject} confirmed as {entry.details['fact']}")
         else:
             lines.append(f"- {entry.subject} rejected")
     notice = "\n\n## Claim decisions since your last turn\n" + "\n".join(lines) if lines else ""
-    return (entries[-1].id if entries else after), notice
+    return cursor, notice
 
 
 def format_report_delivery(leads: Sequence[Lead]) -> str:
