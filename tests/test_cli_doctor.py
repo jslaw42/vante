@@ -22,7 +22,7 @@ from vante.adapters.registry import Registry
 from vante.cli import app
 from vante.container_runner import Completed
 
-pytestmark = pytest.mark.usefixtures("clean_environment", "registry_specialists")
+pytestmark = pytest.mark.usefixtures("registry_specialists")
 
 
 @pytest.fixture(autouse=True)

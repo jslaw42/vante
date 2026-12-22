@@ -6,7 +6,7 @@ from typing import override
 
 import keyring
 import pytest
-from cli_support import runner
+from cli_support import new_investigation, runner
 from fake_containers import FakeContainerCli
 from fake_dns import RESOLVER, dns_transport
 from fake_llm import FAKE_LEAD
@@ -239,5 +239,4 @@ def project(cwd: Path) -> Path:
 @pytest.fixture
 def acme(project: Path) -> None:
     """The investigation `acme` in `project`, with example.com as its seed."""
-    result = runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"])
-    assert result.exit_code == 0, result.output
+    new_investigation("acme", "domain:example.com")

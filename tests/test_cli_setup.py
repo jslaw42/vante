@@ -13,7 +13,7 @@ from typing import Any, override
 import keyring
 import pytest
 import typer
-from cli_support import ACCOUNT, GLOBAL, KEY, lines, runner
+from cli_support import ACCOUNT, GLOBAL, KEY, LABEL, lines, runner
 from fake_containers import FakeContainerCli
 from fake_provider import FakeEndpoint
 from fake_proxy import FakeProxy, Tunnel
@@ -32,13 +32,11 @@ from vante.adapters.registry import Registry, load_registry
 from vante.cli import app
 from vante.config import ConfigError
 
-pytestmark = pytest.mark.usefixtures("clean_environment")
-
 
 @pytest.fixture(autouse=True)
 def environment(
     global_config: Path,
-    containers: FakeContainerCli,
+    request: pytest.FixtureRequest,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -46,7 +44,8 @@ def environment(
     monkeypatch.setenv("COLUMNS", "400")
     monkeypatch.chdir(tmp_path)
     global_config.write_text(GLOBAL)
-    containers.missing_images = {FORWARDER, SUBFINDER}
+    if "containers" in request.fixturenames:  # other tests must not reach a container CLI
+        request.getfixturevalue("containers").missing_images = {FORWARDER, SUBFINDER}
     lock = tmp_path / "images.lock"
     lock.write_text(
         (REGISTRY_FIXTURES / "images.lock").read_text()
@@ -60,7 +59,6 @@ def environment(
     monkeypatch.setattr(cli, "adapter_registry", registry)
 
 
-LABEL = "providers.gateway.api_key"
 CONNECTED = (
     "✓ gateway https://gateway.example/v1/models answered HTTP 200: the endpoint is reachable "
     "over HTTP; that doesn't show that a model is available or supports tool calling"

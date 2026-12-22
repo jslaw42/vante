@@ -36,12 +36,6 @@ def environment(provider_environment: None) -> None:
 
 
 @pytest.fixture
-def endpoint(endpoint: FakeEndpoint) -> FakeEndpoint:
-    endpoint.replies = [Reply(text="Nothing new yet.")]
-    return endpoint
-
-
-@pytest.fixture
 def project(project: Path, acme: None) -> Path:
     """The shared project, with the investigation `acme` in it."""
     return project

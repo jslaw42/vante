@@ -116,7 +116,7 @@ def _run_walking_skeleton(monkeypatch: pytest.MonkeyPatch) -> None:
         assert result.exit_code == 0, result.output
 
 
-@pytest.mark.usefixtures("clean_environment", "dns_replay")
+@pytest.mark.usefixtures("dns_replay")
 def test_the_walking_skeleton_from_init_to_export(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -153,7 +153,7 @@ def test_the_walking_skeleton_from_init_to_export(
     }
 
 
-@pytest.mark.usefixtures("clean_environment", "dns_replay", "project")
+@pytest.mark.usefixtures("dns_replay", "project")
 def test_the_walking_skeleton_from_init_to_graphml_export(monkeypatch: pytest.MonkeyPatch) -> None:
     _run_walking_skeleton(monkeypatch)
     result = runner.invoke(app, ["export", "--format", "graphml"])

@@ -12,7 +12,7 @@ from fake_provider import FakeEndpoint
 
 from vante.cli import app
 
-pytestmark = pytest.mark.usefixtures("clean_environment", "global_config")
+pytestmark = pytest.mark.usefixtures("global_config")
 
 
 @pytest.fixture(autouse=True)

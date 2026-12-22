@@ -18,7 +18,6 @@ from vante.schema import IdKind, VanteId
 from vante.store import Actor, AdapterRun, ArtifactRef, Lead, LeadState, Snapshot, Store
 
 pytestmark = pytest.mark.usefixtures(
-    "clean_environment",
     "registry_specialists",
     "dns_replay",
     "containers",

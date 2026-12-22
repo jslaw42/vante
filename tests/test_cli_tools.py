@@ -26,14 +26,15 @@ pytestmark = pytest.mark.usefixtures("clean_environment", "registry_specialists"
 
 @pytest.fixture(autouse=True)
 def environment(
-    containers: FakeContainerCli,
+    request: pytest.FixtureRequest,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A wide table, outside a project, and none of the pinned images pulled yet."""
     monkeypatch.setenv("COLUMNS", "200")
     monkeypatch.chdir(tmp_path)
-    containers.missing_images = {SUBFINDER, FORWARDER}
+    if "containers" in request.fixturenames:  # other tests must not reach a container CLI
+        request.getfixturevalue("containers").missing_images = {SUBFINDER, FORWARDER}
 
 
 def rows(output: str) -> dict[str, list[str]]:

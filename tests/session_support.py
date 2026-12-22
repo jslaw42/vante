@@ -127,7 +127,7 @@ def notices(out: str) -> list[str]:
 
 
 def dump(project: Path) -> list[tuple[object, ...]]:
-    """Every row of every table, to show a cancelled merge wrote nothing."""
+    """Every row of every table, to show that nothing was written."""
     conn = sqlite3.connect(project / DATABASE_NAME)
     try:
         tables = [

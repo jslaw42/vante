@@ -9,7 +9,8 @@ from vante.cli import app
 runner = CliRunner()
 
 KEY = "sk-gw-fake-key-for-tests-0123456789"
-ACCOUNT = "providers.gateway.api_key@https://gateway.example/v1"
+LABEL = "providers.gateway.api_key"
+ACCOUNT = f"{LABEL}@https://gateway.example/v1"
 GLOBAL = (
     '[providers.gateway]\nbase_url = "https://gateway.example/v1"\n'
     '[models]\nlead = "gateway:big-model"\n'
