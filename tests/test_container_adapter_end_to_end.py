@@ -1,6 +1,6 @@
-"""The M2 walking skeleton: a container adapter end to end, from `vante init` to the export.
+"""A container adapter end to end, from `vante init` to the export.
 
-The M2 counterpart of #26's walking skeleton (in `test_cli_export.py`): `init`, `inv new`,
+The counterpart of the dns run in `test_cli_export.py`: `init`, `inv new`,
 `tools pull subfinder`, `dev run subfinder e1`, `export --format json`, all through the CLI.
 pytest never runs Docker (ADR-0020), so the container CLI is a fake. Its run executes the real
 subfinder wrapper in-process on the stdin vante wrote, over subfinder's recorded output in
@@ -94,7 +94,7 @@ def artifact(sha256: str) -> bytes:
     return asyncio.run(read())
 
 
-def test_the_m2_walking_skeleton_from_init_through_a_container_adapter_to_export(
+def test_a_container_adapter_run_from_init_to_export(
     containers: FakeContainerCli,
 ) -> None:
     invoke("init")
@@ -150,7 +150,7 @@ TOR = (
 )
 
 
-def test_the_m2_walking_skeleton_under_a_proxy_profile_goes_through_the_egress_forwarder(
+def test_a_container_adapter_run_under_a_proxy_profile_goes_through_the_egress_forwarder(
     containers: FakeContainerCli, tmp_path: Path
 ) -> None:
     global_config = tmp_path / "xdg" / "vante" / "config.toml"

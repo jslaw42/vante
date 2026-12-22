@@ -1,4 +1,4 @@
-"""The native xposedornot adapter: the breaches an email address appears in (M6, Emails and IPs).
+"""The native xposedornot adapter: the breaches an email address appears in.
 
 XposedOrNot answers without a key, at most 2 requests a second, 25 an hour and 100 a day from
 one IP address. Runs keep to the first limit together. The other two are too long to wait out in

@@ -1,4 +1,4 @@
-"""`vante export` (`--format json` and `--format graphml`), and the walking skeleton."""
+"""`vante export` (`--format json` and `--format graphml`)."""
 
 import asyncio
 import hashlib
@@ -106,7 +106,7 @@ def artifact(project: Path, sha256: str) -> bytes:
     return asyncio.run(read())
 
 
-def _run_walking_skeleton(monkeypatch: pytest.MonkeyPatch) -> None:
+def _run_dns_on_a_seed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VANTE_DNS__RESOLVER", f"{RESOLVER}?key=s3cret")
     for args in (
         ["inv", "new", "acme", "--seed", "domain:example.com"],
@@ -117,10 +117,8 @@ def _run_walking_skeleton(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.usefixtures("dns_replay")
-def test_the_walking_skeleton_from_init_to_export(
-    project: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _run_walking_skeleton(monkeypatch)
+def test_a_dns_run_from_init_to_json_export(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _run_dns_on_a_seed(monkeypatch)
     result = runner.invoke(app, ["export", "--format", "json"])
 
     assert result.exit_code == 0, result.output
@@ -154,8 +152,8 @@ def test_the_walking_skeleton_from_init_to_export(
 
 
 @pytest.mark.usefixtures("dns_replay", "project")
-def test_the_walking_skeleton_from_init_to_graphml_export(monkeypatch: pytest.MonkeyPatch) -> None:
-    _run_walking_skeleton(monkeypatch)
+def test_a_dns_run_from_init_to_graphml_export(monkeypatch: pytest.MonkeyPatch) -> None:
+    _run_dns_on_a_seed(monkeypatch)
     result = runner.invoke(app, ["export", "--format", "graphml"])
 
     assert result.exit_code == 0, result.output

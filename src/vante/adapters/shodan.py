@@ -1,4 +1,4 @@
-"""The native shodan adapter: what Shodan last saw on an IP address (M6, Emails and IPs).
+"""The native shodan adapter: what Shodan last saw on an IP address.
 
 It reads InternetDB, Shodan's free lookup, which answers without a key, for IPv4 and IPv6, from
 data Shodan updates once a week. Shodan publishes no rate limit for it.

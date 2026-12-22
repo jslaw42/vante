@@ -1,4 +1,4 @@
-"""The lead agent proposes evidence-backed claims during an ordinary chat turn (M4, #141)."""
+"""The lead agent proposes evidence-backed claims during an ordinary chat turn."""
 
 import json
 from pathlib import Path

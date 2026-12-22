@@ -1,4 +1,4 @@
-"""Schema migrations (including from M1-era databases), investigation purpose and briefs."""
+"""Schema migrations (including from version 1 databases), investigation purpose and briefs."""
 
 import sqlite3
 from importlib import resources
@@ -19,8 +19,8 @@ from vante.store import (
 from vante.store._db import _statements
 
 
-def _build_m1_database(project_dir: Path) -> None:
-    """Create a vante.db at schema version 1 (M1 era) with representative data."""
+def _build_v1_database(project_dir: Path) -> None:
+    """Create a vante.db at schema version 1 with representative data."""
     sql = (
         resources.files("vante.store.migrations")
         .joinpath("0001_initial.sql")
@@ -78,8 +78,8 @@ def _build_m1_database(project_dir: Path) -> None:
 
 
 def _build_v2_database(project_dir: Path) -> None:
-    """Create a vante.db at schema version 2 (M2 era, with seeds) before leads existed."""
-    _build_m1_database(project_dir)
+    """Create a vante.db at schema version 2 (with seeds), before leads existed."""
+    _build_v1_database(project_dir)
     sql = (
         resources.files("vante.store.migrations")
         .joinpath("0002_seeds.sql")
@@ -143,10 +143,10 @@ async def test_get_investigation_and_set_brief_refuse_unknown_investigation(
                 await tx.set_brief("nope", "summary")
 
 
-async def test_migrating_an_m1_era_database_preserves_data_and_enables_new_features(
+async def test_migrating_a_version_1_database_preserves_data_and_enables_new_features(
     tmp_path: Path,
 ) -> None:
-    _build_m1_database(tmp_path)
+    _build_v1_database(tmp_path)
 
     async with await Store.open(tmp_path) as store:
         inv = await store.get_investigation("acme")
@@ -386,7 +386,7 @@ async def test_reopening_a_v5_database_keeps_claims_and_marks_their_origin_unkno
 
 
 async def test_existing_account_aliases_keep_citations_and_one_key(tmp_path: Path) -> None:
-    _build_m1_database(tmp_path)
+    _build_v1_database(tmp_path)
     with sqlite3.connect(tmp_path / "vante.db") as conn:
         conn.executemany(
             "INSERT INTO entities(id,type,value,normalized_key,attributes) "
@@ -405,7 +405,7 @@ async def test_existing_account_aliases_keep_citations_and_one_key(tmp_path: Pat
 
 
 async def test_adapter_runs_recorded_before_subjects_were_kept_have_none(tmp_path: Path) -> None:
-    _build_m1_database(tmp_path)
+    _build_v1_database(tmp_path)
     with sqlite3.connect(tmp_path / "vante.db") as conn:
         conn.execute(
             """

@@ -1,4 +1,4 @@
-"""The native gleif adapter: LEI records found by an Organization's name (M5, Corporate).
+"""The native gleif adapter: LEI records found by an Organization's name.
 
 GLEIF's API needs no key, its data is CC0, and it allows 60 requests a minute from a client.
 """

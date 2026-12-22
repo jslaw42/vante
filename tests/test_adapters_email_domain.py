@@ -1,4 +1,4 @@
-"""The native email-domain adapter: an address's domain, without the network (M5 spec, People)."""
+"""The native email-domain adapter: an address's domain, without the network."""
 
 import hashlib
 import json

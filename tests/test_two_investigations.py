@@ -1,8 +1,8 @@
-"""The M4 walking skeleton (#147): two investigations, offline review and a restart.
+"""Two investigations in one project: offline review, approvals, usage and a restart.
 
-Each test exercises one exit criterion of docs/m4.md through the session, the store and
-`new_investigation`, with scripted model replies and fake adapters. pytest-socket blocks the
-network, so a call that slips past a block fails loudly instead of leaving the machine.
+Each test goes through the session, the store and `new_investigation`, with scripted model
+replies and fake adapters. pytest-socket blocks the network, so a call that slips past a block
+fails loudly instead of leaving the machine.
 """
 
 import asyncio
@@ -174,7 +174,6 @@ async def two_investigations(tmp_path: Path) -> Path:
 async def test_claims_from_one_message_are_reviewed_elsewhere_and_survive_checkpoint_loss(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exit criterion 1."""
     project = await two_investigations(tmp_path)
     async with await Store.open(project) as store:
         leads_before = {inv: await store.list_leads(inv) for inv in ("acme", "beta")}
@@ -383,7 +382,6 @@ async def merged_people(project: Path, monkeypatch: pytest.MonkeyPatch) -> Peopl
 async def test_relations_wait_for_their_endpoints_and_a_merge_asks_twice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exit criterion 2."""
     project = await two_investigations(tmp_path)
 
     people = await merged_people(project, monkeypatch)
@@ -441,7 +439,6 @@ async def test_relations_wait_for_their_endpoints_and_a_merge_asks_twice(
 async def test_a_confirmed_entity_seeds_each_investigation_once_even_through_a_redirect(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exit criterion 3."""
     project = await two_investigations(tmp_path)
     people = await merged_people(project, monkeypatch)
     async with await Store.open(project) as store:
@@ -516,7 +513,6 @@ async def leads_by_subject(project: Path, investigation: str) -> dict[str, tuple
 async def test_auto_approval_follows_policy_and_scope_and_blocked_work_calls_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exit criterion 4."""
     project = await two_investigations(tmp_path)
     (project / INVESTIGATIONS_DIR / "beta" / "vante.toml").write_text("allow_active = true\n")
     chat = ScriptedChatModel(script=["Noted."] * 20)
@@ -625,7 +621,6 @@ async def test_auto_approval_follows_policy_and_scope_and_blocked_work_calls_not
 async def test_usage_adds_up_across_sessions_and_reads_offline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Exit criterion 5."""
     project = await two_investigations(tmp_path)
 
     # First session: a chat turn that also proposes a claim, then l1 runs with a specialist

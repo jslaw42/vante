@@ -1,4 +1,4 @@
-"""Claim origins and idempotent proposals (M4): retries, reuse and preserved decisions."""
+"""Claim origins and idempotent proposals: retries, reuse and preserved decisions."""
 
 import asyncio
 from collections.abc import AsyncIterator

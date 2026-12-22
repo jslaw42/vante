@@ -60,7 +60,7 @@ def search_refusal(config: Config) -> str | None:
     """Why web-search can't run under `config`, or `None` when it can.
 
     It needs a search instance, and one on the loopback is reachable only without a proxy:
-    through a proxy, `localhost` would mean the proxy's host (M5, "Web").
+    through a proxy, `localhost` would mean the proxy's host.
     """
     url = config.search.url
     if url is None:

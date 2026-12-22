@@ -1,4 +1,4 @@
-"""Search results reach page-reader through the blackboard (M5)."""
+"""Search results reach page-reader through the blackboard."""
 
 import hashlib
 import os
