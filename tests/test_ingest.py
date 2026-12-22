@@ -1,6 +1,8 @@
 """Ingest: one adapter run's contract records into the store, all or nothing (ADR-0016)."""
 
 import hashlib
+import json
+import xml.etree.ElementTree as ET
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -12,6 +14,7 @@ from test_adapters_dns import RESOLVER, replay_fixtures
 from vante.adapters.base import AdapterManifest, AdapterRunError, InputEntity, RunContext
 from vante.adapters.dns import DnsAdapter
 from vante.config import DnsSettings
+from vante.export import export_graphml, export_json
 from vante.ingest import AdapterRunMetadata, AdapterRunSummary, IngestError, ingest
 from vante.schema import (
     CONTRACT_VERSION,
@@ -61,6 +64,7 @@ MANIFEST = AdapterManifest(
             EntityType.EMAIL,
             EntityType.PERSON,
             EntityType.PLATFORM,
+            EntityType.BREACH,
             EntityType.ORGANIZATION,
         }
     ),
@@ -441,16 +445,15 @@ async def test_a_header_vante_cannot_read_or_that_names_another_adapter_is_refus
     assert message in str(error)
 
 
+@pytest.mark.parametrize("version", ["1.1", "1.2"])
 async def test_an_older_minor_contract_version_is_read(
-    store: Store, artifact_dir: Path, monkeypatch: pytest.MonkeyPatch
+    store: Store, artifact_dir: Path, version: str
 ) -> None:
-    monkeypatch.setattr("vante.ingest.CONTRACT_VERSION", "1.3")
-
-    summary = await ingest(store, metadata(), [header("1.1"), ACME], artifact_dir=artifact_dir)
+    summary = await ingest(store, metadata(), [header(version), ACME], artifact_dir=artifact_dir)
 
     [evidence] = await store.evidence_for(summary.new_entities[0])
     assert isinstance(evidence.record, AdapterRun)
-    assert evidence.record.contract_version == "1.1"
+    assert evidence.record.contract_version == version
 
 
 async def test_a_newer_minor_contract_version_is_read(
@@ -950,10 +953,6 @@ async def test_partial_run_keeps_distinct_subject_outcomes(
 async def test_platform_and_registry_exports(
     store: Store, artifact_dir: Path, tmp_path: Path
 ) -> None:
-    import json
-
-    from vante.export import export_graphml, export_json
-
     records: list[ContractRecord] = [
         header(),
         EntityRecord(ref="x", type=EntityType.PLATFORM, value="X.com"),
@@ -975,6 +974,58 @@ async def test_platform_and_registry_exports(
     assert graph["relations"][0]["type"] == "has_account_on"
     xml = await export_graphml(project)
     assert all(value in xml for value in ("platform", "has_account_on", "gb-coh:00000123"))
+
+
+async def test_two_reports_of_a_breach_are_one_entity_in_both_exports(
+    store: Store, artifact_dir: Path, tmp_path: Path
+) -> None:
+    def report(email: str, breach: str) -> list[ContractRecord]:
+        return [
+            header(),
+            EntityRecord(ref="email", type=EntityType.EMAIL, value=email),
+            EntityRecord(
+                ref="breach",
+                type=EntityType.BREACH,
+                value=breach,
+                attributes={"date": "2013-10-04", "domain": "adobe.com"},
+            ),
+            RelationRecord(type=RelationType.EXPOSED_IN, source=ref("email"), target=ref("breach")),
+        ]
+
+    first = await ingest(
+        store, metadata(), report("a@example.com", "Adobe"), artifact_dir=artifact_dir
+    )
+    second = await ingest(
+        store, metadata(), report("b@example.com", "adobe"), artifact_dir=artifact_dir
+    )
+
+    project = tmp_path / "project"
+    graph = json.loads(await export_json(project))
+    [breach] = [entity for entity in graph["entities"] if entity["type"] == "breach"]
+    assert breach["value"] == "Adobe"
+    assert breach["normalized_key"] == "adobe"
+    assert breach["attributes"] == {"date": "2013-10-04", "domain": "adobe.com"}
+    assert breach["evidence"] == [str(first.evidence), str(second.evidence)]
+    assert [(r["type"], r["target"]) for r in graph["relations"]] == [
+        ("exposed_in", breach["id"])
+    ] * 2
+
+    xml = ET.fromstring(await export_graphml(project))  # noqa: S314
+    ns = "{http://graphml.graphdrawing.org/xmlns}"
+    types = [d.text for d in xml.iter(f"{ns}data") if d.get("key") in ("n_type", "e_type")]
+    assert types == ["email", "breach", "email", "exposed_in", "exposed_in"]
+
+
+async def test_exposed_in_from_anything_but_an_email_is_refused(
+    store: Store, artifact_dir: Path
+) -> None:
+    breach = EntityRecord(ref="breach", type=EntityType.BREACH, value="Adobe")
+    exposed = RelationRecord(type=RelationType.EXPOSED_IN, source=ref("acme"), target=ref("breach"))
+
+    error = await refused(store, metadata(), [header(), ACME, breach, exposed], artifact_dir)
+
+    assert error.line == 4
+    assert "exposed_in" in str(error)
 
 
 async def test_registry_matches_are_scoped_by_type_and_claim_each_other_owner(
@@ -1011,6 +1062,7 @@ async def test_registry_matches_are_scoped_by_type_and_claim_each_other_owner(
     "record",
     [
         EntityRecord(ref="x", type=EntityType.PLATFORM, value="AbCdEfGh"),
+        EntityRecord(ref="x", type=EntityType.BREACH, value="AbCdEfGh"),
         EntityRecord(
             ref="org",
             type=EntityType.ORGANIZATION,

@@ -57,7 +57,7 @@ from vante.schema.entities import (
 from vante.schema.ids import IdKind, VanteId
 from vante.schema.relations import RelationType
 
-CONTRACT_VERSION = "1.2"
+CONTRACT_VERSION = "1.3"
 """The contract version this vante writes and reads, as `MAJOR.MINOR`."""
 
 

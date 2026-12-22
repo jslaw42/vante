@@ -93,6 +93,11 @@ class IngestError(Exception):
         self.message = message
 
 
+_REFUSED_WITH_A_SECRET = frozenset({EntityType.PLATFORM, EntityType.ACCOUNT, EntityType.BREACH})
+"""Hard types refused, not redacted, when the value holds a configured secret. A redacted
+breach name would still be a valid name, so unrelated breaches would merge on it."""
+
+
 @dataclass(frozen=True, kw_only=True)
 class RunnerArtifact:
     """An artifact vante itself captured from an adapter run, such as a container's stderr.
@@ -297,7 +302,7 @@ class _Batch:
             )
 
     def _define(self, line: int, entity: EntityRecord, *, claimed: bool) -> None:
-        if entity.type in (EntityType.PLATFORM, EntityType.ACCOUNT) or entity.identifiers:
+        if entity.type in _REFUSED_WITH_A_SECRET or entity.identifiers:
             # Case folding can hide an echoed secret from the store's redactor.
             values = (
                 (*entity.identifiers, *entity.normalized_identifiers)
