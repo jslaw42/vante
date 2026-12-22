@@ -247,7 +247,8 @@ class SessionCommand:
     """Runs the command. Returns `False` when the session should exit."""
     hint: str = ""
     """An example or restriction that help and usage errors add in parentheses."""
-    complete: CompletionSource | None = None
+    candidates: CompletionSource | None = None
+    """What completion offers for an argument, given those before it."""
     repeats: bool = False
     """Whether more words may follow than `arguments` names."""
     free_text: bool = False
@@ -282,7 +283,7 @@ class SessionCommand:
     ) -> Iterable[tuple[str, str]]:
         """What the argument after `before` may be."""
         full = not self.repeats and len(before) >= len(self.arguments.split())
-        return () if full or self.complete is None else self.complete(snapshot, before)
+        return () if full or self.candidates is None else self.candidates(snapshot, before)
 
     def _with_hint(self, text: str) -> str:
         return f"{text} ({self.hint})" if self.hint else text
@@ -1942,7 +1943,7 @@ SESSION_COMMANDS: tuple[SessionCommand, ...] = (
         "[state]",
         f"List leads (filter: {'|'.join(_LEAD_FILTERS)})",
         Session._cmd_leads,
-        complete=lambda _snapshot, _before: _LEAD_FILTERS.items(),
+        candidates=lambda _snapshot, _before: _LEAD_FILTERS.items(),
     ),
     SessionCommand(
         "/approve",
@@ -1950,7 +1951,7 @@ SESSION_COMMANDS: tuple[SessionCommand, ...] = (
         "Approve one or more leads or ranges",
         Session._cmd_approve,
         hint="e.g. /approve l1 l3-l7",
-        complete=lambda snapshot, _before: snapshot.lead_ids,
+        candidates=lambda snapshot, _before: snapshot.lead_ids,
         repeats=True,
     ),
     SessionCommand(
@@ -1959,7 +1960,7 @@ SESSION_COMMANDS: tuple[SessionCommand, ...] = (
         "Dismiss proposed or approved leads or ranges",
         Session._cmd_dismiss,
         hint="e.g. /dismiss l1 l3-l7",
-        complete=lambda snapshot, _before: snapshot.lead_ids,
+        candidates=lambda snapshot, _before: snapshot.lead_ids,
         repeats=True,
     ),
     SessionCommand(
@@ -1967,7 +1968,7 @@ SESSION_COMMANDS: tuple[SessionCommand, ...] = (
         f"[{'|'.join(_AUTO_POLICIES)}]",
         "Show or change the auto-approve policy for this session only",
         Session._cmd_auto,
-        complete=lambda _snapshot, _before: _AUTO_POLICIES.items(),
+        candidates=lambda _snapshot, _before: _AUTO_POLICIES.items(),
     ),
     SessionCommand(
         "/run",
@@ -1975,7 +1976,7 @@ SESSION_COMMANDS: tuple[SessionCommand, ...] = (
         "Create and approve a lead as analyst for one or more entities or ranges",
         Session._cmd_run,
         hint="e.g. /run infra-mapper e1 e3-e7",
-        complete=lambda snapshot, before: (
+        candidates=lambda snapshot, before: (
             snapshot.entity_ids if before else ((s, "specialist") for s in snapshot.specialists)
         ),
         repeats=True,
@@ -1985,28 +1986,28 @@ SESSION_COMMANDS: tuple[SessionCommand, ...] = (
         "[<lead-id>]",
         "List jobs or show progress and evidence for one lead",
         Session._cmd_jobs,
-        complete=lambda snapshot, _before: snapshot.lead_ids,
+        candidates=lambda snapshot, _before: snapshot.lead_ids,
     ),
     SessionCommand(
         "/cancel",
         "<lead-id>",
         "Cancel a running job and return its lead to approved",
         Session._cmd_cancel,
-        complete=lambda snapshot, _before: ((lid, "active") for lid in snapshot.active_lead_ids),
+        candidates=lambda snapshot, _before: ((lid, "active") for lid in snapshot.active_lead_ids),
     ),
     SessionCommand(
         "/entity",
         "<entity-id>",
         "Show an entity's details, relations and evidence",
         Session._cmd_entity,
-        complete=lambda snapshot, _before: snapshot.entity_ids,
+        candidates=lambda snapshot, _before: snapshot.entity_ids,
     ),
     SessionCommand(
         "/seed",
         "<type:value|entity-id>",
         "Add a seed to this investigation, typed or by a confirmed entity's ID",
         Session._cmd_seed,
-        complete=lambda snapshot, before: () if before else snapshot.entity_ids,
+        candidates=lambda snapshot, before: () if before else snapshot.entity_ids,
         repeats=True,
     ),
     SessionCommand(
@@ -2014,7 +2015,7 @@ SESSION_COMMANDS: tuple[SessionCommand, ...] = (
         f"[{'|'.join(_CLAIM_FILTERS)}|<claim-id>|<lead-id>]",
         "List proposed claims, filter by decision or lead, or inspect a claim",
         Session._cmd_claims,
-        complete=lambda snapshot, _before: (
+        candidates=lambda snapshot, _before: (
             *_CLAIM_FILTERS.items(),
             *snapshot.lead_ids,
             *snapshot.claim_ids,
@@ -2023,17 +2024,17 @@ SESSION_COMMANDS: tuple[SessionCommand, ...] = (
     SessionCommand(
         "/confirm",
         "<claim-id>",
-        "Confirm a proposed claim (same_as previews the merge first); it starts no work",
+        "Confirm a proposed claim and start no work; same_as previews the merge first",
         Session._cmd_confirm,
         hint="one claim at a time",
-        complete=lambda snapshot, _before: _proposed_claim_ids(snapshot),
+        candidates=lambda snapshot, _before: _proposed_claim_ids(snapshot),
     ),
     SessionCommand(
         "/reject",
         "<ids> [reason]",
         "Reject IDs or ranges (c1 c3-c7). Use -- before a reason starting with an ID",
         Session._cmd_reject,
-        complete=lambda snapshot, before: (
+        candidates=lambda snapshot, before: (
             _proposed_claim_ids(snapshot) if all(map(is_id_argument, before)) else ()
         ),
         repeats=True,
@@ -2044,7 +2045,7 @@ SESSION_COMMANDS: tuple[SessionCommand, ...] = (
         f"[{'|'.join(_USAGE_VIEWS)}|<lead-id>]",
         "Show LLM calls and tokens by role, by endpoint and model or for one lead, or adapter runs",
         Session._cmd_usage,
-        complete=lambda snapshot, _before: (*_USAGE_VIEWS.items(), *snapshot.lead_ids),
+        candidates=lambda snapshot, _before: (*_USAGE_VIEWS.items(), *snapshot.lead_ids),
     ),
     SessionCommand(
         "/status",

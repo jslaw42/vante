@@ -70,13 +70,13 @@ The analyst chats with the lead agent in plain text and uses slash commands:
 
 | Command | Purpose |
 |---|---|
-| `/leads`, `/approve <ids>`, `/dismiss <ids>`, `/auto <policy>` | Work the lead backlog and set the auto-approve policy |
+| `/leads [state]`, `/approve <ids>`, `/dismiss <ids>`, `/auto [off\|passive\|on]` | Work the lead backlog and set the auto-approve policy |
 | `/run <specialist> <ids>` | Manual dispatch that skips the lead agent: an approved lead proposed by the analyst |
-| `/jobs`, `/cancel <id>` | Show a snapshot of jobs or cancel a job |
+| `/jobs`, `/cancel <lead-id>` | Show a snapshot of jobs or cancel a job |
 | `/jobs <lead-id>` | Print steps so far, adapter runs with exit status and egress, evidence count and any failure in the transcript |
-| `/entity <id>`, `/graph [query]` | Inspect the knowledge base |
-| `/claims [all\|confirmed\|rejected\|<id>\|<lead-id>]`, `/confirm <id>`, `/reject <ids> [reason]` | Review project claims |
-| `/seed <type:value>`, `/seed <entity-id>` | Add a seed |
+| `/entity <entity-id>`, `/graph [query]` | Inspect the knowledge base |
+| `/claims [all\|confirmed\|rejected\|<claim-id>\|<lead-id>]`, `/confirm <claim-id>`, `/reject <ids> [reason]` | Review project claims |
+| `/seed <type:value\|entity-id>` | Add a seed |
 | `/usage [models\|adapters\|<lead-id>]`, `/status` | Investigation usage, proposed claims and role endpoints |
 | `/find [text]` | Search the transcript, like Ctrl-F |
 | `/report` | Write a report |

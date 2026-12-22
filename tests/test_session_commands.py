@@ -1,6 +1,5 @@
 """Every session command's help, usage error, completion and dispatch agree (issue #283)."""
 
-import re
 from pathlib import Path
 
 import pytest
@@ -27,7 +26,32 @@ SNAPSHOT = CompletionSnapshot(
     active_lead_ids=("l1",),
     specialists=("infra-mapper",),
 )
-ID_PLACEHOLDERS = {"<lead-id>": "l1", "<claim-id>": "c1", "<entity-id>": "e1"}
+FIRST_ARGUMENTS = {
+    "/leads": ["proposed", "approved", "running", "done", "failed", "dismissed", "open", "all"],
+    "/approve": ["l1"],
+    "/dismiss": ["l1"],
+    "/auto": ["off", "passive", "on"],
+    "/run": ["infra-mapper"],
+    "/jobs": ["l1"],
+    "/cancel": ["l1"],
+    "/entity": ["e1"],
+    "/seed": ["e1"],
+    "/claims": ["all", "confirmed", "rejected", "l1", "c1"],
+    "/confirm": ["c1"],
+    "/reject": ["c1"],
+    "/usage": ["models", "adapters", "l1"],
+    "/status": [],
+    "/find": [],
+    "/help": [],
+    "/quit": [],
+}
+"""What completion offers after each command and a space, given `SNAPSHOT`."""
+HINTS = {
+    "/approve": " (e.g. /approve l1 l3-l7)",
+    "/dismiss": " (e.g. /dismiss l1 l3-l7)",
+    "/run": " (e.g. /run infra-mapper e1 e3-e7)",
+    "/confirm": " (one claim at a time)",
+}
 
 
 def complete(line: str) -> list[Completion]:
@@ -72,26 +96,18 @@ async def test_a_wrong_argument_count_shows_the_usage_from_help(tmp_path: Path) 
     out = await review(project, "".join(f"{line} \n" for line in lines))
 
     shown = [line.strip() for line in out.splitlines() if line.strip().startswith("Usage: ")]
-    assert len(shown) == len(lines)
-    for line, usage in zip(shown, lines.values(), strict=True):
-        assert re.fullmatch(re.escape(f"Usage: {usage}") + r"( \(.+\))?", line)
+    assert shown == [f"Usage: {u}{HINTS.get(u.split()[0], '')}" for u in lines.values()]
 
 
 @pytest.mark.parametrize("command", SESSION_COMMANDS, ids=lambda command: command.name)
-def test_completion_offers_what_the_usage_names(command: SessionCommand) -> None:
-    offered = [c.text for c in complete(f"{command.name} ")]
-    first = command.usage.partition(" ")[2].partition(" ")[0].strip("[]")
-    alternatives = re.findall(r"<[^>]+>|[^|]+", first)
+def test_completion_offers_each_command_its_arguments(command: SessionCommand) -> None:
+    assert [c.text for c in complete(f"{command.name} ")] == FIRST_ARGUMENTS[command.name]
 
-    if "|" in first:
-        named = [ID_PLACEHOLDERS.get(a, a) for a in alternatives if a != "<type:value|entity-id>"]
-        assert sorted(offered) == sorted(named or ["e1"])
-    elif first in ID_PLACEHOLDERS:
-        assert offered == [ID_PLACEHOLDERS[first]]
-    elif first in ("", "text"):
-        assert offered == []
-    else:
-        assert offered
+
+@pytest.mark.parametrize("command", SESSION_COMMANDS, ids=lambda command: command.name)
+def test_a_command_that_names_ids_takes_several(command: SessionCommand) -> None:
+    several = 20
+    assert command.accepts(several) or "<ids>" not in command.usage
 
 
 async def test_a_command_needs_only_its_definition(
@@ -106,7 +122,7 @@ async def test_a_command_needs_only_its_definition(
         "<name>",
         "Greet someone",
         greet,
-        complete=lambda _snapshot, _before: [("Jane", "a person")],
+        candidates=lambda _snapshot, _before: [("Jane", "a person")],
     )
     monkeypatch.setattr(session, "SESSION_COMMANDS", (*SESSION_COMMANDS, command))
     project = await setup_project(tmp_path)
