@@ -51,7 +51,7 @@ def test_builtin_infra_mapper_loads_with_expected_metadata_and_prompt() -> None:
     assert mapper.name == "infra-mapper"
     assert mapper.description
     assert mapper.accepts == frozenset({EntityType.DOMAIN, EntityType.IP})
-    assert mapper.adapters == ("dns", "subfinder", "crtsh", "rdap")
+    assert mapper.adapters == ("dns", "subfinder", "crtsh", "rdap", "shodan")
     assert mapper.model is None
     assert mapper.max_steps == DEFAULT_MAX_STEPS == 20
     prompt_lower = mapper.prompt.lower()
@@ -165,7 +165,7 @@ def test_unknown_entity_type_is_refused_naming_the_file_and_key(tmp_path: Path) 
     assert "'host'" in message
 
 
-@pytest.mark.parametrize("adapter", ["shodan", "egress-forwarder"])
+@pytest.mark.parametrize("adapter", ["censys", "egress-forwarder"])
 def test_unknown_adapter_is_refused_naming_the_file_and_key(tmp_path: Path, adapter: str) -> None:
     content = GOOD_SPECIALIST.replace(
         'adapters = ["dns", "subfinder"]', f'adapters = ["dns", "{adapter}"]'
@@ -304,7 +304,7 @@ def test_load_specialists_refuses_filename_that_disagrees_with_name(tmp_path: Pa
 
 def test_unknown_adapter_and_uncovered_accepts_type_are_reported_together(tmp_path: Path) -> None:
     content = GOOD_SPECIALIST.replace('accepts = ["domain"]', 'accepts = ["domain", "ip"]').replace(
-        'adapters = ["dns", "subfinder"]', 'adapters = ["dns", "shodan"]'
+        'adapters = ["dns", "subfinder"]', 'adapters = ["dns", "censys"]'
     )
     path = write_specialist(tmp_path, "infra-mapper.md", content)
 
@@ -313,7 +313,7 @@ def test_unknown_adapter_and_uncovered_accepts_type_are_reported_together(tmp_pa
 
     lines = str(caught.value).splitlines()
     assert lines[0] == f"{path}:"
-    assert lines[1].startswith("  - adapters[1]: unknown adapter 'shodan'; known adapters: ")
+    assert lines[1].startswith("  - adapters[1]: unknown adapter 'censys'; known adapters: ")
     assert lines[2:] == [
         "  - accepts[1]: entity type 'ip' is not accepted by any allowlisted adapter (dns)"
     ]
@@ -325,7 +325,7 @@ def test_front_matter_registry_and_prompt_errors_are_reported_together(tmp_path:
 name = "infra-mapper"
 description = "Maps domains"
 accepts = ["domain"]
-adapters = ["dns", "shodan"]
+adapters = ["dns", "censys"]
 max_steps = 0
 priority = 1
 +++
@@ -340,7 +340,7 @@ priority = 1
     assert message.startswith(f"{path}:\n")
     assert "  - max_steps: " in message
     assert "  - priority: unknown key" in message
-    assert "  - adapters[1]: unknown adapter 'shodan'" in message
+    assert "  - adapters[1]: unknown adapter 'censys'" in message
     assert "  - prompt: must not be empty" in message
 
 

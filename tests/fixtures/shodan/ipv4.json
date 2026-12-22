@@ -1,0 +1,23 @@
+{
+    "cpes": [
+        "cpe:/a:cloudflare:cloudflare"
+    ],
+    "hostnames": [
+        "wifipw.smit.ee",
+        "one.one.one.one",
+        "wlc100.cabq.gov"
+    ],
+    "ip": "1.1.1.1",
+    "ports": [
+        53,
+        80,
+        443,
+        2082,
+        2087,
+        8080
+    ],
+    "tags": [
+        "pqc"
+    ],
+    "vulns": []
+}

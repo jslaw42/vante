@@ -277,6 +277,8 @@ def sources(request: httpx.Request) -> httpx.Response:
         case "rdap.arin.net":
             assert url.path == f"/registry/ip/{ACME_IP}", url
             return httpx.Response(200, content=(RDAP_FIXTURES / "ip-arin.json").read_bytes())
+        case "internetdb.shodan.io":
+            return httpx.Response(404, json={"detail": "No information available"})
         case "search.example":
             return httpx.Response(200, json={"results": search_results(url.params["q"])})
         case "api.gleif.org":
@@ -925,7 +927,7 @@ class Removal:
 
 ALL_ADAPTERS = {
     "email-recon": "user-scanner, email-domain, web-search, xposedornot, gravatar",
-    "infra-mapper": "dns, subfinder, crtsh, rdap",
+    "infra-mapper": "dns, subfinder, crtsh, rdap, shodan",
     "org-profiler": "gleif, companies-house, web-search",
     "page-reader": "archive-page, fetch-page",
     "username-hunter": "maigret, web-search",
@@ -965,7 +967,7 @@ REMOVALS = [
         without_runtime,
         {
             "email-recon": "email-domain, web-search, xposedornot, gravatar",
-            "infra-mapper": "dns, crtsh, rdap",
+            "infra-mapper": "dns, crtsh, rdap, shodan",
             "org-profiler": "gleif, companies-house, web-search",
             "username-hunter": "web-search",
         },
@@ -1025,11 +1027,13 @@ SEEDS = {
     EntityType.USERNAME: "username:jane",
     EntityType.URL: f"url:{NEWS}",
     EntityType.ORGANIZATION: "organization:Acme Corp",
+    EntityType.IP: f"ip:{ACME_IP}",
 }
 REACHED = {
     "dns": {"doh.example"},
     "crtsh": {"crt.sh"},
     "rdap": {"data.iana.org", "rdap.verisign.com"},
+    "shodan": {"internetdb.shodan.io"},
     "web-search": {"search.example"},
     "gleif": {"api.gleif.org"},
     "gravatar": {"api.gravatar.com"},

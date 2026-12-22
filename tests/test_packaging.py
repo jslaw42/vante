@@ -85,6 +85,7 @@ def test_the_installed_wheel_lists_its_container_adapters(wheel: Path, tmp_path:
         "('gravatar', 'native', True), ('holehe', 'container', False), "
         "('maigret', 'container', True), "
         "('rdap', 'native', True), "
+        "('shodan', 'native', True), "
         "('subfinder', 'container', True), "
         "('user-scanner', 'container', False), ('web-search', 'native', True), "
         "('xposedornot', 'native', True)]\n"
@@ -154,7 +155,10 @@ def test_the_installed_wheel_loads_its_builtin_specialists(wheel: Path, tmp_path
         "('email-recon', ['email'], "
         "('user-scanner', 'email-domain', 'web-search', 'xposedornot', 'gravatar'))" in loaded
     )
-    assert "('infra-mapper', ['domain', 'ip'], ('dns', 'subfinder', 'crtsh', 'rdap'))" in loaded
+    assert (
+        "('infra-mapper', ['domain', 'ip'], ('dns', 'subfinder', 'crtsh', 'rdap', 'shodan'))"
+        in loaded
+    )
     assert "('page-reader', ['url'], ('archive-page', 'fetch-page'))" in loaded
     assert (
         "('org-profiler', ['organization'], ('gleif', 'companies-house', 'web-search'))" in loaded

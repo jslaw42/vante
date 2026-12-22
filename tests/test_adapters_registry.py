@@ -62,6 +62,7 @@ def test_the_registry_lists_native_and_container_adapters_each_with_its_kind() -
         ("holehe", AdapterKind.CONTAINER),
         ("maigret", AdapterKind.CONTAINER),
         ("rdap", AdapterKind.NATIVE),
+        ("shodan", AdapterKind.NATIVE),
         ("subfinder", AdapterKind.CONTAINER),
         ("web-search", AdapterKind.NATIVE),
         ("xposedornot", AdapterKind.NATIVE),
@@ -300,11 +301,12 @@ def test_a_manifest_names_its_snapshot_attributes_and_the_registry_their_owner(
     manifest = registry.get("subfinder").manifest
     assert manifest is not None
     assert manifest.snapshot_attributes == {"ports"}
-    assert registry.snapshot_owners(other_than="dns") == {
-        (EntityType.DOMAIN, "ports"): "subfinder",
-        (EntityType.IP, "ports"): "subfinder",
+    owners = registry.snapshot_owners(other_than="dns")
+    assert {key for key, owner in owners.items() if owner == "subfinder"} == {
+        (EntityType.DOMAIN, "ports"),
+        (EntityType.IP, "ports"),
     }
-    assert registry.snapshot_owners(other_than="subfinder") == {}
+    assert "subfinder" not in registry.snapshot_owners(other_than="subfinder").values()
 
 
 def test_two_adapters_cant_name_the_same_snapshot_attribute_on_one_entity_type(
