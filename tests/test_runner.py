@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 from fake_proxy import FakeProxy, Tunnel
 from fake_registry import KNOWN_ADAPTERS
@@ -44,8 +44,8 @@ async def project(tmp_path: Path) -> Path:
     return directory
 
 
-def replay() -> httpx.MockTransport:
-    return httpx.MockTransport(replay_fixtures)
+def replay() -> httpx2.MockTransport:
+    return httpx2.MockTransport(replay_fixtures)
 
 
 async def snapshot(project: Path) -> Snapshot:
@@ -101,11 +101,11 @@ async def test_a_dns_run_stores_what_it_found_on_adapter_run_evidence(project: P
 async def test_requests_name_only_vante_and_its_version(project: Path) -> None:
     user_agents: set[str] = set()
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         user_agents.add(request.headers["user-agent"])
         return replay_fixtures(request)
 
-    result = await run_adapter(project, "dns", E1, "acme", transport=httpx.MockTransport(handler))
+    result = await run_adapter(project, "dns", E1, "acme", transport=httpx2.MockTransport(handler))
 
     assert result.summary.new_entities
     assert user_agents == {f"vante/{vante.__version__}"}
@@ -166,22 +166,22 @@ async def test_an_entity_of_a_type_the_adapter_does_not_accept_is_refused(tmp_pa
 
 
 async def test_an_unknown_investigation_is_refused_before_any_request(project: Path) -> None:
-    def no_requests(request: httpx.Request) -> httpx.Response:
+    def no_requests(request: httpx2.Request) -> httpx2.Response:
         raise AssertionError(f"unexpected request to {request.url}")
 
     before = await snapshot(project)
     with pytest.raises(RunnerError, match=r"^no investigation named 'other'$"):
-        await run_adapter(project, "dns", E1, "other", transport=httpx.MockTransport(no_requests))
+        await run_adapter(project, "dns", E1, "other", transport=httpx2.MockTransport(no_requests))
     assert await snapshot(project) == before
 
 
 async def test_a_failed_adapter_run_stores_nothing(project: Path) -> None:
-    def unavailable(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(503)
+    def unavailable(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(503)
 
     before = await snapshot(project)
     with pytest.raises(AdapterRunError, match="503"):
-        await run_adapter(project, "dns", E1, "acme", transport=httpx.MockTransport(unavailable))
+        await run_adapter(project, "dns", E1, "acme", transport=httpx2.MockTransport(unavailable))
     assert await snapshot(project) == before
 
 
@@ -626,7 +626,7 @@ async def test_web_search_follows_its_egress_and_keeps_the_instance_out_of_the_e
     )
     (project / "vante.toml").write_text('[egress.adapters]\nweb-search = "tor"\n')
     fixture = Path(__file__).parent / "fixtures/web-search/results.json"
-    proxy = FakeProxy(lambda _: httpx.Response(200, content=fixture.read_bytes()))
+    proxy = FakeProxy(lambda _: httpx2.Response(200, content=fixture.read_bytes()))
 
     result = await run_adapter(project, "web-search", E1, "jane", network=proxy)
 

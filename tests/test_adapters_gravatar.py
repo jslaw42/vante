@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 from vante.adapters.base import InputEntity, RunContext
@@ -38,7 +38,7 @@ ADA = "ada@widgets.example"
 ADA_HASH = "d90823a4ccb6ef5064a6af96e354dc199855804f67534e56bc49d0eeb1a56be4"
 """`printf ada@widgets.example | shasum -a 256`"""
 
-type Handler = Callable[[httpx.Request], httpx.Response]
+type Handler = Callable[[httpx2.Request], httpx2.Response]
 
 
 def fixture(name: str) -> bytes:
@@ -60,17 +60,17 @@ def account(service: str, url: str, *, hidden: object = False) -> dict[str, Any]
     }
 
 
-def gravatar(request: httpx.Request) -> httpx.Response:
+def gravatar(request: httpx2.Request) -> httpx2.Response:
     """Ada's profile for the hash of her address, and no profile for any other."""
     assert request.method == "GET"
     assert request.url.host == "api.gravatar.com"
     if request.url.path == f"/v3/profiles/{ADA_HASH}":
-        return httpx.Response(200, content=fixture("profile"))
-    return httpx.Response(404, content=fixture("not-found"))
+        return httpx2.Response(200, content=fixture("profile"))
+    return httpx2.Response(404, content=fixture("not-found"))
 
 
 def answering(body: object) -> Handler:
-    return lambda _request: httpx.Response(200, json=body)
+    return lambda _request: httpx2.Response(200, json=body)
 
 
 async def replay(tmp_path: Path, handler: Handler, *emails: str) -> list[ContractRecord]:
@@ -79,7 +79,7 @@ async def replay(tmp_path: Path, handler: Handler, *emails: str) -> list[Contrac
         InputEntity(id=VanteId.parse(f"e{n}"), type=EntityType.EMAIL, value=email)
         for n, email in enumerate(emails or (ADA,), start=1)
     ]
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
         context = RunContext(inputs=inputs, artifact_dir=tmp_path, http=client, settings=None)
         return [record async for record in GravatarAdapter().run(context)]
 
@@ -113,7 +113,7 @@ async def test_a_profile_gives_accounts_as_facts_and_the_name_and_employer_as_cl
     email = VanteId.parse("e1")
 
     result = await run_adapter(
-        project, "gravatar", email, "case", transport=httpx.MockTransport(gravatar)
+        project, "gravatar", email, "case", transport=httpx2.MockTransport(gravatar)
     )
 
     async with await Store.open(project) as store:
@@ -181,13 +181,13 @@ async def test_hiding_the_whole_section_hides_every_account(tmp_path: Path) -> N
 async def test_a_persistent_rate_limit_is_reported_and_stops_the_run_asking(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:
-    sent: list[httpx.Request] = []
+    sent: list[httpx2.Request] = []
 
-    def limited(request: httpx.Request) -> httpx.Response:
+    def limited(request: httpx2.Request) -> httpx2.Response:
         if request.url.path.endswith(ADA_HASH):
             return gravatar(request)
         sent.append(request)
-        return httpx.Response(429, content=fixture("rate-limited"))
+        return httpx2.Response(429, content=fixture("rate-limited"))
 
     records = await replay(tmp_path, limited, ADA, "b@widgets.example", "c@widgets.example")
 
@@ -199,16 +199,16 @@ async def test_a_persistent_rate_limit_is_reported_and_stops_the_run_asking(
 @pytest.mark.parametrize(
     "answer",
     [
-        httpx.Response(403, json={"error": "Forbidden"}),
-        httpx.Response(200, content=b"<html>"),
-        httpx.Response(200, json=["not", "a", "profile"]),
+        httpx2.Response(403, json={"error": "Forbidden"}),
+        httpx2.Response(200, content=b"<html>"),
+        httpx2.Response(200, json=["not", "a", "profile"]),
     ],
     ids=["refused", "not JSON", "not a profile"],
 )
 async def test_an_unusable_answer_fails_only_its_subject(
-    tmp_path: Path, answer: httpx.Response
+    tmp_path: Path, answer: httpx2.Response
 ) -> None:
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         return gravatar(request) if request.url.path.endswith(ADA_HASH) else answer
 
     records = await replay(tmp_path, handle, "b@widgets.example", ADA)
@@ -282,7 +282,7 @@ async def test_a_second_account_verified_later_joins_the_first_on_a_rerun(tmp_pa
             "gravatar",
             VanteId.parse("e1"),
             "case",
-            transport=httpx.MockTransport(handler),
+            transport=httpx2.MockTransport(handler),
         )
 
     async with await Store.open(project) as store:

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 
 from vante.adapters import rdap
@@ -28,12 +28,12 @@ from vante.schema import (
 from vante.store import AnalystInput, Store
 
 
-def response(name: str) -> httpx.Response:
+def response(name: str) -> httpx2.Response:
     body = (Path(__file__).parent / "fixtures" / "rdap" / f"{name}.json").read_bytes()
-    return httpx.Response(200, content=body, headers={"ETag": '"v1"'})
+    return httpx2.Response(200, content=body, headers={"ETag": '"v1"'})
 
 
-def recorded(request: httpx.Request) -> httpx.Response:
+def recorded(request: httpx2.Request) -> httpx2.Response:
     if request.url.host == "data.iana.org":
         return response("bootstrap-" + Path(request.url.path).stem)
     return response(
@@ -56,7 +56,7 @@ def cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 async def replay(
     directory: Path,
     *values: str | InputEntity,
-    handler: Callable[[httpx.Request], httpx.Response] = recorded,
+    handler: Callable[[httpx2.Request], httpx2.Response] = recorded,
 ) -> list[ContractRecord]:
     native = NATIVE_ADAPTERS["rdap"]
     inputs = []
@@ -70,7 +70,7 @@ async def replay(
         except ValueError:
             kind = EntityType.DOMAIN
         inputs.append(InputEntity(id=VanteId.parse(f"e{i}"), type=kind, value=value))
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http:
         context = RunContext(
             inputs=inputs, artifact_dir=directory, http=http, settings=native.settings(Config())
         )
@@ -142,11 +142,11 @@ async def test_allocations(tmp_path: Path) -> None:
 async def test_revalidate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     requests = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         if request.url.host == "data.iana.org":
             requests.append(request.headers.get("If-None-Match"))
             if len(requests) > 1:
-                return httpx.Response(304)
+                return httpx2.Response(304)
         return recorded(request)
 
     now = datetime.now(UTC)
@@ -160,18 +160,18 @@ async def test_revalidate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
 
 
 async def test_partial_failures(tmp_path: Path, backoff_waits: list[float]) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         match request.url.path.split("/")[-1]:
             case "busy.org":
-                return httpx.Response(429, headers={"Retry-After": "2"})
+                return httpx2.Response(429, headers={"Retry-After": "2"})
             case "broken.io":
-                return httpx.Response(200, content=b"invalid")
+                return httpx2.Response(200, content=b"invalid")
             case "redirect.io":
-                return httpx.Response(
+                return httpx2.Response(
                     302, headers={"Location": "https://rdap.org/domain/redirect.io"}
                 )
             case "absent.io":
-                return httpx.Response(404)
+                return httpx2.Response(404)
             case _:
                 return recorded(request)
 
@@ -196,7 +196,7 @@ async def test_partial_failures(tmp_path: Path, backoff_waits: list[float]) -> N
 
 
 async def test_unrelated_records_never_become_facts(tmp_path: Path) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         if request.url.host == "data.iana.org":
             return recorded(request)
         return response("domain-published" if "/domain/" in request.url.path else "ip-arin")
@@ -255,7 +255,7 @@ async def test_ingest_merges_registration_and_reuses_the_holder(tmp_path: Path) 
 
 
 async def test_redaction_paths_and_repeated_events(tmp_path: Path) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         if request.url.host == "data.iana.org":
             return recorded(request)
         body = response("domain-redacted").json()
@@ -263,7 +263,7 @@ async def test_redaction_paths_and_repeated_events(tmp_path: Path) -> None:
         body["events"].extend(
             {"eventAction": "transfer", "eventDate": date} for date in ["2020-01-01", "2021-01-01"]
         )
-        return httpx.Response(200, json=body)
+        return httpx2.Response(200, json=body)
 
     records = await replay(tmp_path, "example.org", handler=handler)
     domain, *others = [r for r in records if isinstance(r, EntityRecord)]
@@ -274,12 +274,12 @@ async def test_redaction_paths_and_repeated_events(tmp_path: Path) -> None:
 
 
 async def test_inconsistent_cidrs_do_not_create_ownership(tmp_path: Path) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         if request.url.host == "data.iana.org":
             return recorded(request)
         body = response("ip-arin").json()
         body["cidr0_cidrs"].append({"v4prefix": "23.0.0.0", "length": 8})
-        return httpx.Response(200, json=body)
+        return httpx2.Response(200, json=body)
 
     records = await replay(tmp_path, "104.16.1.1", handler=handler)
     assert [r.status for r in records if isinstance(r, SubjectOutcomeRecord)] == ["failed"]

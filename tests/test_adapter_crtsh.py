@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
@@ -43,14 +43,14 @@ SEARCH = (FIXTURES / "search.json").read_bytes()
 PEM = (FIXTURES / "22.pem").read_bytes()
 FINGERPRINT = "75845c61ea24bda51b50a5d17cdefa3993e5baddd952e9456ff437b0e180f361"
 
-type Handler = Callable[[httpx.Request], httpx.Response]
+type Handler = Callable[[httpx2.Request], httpx2.Response]
 
 
-def recorded(request: httpx.Request) -> httpx.Response:
+def recorded(request: httpx2.Request) -> httpx2.Response:
     """crt.sh answering every search with `search.json` and every download with `22.pem`."""
     if "d" in request.url.params:
-        return httpx.Response(200, content=PEM)
-    return httpx.Response(200, content=SEARCH)
+        return httpx2.Response(200, content=PEM)
+    return httpx2.Response(200, content=SEARCH)
 
 
 async def replay(
@@ -69,7 +69,7 @@ async def replay(
         else InputEntity(id=VanteId.parse(f"e{i}"), type=EntityType.DOMAIN, value=domain)
         for i, domain in enumerate(domains, 1)
     ]
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http:
         context = RunContext(
             inputs=inputs, artifact_dir=directory, http=http, settings=native.settings(config)
         )
@@ -95,10 +95,10 @@ def e(number: int) -> IdEndpoint:
 async def test_it_searches_the_domain_and_its_subdomains_deduplicated(tmp_path: Path) -> None:
     searches: list[dict[str, str]] = []
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx2.Request) -> httpx2.Response:
         assert (request.url.scheme, request.url.host, request.url.path) == ("https", "crt.sh", "/")
         searches.append(dict(request.url.params))
-        return httpx.Response(200, content=SEARCH)
+        return httpx2.Response(200, content=SEARCH)
 
     await replay(tmp_path, answer, "Example.org", limit=0)
 
@@ -136,7 +136,7 @@ async def test_an_input_found_under_another_is_linked_by_id_and_shares_downloads
 ) -> None:
     downloads: list[str] = []
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx2.Request) -> httpx2.Response:
         if "d" in request.url.params:
             downloads.append(request.url.params["d"])
         return recorded(request)
@@ -157,7 +157,7 @@ async def test_the_newest_certificate_is_keyed_by_its_der_hash_and_covers_its_na
 ) -> None:
     downloads: list[str] = []
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx2.Request) -> httpx2.Response:
         if "d" in request.url.params:
             downloads.append(request.url.params["d"])
         return recorded(request)
@@ -189,12 +189,12 @@ async def test_the_newest_certificates_up_to_the_default_cap_are_downloaded_once
     der = ssl.PEM_cert_to_DER_cert(PEM.decode())
     downloads: list[int] = []
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx2.Request) -> httpx2.Response:
         if "d" in request.url.params:
             downloads.append(int(request.url.params["d"]))
-            return httpx.Response(200, content=der)
+            return httpx2.Response(200, content=der)
         # Both searches list the same 21 certificates.
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json=[
                 {"id": i, "name_value": "*.example.org", "not_before": f"2025-01-{i:02}T00:00:00"}
@@ -223,13 +223,13 @@ async def test_slow_failing_and_rate_limited_answers_are_retried_then_reported_p
     replies = iter([404, 502, 0, 200, 403, 200, 429, 429, 429, 429])
     sent: list[str] = []
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx2.Request) -> httpx2.Response:
         sent.append(request.url.params.get("q") or request.url.params["d"])
         code = next(replies)
         if not code:
-            raise httpx.ReadTimeout("slow response", request=request)
+            raise httpx2.ReadTimeout("slow response", request=request)
         if code != 200:
-            return httpx.Response(code)
+            return httpx2.Response(code)
         return recorded(request)
 
     records = await replay(tmp_path, answer, "example.org", "next.test", "last.test", limit=1)
@@ -250,10 +250,10 @@ async def test_a_rate_limit_during_downloads_stops_the_rest_of_them(
 ) -> None:
     downloads: list[str] = []
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx2.Request) -> httpx2.Response:
         if "d" in request.url.params:
             downloads.append(request.url.params["d"])
-            return httpx.Response(429, headers={"retry-after": "120"})
+            return httpx2.Response(429, headers={"retry-after": "120"})
         return recorded(request)
 
     records = await replay(tmp_path, answer, "example.org", "other.test")
@@ -274,11 +274,11 @@ async def test_timestamps_with_and_without_offset_sort_together_and_a_bad_downlo
     downloads: list[str] = []
     search = SEARCH.replace(b"2023-01-01T00:00:00", b"2023-01-01T00:00:00Z")
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx2.Request) -> httpx2.Response:
         if "d" not in request.url.params:
-            return httpx.Response(200, content=search)
+            return httpx2.Response(200, content=search)
         downloads.append(request.url.params["d"])
-        return httpx.Response(200, content=b"not a certificate" if downloads[-1] == "31" else PEM)
+        return httpx2.Response(200, content=b"not a certificate" if downloads[-1] == "31" else PEM)
 
     records = await replay(tmp_path, answer, "example.org")
 
@@ -289,8 +289,8 @@ async def test_timestamps_with_and_without_offset_sort_together_and_a_bad_downlo
 
 
 async def test_an_answer_that_isnt_a_search_result_fails_the_subject(tmp_path: Path) -> None:
-    def answer(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=b"<html>busy</html>")
+    def answer(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, content=b"<html>busy</html>")
 
     records = await replay(tmp_path, answer, "example.org")
 
@@ -332,10 +332,10 @@ async def test_covers_is_wildcard_only_for_names_the_certificate_holds_only_as_w
 ) -> None:
     pem = certificate("example.org", "*.example.org", "*.api.example.org")
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx2.Request) -> httpx2.Response:
         if "d" in request.url.params:
-            return httpx.Response(200, content=pem)
-        return httpx.Response(200, content=SEARCH)
+            return httpx2.Response(200, content=pem)
+        return httpx2.Response(200, content=SEARCH)
 
     records = await replay(tmp_path, answer, "example.org", limit=1)
 
@@ -358,7 +358,7 @@ async def test_a_run_near_its_timeout_sends_nothing_more_and_keeps_what_it_found
     monkeypatch.setattr(crtsh, "_clock", lambda: next(times, 1e9))
     sent: list[str] = []
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx2.Request) -> httpx2.Response:
         sent.append(request.url.params.get("q") or request.url.params["d"])
         return recorded(request)
 

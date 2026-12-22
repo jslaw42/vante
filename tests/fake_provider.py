@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import httpcore2
-import httpx
+import httpx2
 import pytest
 from fake_proxy import FAILURE, FakeProxy
 
@@ -97,7 +97,7 @@ class FakeEndpoint:
     chat_status: int = 200
     models_status: int = 200
     redirect_to: str | None = None
-    requests: list[httpx.Request] = field(default_factory=list)
+    requests: list[httpx2.Request] = field(default_factory=list)
     proxy: FakeProxy = field(init=False)
 
     def __post_init__(self) -> None:
@@ -118,7 +118,7 @@ class FakeEndpoint:
         """Make every chat model and probe built without a ``network`` connect here."""
         monkeypatch.setattr(llm_transport, "test_network", lambda: self.network)
 
-    def chat_requests(self) -> list[httpx.Request]:
+    def chat_requests(self) -> list[httpx2.Request]:
         return [r for r in self.requests if r.url.path.endswith("/chat/completions")]
 
     def bodies(self) -> list[dict[str, Any]]:
@@ -129,14 +129,14 @@ class FakeEndpoint:
         """The Authorization header of each request, `None` where there was none."""
         return [r.headers.get("authorization") for r in self.requests]
 
-    def handle(self, request: httpx.Request) -> httpx.Response:
+    def handle(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
         if self.redirect_to is not None:
-            return httpx.Response(307, headers={"location": self.redirect_to})
+            return httpx2.Response(307, headers={"location": self.redirect_to})
         if request.method == "GET" and request.url.path.endswith("/models"):
             if self.models_status != 200:
                 return _error(self.models_status)
-            return httpx.Response(
+            return httpx2.Response(
                 200, json={"object": "list", "data": [{"id": "fake-model", "object": "model"}]}
             )
         if request.method == "POST" and request.url.path.endswith("/chat/completions"):
@@ -148,29 +148,29 @@ class FakeEndpoint:
             if isinstance(reply, Status):
                 return _error(reply.code, retry_after=reply.retry_after)
             if isinstance(reply, Hang):
-                return httpx.Response(200, extensions={FAILURE: "hang"})
+                return httpx2.Response(200, extensions={FAILURE: "hang"})
             if body.get("stream"):
                 include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
                 events = list(_sse(body["model"], reply, include_usage=include_usage))
                 if reply.drop_after is not None:
-                    return httpx.Response(
+                    return httpx2.Response(
                         200,
                         headers={"content-type": "text/event-stream"},
                         content="".join(events[: reply.drop_after]),
                         extensions={FAILURE: "drop"},
                     )
-                return httpx.Response(
+                return httpx2.Response(
                     200, headers={"content-type": "text/event-stream"}, content="".join(events)
                 )
             completion = json.dumps(_completion(body["model"], reply)).encode()
             if reply.drop_after is not None:
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     headers={"content-type": "application/json"},
                     content=completion[: len(completion) // 2],
                     extensions={FAILURE: "drop"},
                 )
-            return httpx.Response(
+            return httpx2.Response(
                 200, headers={"content-type": "application/json"}, content=completion
             )
         return _error(404)
@@ -187,10 +187,10 @@ _ERRORS = {
 }
 
 
-def _error(status: int, *, retry_after: str | None = None) -> httpx.Response:
+def _error(status: int, *, retry_after: str | None = None) -> httpx2.Response:
     code, message = _ERRORS.get(status, ("server_error", "Something went wrong."))
     headers = {"retry-after": retry_after} if retry_after is not None else {}
-    return httpx.Response(
+    return httpx2.Response(
         status,
         headers=headers,
         json={"error": {"message": message, "type": code, "param": None, "code": code}},

@@ -6,7 +6,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 import vante
@@ -35,7 +35,7 @@ DISPOSABLE = SharedMailList(
 SHARED = SharedMailDomains(lists=(PROVIDERS, DISPOSABLE))
 
 
-def refuse_requests(request: httpx.Request) -> httpx.Response:
+def refuse_requests(request: httpx2.Request) -> httpx2.Response:
     raise AssertionError(f"the email-domain adapter sent a request: {request.url}")
 
 
@@ -48,7 +48,7 @@ async def run_email_domain(
         for n, address in enumerate(addresses, start=1)
     ]
     tmp_path.mkdir(exist_ok=True)
-    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse_requests)) as http:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(refuse_requests)) as http:
         context = RunContext(inputs=inputs, artifact_dir=tmp_path, http=http, settings=None)
         adapter = EmailDomainAdapter(shared)
         lines = [serialize_record(record) async for record in adapter.run(context)]

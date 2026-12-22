@@ -15,7 +15,7 @@ import dns.rdata
 import dns.rdataclass
 import dns.rdatatype
 import dns.rrset
-import httpx
+import httpx2
 from dns.rdtypes.ANY.CNAME import CNAME
 from dns.rdtypes.ANY.MX import MX
 from dns.rdtypes.ANY.NS import NS
@@ -180,7 +180,7 @@ async def _ask(
     """Send one RFC 8484 POST query and return the resolver's answer, `None` if rate limited.
 
     Errors name the resolver without its credentials, and they don't chain the
-    httpx error, whose text and traceback would show the full URL.
+    httpx2 error, whose text and traceback would show the full URL.
     """
     question = query.question[0].to_text()
     shown = redact_url(resolver)
@@ -197,7 +197,7 @@ async def _ask(
         raise AdapterRunError(f"DoH query {question!r} failed: {error}") from None
     try:
         reply.raise_for_status()
-    except httpx.HTTPError as error:
+    except httpx2.HTTPError as error:
         reason = str(error).replace(resolver, shown)
         raise AdapterRunError(f"DoH query {question!r} to {shown} failed: {reason}") from None
     try:

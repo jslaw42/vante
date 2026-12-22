@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit, urlunsplit
 
-import httpx
+import httpx2
 
 from vante.adapters.images import PinnedImage
 from vante.errors import VanteError
@@ -109,7 +109,7 @@ class RunContext[S]:
     inputs: Sequence[InputEntity]
     artifact_dir: Path
     """Where the run writes raw captures. It declares each one with an artifact record."""
-    http: httpx.AsyncClient
+    http: httpx2.AsyncClient
     """The client for all of the run's HTTP traffic, set up with the egress by the runner."""
     settings: S
     subject_hosts: tuple[str, ...] | None = None

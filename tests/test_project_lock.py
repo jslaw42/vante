@@ -300,7 +300,7 @@ def test_cli_writing_commands_fail_when_locked_while_readers_still_work(
 ) -> None:
     import asyncio
 
-    import httpx
+    import httpx2
     from fake_containers import FakeContainerCli
     from test_adapters_dns import RESOLVER, replay_fixtures
     from typer.testing import CliRunner
@@ -311,7 +311,7 @@ def test_cli_writing_commands_fail_when_locked_while_readers_still_work(
     runner = CliRunner()
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
-    monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx.MockTransport(replay_fixtures))
+    monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx2.MockTransport(replay_fixtures))
     monkeypatch.setattr(cli, "container_cli", FakeContainerCli)
 
     project = asyncio.run(init_project(tmp_path / "case"))

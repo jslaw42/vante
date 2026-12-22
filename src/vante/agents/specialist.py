@@ -35,9 +35,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any, cast
 
-import httpcore
 import httpcore2
-import httpx
+import httpx2
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
@@ -177,8 +176,8 @@ async def run_specialist(
     checkpointer: BaseCheckpointSaver[Any],
     registry: Registry | None = None,
     containers: ContainerCli | None = None,
-    transport: httpx.AsyncBaseTransport | None = None,
-    network: httpcore.AsyncNetworkBackend | None = None,
+    transport: httpx2.AsyncBaseTransport | None = None,
+    network: httpcore2.AsyncNetworkBackend | None = None,
     llm_network: httpcore2.NetworkBackend | None = None,
 ) -> SpecialistOutcome:
     """Run one specialist LangGraph agent for `lead` until `finish`, stop, or `max_steps`.
@@ -552,8 +551,8 @@ def _build_run_adapter_tool(
     config: Config,
     registry: Registry,
     containers: ContainerCli | None,
-    transport: httpx.AsyncBaseTransport | None,
-    network: httpcore.AsyncNetworkBackend | None,
+    transport: httpx2.AsyncBaseTransport | None,
+    network: httpcore2.AsyncNetworkBackend | None,
 ) -> BaseTool:
     starting_by_name = {a.name: a for a in capabilities.starting_allowlist}
     declared_by_name = {a.name: a for a in capabilities.adapters}

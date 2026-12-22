@@ -7,7 +7,7 @@ that never runs Docker, and proxies are fake networks.
 import os
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 from cli_support import ACCOUNT, GLOBAL, lines, runner
 from conftest import MemoryKeyring
@@ -53,7 +53,7 @@ def pinned_registry() -> Registry:
 
 @pytest.fixture
 def network(monkeypatch: pytest.MonkeyPatch) -> FakeProxy:
-    fake = FakeProxy(handler=lambda request: httpx.Response(200), protocol="http")
+    fake = FakeProxy(handler=lambda request: httpx2.Response(200), protocol="http")
     monkeypatch.setattr(cli, "egress_network", lambda: fake)
     return fake
 

@@ -4,7 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 from fake_containers import FakeContainerCli, jsonl
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn, graph_result
@@ -84,7 +84,7 @@ async def test_passive_search_result_yields_claims_citing_only_the_archive_captu
         "web-search",
         VanteId.parse("e2"),
         "acme",
-        transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"results": [hit]})),
+        transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json={"results": [hit]})),
         registry=registry,
         containers=containers,
         blackboard=board,

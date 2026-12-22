@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 from test_adapters_dns import RESOLVER, replay_fixtures
 
@@ -830,7 +830,7 @@ async def run_dns_into(store: Store, artifact_dir: Path, domain: InputEntity) ->
         image_digest=None,
         exit_status=0,
     )
-    async with httpx.AsyncClient(transport=httpx.MockTransport(replay_fixtures)) as http:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(replay_fixtures)) as http:
         context = RunContext(
             inputs=run.inputs, artifact_dir=artifact_dir, http=http, settings=settings
         )

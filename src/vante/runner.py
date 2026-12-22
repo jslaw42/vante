@@ -35,8 +35,8 @@ from pathlib import Path
 from typing import Any
 from weakref import WeakKeyDictionary
 
-import httpcore
-import httpx
+import httpcore2
+import httpx2
 
 from vante import __version__
 from vante.adapters.base import (
@@ -128,8 +128,8 @@ async def run_adapter(
     entity: VanteId | Sequence[VanteId],
     investigation: str,
     *,
-    transport: httpx.AsyncBaseTransport | None = None,
-    network: httpcore.AsyncNetworkBackend | None = None,
+    transport: httpx2.AsyncBaseTransport | None = None,
+    network: httpcore2.AsyncNetworkBackend | None = None,
     registry: Registry | None = None,
     containers: ContainerCli | None = None,
     blackboard: Blackboard | None = None,
@@ -179,8 +179,8 @@ async def _run_adapter(
     entity: VanteId | Sequence[VanteId],
     investigation: str,
     *,
-    transport: httpx.AsyncBaseTransport | None,
-    network: httpcore.AsyncNetworkBackend | None,
+    transport: httpx2.AsyncBaseTransport | None,
+    network: httpcore2.AsyncNetworkBackend | None,
     registry: Registry | None,
     containers: ContainerCli | None,
     blackboard: Blackboard | None,
@@ -426,7 +426,7 @@ async def _run[S](
     inputs: tuple[InputEntity, ...],
     investigation: str,
     egress: Egress,
-    transport: httpx.AsyncBaseTransport,
+    transport: httpx2.AsyncBaseTransport,
     registry: Registry,
     after: AfterIngest,
     subject_hosts: tuple[str, ...] | None,
@@ -435,7 +435,7 @@ async def _run[S](
     settings = native.settings(config)
     with tempfile.TemporaryDirectory(prefix="vante-run-") as directory:
         artifact_dir = Path(directory)
-        async with httpx.AsyncClient(
+        async with httpx2.AsyncClient(
             transport=transport,
             http2=True,
             trust_env=False,

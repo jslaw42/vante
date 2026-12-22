@@ -10,7 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 from vante.adapters.base import InputEntity, RunContext
@@ -34,24 +34,24 @@ IPV6 = "2606:4700:4700::1111"
 OTHER = "8.8.8.8"
 E1 = VanteId.parse("e1")
 
-type Handler = Callable[[httpx.Request], httpx.Response]
+type Handler = Callable[[httpx2.Request], httpx2.Response]
 
 
 def fixture(name: str) -> bytes:
     return (FIXTURES / f"{name}.json").read_bytes()
 
 
-def source(request: httpx.Request) -> httpx.Response:
+def source(request: httpx2.Request) -> httpx2.Response:
     """The recorded answers for the resolver's addresses, and a miss for any other."""
     assert request.method == "GET"
     assert request.url.host == "internetdb.shodan.io"
     match request.url.path.removeprefix("/"):
         case "1.1.1.1":
-            return httpx.Response(200, content=fixture("ipv4"))
+            return httpx2.Response(200, content=fixture("ipv4"))
         case "2606:4700:4700::1111":
-            return httpx.Response(200, content=fixture("ipv6"))
+            return httpx2.Response(200, content=fixture("ipv6"))
         case _:
-            return httpx.Response(404, content=fixture("miss"))
+            return httpx2.Response(404, content=fixture("miss"))
 
 
 def host(**fields: object) -> dict[str, Any]:
@@ -61,7 +61,7 @@ def host(**fields: object) -> dict[str, Any]:
 
 def answering(body: object, status: int = 200) -> Handler:
     content = json.dumps(body).encode()  # ASCII with escapes, so it can carry any text.
-    return lambda _request: httpx.Response(status, content=content)
+    return lambda _request: httpx2.Response(status, content=content)
 
 
 async def replay(tmp_path: Path, handler: Handler, *ips: str) -> list[ContractRecord]:
@@ -70,7 +70,7 @@ async def replay(tmp_path: Path, handler: Handler, *ips: str) -> list[ContractRe
         InputEntity(id=VanteId.parse(f"e{n}"), type=EntityType.IP, value=ip)
         for n, ip in enumerate(ips or (IPV4,), start=1)
     ]
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
         context = RunContext(inputs=inputs, artifact_dir=tmp_path, http=client, settings=None)
         return [record async for record in ShodanAdapter().run(context)]
 
@@ -97,7 +97,7 @@ async def case(tmp_path: Path, ip: str = IPV4) -> Path:
 async def look_up(project: Path, handler: Handler) -> VanteId:
     """Run the adapter on the seeded address; the run's evidence."""
     result = await run_adapter(
-        project, "shodan", E1, "case", transport=httpx.MockTransport(handler)
+        project, "shodan", E1, "case", transport=httpx2.MockTransport(handler)
     )
     return result.summary.evidence
 
@@ -199,7 +199,7 @@ async def test_a_lookup_without_an_answer_keeps_what_shodan_reported_before(
     before = await attributes(project)
 
     result = await run_adapter(
-        project, "shodan", E1, "case", transport=httpx.MockTransport(answering({}, status))
+        project, "shodan", E1, "case", transport=httpx2.MockTransport(answering({}, status))
     )
 
     expected = "rate_limited" if status == 429 else "failed"
@@ -212,9 +212,9 @@ async def test_a_persistent_rate_limit_stops_the_run_asking_and_keeps_earlier_an
 ) -> None:
     sent: list[str] = []
 
-    def limited(request: httpx.Request) -> httpx.Response:
+    def limited(request: httpx2.Request) -> httpx2.Response:
         sent.append(request.url.path)
-        return source(request) if len(sent) == 1 else httpx.Response(429)
+        return source(request) if len(sent) == 1 else httpx2.Response(429)
 
     records = await replay(tmp_path, limited, IPV4, OTHER, IPV6)
 
@@ -250,9 +250,9 @@ async def test_a_persistent_rate_limit_stops_the_run_asking_and_keeps_earlier_an
 async def test_an_unreadable_answer_fails_only_its_subject_and_is_kept(
     tmp_path: Path, content: bytes
 ) -> None:
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         if request.url.path == f"/{OTHER}":
-            return httpx.Response(200, content=content)
+            return httpx2.Response(200, content=content)
         return source(request)
 
     records = await replay(tmp_path, handle, OTHER, IPV4)
@@ -303,7 +303,7 @@ async def test_an_address_outside_the_public_internet_is_never_sent(
 ) -> None:
     sent: list[str] = []
 
-    def recording(request: httpx.Request) -> httpx.Response:
+    def recording(request: httpx2.Request) -> httpx2.Response:
         sent.append(request.url.path)
         return source(request)
 

@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 from cli_support import new_investigation, runner
 from fake_companies_house import officer_register
@@ -199,7 +199,7 @@ def test_a_failed_adapter_run_is_an_error_and_stores_nothing(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     new_investigation("acme", "domain:example.com")
-    unavailable = httpx.MockTransport(lambda request: httpx.Response(503))
+    unavailable = httpx2.MockTransport(lambda request: httpx2.Response(503))
     monkeypatch.setattr(cli, "dev_run_transport", lambda: unavailable)
     before = snapshot(project)
 
@@ -253,7 +253,7 @@ def test_a_run_whose_source_has_more_matches_says_the_list_is_incomplete(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("VANTE_KEYS__COMPANIES_HOUSE", "test-api-key")
-    monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx.MockTransport(officer_register))
+    monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx2.MockTransport(officer_register))
     new_investigation("acme", "person:Robin Sample")
 
     result = runner.invoke(app, ["dev", "run", "companies-house", "e1"])

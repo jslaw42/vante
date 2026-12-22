@@ -3,7 +3,7 @@
 import os
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 from fake_containers import FakeContainerCli, jsonl
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn, graph_result
@@ -172,15 +172,15 @@ async def test_email_recon_runs_its_adapters_and_proposes_usernames_from_the_ema
         ]
     )
     monkeypatch.setattr(llm, "test_chat_model", lambda *_: fake)
-    searches: list[httpx.Request] = []
+    searches: list[httpx2.Request] = []
 
-    def sources(request: httpx.Request) -> httpx.Response:
+    def sources(request: httpx2.Request) -> httpx2.Response:
         if request.url.host == "api.gravatar.com":
-            return httpx.Response(200, json=PROFILE)
+            return httpx2.Response(200, json=PROFILE)
         if request.url.host == "api.xposedornot.com":
-            return httpx.Response(200, json=BREACHES)
+            return httpx2.Response(200, json=BREACHES)
         searches.append(request)
-        return httpx.Response(200, json=SEARCHED)
+        return httpx2.Response(200, json=SEARCHED)
 
     registry = pinned_registry(tmp_path)
     containers = FakeContainerCli(stdout=SCANNED)
@@ -210,7 +210,7 @@ async def test_email_recon_runs_its_adapters_and_proposes_usernames_from_the_ema
             checkpointer=checkpointer,
             registry=registry,
             containers=containers,
-            transport=httpx.MockTransport(sources),
+            transport=httpx2.MockTransport(sources),
         )
 
         assert outcome.succeeded, outcome.error
@@ -287,11 +287,11 @@ async def test_email_recon_stops_asking_xposedornot_once_it_is_rate_limited(
         ]
     )
     monkeypatch.setattr(llm, "test_chat_model", lambda *_: fake)
-    sent: list[httpx.Request] = []
+    sent: list[httpx2.Request] = []
 
-    def limited(request: httpx.Request) -> httpx.Response:
+    def limited(request: httpx2.Request) -> httpx2.Response:
         sent.append(request)
-        return httpx.Response(429, headers={"Retry-After": "1794"})
+        return httpx2.Response(429, headers={"Retry-After": "1794"})
 
     registry = pinned_registry(tmp_path)
     containers = FakeContainerCli()
@@ -311,7 +311,7 @@ async def test_email_recon_stops_asking_xposedornot_once_it_is_rate_limited(
             checkpointer=checkpointer,
             registry=registry,
             containers=containers,
-            transport=httpx.MockTransport(limited),
+            transport=httpx2.MockTransport(limited),
         )
 
     assert outcome.succeeded, outcome.error

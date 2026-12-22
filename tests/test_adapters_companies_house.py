@@ -5,7 +5,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 from fake_companies_house import PEOPLE, officer_register
 from fake_containers import FakeContainerCli
@@ -26,7 +26,7 @@ REPLIES = json.loads((Path(__file__).parent / "fixtures/companies_house/replies.
 
 async def replay(
     directory: Path,
-    handler: Callable[[httpx.Request], httpx.Response],
+    handler: Callable[[httpx2.Request], httpx2.Response],
     config: Config,
     *names: str,
     type: EntityType = EntityType.ORGANIZATION,
@@ -36,7 +36,7 @@ async def replay(
         InputEntity(id=VanteId.parse(f"e{i}"), type=type, value=name)
         for i, name in enumerate(names, 1)
     ]
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
         context = RunContext(
             inputs=inputs, artifact_dir=directory, http=client, settings=native.settings(config)
         )
@@ -44,7 +44,7 @@ async def replay(
 
 
 async def test_missing_key_refuses_before_search(tmp_path: Path) -> None:
-    def unexpected(request: httpx.Request) -> httpx.Response:
+    def unexpected(request: httpx2.Request) -> httpx2.Response:
         pytest.fail("sent a request without a key")
 
     with pytest.raises(AdapterRunError, match="companies_house"):
@@ -52,7 +52,7 @@ async def test_missing_key_refuses_before_search(tmp_path: Path) -> None:
 
 
 async def test_profile_and_all_officer_pages_for_top_match(tmp_path: Path) -> None:
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         assert request.url.host == "api.company-information.service.gov.uk"
         assert (
             request.headers["authorization"]
@@ -61,12 +61,12 @@ async def test_profile_and_all_officer_pages_for_top_match(tmp_path: Path) -> No
         match request.url.path:
             case "/search/companies":
                 assert request.url.params["q"] == "Example"
-                return httpx.Response(200, json=REPLIES["search"])
+                return httpx2.Response(200, json=REPLIES["search"])
             case "/company/01234567":
-                return httpx.Response(200, json=REPLIES["profile"])
+                return httpx2.Response(200, json=REPLIES["profile"])
             case "/company/01234567/officers":
                 page = {"0": "current", "1": "resigned"}[request.url.params["start_index"]]
-                return httpx.Response(200, json=REPLIES[page])
+                return httpx2.Response(200, json=REPLIES[page])
             case _:
                 pytest.fail(str(request.url))
 
@@ -120,21 +120,21 @@ async def test_profile_and_all_officer_pages_for_top_match(tmp_path: Path) -> No
 
 
 async def test_partial_failures_keep_good_rows_and_later_matches(tmp_path: Path) -> None:
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         match request.url.path:
             case "/search/companies":
                 assert request.url.params["items_per_page"] == "5"
-                return httpx.Response(200, json=REPLIES["search"])
+                return httpx2.Response(200, json=REPLIES["search"])
             case "/company/01234567":
-                return httpx.Response(200, json=REPLIES["profile"])
+                return httpx2.Response(200, json=REPLIES["profile"])
             case "/company/01234567/officers":
-                return httpx.Response(200, json={"items": [{}, *REPLIES["current"]["items"]]})
+                return httpx2.Response(200, json={"items": [{}, *REPLIES["current"]["items"]]})
             case "/company/SC123456":
-                return httpx.Response(
+                return httpx2.Response(
                     200, json={"company_number": "SC123456", "company_name": "SECOND LTD"}
                 )
             case "/company/SC123456/officers":
-                return httpx.Response(503)
+                return httpx2.Response(503)
             case _:
                 pytest.fail(str(request.url))
 
@@ -150,16 +150,16 @@ async def test_partial_failures_keep_good_rows_and_later_matches(tmp_path: Path)
 
 
 async def test_no_matches_and_no_officers_are_answers_not_failures(tmp_path: Path) -> None:
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         match request.url.path, request.url.params.get("q"):
             case "/search/companies", "Nothing":
-                return httpx.Response(200, json={"total_results": 0})
+                return httpx2.Response(200, json={"total_results": 0})
             case "/search/companies", _:
-                return httpx.Response(200, json={"items": [REPLIES["search"]["items"][0]]})
+                return httpx2.Response(200, json={"items": [REPLIES["search"]["items"][0]]})
             case "/company/01234567", _:
-                return httpx.Response(200, json=REPLIES["profile"])
+                return httpx2.Response(200, json=REPLIES["profile"])
             case "/company/01234567/officers", _:
-                return httpx.Response(404, json={"errors": [{"error": "not-found"}]})
+                return httpx2.Response(404, json={"errors": [{"error": "not-found"}]})
             case _:
                 pytest.fail(str(request.url))
 
@@ -186,9 +186,9 @@ async def test_no_matches_and_no_officers_are_answers_not_failures(tmp_path: Pat
 async def test_a_rejected_key_fails_the_run_instead_of_each_subject(tmp_path: Path) -> None:
     requests = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
-        return httpx.Response(401, json={"error": "Invalid Authorization"})
+        return httpx2.Response(401, json={"error": "Invalid Authorization"})
 
     with pytest.raises(AdapterRunError, match="refused the companies_house key"):
         await replay(
@@ -206,9 +206,9 @@ async def test_persistent_rate_limit_stops_the_batch(
 ) -> None:
     queries = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         queries.append(request.url.params["q"])
-        return httpx.Response(429, headers={"Retry-After": "2"})
+        return httpx2.Response(429, headers={"Retry-After": "2"})
 
     records = await replay(
         tmp_path,
@@ -234,13 +234,13 @@ async def test_a_rerun_reuses_the_companies_and_officers_but_keeps_the_seed_sepa
     await new_investigation(project, "uk", ["organization:Example"])
     (project / "vante.toml").write_text("[companies_house]\nmax_matches = 1\n")
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         if request.url.path == "/search/companies":
-            return httpx.Response(200, json=REPLIES["search"])
+            return httpx2.Response(200, json=REPLIES["search"])
         if request.url.path == "/company/01234567":
-            return httpx.Response(200, json=REPLIES["profile"])
+            return httpx2.Response(200, json=REPLIES["profile"])
         assert request.url.path == "/company/01234567/officers"
-        return httpx.Response(
+        return httpx2.Response(
             200, json=REPLIES["current" if request.url.params["start_index"] == "0" else "resigned"]
         )
 
@@ -250,7 +250,7 @@ async def test_a_rerun_reuses_the_companies_and_officers_but_keeps_the_seed_sepa
             "companies-house",
             VanteId.parse("e1"),
             "uk",
-            transport=httpx.MockTransport(respond),
+            transport=httpx2.MockTransport(respond),
         )
         return result.summary
 
@@ -285,14 +285,14 @@ async def test_an_officer_listed_twice_in_one_run_is_one_entity_with_two_relatio
         ],
     }
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         match request.url.path:
             case "/search/companies":
-                return httpx.Response(200, json=REPLIES["search"])
+                return httpx2.Response(200, json=REPLIES["search"])
             case "/company/01234567":
-                return httpx.Response(200, json=REPLIES["profile"])
+                return httpx2.Response(200, json=REPLIES["profile"])
             case "/company/01234567/officers":
-                return httpx.Response(200, json=reappointed)
+                return httpx2.Response(200, json=reappointed)
             case _:
                 pytest.fail(str(request.url))
 
@@ -301,7 +301,7 @@ async def test_an_officer_listed_twice_in_one_run_is_one_entity_with_two_relatio
         "companies-house",
         VanteId.parse("e1"),
         "uk",
-        transport=httpx.MockTransport(respond),
+        transport=httpx2.MockTransport(respond),
     )
 
     assert [e.value for e in result.new_entities] == ["EXAMPLE LIMITED", "SMITH, Lee"]
@@ -309,16 +309,16 @@ async def test_an_officer_listed_twice_in_one_run_is_one_entity_with_two_relatio
 
 
 async def test_an_officer_page_that_vanishes_midway_fails_the_subject(tmp_path: Path) -> None:
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         match request.url.path:
             case "/search/companies":
-                return httpx.Response(200, json={"items": [REPLIES["search"]["items"][0]]})
+                return httpx2.Response(200, json={"items": [REPLIES["search"]["items"][0]]})
             case "/company/01234567":
-                return httpx.Response(200, json=REPLIES["profile"])
+                return httpx2.Response(200, json=REPLIES["profile"])
             case "/company/01234567/officers" if request.url.params["start_index"] == "0":
-                return httpx.Response(200, json=REPLIES["current"])
+                return httpx2.Response(200, json=REPLIES["current"])
             case _:
-                return httpx.Response(404)
+                return httpx2.Response(404)
 
     records = await replay(
         tmp_path, respond, Config.model_validate({"keys": {"companies_house": KEY}}), "Example"
@@ -334,7 +334,7 @@ def people_config(**settings: int) -> Config:
 
 async def search_people(
     directory: Path,
-    handler: Callable[[httpx.Request], httpx.Response],
+    handler: Callable[[httpx2.Request], httpx2.Response],
     *names: str,
     **settings: int,
 ) -> list[ContractRecord]:
@@ -350,7 +350,7 @@ def outcomes(records: list[ContractRecord]) -> list[tuple[str, str, int | None]]
 async def test_each_person_match_is_its_own_person_with_its_companies(tmp_path: Path) -> None:
     asked: list[tuple[str, dict[str, str]]] = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         asked.append((request.url.path, dict(request.url.params)))
         return officer_register(request)
 
@@ -426,10 +426,10 @@ async def test_each_person_match_is_its_own_person_with_its_companies(tmp_path: 
 async def test_a_person_search_reads_10_matches_and_leaves_out_corporate_officers(
     tmp_path: Path,
 ) -> None:
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         if request.url.path == "/search/officers":
             assert request.url.params["items_per_page"] == "10"
-            return httpx.Response(200, json=PEOPLE["search"] | {"total_results": 3})
+            return httpx2.Response(200, json=PEOPLE["search"] | {"total_results": 3})
         return officer_register(request)
 
     records = await search_people(tmp_path, respond, "Robin Sample")
@@ -441,8 +441,8 @@ async def test_a_person_search_reads_10_matches_and_leaves_out_corporate_officer
 
 
 async def test_a_person_nobody_matches_is_an_answer(tmp_path: Path) -> None:
-    def respond(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"kind": "search#officers", "total_results": 0})
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"kind": "search#officers", "total_results": 0})
 
     records = await search_people(tmp_path, respond, "Nobody Sample")
 
@@ -462,7 +462,7 @@ async def test_two_roles_at_one_company_are_stored_without_mixing_their_dates(
         "companies-house",
         VanteId.parse("e1"),
         "uk",
-        transport=httpx.MockTransport(officer_register),
+        transport=httpx2.MockTransport(officer_register),
     )
 
     async with await Store.open(project) as store:
@@ -477,11 +477,11 @@ async def test_two_roles_at_one_company_are_stored_without_mixing_their_dates(
 
 
 async def test_a_match_that_fails_keeps_the_others_and_the_total(tmp_path: Path) -> None:
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         if request.url.path == "/officers/Rob-1_a/appointments":
             if request.url.params["start_index"] == "0":
                 return officer_register(request)
-            return httpx.Response(503)
+            return httpx2.Response(503)
         return officer_register(request)
 
     records = await search_people(tmp_path, respond, "Robin Sample", max_people=2)
@@ -504,11 +504,11 @@ async def test_unreadable_matches_and_appointments_are_skipped_and_reported(
         "appointed_to": {"company_name": " ", "company_number": "11111111"}
     }
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         if request.url.path == "/search/officers":
             items = [{"title": "No link"}, PEOPLE["search"]["items"][1]]
-            return httpx.Response(200, json={"items": items, "total_results": 2})
-        return httpx.Response(
+            return httpx2.Response(200, json={"items": items, "total_results": 2})
+        return httpx2.Response(
             200,
             json=page | {"items": [{"name": "x"}, *page["items"], nameless], "total_results": 3},
         )
@@ -525,10 +525,10 @@ async def test_a_rate_limit_during_a_person_search_keeps_what_arrived_and_the_to
 ) -> None:
     asked = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         asked.append(request.url.path)
         if request.url.path == "/officers/Rob2/appointments":
-            return httpx.Response(429)
+            return httpx2.Response(429)
         return officer_register(request)
 
     records = await search_people(tmp_path, respond, "Robin Sample", "Someone Else")
@@ -550,16 +550,16 @@ async def test_people_with_one_name_stay_apart_from_each_other_and_the_subject(
     await new_investigation(project, "uk", ["person:Robin SAMPLE"])
     subject = VanteId.parse("e1")
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         if request.url.path == "/search/officers":
             return officer_register(request)
         if request.url.path == "/officers/Corp3/appointments":
             return officer_register(request)
-        return httpx.Response(200, json=PEOPLE["Rob2"][0])  # each has the subject's name
+        return httpx2.Response(200, json=PEOPLE["Rob2"][0])  # each has the subject's name
 
     async def lookup() -> AdapterRunResult:
         return await run_adapter(
-            project, "companies-house", subject, "uk", transport=httpx.MockTransport(respond)
+            project, "companies-house", subject, "uk", transport=httpx2.MockTransport(respond)
         )
 
     async with await Store.open(project) as store:
@@ -606,15 +606,15 @@ async def test_the_shipped_specialists_start_no_person_search(
         project, "uk", ["organization:Example", "person:Robin Sample"], blackboard=shipped
     )
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         match request.url.path:
             case "/search/companies":
-                return httpx.Response(200, json={"items": REPLIES["search"]["items"][:1]})
+                return httpx2.Response(200, json={"items": REPLIES["search"]["items"][:1]})
             case "/company/01234567":
-                return httpx.Response(200, json=REPLIES["profile"])
+                return httpx2.Response(200, json=REPLIES["profile"])
             case "/company/01234567/officers":
                 page = "current" if request.url.params["start_index"] == "0" else "resigned"
-                return httpx.Response(200, json=REPLIES[page])
+                return httpx2.Response(200, json=REPLIES[page])
             case _:
                 pytest.fail(str(request.url))
 
@@ -623,7 +623,7 @@ async def test_the_shipped_specialists_start_no_person_search(
         "companies-house",
         VanteId.parse("e1"),
         "uk",
-        transport=httpx.MockTransport(respond),
+        transport=httpx2.MockTransport(respond),
         blackboard=board,
     )
 

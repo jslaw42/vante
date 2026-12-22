@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, override
 
-import httpx
+import httpx2
 import pytest
 from fake_containers import FakeContainerCli, jsonl
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
@@ -84,8 +84,8 @@ def fixture_registry() -> Registry:
     )
 
 
-def dns_transport() -> httpx.MockTransport:
-    return httpx.MockTransport(replay_fixtures)
+def dns_transport() -> httpx2.MockTransport:
+    return httpx2.MockTransport(replay_fixtures)
 
 
 def install_model(
@@ -1171,7 +1171,7 @@ async def test_finishing_lead_cannot_propose_a_specialist_declined_while_it_ran(
     dns_started = asyncio.Event()
     release = asyncio.Event()
 
-    async def delayed_dns(request: httpx.Request) -> httpx.Response:
+    async def delayed_dns(request: httpx2.Request) -> httpx2.Response:
         dns_started.set()
         await release.wait()
         return replay_fixtures(request)
@@ -1210,7 +1210,7 @@ async def test_finishing_lead_cannot_propose_a_specialist_declined_while_it_ran(
             containers=FakeContainerCli(missing_images={SUBFINDER_IMAGE}),
             specialists=specialists,
             confirm_pull=decline,
-            transport=httpx.MockTransport(delayed_dns),
+            transport=httpx2.MockTransport(delayed_dns),
             auto_approve=lambda: AutoApprovePolicy.PASSIVE,
         )
         running = dispatcher.start(first.id)
@@ -1233,12 +1233,12 @@ def allow_active(project: Path, allowed: bool) -> None:
     )
 
 
-def refusing_transport(requests: list[httpx.Request]) -> httpx.MockTransport:
-    def handle(request: httpx.Request) -> httpx.Response:
+def refusing_transport(requests: list[httpx2.Request]) -> httpx2.MockTransport:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
-        return httpx.Response(500)
+        return httpx2.Response(500)
 
-    return httpx.MockTransport(handle)
+    return httpx2.MockTransport(handle)
 
 
 async def approve(store: Store, lead: Lead) -> Lead:
@@ -1268,7 +1268,7 @@ async def test_a_lead_outside_its_scope_is_held_for_review_before_any_call(
     allow_active(project, allowed)
     containers = FakeContainerCli(stdout=FOUND_WWW, missing_images={SUBFINDER_IMAGE})
     asked: list[str] = []
-    requests: list[httpx.Request] = []
+    requests: list[httpx2.Request] = []
 
     async def confirm_pull(name: str) -> bool:
         asked.append(name)

@@ -18,8 +18,8 @@ from functools import partial
 from pathlib import Path
 from typing import Annotated, Any, NoReturn, override
 
-import httpcore
-import httpx
+import httpcore2
+import httpx2
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -840,7 +840,7 @@ def _echo_tool_info(info: ToolInfo) -> None:
     typer.echo(f"Hardening exceptions: {names(info.hardening_exceptions)}")
 
 
-def egress_network() -> httpcore.AsyncNetworkBackend | None:
+def egress_network() -> httpcore2.AsyncNetworkBackend | None:
     """The network `vante doctor` checks proxies over from the host: `None`, the real one.
 
     The seam for tests, which replace it with a fake proxy.
@@ -1072,7 +1072,7 @@ def providers_revoke(
         _echo(f"{name} has no approval for the project {project}; nothing to revoke.")
 
 
-def dev_run_transport() -> httpx.AsyncBaseTransport | None:
+def dev_run_transport() -> httpx2.AsyncBaseTransport | None:
     """The HTTP transport `vante dev run` gives the runner: `None`, the run's egress.
 
     The seam for tests, which replace it with a fake transport.

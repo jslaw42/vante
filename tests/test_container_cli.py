@@ -370,7 +370,7 @@ async def test_sigint_to_vantes_process_group_during_teardown_still_completes_rm
 
     driver = (
         "import asyncio, os, sys\n"
-        "import httpx\n"
+        "import httpx2\n"
         "from vante.adapters.images import PinnedImage\n"
         "from vante.config import Config\n"
         "from vante.container_runner import DockerCli, check_egress_path\n"
@@ -381,7 +381,7 @@ async def test_sigint_to_vantes_process_group_during_teardown_still_completes_rm
         "    tag='1.0.0-aaaaaaaaaaaa',\n"
         f"    digest='sha256:{'11' * 32}',\n"
         ")\n"
-        "egress = Egress(profile='tor', proxy=httpx.URL('socks5h://127.0.0.1:9050'))\n"
+        "egress = Egress(profile='tor', proxy=httpx2.URL('socks5h://127.0.0.1:9050'))\n"
         "async def main():\n"
         "    cli = DockerCli(sys.argv[1])\n"
         "    checks = [check_egress_path(cli, Config(), egress, forwarder) "

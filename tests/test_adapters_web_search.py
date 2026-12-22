@@ -5,7 +5,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 from vante.adapters.base import AdapterRunError, InputEntity, RunContext
@@ -27,18 +27,18 @@ NATIVE = NATIVE_ADAPTERS["web-search"]
 JANE = InputEntity(id=VanteId.parse("e1"), type=EntityType.EMAIL, value="jane@example.com")
 
 
-def recorded(request: httpx.Request) -> httpx.Response:
-    return httpx.Response(200, content=RESULTS.read_bytes())
+def recorded(request: httpx2.Request) -> httpx2.Response:
+    return httpx2.Response(200, content=RESULTS.read_bytes())
 
 
 async def run(
     tmp_path: Path,
-    replay: Callable[[httpx.Request], httpx.Response],
+    replay: Callable[[httpx2.Request], httpx2.Response],
     inputs: list[InputEntity],
     **config: Any,
 ) -> list[ContractRecord]:
     settings = NATIVE.settings(Config.model_validate(config))
-    async with httpx.AsyncClient(transport=httpx.MockTransport(replay)) as http:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(replay)) as http:
         context = RunContext(inputs=inputs, artifact_dir=tmp_path, http=http, settings=settings)
         return [record async for record in NATIVE.adapter.run(context)]
 
@@ -46,9 +46,9 @@ async def run(
 async def test_a_search_records_ranked_urls_and_no_relation_to_the_subject(
     tmp_path: Path,
 ) -> None:
-    sent: list[httpx.Request] = []
+    sent: list[httpx2.Request] = []
 
-    def replay(request: httpx.Request) -> httpx.Response:
+    def replay(request: httpx2.Request) -> httpx2.Response:
         sent.append(request)
         return recorded(request)
 
@@ -107,9 +107,9 @@ def test_ten_results_are_kept_by_default() -> None:
 async def test_a_value_is_searched_as_one_exact_phrase(tmp_path: Path) -> None:
     queries: list[str] = []
 
-    def replay(request: httpx.Request) -> httpx.Response:
+    def replay(request: httpx2.Request) -> httpx2.Response:
         queries.append(request.url.params["q"])
-        return httpx.Response(200, json={"results": []})
+        return httpx2.Response(200, json={"results": []})
 
     acme = InputEntity(
         id=VanteId.parse("e2"), type=EntityType.ORGANIZATION, value='Acme  "Holdings" Ltd'
@@ -120,7 +120,7 @@ async def test_a_value_is_searched_as_one_exact_phrase(tmp_path: Path) -> None:
 
 
 async def test_without_an_instance_the_run_fails_before_sending(tmp_path: Path) -> None:
-    def replay(request: httpx.Request) -> httpx.Response:
+    def replay(request: httpx2.Request) -> httpx2.Response:
         raise AssertionError("nothing may be sent")
 
     with pytest.raises(AdapterRunError, match=r"\[search\] url"):
@@ -130,15 +130,15 @@ async def test_without_an_instance_the_run_fails_before_sending(tmp_path: Path) 
 @pytest.mark.parametrize(
     "answer",
     [
-        httpx.Response(403, text="format not allowed"),  # SearXNG with JSON turned off
-        httpx.Response(200, text="<html>search</html>"),
-        httpx.Response(200, json={"query": "jane"}),
+        httpx2.Response(403, text="format not allowed"),  # SearXNG with JSON turned off
+        httpx2.Response(200, text="<html>search</html>"),
+        httpx2.Response(200, json={"query": "jane"}),
     ],
 )
 async def test_an_unusable_answer_fails_that_subject_alone(
-    tmp_path: Path, answer: httpx.Response
+    tmp_path: Path, answer: httpx2.Response
 ) -> None:
-    def replay(request: httpx.Request) -> httpx.Response:
+    def replay(request: httpx2.Request) -> httpx2.Response:
         return answer if request.url.params["q"] == '"jane@example.com"' else recorded(request)
 
     username = InputEntity(id=VanteId.parse("e3"), type=EntityType.USERNAME, value="jdoe")
@@ -156,12 +156,12 @@ async def test_a_batch_keeps_its_results_and_stops_sending_after_a_rate_limit(
 ) -> None:
     calls: list[str] = []
 
-    def replay(request: httpx.Request) -> httpx.Response:
+    def replay(request: httpx2.Request) -> httpx2.Response:
         query = json.loads(request.url.params["q"])
         calls.append(query)
         if query == "Acme Ltd":
             return recorded(request)
-        return httpx.Response(503 if query == "first" else 429)
+        return httpx2.Response(503 if query == "first" else 429)
 
     inputs = [
         InputEntity(
@@ -194,8 +194,8 @@ async def test_a_batch_keeps_its_results_and_stops_sending_after_a_rate_limit(
 async def test_no_results_because_engines_didnt_answer_isnt_a_completed_search(
     tmp_path: Path, unresponsive: list[list[str]], status: str
 ) -> None:
-    def replay(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"results": [], "unresponsive_engines": unresponsive})
+    def replay(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"results": [], "unresponsive_engines": unresponsive})
 
     records = await run(tmp_path, replay, [JANE], search={"url": "https://s.example"})
 
@@ -209,8 +209,8 @@ async def test_results_count_even_when_some_engines_didnt_answer(tmp_path: Path)
     answer = json.loads(RESULTS.read_text())
     answer["unresponsive_engines"] = [["google", "too many requests"]]
 
-    def replay(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=answer)
+    def replay(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json=answer)
 
     records = await run(tmp_path, replay, [JANE], search={"url": "https://s.example"})
 

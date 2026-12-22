@@ -7,7 +7,7 @@ import traceback
 from pathlib import Path
 from typing import Any, override
 
-import httpx
+import httpx2
 import keyring
 import keyring.errors
 import pytest
@@ -358,7 +358,7 @@ def test_redacting_filter_redacts_messages_args_urls_tracebacks_and_preserves_nu
             "fetched %d items in %.2fs from %s short=%s",
             3,
             1.25,
-            httpx.URL("https://api.shodan.io/host?key=shodan-log-secret-42"),
+            httpx2.URL("https://api.shodan.io/host?key=shodan-log-secret-42"),
             "tiny123",
         )
         logger.warning(
@@ -944,7 +944,7 @@ async def test_failing_container_and_native_adapters_redact_secrets_from_error_m
     from collections.abc import AsyncIterator
     from datetime import timedelta
 
-    import httpx
+    import httpx2
     from fake_containers import FakeContainerCli
 
     from vante.adapters.base import AdapterManifest, AdapterRunError, AdapterScope, RunContext
@@ -1033,7 +1033,7 @@ async def test_failing_container_and_native_adapters_redact_secrets_from_error_m
             "leaky-native",
             VanteId.parse("e1"),
             "inv-1",
-            transport=httpx.MockTransport(lambda _req: httpx.Response(200)),
+            transport=httpx2.MockTransport(lambda _req: httpx2.Response(200)),
             registry=native_registry,
         )
     native_msg = str(native_err.value)
@@ -1662,7 +1662,7 @@ async def test_run_adapter_redacts_any_error_it_raises(
             "leaky-settings",
             VanteId.parse("e1"),
             "inv-1",
-            transport=httpx.MockTransport(lambda _req: httpx.Response(200)),
+            transport=httpx2.MockTransport(lambda _req: httpx2.Response(200)),
             registry=registry,
         )
 

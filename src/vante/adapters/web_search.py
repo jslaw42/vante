@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
 from datetime import timedelta
 
-import httpx
+import httpx2
 from pydantic import BaseModel, JsonValue, ValidationError
 
 from vante import __version__
@@ -49,7 +49,7 @@ class WebSearchOptions:
         results = config.web_search.results
         if config.search.url is None:
             return cls(endpoint=None, results=results)
-        url = httpx.URL(str(config.search.url))
+        url = httpx2.URL(str(config.search.url))
         path = url.path.rstrip("/")
         if not path.endswith("/search"):
             path += "/search"
@@ -128,7 +128,7 @@ class WebSearchAdapter:
     async def run(self, context: RunContext[WebSearchOptions]) -> AsyncIterator[ContractRecord]:
         if context.settings.endpoint is None:
             raise AdapterRunError(NO_SEARCH_INSTANCE)
-        endpoint = httpx.URL(context.settings.endpoint)
+        endpoint = httpx2.URL(context.settings.endpoint)
         yield self.manifest.header()
         source = SourceClient(context.http)
         for subject in context.inputs:

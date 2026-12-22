@@ -166,7 +166,7 @@ def test_the_package_root_imports_nothing_from_vante() -> None:
         ("vante.store.store", "vante.redaction", None),
         ("vante.store.store", "vante.store._db", None),
         ("vante.adapters.dns", "vante", None),
-        ("vante.adapters.dns", "httpx", None),
+        ("vante.adapters.dns", "httpx2", None),
         ("vante.session", "rich.text", None),
         ("vante.store.store", "vante.session", "store may not import session"),
         ("vante.store", "vante.keys", "store may not import keys"),

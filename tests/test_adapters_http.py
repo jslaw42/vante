@@ -5,7 +5,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 
-import httpx
+import httpx2
 import pytest
 
 from vante.adapters import http
@@ -24,24 +24,24 @@ E1 = VanteId.parse("e1")
 
 
 def replies(
-    *responses: httpx.Response | Exception,
-) -> tuple[httpx.AsyncClient, list[httpx.Request]]:
+    *responses: httpx2.Response | Exception,
+) -> tuple[httpx2.AsyncClient, list[httpx2.Request]]:
     """A client whose requests get `responses` in turn; the list records each request."""
-    seen: list[httpx.Request] = []
+    seen: list[httpx2.Request] = []
     queue = list(responses)
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
         reply = queue.pop(0)
         if isinstance(reply, Exception):
             raise reply
         return reply
 
-    return httpx.AsyncClient(transport=httpx.MockTransport(handle)), seen
+    return httpx2.AsyncClient(transport=httpx2.MockTransport(handle)), seen
 
 
-def status(code: int, **headers: str) -> httpx.Response:
-    return httpx.Response(code, headers=headers, json={"status": code})
+def status(code: int, **headers: str) -> httpx2.Response:
+    return httpx2.Response(code, headers=headers, json={"status": code})
 
 
 async def test_a_success_is_returned_without_retrying(backoff_waits: list[float]) -> None:
@@ -201,7 +201,7 @@ async def test_a_policy_sets_the_waits_and_the_statuses_retried(
 async def test_timeouts_are_retried_only_when_the_policy_says_so(
     policy: RetryPolicy, attempts: int
 ) -> None:
-    client, seen = replies(*[httpx.ReadTimeout("slow")] * attempts)
+    client, seen = replies(*[httpx2.ReadTimeout("slow")] * attempts)
     async with client:
         with pytest.raises(SourceError, match="timed out") as raised:
             await SourceClient(client, policy=policy).send("GET", URL)
@@ -211,7 +211,7 @@ async def test_timeouts_are_retried_only_when_the_policy_says_so(
 
 
 async def test_a_timeout_then_success_returns_the_response() -> None:
-    client, _ = replies(httpx.ConnectTimeout("slow"), status(200))
+    client, _ = replies(httpx2.ConnectTimeout("slow"), status(200))
     async with client:
         response = await SourceClient(client, policy=RetryPolicy(timeouts=True)).send("GET", URL)
 
@@ -219,7 +219,7 @@ async def test_a_timeout_then_success_returns_the_response() -> None:
 
 
 async def test_a_transport_error_fails_without_retrying() -> None:
-    client, seen = replies(httpx.ConnectError("refused"))
+    client, seen = replies(httpx2.ConnectError("refused"))
     async with client:
         with pytest.raises(SourceError, match="refused"):
             await SourceClient(client).send("GET", URL)
@@ -231,11 +231,11 @@ async def test_a_transport_error_fails_without_retrying() -> None:
     "make",
     [
         lambda: status(429),
-        lambda: httpx.ConnectError("refused for https://user:pw@api.example.org/x?key=s3cret"),
+        lambda: httpx2.ConnectError("refused for https://user:pw@api.example.org/x?key=s3cret"),
     ],
 )
 async def test_errors_name_the_url_without_credentials(
-    make: Callable[[], httpx.Response | Exception],
+    make: Callable[[], httpx2.Response | Exception],
 ) -> None:
     url = "https://user:pw@api.example.org/x?key=s3cret"
     client, _ = replies(*[make() for _ in range(len(DEFAULT_RETRY.waits) + 1)])
@@ -252,10 +252,10 @@ async def test_errors_name_the_url_without_credentials(
 
 
 async def test_a_transport_error_hides_the_query_string_sent_as_params() -> None:
-    def refuse(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError(f"refused for {request.url}", request=request)
+    def refuse(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError(f"refused for {request.url}", request=request)
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as client:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(refuse)) as client:
         with pytest.raises(SourceError) as raised:
             await SourceClient(client).send("GET", URL, params={"key": "s3cret"})
 
@@ -282,16 +282,16 @@ class Clock:
         self.now += seconds
 
 
-def timed(clock: Clock, *responses: httpx.Response) -> tuple[httpx.AsyncClient, list[float]]:
+def timed(clock: Clock, *responses: httpx2.Response) -> tuple[httpx2.AsyncClient, list[float]]:
     """A client answering `responses` in turn; the list records when each request was sent."""
     sent: list[float] = []
     queue = list(responses)
 
-    def handle(request: httpx.Request) -> httpx.Response:
+    def handle(request: httpx2.Request) -> httpx2.Response:
         sent.append(clock.now)
         return queue.pop(0)
 
-    return httpx.AsyncClient(transport=httpx.MockTransport(handle)), sent
+    return httpx2.AsyncClient(transport=httpx2.MockTransport(handle)), sent
 
 
 async def test_a_pace_holds_a_request_until_the_period_has_room_for_it(

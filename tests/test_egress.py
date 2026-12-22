@@ -2,11 +2,12 @@
 
 import dataclasses
 import logging
+import ssl
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, override
 
-import httpcore
-import httpx
+import httpcore2
 import httpx2
 import pytest
 from fake_proxy import FakeProxy
@@ -18,6 +19,7 @@ from vante.egress import (
     NO_EGRESS,
     Egress,
     EgressError,
+    async_transport,
     check_reachable,
     check_reachable_sync,
     egress_transport,
@@ -26,6 +28,7 @@ from vante.egress import (
     refuse_unproxyable,
     resolve_egress,
     resolve_llm_egress,
+    sync_transport,
 )
 
 PROFILES = (
@@ -175,8 +178,8 @@ def test_no_egress_ignores_proxy_variables_in_the_environment() -> None:
 
 
 async def test_the_transport_of_no_egress_refuses_every_request() -> None:
-    async with httpx.AsyncClient(transport=egress_transport(NO_EGRESS)) as http:
-        with pytest.raises(httpx.ConnectError, match="egress none sends no traffic"):
+    async with httpx2.AsyncClient(transport=egress_transport(NO_EGRESS)) as http:
+        with pytest.raises(httpx2.ConnectError, match="egress none sends no traffic"):
             await http.get("https://example.com/")
 
 
@@ -196,35 +199,63 @@ def proxied(url: str = "socks5h://dns:pa55@127.0.0.1:9050") -> Egress:
 @pytest.mark.parametrize(
     ("url", "pool"),
     [
-        ("socks5h://127.0.0.1:9050", httpcore.AsyncSOCKSProxy),
-        ("http://proxy.example:3128", httpcore.AsyncHTTPProxy),
-        ("https://proxy.example:3128", httpcore.AsyncHTTPProxy),
+        ("socks5h://127.0.0.1:9050", httpcore2.AsyncSOCKSProxy),
+        ("http://proxy.example:3128", httpcore2.AsyncHTTPProxy),
+        ("https://proxy.example:3128", httpcore2.AsyncHTTPProxy),
     ],
 )
 def test_the_real_transport_is_built_by_httpx_for_the_proxy(url: str, pool: type) -> None:
-    # Without a test network, nothing private is touched: httpx builds the proxy pool itself.
+    # Without a test network, nothing private is touched: httpx2 builds the proxy pool itself.
     transport = egress_transport(proxied(url))
 
-    assert isinstance(transport, httpx.AsyncHTTPTransport)
+    assert isinstance(transport, httpx2.AsyncHTTPTransport)
     assert isinstance(transport._pool, pool)
+
+
+@pytest.mark.parametrize("url", [None, "socks5h://127.0.0.1:9050", "https://proxy.example:3128"])
+def test_certificates_are_never_checked_by_the_operating_system(url: str | None) -> None:
+    # macOS and Windows fetch a missing intermediate certificate over a connection of their own,
+    # which would bypass the proxy. httpx2 and httpcore2 leave the check to them by default.
+    egress = Egress(profile="direct") if url is None else proxied(url)
+    transport = egress_transport(egress)
+
+    assert isinstance(transport, httpx2.AsyncHTTPTransport)
+    pool: Any = transport._pool
+    contexts = [pool._ssl_context]
+    if url is not None and url.startswith("https:"):
+        contexts.append(pool._proxy_ssl_context)
+    for context in contexts:
+        assert type(context) is ssl.SSLContext
+        assert context.verify_mode is ssl.CERT_REQUIRED
+        assert context.check_hostname
+        assert context.cert_store_stats()["x509_ca"] > 0
+
+
+def test_only_the_adapter_transport_can_be_built_without_egress() -> None:
+    context = ssl.create_default_context()
+
+    with pytest.raises(EgressError, match="sends no traffic"):
+        async_transport(NO_EGRESS, context)
+    with pytest.raises(EgressError, match="sends no traffic"):
+        sync_transport(NO_EGRESS, context)
 
 
 def test_the_test_seam_fails_closed_if_httpx_moves_its_pool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    class Moved(httpx.AsyncHTTPTransport):
+    class Moved(httpx2.AsyncHTTPTransport):
         def __init__(self, **kwargs: Any) -> None:
             super().__init__(**kwargs)
             self._renamed_pool = self.__dict__.pop("_pool")
 
-    monkeypatch.setattr("vante.egress.httpx.AsyncHTTPTransport", Moved)
+    monkeypatch.setattr("vante.egress.httpx2.AsyncHTTPTransport", Moved)
 
     with pytest.raises(EgressError, match="can't put the test network under"):
-        egress_transport(proxied(), network=FakeProxy(lambda request: httpx.Response(200)))
+        egress_transport(proxied(), network=FakeProxy(lambda request: httpx2.Response(200)))
 
 
 async def test_an_ipv6_proxy_is_reached_by_its_bare_address() -> None:
-    proxy = FakeProxy(lambda request: httpx.Response(200), reachable=False)
+    proxy = FakeProxy(lambda request: httpx2.Response(200), reachable=False)
 
     with pytest.raises(EgressError):
         await check_reachable(proxied("socks5h://[::1]:9050"), proxy)
@@ -258,27 +289,6 @@ def test_an_adapter_that_cant_use_a_proxy_is_refused_under_a_proxy_profile() -> 
     )
 
 
-def test_httpx_request_logs_never_show_a_url_query_or_userinfo() -> None:
-    install_log_scrubbing()
-    record = logging.LogRecord(
-        "httpx",
-        logging.INFO,
-        __file__,
-        1,
-        'HTTP Request: %s %s "%s %d %s"',
-        ("POST", httpx.URL("https://u:p@doh.example/dns-query?key=s3cret"), "HTTP/2", 200, "OK"),
-        None,
-    )
-
-    assert logging.getLogger("httpx").filter(record)
-
-    assert (
-        record.getMessage()
-        == 'HTTP Request: POST https://***@doh.example/dns-query?*** "HTTP/2 200 OK"'
-    )
-    assert logging.getLogger("hpack").getEffectiveLevel() >= logging.WARNING
-
-
 def test_redacting_hides_the_query_of_any_url_in_a_message() -> None:
     assert proxied().redact("failed at https://h.example/x?token=abc: no") == (
         "failed at https://h.example/x?***: no"
@@ -286,7 +296,7 @@ def test_redacting_hides_the_query_of_any_url_in_a_message() -> None:
 
 
 async def test_an_explicit_port_zero_is_used_not_replaced_by_the_default() -> None:
-    proxy = FakeProxy(lambda request: httpx.Response(200), reachable=False)
+    proxy = FakeProxy(lambda request: httpx2.Response(200), reachable=False)
 
     with pytest.raises(EgressError):
         await check_reachable(proxied("http://127.0.0.1:0"), proxy)
@@ -329,7 +339,7 @@ def test_resolve_llm_egress_ignores_adapter_project_and_investigation_egress(
     assert llm_egress.label == "glob (socks5h)"
 
 
-class _SyncStream(httpcore.NetworkStream):
+class _SyncStream(httpcore2.NetworkStream):
     def __init__(self) -> None:
         self.closed = False
 
@@ -338,7 +348,7 @@ class _SyncStream(httpcore.NetworkStream):
         self.closed = True
 
 
-class _SyncNetwork(httpcore.NetworkBackend):
+class _SyncNetwork(httpcore2.NetworkBackend):
     def __init__(self, *, reachable: bool = True, refusal: str = "Connection refused") -> None:
         self.reachable = reachable
         self.refusal = refusal
@@ -353,10 +363,10 @@ class _SyncNetwork(httpcore.NetworkBackend):
         timeout: float | None = None,
         local_address: str | None = None,
         socket_options: Any = None,
-    ) -> httpcore.NetworkStream:
+    ) -> httpcore2.NetworkStream:
         self.connects.append((host, port))
         if not self.reachable:
-            raise httpcore.ConnectError(self.refusal)
+            raise httpcore2.ConnectError(self.refusal)
         stream = _SyncStream()
         self.streams.append(stream)
         return stream
@@ -383,38 +393,66 @@ def test_check_reachable_sync_passes_direct_and_reachable_proxy_and_refuses_down
     assert down.connects == [("proxy.example", 1080)]
 
 
-def test_httpx2_and_httpcore2_logs_are_scrubbed_like_httpx_and_httpcore() -> None:
+def _foreign_httpx_url(url: str) -> object:
+    """A URL as httpx, which only vante's dependencies use, passes it to its logger."""
+    return type("URL", (), {"__module__": "httpx", "__str__": lambda self: url})()
+
+
+@pytest.mark.parametrize(
+    ("library", "url"), [("httpx2", httpx2.URL), ("httpx", _foreign_httpx_url)]
+)
+def test_request_logs_never_show_a_url_query_or_userinfo(
+    library: str, url: Callable[[str], object]
+) -> None:
     install_log_scrubbing()
-    req_record = logging.LogRecord(
-        "httpx2",
+    record = logging.LogRecord(
+        library,
         logging.INFO,
         __file__,
         1,
         'HTTP Request: %s %s "%s %d %s"',
-        (
-            "POST",
-            httpx2.URL("https://u:p@api.anthropic.com/v1/messages?k=s3cret"),
-            "HTTP/1.1",
-            200,
-            "OK",
-        ),
+        ("POST", url("https://u:p@doh.example/dns-query?key=s3cret"), "HTTP/2", 200, "OK"),
         None,
-    )
-    assert logging.getLogger("httpx2").filter(req_record)
-    assert (
-        req_record.getMessage()
-        == 'HTTP Request: POST https://***@api.anthropic.com/v1/messages?*** "HTTP/1.1 200 OK"'
     )
 
-    socks_record = logging.LogRecord(
-        "httpcore2.socks",
-        logging.DEBUG,
-        __file__,
-        1,
-        "setup_socks5_connection.started host=b'api.anthropic.com' auth=(b'u', b's3cret')",
-        (),
-        None,
+    assert logging.getLogger(library).filter(record)
+
+    assert (
+        record.getMessage()
+        == 'HTTP Request: POST https://***@doh.example/dns-query?*** "HTTP/2 200 OK"'
     )
-    assert logging.getLogger("httpcore2.socks").filter(socks_record)
-    assert "s3cret" not in socks_record.getMessage()
-    assert "auth=***" in socks_record.getMessage()
+    assert logging.getLogger("hpack").getEffectiveLevel() >= logging.WARNING
+
+
+@pytest.mark.parametrize("library", ["httpcore2", "httpcore"])
+@pytest.mark.parametrize("after", ["", " timeouts={'connect': 10.0, 'read': 30.0}"])
+def test_socks_handshake_logs_never_show_the_proxys_credentials(library: str, after: str) -> None:
+    install_log_scrubbing()
+    logger = logging.getLogger(f"{library}.socks")
+
+    def logged(auth: str) -> str:
+        message = f"setup_socks5_connection.started host=b'api.example' auth={auth}{after}"
+        record = logging.LogRecord(logger.name, logging.DEBUG, __file__, 1, message, (), None)
+        assert logger.filter(record)
+        return record.getMessage()
+
+    assert logged("(b'u', b's3cret')") == (
+        "setup_socks5_connection.started host=b'api.example' auth=***"
+    )
+    assert f"auth=None{after}" in logged("None")
+
+
+async def test_httpcore2s_own_socks_trace_hides_the_credentials(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    install_log_scrubbing()
+    proxy = FakeProxy(lambda request: httpx2.Response(200))
+
+    with caplog.at_level(logging.DEBUG, logger="httpcore2.socks"):
+        async with httpx2.AsyncClient(transport=egress_transport(proxied(), proxy)) as http:
+            await http.get("https://example.com/")
+
+    assert proxy.credentials == [("dns", "pa55")]
+    assert "setup_socks5_connection.started" in caplog.text
+    assert "auth=***" in caplog.text
+    assert "pa55" not in caplog.text

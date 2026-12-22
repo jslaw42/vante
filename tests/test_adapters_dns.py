@@ -8,7 +8,7 @@ from collections.abc import Callable, Coroutine
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 from fake_dns import FIXTURES, RESOLVER, replay_fixtures
 
@@ -19,8 +19,8 @@ from vante.config import DnsSettings
 from vante.schema import AdapterScope, EntityType, VanteId, parse_record, serialize_record
 
 type Handler = (
-    Callable[[httpx.Request], httpx.Response]
-    | Callable[[httpx.Request], Coroutine[Any, Any, httpx.Response]]
+    Callable[[httpx2.Request], httpx2.Response]
+    | Callable[[httpx2.Request], Coroutine[Any, Any, httpx2.Response]]
 )
 
 
@@ -37,7 +37,7 @@ async def run_dns(
     ]
     settings = DnsSettings.model_validate({"resolver": resolver})
     tmp_path.mkdir(exist_ok=True)
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http:
         context = RunContext(inputs=inputs, artifact_dir=tmp_path, http=http, settings=settings)
         lines = [serialize_record(record) async for record in DnsAdapter().run(context)]
     assert [serialize_record(parse_record(line)) for line in lines] == lines
@@ -313,25 +313,25 @@ async def test_hosts_shared_across_a_batch_are_one_entity_each(tmp_path: Path) -
     ]
 
 
-def http_503(request: httpx.Request) -> httpx.Response:
-    return httpx.Response(503, request=request)
+def http_503(request: httpx2.Request) -> httpx2.Response:
+    return httpx2.Response(503, request=request)
 
 
-def timeout(request: httpx.Request) -> httpx.Response:
-    raise httpx.ConnectTimeout("timed out", request=request)
+def timeout(request: httpx2.Request) -> httpx2.Response:
+    raise httpx2.ConnectTimeout("timed out", request=request)
 
 
-def not_dns(request: httpx.Request) -> httpx.Response:
-    return httpx.Response(200, headers={"content-type": "text/html"}, content=b"<html></html>")
+def not_dns(request: httpx2.Request) -> httpx2.Response:
+    return httpx2.Response(200, headers={"content-type": "text/html"}, content=b"<html></html>")
 
 
-def wrong_question(request: httpx.Request) -> httpx.Response:
-    return httpx.Response(200, content=(FIXTURES / "example.com-A.bin").read_bytes())
+def wrong_question(request: httpx2.Request) -> httpx2.Response:
+    return httpx2.Response(200, content=(FIXTURES / "example.com-A.bin").read_bytes())
 
 
 @pytest.mark.parametrize("handler", [http_503, timeout, not_dns, wrong_question])
 async def test_a_transport_failure_fails_the_whole_run(
-    tmp_path: Path, handler: Callable[[httpx.Request], httpx.Response]
+    tmp_path: Path, handler: Callable[[httpx2.Request], httpx2.Response]
 ) -> None:
     with pytest.raises(AdapterRunError, match=r"a\.test"):
         await run_dns(tmp_path, "a.test", handler=handler)
@@ -342,10 +342,10 @@ async def test_a_rate_limited_query_is_retried_after_the_wait_the_resolver_asks_
 ) -> None:
     limited: set[bytes] = set()
 
-    def limit_once(request: httpx.Request) -> httpx.Response:
+    def limit_once(request: httpx2.Request) -> httpx2.Response:
         if request.content not in limited:
             limited.add(request.content)
-            return httpx.Response(429, headers={"Retry-After": "2"}, request=request)
+            return httpx2.Response(429, headers={"Retry-After": "2"}, request=request)
         return replay_fixtures(request)
 
     expected = await run_dns(tmp_path / "one", "example.com")
@@ -358,11 +358,11 @@ async def test_a_rate_limited_query_is_retried_after_the_wait_the_resolver_asks_
 async def test_a_resolver_that_stays_rate_limited_reports_the_domains_rate_limited(
     tmp_path: Path,
 ) -> None:
-    sent: list[httpx.Request] = []
+    sent: list[httpx2.Request] = []
 
-    def always_limited(request: httpx.Request) -> httpx.Response:
+    def always_limited(request: httpx2.Request) -> httpx2.Response:
         sent.append(request)
-        return httpx.Response(429, request=request)
+        return httpx2.Response(429, request=request)
 
     records = await run_dns(tmp_path, "example.com", "www.example.com", handler=always_limited)
 
@@ -382,7 +382,7 @@ async def test_a_resolver_that_stays_rate_limited_reports_the_domains_rate_limit
 async def test_queries_run_concurrently_up_to_the_cap(tmp_path: Path) -> None:
     in_flight = peak = 0
 
-    async def slow_replay(request: httpx.Request) -> httpx.Response:
+    async def slow_replay(request: httpx2.Request) -> httpx2.Response:
         nonlocal in_flight, peak
         in_flight += 1
         peak = max(peak, in_flight)
@@ -449,7 +449,7 @@ def test_the_recorded_responses_are_what_the_generator_builds() -> None:
 async def test_an_input_that_is_not_a_domain_is_refused(tmp_path: Path) -> None:
     inputs = [InputEntity(id=VanteId.parse("e1"), type=EntityType.EMAIL, value="jane@example.com")]
     settings = DnsSettings.model_validate({"resolver": RESOLVER})
-    async with httpx.AsyncClient(transport=httpx.MockTransport(replay_fixtures)) as http:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(replay_fixtures)) as http:
         context = RunContext(inputs=inputs, artifact_dir=tmp_path, http=http, settings=settings)
         with pytest.raises(ValueError, match="only domains"):
             _ = [record async for record in DnsAdapter().run(context)]
@@ -481,7 +481,7 @@ async def test_resolver_credentials_never_reach_the_artifact(tmp_path: Path) -> 
 
 @pytest.mark.parametrize("handler", [http_503, timeout, not_dns, wrong_question])
 async def test_resolver_credentials_never_reach_a_run_error(
-    tmp_path: Path, handler: Callable[[httpx.Request], httpx.Response]
+    tmp_path: Path, handler: Callable[[httpx2.Request], httpx2.Response]
 ) -> None:
     with pytest.raises(AdapterRunError) as excinfo:
         await run_dns(tmp_path, "a.test", handler=handler, resolver=RESOLVER_WITH_CREDENTIALS)
