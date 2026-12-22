@@ -38,7 +38,6 @@ from pydantic import SecretStr
 
 from vante import llm_transport
 from vante.config import Config, ConfigError, ModelRole, ThinkingLevel, resolve_model
-from vante.egress import EgressError
 from vante.errors import VanteError
 from vante.llm_transport import (
     ProbeResult,
@@ -134,7 +133,7 @@ def chat_model(
         choice = resolve_model(config, resolved_role, reference)
         route = llm_transport.route(choice.alias, config, network=network)
         return _build(choice.model, route, config.thinking.for_role(resolved_role))
-    except (ConfigError, EgressError, TransportError) as error:
+    except (ConfigError, TransportError) as error:
         raise LlmError(str(error)) from None
 
 

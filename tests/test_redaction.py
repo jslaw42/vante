@@ -1101,11 +1101,10 @@ def test_cli_redacts_secrets_from_error_output(
 def test_httpx_logging_still_hides_the_entire_query(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, library: str
 ) -> None:
-    import importlib
-
     from vante.egress import install_log_scrubbing
 
-    url_type = importlib.import_module(library).URL
+    # vante doesn't depend on httpx; it is here only as long as a dependency installs it.
+    url_type = pytest.importorskip(library).URL
     install_log_scrubbing()
     configure_redactor(
         load_config(env={"XDG_CONFIG_HOME": str(tmp_path), "VANTE_KEYS__TEST": "configured-key"})

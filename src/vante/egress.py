@@ -308,9 +308,9 @@ def egress_transport(
     """The transport of a native adapter run: its connections take `egress` over `network`.
 
     `NO_EGRESS` gets a transport that refuses every request. Any other is `async_transport`,
-    checking certificates against certifi's CA bundle. httpx2's own default asks the operating
-    system, and macOS and Windows then download a missing intermediate certificate themselves:
-    a direct connection that no proxy sees.
+    checking certificates against certifi's CA bundle. httpx2's own default leaves that to
+    the operating system on macOS and Windows, and macOS downloads a missing intermediate
+    certificate itself: a direct connection that no proxy sees.
     """
     if not egress.network:
         return _NoNetworkTransport()

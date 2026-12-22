@@ -19,6 +19,8 @@ Authorization header at all. Nothing here imports LangChain or the OpenAI SDK (A
 
 import os
 import ssl
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, override
@@ -105,8 +107,10 @@ class Route:
 
     def sync_client(self) -> httpx2.Client:
         """An HTTP client over this route; it never follows redirects."""
+        with _egress_refusals():
+            transport = sync_transport(self.egress, _ssl_context(), self.network)
         return httpx2.Client(
-            transport=sync_transport(self.egress, _ssl_context(), self.network),
+            transport=transport,
             trust_env=False,
             follow_redirects=False,
             timeout=REQUEST_TIMEOUT,
@@ -115,8 +119,10 @@ class Route:
     def async_client(self) -> httpx2.AsyncClient:
         """An async HTTP client over this route; it never follows redirects."""
         network = None if self.network is None else _AsyncNetworkAdapter(self.network)
+        with _egress_refusals():
+            transport = async_transport(self.egress, _ssl_context(), network)
         return httpx2.AsyncClient(
-            transport=async_transport(self.egress, _ssl_context(), network),
+            transport=transport,
             trust_env=False,
             follow_redirects=False,
             timeout=REQUEST_TIMEOUT,
@@ -163,12 +169,10 @@ def route(
             f"provider {alias!r} uses plain http:// off the loopback; use https:// or set "
             "allow_insecure = true"
         )
-    try:
+    with _egress_refusals():
         egress = resolve_llm_egress(config)
         refuse_environment_proxy(egress)
         check_reachable_sync(egress, network)
-    except EgressError as error:
-        raise TransportError(str(error)) from None
     return Route(alias=alias, provider=provider, key=key, egress=egress, network=network)
 
 
@@ -274,8 +278,21 @@ def _probe_result(
     return ProbeResult(ProbeStatus.INCONCLUSIVE, detail, status)
 
 
+@contextmanager
+def _egress_refusals() -> Generator[None]:
+    """Turn an `EgressError` into the `TransportError` callers of this module expect."""
+    try:
+        yield
+    except EgressError as error:
+        raise TransportError(str(error)) from None
+
+
 def _ssl_context() -> ssl.SSLContext:
-    """httpx2's default certificate checks, without the environment's CA settings."""
+    """httpx2's default certificate checks, without the environment's CA settings.
+
+    On macOS and Windows the operating system does the check, so a CA the analyst installed
+    there works for a gateway. ADR-0021 names the cost under a proxy profile.
+    """
     return httpx2.create_ssl_context(trust_env=False)
 
 

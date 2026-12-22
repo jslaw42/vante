@@ -204,7 +204,7 @@ def proxied(url: str = "socks5h://dns:pa55@127.0.0.1:9050") -> Egress:
         ("https://proxy.example:3128", httpcore2.AsyncHTTPProxy),
     ],
 )
-def test_the_real_transport_is_built_by_httpx_for_the_proxy(url: str, pool: type) -> None:
+def test_the_real_transport_is_built_by_httpx2_for_the_proxy(url: str, pool: type) -> None:
     # Without a test network, nothing private is touched: httpx2 builds the proxy pool itself.
     transport = egress_transport(proxied(url))
 
@@ -213,9 +213,11 @@ def test_the_real_transport_is_built_by_httpx_for_the_proxy(url: str, pool: type
 
 
 @pytest.mark.parametrize("url", [None, "socks5h://127.0.0.1:9050", "https://proxy.example:3128"])
-def test_certificates_are_never_checked_by_the_operating_system(url: str | None) -> None:
-    # macOS and Windows fetch a missing intermediate certificate over a connection of their own,
-    # which would bypass the proxy. httpx2 and httpcore2 leave the check to them by default.
+def test_the_os_never_checks_an_adapters_certificates(
+    url: str | None,
+) -> None:
+    # macOS fetches a missing intermediate certificate over a connection of its own, which would
+    # bypass the proxy. httpx2 and httpcore2 leave the check to macOS and Windows by default.
     egress = Egress(profile="direct") if url is None else proxied(url)
     transport = egress_transport(egress)
 
@@ -231,7 +233,7 @@ def test_certificates_are_never_checked_by_the_operating_system(url: str | None)
         assert context.cert_store_stats()["x509_ca"] > 0
 
 
-def test_only_the_adapter_transport_can_be_built_without_egress() -> None:
+def test_a_transport_that_sends_traffic_refuses_no_egress() -> None:
     context = ssl.create_default_context()
 
     with pytest.raises(EgressError, match="sends no traffic"):
@@ -240,7 +242,7 @@ def test_only_the_adapter_transport_can_be_built_without_egress() -> None:
         sync_transport(NO_EGRESS, context)
 
 
-def test_the_test_seam_fails_closed_if_httpx_moves_its_pool(
+def test_the_test_seam_fails_closed_if_httpx2_moves_its_pool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class Moved(httpx2.AsyncHTTPTransport):
