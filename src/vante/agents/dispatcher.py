@@ -30,6 +30,7 @@ from vante.adapters.base import RunnerError
 from vante.adapters.registry import Registry, bundled_registry
 from vante.agents.specialist import (
     SpecialistOutcome,
+    SpecialistRequest,
     finish_shielded,
     resolve_lead_subjects,
     run_specialist,
@@ -44,6 +45,7 @@ from vante.lead_scope import lead_scope
 from vante.progress import JobProgress
 from vante.project import INVESTIGATIONS_DIR
 from vante.redaction import process_redactor, sync_redactor
+from vante.runner import AdapterRunner
 from vante.schema import VanteId
 from vante.specialists import (
     SessionPulls,
@@ -114,8 +116,14 @@ class LeadDispatcher:
         self._pull_lock = asyncio.Lock()
         self._auto_approve = auto_approve
         self._setting_source = setting_source
-        self._transport = transport
-        self._network = network
+        self._runner = AdapterRunner(
+            project=self._project,
+            store=store,
+            registry=self._registry,
+            containers=containers,
+            network=network,
+            transport=transport,
+        )
         self._llm_network = llm_network
         self._on_finish = on_finish
         self._on_error = on_error
@@ -314,7 +322,7 @@ class LeadDispatcher:
                         outcome = SpecialistOutcome(error=pull_error)
                     else:
                         outcome = await self._run_specialist(
-                            running_lead, caps, effective_config, cli, source
+                            running_lead, caps, effective_config, source
                         )
                 # Proposals use current availability, independent of the starting allowlist.
                 caps_list = await self._capabilities(effective_config, cli, source)
@@ -430,7 +438,6 @@ class LeadDispatcher:
         lead: Lead,
         caps: SpecialistCapabilities | None,
         config: Config,
-        cli: ContainerCli,
         source: SettingSource,
     ) -> SpecialistOutcome:
         """Run `lead`'s specialist, turning any failure other than cancellation into an error.
@@ -455,16 +462,9 @@ class LeadDispatcher:
                 )
             )
             return await run_specialist(
-                project=self._project,
-                store=self._store,
-                lead=lead,
-                capabilities=caps,
-                config=config,
+                SpecialistRequest(lead=lead, capabilities=caps, config=config),
+                runner=self._runner,
                 checkpointer=self._checkpointer,
-                registry=self._registry,
-                containers=cli,
-                transport=self._transport,
-                network=self._network,
                 llm_network=self._llm_network,
             )
         except NodeCancelledError:

@@ -58,11 +58,11 @@ from pydantic import ValidationError
 from vante.adapters.base import (
     AdapterManifest,
     AdapterRunError,
-    InputEntity,
     Resources,
     RunnerError,
 )
 from vante.adapters.images import PinnedImage
+from vante.adapters.run import ResolvedRun
 from vante.adapters.settings import TIMEOUT_SETTING, adapter_settings
 from vante.config import Config
 from vante.egress import Egress, is_loopback, proxy_address, proxy_via, shown_proxy
@@ -329,24 +329,16 @@ async def ask_daemon(cli: ContainerCli, binary: str) -> DaemonAnswer:
 
 @contextlib.asynccontextmanager
 async def container_run(
-    cli: ContainerCli,
-    config: Config,
-    manifest: AdapterManifest,
-    inputs: Sequence[InputEntity],
-    *,
-    project: Path,
-    egress: Egress,
-    forwarder: PinnedImage | None,
-    subject_hosts: Sequence[str] | None = None,
+    cli: ContainerCli, run: ResolvedRun, *, project: Path, forwarder: PinnedImage | None
 ) -> AsyncGenerator[ContainerRun]:
-    """Run the container adapter `manifest` over `inputs` with `egress`; remove the run
-    directory after. `forwarder` is the egress forwarder's image, for a proxied run.
-    `subject_hosts` goes into the input of a passive run (ADR-0033).
+    """Do the container adapter run `run`; remove the run directory after.
+    `forwarder` is the egress forwarder's image, for a proxied run.
 
     Raises `RunnerError` before the container starts when the run would be as root, an image
     isn't present locally, or the egress forwarder can't be set up or can't reach the proxy,
     and `AdapterRunError` when the run fails.
     """
+    manifest, config, egress = run.manifest, run.config, run.egress
     image = manifest.image
     if image is None:
         raise ValueError(f"{manifest.name} isn't a container adapter")
@@ -388,16 +380,16 @@ async def container_run(
                 image=image,
             )
             stdin = AdapterInput(
-                inputs=tuple(inputs),
+                inputs=run.inputs,
                 settings={
                     TIMEOUT_SETTING: _timeout_budget(limits.timeout),
                     **adapter_settings(manifest, config),
                 },
-                subject_hosts=None if subject_hosts is None else tuple(subject_hosts),
+                subject_hosts=run.subject_hosts,
             )
-            with track_step(manifest.name, inputs, egress.label) as outcome:
-                run = await _run(cli, flags, manifest, stdin.model_dump_json().encode(), outcome)
-        yield run
+            with track_step(manifest.name, run.inputs, egress.label) as outcome:
+                done = await _run(cli, flags, manifest, stdin.model_dump_json().encode(), outcome)
+        yield done
     finally:
         await asyncio.to_thread(_remove, run_dir)
 

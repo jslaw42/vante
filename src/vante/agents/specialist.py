@@ -33,11 +33,9 @@ import json
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Annotated, Any, cast
 
 import httpcore2
-import httpx2
 from langchain_core.messages import (
     AIMessage,
     BaseMessage,
@@ -56,7 +54,7 @@ from langgraph.types import Command, StateSnapshot
 from pydantic import BaseModel, ConfigDict, Field
 
 from vante.adapters.base import AdapterRunError, RunnerError
-from vante.adapters.registry import Registry, bundled_registry
+from vante.adapters.run import AdapterRunRequest
 from vante.agent_tools import MAX_CITED_IDS, AgentTools
 from vante.agents._runtime import (
     ask_model,
@@ -73,14 +71,12 @@ from vante.agents.claims import ClaimProposals
 from vante.agents.langchain_tools import langchain_tools
 from vante.agents.untrusted import UNTRUSTED_RULE, untrusted, untrusted_result
 from vante.config import Config, ModelRole, model_endpoint
-from vante.container_runner import ContainerCli
 from vante.ingest import IngestError
 from vante.lead_scope import LeadScope, classify_lead
 from vante.llm import chat_model
 from vante.progress import track_step
 from vante.redaction import process_redactor, redacting_errors, sync_redactor
-from vante.runner import AdapterRunResult
-from vante.runner import run_adapter as runner_run_adapter
+from vante.runner import AdapterRunner, AdapterRunResult
 from vante.schema import (
     IdKind,
     InvalidVanteIdError,
@@ -114,6 +110,7 @@ def thread_id(lead_id: VanteId) -> str:
 __all__ = [
     "STEP_LIMIT_ERROR",
     "SpecialistOutcome",
+    "SpecialistRequest",
     "finish_shielded",
     "run_specialist",
     "thread_id",
@@ -169,27 +166,30 @@ class _FinishArgs(_ToolArgs):
     )
 
 
+@dataclass(frozen=True, kw_only=True)
+class SpecialistRequest:
+    """Which lead a specialist runs, and with what: everything that differs between leads."""
+
+    lead: Lead
+    capabilities: SpecialistCapabilities
+    config: Config
+
+
 async def run_specialist(
+    request: SpecialistRequest,
     *,
-    project: Path,
-    store: Store,
-    lead: Lead,
-    capabilities: SpecialistCapabilities,
-    config: Config,
+    runner: AdapterRunner,
     checkpointer: BaseCheckpointSaver[Any],
-    registry: Registry | None = None,
-    containers: ContainerCli | None = None,
-    transport: httpx2.AsyncBaseTransport | None = None,
-    network: httpcore2.AsyncNetworkBackend | None = None,
     llm_network: httpcore2.NetworkBackend | None = None,
 ) -> SpecialistOutcome:
-    """Run one specialist LangGraph agent for `lead` until `finish`, stop, or `max_steps`.
+    """Run one specialist LangGraph agent for the lead until `finish`, stop, or `max_steps`.
 
     Resumes ``lead-<id>`` from the newest checkpoint with no dangling tool calls when a
     prior attempt was interrupted; starts a fresh conversation when no clean checkpoint exists.
     """
+    lead, capabilities, config = request.lead, request.capabilities, request.config
+    store = runner.store
     sync_redactor(config)
-    effective_registry = bundled_registry() if registry is None else registry
     specialist = capabilities.specialist
     model_reference = (
         specialist.model
@@ -207,18 +207,11 @@ async def run_specialist(
     finished_reports: list[str] = []
 
     run_adapter_tool = _build_run_adapter_tool(
-        project=project,
-        store=store,
-        lead=lead,
+        request,
+        runner,
         subjects=subjects,
-        cut_off=await _rate_limited_adapters(store, lead),
-        capabilities=capabilities,
         classified=classified,
-        config=config,
-        registry=effective_registry,
-        containers=containers,
-        transport=transport,
-        network=network,
+        cut_off=await _rate_limited_adapters(store, lead),
     )
     finish_tool = _build_finish_tool(finished_reports)
     graph_tools = langchain_tools(AgentTools(store, lead.investigation))
@@ -308,12 +301,8 @@ async def run_specialist(
     builder.add_conditional_edges("tools", after_tools, {"model": "model", END: END})
     graph = builder.compile(checkpointer=checkpointer)
 
-    tid = thread_id(lead.id)
-    base_config: RunnableConfig = {"configurable": {"thread_id": tid}}
-    recursion_limit = max(25, specialist.max_steps * 2 + 10)
-
     try:
-        final_state = await _run_graph(graph, base_config, tid, recursion_limit, lead, subjects)
+        final_state = await _run_graph(graph, lead, subjects, max_steps=specialist.max_steps)
     except Exception as error:
         if not is_context_limit_error(error):
             raise
@@ -323,21 +312,18 @@ async def run_specialist(
 
 
 async def _run_graph(
-    graph: Any,
-    base_config: RunnableConfig,
-    tid: str,
-    recursion_limit: int,
-    lead: Lead,
-    subjects: Sequence[StoredEntity],
+    graph: Any, lead: Lead, subjects: Sequence[StoredEntity], *, max_steps: int
 ) -> dict[str, Any]:
     """Run or resume the specialist graph to its end and return the final state."""
+    base_config: RunnableConfig = {"configurable": {"thread_id": thread_id(lead.id)}}
+    recursion_limit = max(25, max_steps * 2 + 10)
     clean_snapshot = await _newest_clean_checkpoint(graph, base_config)
     if clean_snapshot is None:
         initial_state = _SpecialistState(
             messages=[HumanMessage(content=_initial_user_message(lead, subjects))]
         )
         run_config: RunnableConfig = {
-            "configurable": {"thread_id": tid},
+            **base_config,
             "recursion_limit": recursion_limit,
         }
         final_state = cast(dict[str, Any], await graph.ainvoke(initial_state, config=run_config))
@@ -544,22 +530,15 @@ def _cut_off_reason(adapter: str, limited: Sequence[VanteId], evidence: VanteId)
 
 
 def _build_run_adapter_tool(
+    request: SpecialistRequest,
+    runner: AdapterRunner,
     *,
-    project: Path,
-    store: Store,
-    lead: Lead,
     subjects: Sequence[StoredEntity],
-    cut_off: dict[str, str],
-    capabilities: SpecialistCapabilities,
     classified: LeadScope,
-    config: Config,
-    registry: Registry,
-    containers: ContainerCli | None,
-    transport: httpx2.AsyncBaseTransport | None,
-    network: httpcore2.AsyncNetworkBackend | None,
+    cut_off: dict[str, str],
 ) -> BaseTool:
-    starting_by_name = {a.name: a for a in capabilities.starting_allowlist}
-    declared_by_name = {a.name: a for a in capabilities.adapters}
+    starting_by_name = {a.name: a for a in request.capabilities.starting_allowlist}
+    declared_by_name = {a.name: a for a in request.capabilities.adapters}
     allowed_subjects: dict[VanteId, StoredEntity] = {entity.id: entity for entity in subjects}
 
     async def run_adapter_tool(name: str, entity_ids: list[str]) -> str:
@@ -575,9 +554,9 @@ def _build_run_adapter_tool(
         if not entity_ids:
             raise ToolException("entity_ids must contain at least one subject entity ID")
 
-        requested = await _check_subject_entities(store, entity_ids, allowed_subjects)
+        requested = await _check_subject_entities(runner.store, entity_ids, allowed_subjects)
 
-        registered = registry.get(name)
+        registered = runner.registry.get(name)
         manifest = registered.manifest
         if manifest is None:
             raise ToolException(f"adapter {name!r} has no runnable manifest")
@@ -608,18 +587,14 @@ def _build_run_adapter_tool(
                 )
                 for batch in batches:
                     attempted += len(batch)
-                    result = await runner_run_adapter(
-                        project,
-                        name,
-                        batch,
-                        lead.investigation,
-                        transport=transport,
-                        network=network,
-                        registry=registry,
-                        containers=containers,
-                        lead=lead.id,
-                        store=store,
-                        config=config,
+                    result = await runner.run(
+                        AdapterRunRequest(
+                            adapter=name,
+                            entities=tuple(batch),
+                            investigation=request.lead.investigation,
+                            lead=request.lead.id,
+                            config=request.config,
+                        )
                     )
                     results.append(result)
                     limited = _reported(result.summary.outcomes, "rate_limited")

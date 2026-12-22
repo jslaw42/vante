@@ -41,16 +41,17 @@ from vante.adapters.base import AdapterRunError, RunContext
 from vante.adapters.dns import DnsAdapter
 from vante.adapters.http import SourceClient, SourceError
 from vante.adapters.registry import NativeAdapter, Registry, bundled_registry
+from vante.adapters.run import AdapterRunRequest
 from vante.agents import observe_thinking
 from vante.agents import specialist as specialist_module
 from vante.agents.checkpoints import open_checkpointer
 from vante.agents.claims import ClaimProposals
-from vante.agents.specialist import SpecialistOutcome, run_specialist, thread_id
+from vante.agents.specialist import SpecialistOutcome, SpecialistRequest, run_specialist, thread_id
 from vante.agents.untrusted import UNTRUSTED_RULE
 from vante.config import Config, ModelRole, load_config
 from vante.project import CHECKPOINTS_NAME, init_project, new_investigation
 from vante.redaction import sync_redactor
-from vante.runner import run_adapter as runner_run_adapter
+from vante.runner import AdapterRunner
 from vante.schema import (
     AdapterInfo,
     ContractRecord,
@@ -154,15 +155,15 @@ async def test_specialist_runs_dns_and_subfinder_queries_graph_and_finishes_with
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=caps,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=caps, config=config),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=reg,
+                containers=containers,
+                transport=dns_transport(),
+            ),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
-            transport=dns_transport(),
         )
 
         assert outcome.succeeded
@@ -242,15 +243,15 @@ async def test_specialist_front_matter_model_override_is_used_and_recorded_in_us
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=caps,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=caps, config=config),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=reg,
+                containers=containers,
+                transport=dns_transport(),
+            ),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
-            transport=dns_transport(),
         )
 
         assert outcome.succeeded
@@ -286,15 +287,15 @@ async def test_run_adapter_refuses_out_of_allowlist_and_pullable_adapters_back_t
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=caps,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=caps, config=config),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=reg,
+                containers=containers,
+                transport=dns_transport(),
+            ),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
-            transport=dns_transport(),
         )
 
     assert outcome.succeeded
@@ -335,15 +336,15 @@ async def test_run_adapter_refuses_entities_outside_subjects_including_newly_fou
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=caps,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=caps, config=config),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=reg,
+                containers=containers,
+                transport=dns_transport(),
+            ),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
-            transport=dns_transport(),
         )
         updated = await store.get_lead(lead.id)
 
@@ -405,15 +406,15 @@ async def test_run_adapter_skips_subjects_of_unsupported_type_and_names_them(
 
         async with open_checkpointer(project) as checkpointer:
             outcome = await run_specialist(
-                project=project,
-                store=store,
-                lead=lead,
-                capabilities=caps,
-                config=config,
+                SpecialistRequest(lead=lead, capabilities=caps, config=config),
+                runner=AdapterRunner(
+                    project=project,
+                    store=store,
+                    registry=reg,
+                    containers=containers,
+                    transport=dns_transport(),
+                ),
                 checkpointer=checkpointer,
-                registry=reg,
-                containers=containers,
-                transport=dns_transport(),
             )
         updated = await store.get_lead(lead.id)
 
@@ -459,15 +460,15 @@ async def test_step_limit_fails_with_step_limit(
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=caps,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=caps, config=config),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=reg,
+                containers=containers,
+                transport=dns_transport(),
+            ),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
-            transport=dns_transport(),
         )
         usage = await store.list_usage("acme")
 
@@ -531,14 +532,9 @@ async def test_run_adapter_reports_completed_failed_and_unattempted_subjects(
         )
         install_model(monkeypatch, lambda *_: fake)
         await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=caps,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=caps, config=config),
+            runner=AdapterRunner(project=project, store=store, registry=reg, containers=containers),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
         )
         [evidence] = (await store.get_lead(lead.id)).runs
 
@@ -583,15 +579,15 @@ async def test_adapter_failure_redacts_secrets_and_giving_up_fails_lead(
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=caps,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=caps, config=config),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=reg,
+                containers=containers,
+                transport=dns_transport(),
+            ),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
-            transport=dns_transport(),
         )
 
     assert not outcome.succeeded
@@ -628,15 +624,15 @@ async def test_interrupted_thread_resumes_from_newest_checkpoint_without_danglin
         lead = await create_running_lead(store)
         task = asyncio.create_task(
             run_specialist(
-                project=project,
-                store=store,
-                lead=lead,
-                capabilities=caps,
-                config=config,
+                SpecialistRequest(lead=lead, capabilities=caps, config=config),
+                runner=AdapterRunner(
+                    project=project,
+                    store=store,
+                    registry=reg,
+                    containers=hanging_containers,
+                    transport=dns_transport(),
+                ),
                 checkpointer=checkpointer,
-                registry=reg,
-                containers=hanging_containers,
-                transport=dns_transport(),
             )
         )
         while not hanging_containers.runs and not task.done():
@@ -668,15 +664,15 @@ async def test_interrupted_thread_resumes_from_newest_checkpoint_without_danglin
         caps2 = await capabilities_for("infra-mapper", config, reg, healthy_containers)
 
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=caps2,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=caps2, config=config),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=reg,
+                containers=healthy_containers,
+                transport=dns_transport(),
+            ),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=healthy_containers,
-            transport=dns_transport(),
         )
 
     assert outcome.succeeded
@@ -726,15 +722,15 @@ async def test_usage_records_configured_and_returned_model_and_unknown_counts(
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=caps,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=caps, config=config),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=reg,
+                containers=containers,
+                transport=dns_transport(),
+            ),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
-            transport=dns_transport(),
         )
         [row] = await store.list_usage("acme")
 
@@ -772,15 +768,15 @@ async def _run_with(
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=caps,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=caps, config=config),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=reg,
+                containers=containers,
+                transport=dns_transport(),
+            ),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
-            transport=dns_transport(),
         )
         lead = await store.get_lead(lead.id)
         usage = await store.list_usage("acme")
@@ -927,15 +923,15 @@ async def test_interrupted_corrective_turn_resumes_with_the_rejected_reply_answe
 
         def run() -> Any:
             return run_specialist(
-                project=project,
-                store=store,
-                lead=lead,
-                capabilities=caps,
-                config=config,
+                SpecialistRequest(lead=lead, capabilities=caps, config=config),
+                runner=AdapterRunner(
+                    project=project,
+                    store=store,
+                    registry=reg,
+                    containers=containers,
+                    transport=dns_transport(),
+                ),
                 checkpointer=checkpointer,
-                registry=reg,
-                containers=containers,
-                transport=dns_transport(),
             )
 
         task = asyncio.create_task(run())
@@ -1031,15 +1027,15 @@ async def _run_against(
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store)
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=caps,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=caps, config=config),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=reg,
+                containers=containers,
+                transport=dns_transport(),
+            ),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
-            transport=dns_transport(),
             llm_network=endpoint.network,
         )
         lead = await store.get_lead(lead.id)
@@ -1251,15 +1247,15 @@ async def test_a_rate_limited_adapter_is_cut_off_for_the_rest_of_the_lead_and_th
         )
         install_model(monkeypatch, lambda *_: fake)
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=caps,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=caps, config=config),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=reg,
+                containers=containers,
+                transport=lookup_api(attempted),
+            ),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
-            transport=lookup_api(attempted),
         )
         [dns_run, subfinder_run] = (await store.get_lead(lead.id)).runs
 
@@ -1301,15 +1297,15 @@ async def test_a_rate_limit_stops_a_one_subject_adapter_before_the_next_subject(
         )
         install_model(monkeypatch, lambda *_: fake)
         await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=caps,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=caps, config=config),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=reg,
+                containers=FakeContainerCli(),
+                transport=lookup_api(attempted),
+            ),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=FakeContainerCli(),
-            transport=lookup_api(attempted),
         )
 
     assert attempted == ["a.example.com"]
@@ -1349,15 +1345,19 @@ async def test_the_model_is_told_the_sources_total_when_a_list_is_incomplete(
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=await create_running_lead(store, specialist="people"),
-            capabilities=caps,
-            config=config,
+            SpecialistRequest(
+                lead=await create_running_lead(store, specialist="people"),
+                capabilities=caps,
+                config=config,
+            ),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=reg,
+                containers=containers,
+                transport=httpx2.MockTransport(officer_register),
+            ),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
-            transport=httpx2.MockTransport(officer_register),
         )
 
     assert outcome.succeeded, outcome.error
@@ -1379,16 +1379,12 @@ async def test_a_resumed_lead_remembers_which_adapters_were_rate_limited(
         [a] = await add_domains(store, "a.example.com")
         lead = await create_running_lead(store, subjects=[a, E1])
         # An earlier attempt at the lead ran dns and was then interrupted.
-        earlier = await runner_run_adapter(
-            project,
-            "dns",
-            [a],
-            "acme",
-            registry=reg,
-            lead=lead.id,
-            store=store,
-            config=config,
-            transport=lookup_api(attempted),
+        earlier = await AdapterRunner(
+            project=project, store=store, registry=reg, transport=lookup_api(attempted)
+        ).run(
+            AdapterRunRequest(
+                adapter="dns", entities=(a,), investigation="acme", lead=lead.id, config=config
+            )
         )
         lead = await store.get_lead(lead.id)
         fake = ScriptedChatModel(
@@ -1401,15 +1397,15 @@ async def test_a_resumed_lead_remembers_which_adapters_were_rate_limited(
         )
         install_model(monkeypatch, lambda *_: fake)
         await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=caps,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=caps, config=config),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=reg,
+                containers=FakeContainerCli(),
+                transport=lookup_api(attempted),
+            ),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=FakeContainerCli(),
-            transport=lookup_api(attempted),
         )
 
     assert attempted == ["a.example.com"]
@@ -1453,15 +1449,15 @@ async def test_username_hunter_runs_both_adapters_on_the_subject(
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         lead = await create_running_lead(store, specialist="username-hunter")
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=hunter,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=hunter, config=config),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=reg,
+                containers=containers,
+                transport=httpx2.MockTransport(search),
+            ),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
-            transport=httpx2.MockTransport(search),
         )
         assert outcome.succeeded
         assert outcome.report == "Checked e1."
@@ -1514,15 +1510,15 @@ async def test_org_profiler_proposes_a_registry_match_and_reuses_it_after_confir
         async def profile() -> Lead:
             lead = await create_running_lead(store, specialist="org-profiler")
             outcome = await run_specialist(
-                project=project,
-                store=store,
-                lead=lead,
-                capabilities=caps,
-                config=config,
+                SpecialistRequest(lead=lead, capabilities=caps, config=config),
+                runner=AdapterRunner(
+                    project=project,
+                    store=store,
+                    registry=reg,
+                    containers=containers,
+                    transport=httpx2.MockTransport(gleif_response),
+                ),
                 checkpointer=checkpointer,
-                registry=reg,
-                containers=containers,
-                transport=httpx2.MockTransport(gleif_response),
             )
             assert outcome.succeeded, outcome.error
             async with store.write() as tx:
@@ -1591,14 +1587,11 @@ async def test_hostile_text_stays_inside_untrusted_data_blocks_even_from_older_c
 
         async def run() -> SpecialistOutcome:
             return await run_specialist(
-                project=project,
-                store=store,
-                lead=lead,
-                capabilities=caps,
-                config=config,
+                SpecialistRequest(lead=lead, capabilities=caps, config=config),
+                runner=AdapterRunner(
+                    project=project, store=store, registry=reg, containers=containers
+                ),
                 checkpointer=checkpointer,
-                registry=reg,
-                containers=containers,
             )
 
         # The first attempt stores the opening message as versions without labels wrote it.
@@ -1636,14 +1629,13 @@ async def test_every_built_in_specialist_is_told_to_treat_untrusted_text_as_data
     caps = await capabilities_for(shipped.name, config, reg, containers, {shipped.name: shipped})
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=await create_running_lead(store, specialist=shipped.name),
-            capabilities=caps,
-            config=config,
+            SpecialistRequest(
+                lead=await create_running_lead(store, specialist=shipped.name),
+                capabilities=caps,
+                config=config,
+            ),
+            runner=AdapterRunner(project=project, store=store, registry=reg, containers=containers),
             checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
         )
     assert outcome.succeeded, outcome.error
     assert UNTRUSTED_RULE in fake.calls[0].messages[0].text

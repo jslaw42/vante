@@ -11,6 +11,7 @@ import httpx2
 import keyring
 import keyring.errors
 import pytest
+from adapter_runs import run_adapter
 from conftest import MemoryKeyring
 from keyring.backend import KeyringBackend
 from pydantic import JsonValue
@@ -808,7 +809,6 @@ async def test_fake_container_echoes_no_raw_keys_to_stderr_artifact_or_entity(
 
     from vante.adapters.registry import Registry
     from vante.project import init_project, new_investigation
-    from vante.runner import run_adapter
     from vante.schema import (
         CONTRACT_VERSION,
         AdapterInfo,
@@ -948,7 +948,6 @@ async def test_failing_container_and_native_adapters_redact_secrets_from_error_m
     from vante.adapters.registry import NativeAdapter, Registry
     from vante.config import Config
     from vante.project import init_project, new_investigation
-    from vante.runner import run_adapter
     from vante.schema import ContractRecord, EntityType, VanteId
 
     for name in list(os.environ):
@@ -1616,7 +1615,6 @@ async def test_run_adapter_redacts_any_error_it_raises(
     from vante.adapters.registry import NativeAdapter, Registry
     from vante.config import Config
     from vante.project import init_project, new_investigation
-    from vante.runner import run_adapter
     from vante.schema import ContractRecord, EntityType, VanteId
 
     secret = "fixture-settings-secret-2"

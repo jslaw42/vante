@@ -352,6 +352,10 @@ _Avoid_: Output format, protocol, API
 One execution of an adapter against a batch of input entities. It is the evidence every entity and relation it returned points to.
 _Avoid_: Job, scan, execution
 
+**Run request**:
+What a caller asks the runner for: one **adapter run**, by adapter, input entities and investigation, with the **lead** it belongs to, if any. It can bring the effective config if that is already loaded, but never a service that outlives the run, such as the store or the adapter registry.
+_Avoid_: Job, run context, run parameters
+
 **Adapter manifest**:
 An adapter's description of itself: its name and version, the entity types it accepts and produces, its scope, whether it takes a batch, and its timeout. It also lists the API keys it requires, whether it can run behind a proxy and, for a native adapter, whether it sends network traffic at all. It can state the source's **terms of use**. A container adapter's manifest adds its image, its resource limits and the config settings it receives, but has no version: a container adapter's version comes from its pinned image tag.
 _Avoid_: Descriptor, metadata, spec

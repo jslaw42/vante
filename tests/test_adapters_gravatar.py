@@ -12,11 +12,11 @@ from typing import Any
 
 import httpx2
 import pytest
+from adapter_runs import run_adapter
 
 from vante.adapters.base import InputEntity, RunContext
 from vante.adapters.gravatar import GravatarAdapter
 from vante.project import init_project, new_investigation
-from vante.runner import run_adapter
 from vante.schema import (
     ArtifactRecord,
     ClaimRecord,

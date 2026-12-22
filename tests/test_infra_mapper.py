@@ -12,9 +12,10 @@ from langchain_core.messages import SystemMessage, ToolMessage
 from vante import llm
 from vante.adapters.registry import bundled_registry
 from vante.agents.checkpoints import open_checkpointer
-from vante.agents.specialist import run_specialist
+from vante.agents.specialist import SpecialistRequest, run_specialist
 from vante.config import load_config
 from vante.project import init_project, new_investigation
+from vante.runner import AdapterRunner
 from vante.schema import EntityType, VanteId
 from vante.specialists import specialist_capabilities
 from vante.store import Actor, LeadState, Store
@@ -78,15 +79,15 @@ async def test_infra_mapper_runs_shodan_on_an_ip_and_its_hostnames_start_no_lead
             await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
             lead = await tx.transition_lead(lead.id, LeadState.RUNNING, actor=Actor.SYSTEM)
         outcome = await run_specialist(
-            project=project,
-            store=store,
-            lead=lead,
-            capabilities=mapper,
-            config=config,
+            SpecialistRequest(lead=lead, capabilities=mapper, config=config),
+            runner=AdapterRunner(
+                project=project,
+                store=store,
+                registry=registry,
+                containers=containers,
+                transport=httpx2.MockTransport(internetdb),
+            ),
             checkpointer=checkpointer,
-            registry=registry,
-            containers=containers,
-            transport=httpx2.MockTransport(internetdb),
         )
 
         assert outcome.succeeded, outcome.error

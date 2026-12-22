@@ -9,6 +9,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from vante.adapters.run import AdapterRunRequest
 from vante.approvals import LEAD_AGENT, ProviderGate, provider_use, trusted_providers
 from vante.blackboard import FinishedLead
 from vante.cli._configuration import config_dirs, load_blackboard, load_capabilities
@@ -16,7 +17,7 @@ from vante.cli._dependencies import Dependencies
 from vante.cli._output import echo, echo_entities, echo_proposals, fail, parse_id_argument
 from vante.config import ModelRole, setting_source
 from vante.project import INVESTIGATIONS_DIR, choose_investigation, find_project, project_lock
-from vante.runner import AdapterRunResult, run_adapter
+from vante.runner import AdapterRunner, AdapterRunResult
 from vante.schema import IdKind
 from vante.specialists import AdapterState, load_specialists
 from vante.store import LeadState, Store
@@ -53,16 +54,18 @@ def dev_run(
             blackboard = await load_blackboard(
                 dependencies, registry, project, project / INVESTIGATIONS_DIR / name
             )
-            result = await run_adapter(
-                project,
-                adapter,
-                entity_id,
-                name,
-                transport=dependencies.transport,
-                registry=registry,
-                containers=dependencies.containers,
-                blackboard=blackboard,
-            )
+            async with await Store.open(project) as store:
+                runner = AdapterRunner(
+                    project=project,
+                    store=store,
+                    registry=registry,
+                    containers=dependencies.containers,
+                    blackboard=blackboard,
+                    transport=dependencies.transport,
+                )
+                result = await runner.run(
+                    AdapterRunRequest(adapter=adapter, entities=(entity_id,), investigation=name)
+                )
             return name, result
 
     name, result = asyncio.run(_run())

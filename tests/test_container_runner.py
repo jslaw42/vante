@@ -12,14 +12,15 @@ import re
 import stat
 import sys
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from typing import override
+from typing import Any, override
 
 import httpx2
 import pytest
+from adapter_runs import run_adapter
 from fake_containers import FakeContainerCli, FakeRun, jsonl
 from fake_registry import DIGEST, E1, FOUND_WWW, HEADER, REGISTRY_FIXTURES, WWW
 from fake_registry import FORWARDER_IMAGE as FORWARDER
@@ -36,11 +37,12 @@ from vante.adapters.base import (
     RunnerError,
 )
 from vante.adapters.registry import ContainerAdapter, NativeAdapter, Registry, load_registry
+from vante.adapters.run import AdapterRunRequest
 from vante.agent_tools import AgentToolError, AgentTools
 from vante.container_runner import Completed, DaemonAnswer, remove_stale
 from vante.ingest import IngestError
 from vante.project import init_project, new_investigation
-from vante.runner import run_adapter
+from vante.runner import AdapterRunner, AdapterRunResult
 from vante.schema import (
     ArtifactRecord,
     ContractRecord,
@@ -1211,39 +1213,37 @@ async def test_container_runs_are_capped_by_concurrency_containers_without_block
                 active -= 1
 
     containers = TrackingCli(stdout=FOUND_WWW)
-    reg = registry()
 
-    tasks = [
-        asyncio.create_task(
-            run_adapter(project, "subfinder", E1, "acme", registry=reg, containers=containers)
-        )
-        for _ in range(5)
-    ]
-    await asyncio.wait_for(two_running.wait(), timeout=2.0)
-    # Give other tasks a chance to slip past if there were no cap.
-    await asyncio.sleep(0.02)
-    assert active == 2
-    assert peak == 2
-
-    # Native runs do not consume container slots even while the container cap is saturated.
-    dns_result = await asyncio.wait_for(
-        run_adapter(
-            project,
-            "dns",
-            E1,
-            "acme",
+    async with await Store.open(project) as store:
+        runner = AdapterRunner(
+            project=project,
+            store=store,
+            registry=registry(),
+            containers=containers,
             transport=httpx2.MockTransport(replay_fixtures),
-            registry=reg,
-        ),
-        timeout=2.0,
-    )
-    assert dns_result.summary.new_entities
+        )
 
-    release.set()
-    results = await asyncio.gather(*tasks)
-    assert len(results) == 5
-    assert peak == 2
-    assert len(containers.runs) == 5
+        def run(adapter: str) -> Coroutine[Any, Any, AdapterRunResult]:
+            return runner.run(
+                AdapterRunRequest(adapter=adapter, entities=(E1,), investigation="acme")
+            )
+
+        tasks = [asyncio.create_task(run("subfinder")) for _ in range(5)]
+        await asyncio.wait_for(two_running.wait(), timeout=2.0)
+        # Give other tasks a chance to slip past if there were no cap.
+        await asyncio.sleep(0.02)
+        assert active == 2
+        assert peak == 2
+
+        # Native runs do not consume container slots even while the container cap is saturated.
+        dns_result = await asyncio.wait_for(run("dns"), timeout=2.0)
+        assert dns_result.summary.new_entities
+
+        release.set()
+        results = await asyncio.gather(*tasks)
+        assert len(results) == 5
+        assert peak == 2
+        assert len(containers.runs) == 5
 
 
 async def test_a_cancelled_proxied_run_kills_its_container_and_removes_forwarder_and_network(

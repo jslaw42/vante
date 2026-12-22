@@ -25,12 +25,13 @@ from fake_terminal import PanelOutput, Script, capture_console
 from langchain_core.messages import SystemMessage, ToolMessage
 
 from vante.adapters.registry import bundled_registry
+from vante.adapters.run import AdapterRunRequest
 from vante.agents import TurnSetup, chat_turn, open_checkpointer
-from vante.agents.specialist import run_specialist
+from vante.agents.specialist import SpecialistRequest, run_specialist
 from vante.blackboard import Blackboard, FinishedLead, finish_lead, load_blackboard
 from vante.config import AutoApprovePolicy, Config, load_config
 from vante.project import add_seeds, init_project, new_investigation, parse_seed
-from vante.runner import AdapterRunResult, run_adapter
+from vante.runner import AdapterRunner, AdapterRunResult
 from vante.schema import EntityType, RelationType, VanteId
 from vante.session import Session, run_session
 from vante.specialists import SpecialistCapabilities
@@ -114,15 +115,19 @@ class Case:
         board: Blackboard | None = None,
     ) -> AdapterRunResult:
         """Run `adapter` inside `lead`, or outside any lead as `vante dev run` does."""
-        return await run_adapter(
-            self.project,
-            adapter,
-            subject,
-            "acme",
+        runner = AdapterRunner(
+            project=self.project,
             store=self.store,
             transport=httpx2.MockTransport(registers),
-            lead=None if lead is None else lead.id,
             blackboard=(board or self.board) if lead is None else None,
+        )
+        return await runner.run(
+            AdapterRunRequest(
+                adapter=adapter,
+                entities=(subject,),
+                investigation="acme",
+                lead=None if lead is None else lead.id,
+            )
         )
 
     async def finish(self, lead: Lead, **how: str) -> FinishedLead:
@@ -447,15 +452,18 @@ async def test_it_reads_totals_and_proposes_a_match_that_more_than_the_name_supp
 
     async with open_checkpointer(case.project) as checkpointer:
         outcome = await run_specialist(
-            project=case.project,
-            store=case.store,
-            lead=lead,
-            capabilities=case.capabilities("person-profiler"),
-            config=case.config,
+            SpecialistRequest(
+                lead=lead,
+                capabilities=case.capabilities("person-profiler"),
+                config=case.config,
+            ),
+            runner=AdapterRunner(
+                project=case.project,
+                store=case.store,
+                containers=FakeContainerCli(),
+                transport=httpx2.MockTransport(registers),
+            ),
             checkpointer=checkpointer,
-            registry=bundled_registry(),
-            containers=FakeContainerCli(),
-            transport=httpx2.MockTransport(registers),
         )
 
     assert outcome.succeeded, outcome.error

@@ -1025,7 +1025,7 @@ async def test_a_failed_specialist_is_logged_with_its_traceback_and_without_secr
     monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", api_key)
     install_error_log()
 
-    async def broken_specialist(**_: Any) -> Any:
+    async def broken_specialist(*_: object, **__: Any) -> Any:
         raise RuntimeError(f"the specialist broke on {api_key}")
 
     monkeypatch.setattr("vante.agents.dispatcher.run_specialist", broken_specialist)

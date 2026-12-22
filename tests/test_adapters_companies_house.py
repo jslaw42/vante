@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx2
 import pytest
+from adapter_runs import run_adapter
 from fake_companies_house import PEOPLE, officer_register
 
 from vante.adapters.base import AdapterRunError, InputEntity, RunContext
@@ -14,7 +15,7 @@ from vante.adapters.registry import NATIVE_ADAPTERS
 from vante.config import Config
 from vante.ingest import AdapterRunSummary
 from vante.project import init_project, new_investigation
-from vante.runner import AdapterRunResult, run_adapter
+from vante.runner import AdapterRunResult
 from vante.schema import ContractRecord, EntityType, VanteId
 from vante.store import AdapterRun, Store
 

@@ -25,6 +25,7 @@ import dns.rdatatype
 import dns.rrset
 import httpx2
 import pytest
+from adapter_runs import run_adapter
 from config_support import global_config
 from fake_certificates import certificate
 from fake_containers import FakeContainerCli, FakeRun, jsonl
@@ -56,7 +57,6 @@ from vante.config import load_config
 from vante.doctor import Status, diagnose
 from vante.export import export_graphml, export_json
 from vante.project import INVESTIGATIONS_DIR, init_project, new_investigation
-from vante.runner import run_adapter
 from vante.schema import (
     CONTRACT_VERSION,
     AdapterInfo,
