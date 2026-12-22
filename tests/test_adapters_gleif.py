@@ -199,6 +199,43 @@ async def test_direct_and_ultimate_parents_each_own_the_match(tmp_path: Path) ->
     assert found[CITIGROUP].attributes["registered_as"] == "2154254"
 
 
+@pytest.mark.parametrize(
+    ("authority", "number", "identifier"),
+    [
+        ("RA000189", "903051829", "fr-siren:903051829"),  # Sirene
+        ("RA000192", "949 761 134", "fr-siren:949761134"),  # Infogreffe
+        ("RA001129", "383945920", "fr-siren:383945920"),  # RNE
+        ("RA000217", "HRB 205072B", "de-register:HRB-F1103-205072"),  # Berlin
+        ("RA000217", "HRB\xa0265293\xa0B", "de-register:HRB-F1103-265293"),
+        ("RA000304", "HRA 123696", "de-register:HRA-D2601-123696"),  # Munich
+        ("RA000351", "GsR 1914", "de-register:GsR-B2609-1914"),  # Stuttgart
+        ("RA000240", "HRB 18394 FL", "de-register:HRB-X1112-18394FL"),  # Flensburg
+        # Without its suffix, the number could be another former court's.
+        ("RA000240", "HRB 11984", None),
+        ("RA000222", "HRB 11984", None),  # Bremen
+        ("RA000190", "FDS112346", None),  # a fund's number at the French markets authority
+        ("RA000372", "HRB 571201", None),  # the company register names no court
+        ("RA000304", "see register", None),
+        ("RA000189", "not a SIREN", None),
+    ],
+)
+async def test_a_french_or_german_registration_becomes_a_registry_identifier(
+    tmp_path: Path, authority: str, number: str, identifier: str | None
+) -> None:
+    search = json.loads((FIXTURES / "search-tesco-personal-finance.json").read_text())
+    entity = search["data"][0]["attributes"]["entity"]
+    entity["registeredAt"]["id"] = authority
+    entity["registeredAs"] = number
+    handler = except_for("search-tesco-personal-finance", httpx.Response(200, json=search))
+
+    records = await replay(tmp_path, handler, "Tesco Personal Finance", max_matches=1)
+
+    match = organizations(records)[search["data"][0]["id"]]
+    assert match.normalized_identifiers[1:] == (() if identifier is None else (identifier,))
+    assert match.attributes["registered_as"] == number
+    assert outcomes(records) == []
+
+
 async def test_a_rate_limited_parent_keeps_the_matches_and_sends_nothing_more(
     tmp_path: Path, backoff_waits: list[float]
 ) -> None:

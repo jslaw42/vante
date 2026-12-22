@@ -262,7 +262,61 @@ def test_registry_identifiers_are_normalized_by_scheme() -> None:
 
 
 @pytest.mark.parametrize(
-    "identifier", ["unknown:1", "lei:abc", "gb-coh:!", "rir-org:abc", "gb-coh-officer: "]
+    ("identifier", "normalized"),
+    [
+        ("fr-siren:732829320", "fr-siren:732829320"),
+        ("fr-siren:732 829 320", "fr-siren:732829320"),
+        (
+            "fr-officer:732829320:HÉLÈNE  Lefèvre :1961-04",
+            "fr-officer:732829320:helene lefevre:1961-04",
+        ),
+        (
+            "fr-officer:732 829 320:He\u0301le\u0300ne Lefe\u0300vre:1961-04",
+            "fr-officer:732829320:helene lefevre:1961-04",
+        ),
+        (
+            "fr-officer:732829320:Jean-Noël D'Arc:1961-12",
+            "fr-officer:732829320:jean-noel d'arc:1961-12",
+        ),
+        ("de-register:HRB-F1103-267645", "de-register:HRB-F1103-267645"),
+        ("de-register:hrb-f1103r-0267645 b", "de-register:HRB-F1103-267645"),
+        ("de-register:gnr-D2601V-12", "de-register:GnR-D2601-12"),
+        ("de-register:HRB-B8534-721630", "de-register:HRB-B2609-721630"),
+        ("de-register:HRB-X1112-18394 fl", "de-register:HRB-X1112-18394FL"),
+        ("de-register:HRB-X1112-18394HU", "de-register:HRB-X1112-18394HU"),
+        ("de-register:HRB-G1309-77P", "de-register:HRB-G1309-77P"),
+    ],
+)
+def test_french_and_german_identifiers_are_normalized(identifier: str, normalized: str) -> None:
+    entity = EntityRecord(ref="a", type=EntityType.PERSON, value="A", identifiers=(identifier,))
+    assert entity.normalized_identifiers == (normalized,)
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        "unknown:1",
+        "lei:abc",
+        "gb-coh:!",
+        "rir-org:abc",
+        "gb-coh-officer: ",
+        "fr-siren:73282932",
+        "fr-siren:732829321",  # wrong check digit
+        "fr-siren:73282932000074",  # a SIRET names an establishment
+        "fr-officer:732829320:Hélène Lefèvre",
+        "fr-officer:732829320:Hélène Lefèvre:",
+        "fr-officer:732829320:Hélène Lefèvre:1961",
+        "fr-officer:732829320:Hélène Lefèvre:1961-13",
+        "fr-officer:732829320:Hélène Lefèvre:1961-04-02",
+        "fr-officer:732829320: :1961-04",
+        "fr-officer:732829320:\u0301:1961-04",
+        "fr-officer:732829321:Hélène Lefèvre:1961-04",
+        "de-register:HRB-267645",
+        "de-register:HRB-Berlin-267645",
+        "de-register:XYZ-F1103-267645",
+        "de-register:HRB-F1103-0",
+        "de-register:HRB-F1103-B",
+    ],
 )
 def test_bad_registry_identifier_is_refused(identifier: str) -> None:
     with pytest.raises(ValidationError):

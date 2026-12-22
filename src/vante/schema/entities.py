@@ -13,6 +13,7 @@ as a validation error.
 
 import ipaddress
 import re
+import unicodedata
 from collections.abc import Callable
 from enum import StrEnum
 from typing import Self
@@ -329,12 +330,63 @@ def _rir_org(value: str) -> str:
     return f"{rir.lower()}:{handle.upper()}"
 
 
+def _siren(value: str) -> str:
+    siren = "".join(value.split())
+    # The last digit is a Luhn check digit: every second digit from the right counts double.
+    doubled = (int(digit) * (1 + i % 2) for i, digit in enumerate(reversed(siren)))
+    if sum(n - 9 if n > 9 else n for n in doubled) % 10:
+        raise InvalidIdentifierError(f"not a SIREN, its check digit is wrong: {value!r}")
+    return siren
+
+
+def _fr_officer(value: str) -> str:
+    siren, name, born = value.split(":")
+    letters = unicodedata.normalize("NFKD", name.casefold())
+    plain = "".join(char for char in letters if not unicodedata.combining(char))
+    key = " ".join(plain.split())
+    if not key:
+        raise InvalidIdentifierError(f"an officer without a name: {value!r}")
+    return f"{_siren(siren)}:{key}:{born}"
+
+
+_GERMAN_REGISTERS: dict[str, str] = {
+    name.lower(): name for name in ("HRA", "HRB", "GnR", "GsR", "PR", "VR")
+}
+
+# Four courts in Baden-Württemberg have a second code for their register department. The
+# others mark theirs with a trailing letter, as in `F1103R`, which is dropped.
+_GERMAN_COURT_ALIASES = {"B8534": "B2609", "B8535": "B1601", "B8536": "B1204", "B8537": "B2805"}
+
+# These courts keep a single register and add its letters to a number only sometimes: Berlin,
+# Cottbus, Frankfurt (Oder), Neuruppin and Potsdam.
+_GERMAN_COURT_SUFFIXES = {"F1103": "B", "G1103": "CB", "G1207": "FF", "G1309": "NP", "G1312": "P"}
+
+
+def _de_register(value: str) -> str:
+    register, court, number = value.split("-")
+    court = court.upper()[:5]
+    court = _GERMAN_COURT_ALIASES.get(court, court)
+    # Any other suffix stays: it names the former court a number was taken over from.
+    number = "".join(number.split()).upper().lstrip("0")
+    number = number.removesuffix(_GERMAN_COURT_SUFFIXES.get(court, ""))
+    return f"{_GERMAN_REGISTERS[register.lower()]}-{court}-{number}"
+
+
+_SIREN = r"[0-9](?:\s*[0-9]){8}"
+
 # Each scheme supplies the accepted value format and its canonical form (ADR-0035).
 _REGISTRY_SCHEMES: dict[str, tuple[str, Callable[[str], str]]] = {
     "lei": (r"[a-zA-Z0-9]{18}[0-9]{2}", str.upper),
     "gb-coh": (r"[0-9]{1,8}|[a-zA-Z0-9]{8}", _company_number),
     "gb-coh-officer": (r"[a-zA-Z0-9_-]+", str),  # Opaque, case-sensitive ID.
     "rir-org": (r"[A-Za-z]+:[A-Za-z0-9_.-]+", _rir_org),
+    "fr-siren": (_SIREN, _siren),
+    "fr-officer": (rf"{_SIREN}:[^:]+:[0-9]{{4}}-(?:0[1-9]|1[0-2])", _fr_officer),
+    "de-register": (
+        rf"(?i:{'|'.join(_GERMAN_REGISTERS)})-[A-Za-z][0-9]{{4}}[A-Za-z]?"
+        r"-0*[1-9][0-9]*\s*[A-Za-z]{0,3}",
+        _de_register,
+    ),
 }
 REGISTRY_IDENTIFIER_PATTERN = rf"^({'|'.join(_REGISTRY_SCHEMES)}):.+$"
 

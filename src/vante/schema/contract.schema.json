@@ -321,7 +321,7 @@
         "identifiers": {
           "default": [],
           "items": {
-            "pattern": "^(lei|gb-coh|gb-coh-officer|rir-org):.+$",
+            "pattern": "^(lei|gb-coh|gb-coh-officer|rir-org|fr-siren|fr-officer|de-register):.+$",
             "type": "string"
           },
           "title": "Identifiers",

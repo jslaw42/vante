@@ -31,4 +31,6 @@ The name remains a soft value. Two entities with equal names and no shared ident
 
 `fr-officer` is an exception to the rule that a scheme names an authority's own identifier. The French register gives people none, so every rerun would create the same officers again. Name and month of birth within one company are enough to recognise the same record. They aren't enough across companies, so the SIREN is part of the identifier, and linking one person's roles at two companies takes a `same_as` claim. The name is normalized for case, accents and spacing. An officer without a month of birth gets no identifier.
 
+`de-register` names the court by its code in the justice system's court list (XJustiz `GDS.Gerichte`), without the letter some codes add for the register department. A register number keeps a suffix that names a former court, such as `HRB-X1112-18394FL`, because courts that took over other registers reuse numbers. The suffix is dropped only for Berlin and Brandenburg courts, where it carries no information. When GLEIF omits the suffix at a court that needs one, the company gets no `de-register` identifier.
+
 OpenRegister gives representatives an ID too. It becomes a scheme only once its stability is confirmed.
