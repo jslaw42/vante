@@ -63,7 +63,7 @@ def test_builtin_infra_mapper_loads_with_expected_metadata_and_prompt() -> None:
 def test_builtin_org_profiler_uses_registry_and_search_adapters() -> None:
     profiler = bundled_specialists(bundled_registry())["org-profiler"]
     assert profiler.accepts == frozenset({EntityType.ORGANIZATION})
-    assert profiler.adapters == ("gleif", "companies-house", "web-search")
+    assert profiler.adapters == ("gleif", "companies-house", "recherche-entreprises", "web-search")
 
 
 def test_builtin_page_reader_accepts_urls_for_archive_and_live_capture() -> None:

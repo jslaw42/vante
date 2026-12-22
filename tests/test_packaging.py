@@ -84,7 +84,7 @@ def test_the_installed_wheel_lists_its_container_adapters(wheel: Path, tmp_path:
         "('fetch-page', 'container', False), ('gleif', 'native', True), "
         "('gravatar', 'native', True), ('holehe', 'container', False), "
         "('maigret', 'container', True), "
-        "('rdap', 'native', True), "
+        "('rdap', 'native', True), ('recherche-entreprises', 'native', True), "
         "('shodan', 'native', True), "
         "('subfinder', 'container', True), "
         "('user-scanner', 'container', False), ('web-search', 'native', True), "
@@ -161,6 +161,7 @@ def test_the_installed_wheel_loads_its_builtin_specialists(wheel: Path, tmp_path
     )
     assert "('page-reader', ['url'], ('archive-page', 'fetch-page'))" in loaded
     assert (
-        "('org-profiler', ['organization'], ('gleif', 'companies-house', 'web-search'))" in loaded
+        "('org-profiler', ['organization'], "
+        "('gleif', 'companies-house', 'recherche-entreprises', 'web-search'))" in loaded
     )
     assert "('username-hunter', ['username'], ('maigret', 'web-search'))" in loaded

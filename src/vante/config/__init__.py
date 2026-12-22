@@ -63,6 +63,11 @@ from pydantic import (
 )
 from pydantic_core import ErrorDetails
 
+from vante.config._sections import (
+    CompaniesHouseSettings,
+    GleifSettings,
+    RechercheEntreprisesSettings,
+)
 from vante.errors import VanteError
 
 ENV_PREFIX = "VANTE_"
@@ -79,16 +84,6 @@ class _Section(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
-class CompaniesHouseSettings(_Section):
-    """How many UK companies to look up per organization name, and officers per person's."""
-
-    max_matches: int = Field(default=5, ge=1, le=100)
-    """How many of the search's top matches it reads profiles and officers for; the API
-    returns at most 100 per search page."""
-    max_people: int = Field(default=10, ge=1, le=100)
-    """How many of the officer search's top matches it reads appointments for."""
-
-
 class CrtshSettings(_Section):
     """What the crtsh adapter downloads from crt.sh."""
 
@@ -100,13 +95,6 @@ class DnsSettings(_Section):
     """How vante resolves names: DNS-over-HTTPS through a single resolver."""
 
     resolver: HttpsUrl = HttpUrl(QUAD9_DOH)
-
-
-class GleifSettings(_Section):
-    """What the gleif adapter keeps of a search for an Organization's name."""
-
-    max_matches: Annotated[PositiveInt, Field(le=20)] = 5
-    """How many of the best-matching LEI records it keeps, at most 20 to bound a run."""
 
 
 class MaigretSettings(_Section):
@@ -708,6 +696,7 @@ class _Settings(_Section):
     crtsh: CrtshSettings = CrtshSettings()
     dns: DnsSettings = DnsSettings()
     gleif: GleifSettings = GleifSettings()
+    recherche_entreprises: RechercheEntreprisesSettings = RechercheEntreprisesSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
     fetch_page: FetchPageSettings = FetchPageSettings()
@@ -798,6 +787,7 @@ class _GlobalLayer(_Section):
     crtsh: CrtshSettings = CrtshSettings()
     dns: DnsSettings = DnsSettings()
     gleif: GleifSettings = GleifSettings()
+    recherche_entreprises: RechercheEntreprisesSettings = RechercheEntreprisesSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
     fetch_page: FetchPageSettings = FetchPageSettings()
@@ -831,6 +821,7 @@ class _ProjectLayer(_Section):
     crtsh: CrtshSettings = CrtshSettings()
     dns: _ProjectDnsSettings = _ProjectDnsSettings()
     gleif: GleifSettings = GleifSettings()
+    recherche_entreprises: RechercheEntreprisesSettings = RechercheEntreprisesSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
     fetch_page: FetchPageSettings = FetchPageSettings()
@@ -860,6 +851,7 @@ class _OverridesLayer(_Section):
     crtsh: CrtshSettings = CrtshSettings()
     dns: _ProjectDnsSettings = _ProjectDnsSettings()
     gleif: GleifSettings = GleifSettings()
+    recherche_entreprises: RechercheEntreprisesSettings = RechercheEntreprisesSettings()
     maigret: MaigretSettings = MaigretSettings()
     web_search: WebSearchSettings = WebSearchSettings()
     fetch_page: FetchPageSettings = FetchPageSettings()

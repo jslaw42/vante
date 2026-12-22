@@ -29,10 +29,18 @@ from vante.adapters.gravatar import PROFILES, GravatarAdapter
 from vante.adapters.images import ADAPTER_NAME, PinnedImage, read_images_lock
 from vante.adapters.manifest import MANIFEST_FILE, ManifestError, ManifestFile, read_manifest_file
 from vante.adapters.rdap import RdapAdapter, RdapRunSettings
+from vante.adapters.recherche_entreprises import SEARCH, RechercheEntreprisesAdapter
 from vante.adapters.shodan import INTERNETDB, ShodanAdapter
 from vante.adapters.web_search import WebSearchAdapter, WebSearchOptions, search_refusal
 from vante.adapters.xposedornot import BREACH_ANALYTICS, XposedOrNotAdapter
-from vante.config import Config, CrtshSettings, DnsSettings, GleifSettings, user_cache_dir
+from vante.config import (
+    Config,
+    CrtshSettings,
+    DnsSettings,
+    GleifSettings,
+    RechercheEntreprisesSettings,
+    user_cache_dir,
+)
 from vante.errors import VanteError
 from vante.schema import AdapterScope, EntityType
 
@@ -197,6 +205,14 @@ def _rdap_endpoint(settings: RdapRunSettings) -> None:
     return None
 
 
+def _recherche_entreprises_settings(config: Config) -> RechercheEntreprisesSettings:
+    return config.recherche_entreprises
+
+
+def _recherche_entreprises_endpoint(settings: RechercheEntreprisesSettings) -> str:
+    return SEARCH
+
+
 def _shodan_endpoint(settings: None) -> str:
     return INTERNETDB
 
@@ -237,6 +253,11 @@ NATIVE_ADAPTERS: Mapping[str, NativeAdapter[Any]] = {
         adapter=GravatarAdapter(), settings=_no_settings, endpoint=_gravatar_endpoint
     ),
     "rdap": NativeAdapter(adapter=RdapAdapter(), settings=_rdap_settings, endpoint=_rdap_endpoint),
+    "recherche-entreprises": NativeAdapter(
+        adapter=RechercheEntreprisesAdapter(),
+        settings=_recherche_entreprises_settings,
+        endpoint=_recherche_entreprises_endpoint,
+    ),
     "shodan": NativeAdapter(
         adapter=ShodanAdapter(), settings=_no_settings, endpoint=_shodan_endpoint
     ),
