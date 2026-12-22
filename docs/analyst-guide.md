@@ -6,7 +6,7 @@ Follow a fictional case from the first chat message to a reviewed claim and an i
 
 Run `vante --help` and look for `open`, `providers` and `setup`. Release 0.1.0 predates these commands. It supports projects, investigations, inspection and export. Release 0.2.0 adds sessions, claims and leads. Release 0.3.0 adds the specialists `email-recon`, `username-hunter`, `page-reader` and `org-profiler`, with their sources for people, web pages and companies. It also adds certificates, registration data and IP lookups to `infra-mapper`.
 
-`shodan`, `xposedornot`, `gravatar` and `recherche-entreprises` came after 0.3.0. Run `vante tools list` and look for them. If they are missing, your version predates them. `companies-house` accepts a Person since then too.
+`shodan`, `xposedornot`, `gravatar` and `recherche-entreprises` came after 0.3.0. Run `vante tools list` and look for them. If they are missing, your version predates them. The specialist `person-profiler` came after 0.3.0 too. `vante doctor` lists it if your version has it.
 
 To install the development version, run the following command.
 
@@ -114,7 +114,7 @@ companies_house = "your-key"
 
 ### Checking what can run
 
-Run `vante doctor` after setup. It lists each adapter as able to run or not, with the reason, and each specialist with the adapters it can use. Without a search instance or the key, the other adapters keep working. In the following excerpt, neither is set, so `org-profiler` runs with `gleif` and `recherche-entreprises` only.
+Run `vante doctor` after setup. It lists each adapter as able to run or not, with the reason, and each specialist with the adapters it can use. Without a search instance or the key, the other adapters keep working. In the following excerpt, neither is set, so `org-profiler` runs with `gleif` and `recherche-entreprises` only, and `person-profiler` with `recherche-entreprises` only.
 
 ```text
 Adapters, under the egress profile direct (the default)
@@ -125,6 +125,8 @@ Adapters, under the egress profile direct (the default)
 Specialists
   …
   ! org-profiler    enabled (adapters: gleif, recherche-entreprises; unavailable: companies-house: …; web-search: …)
+  …
+  ! person-profiler enabled (adapters: recherche-entreprises; unavailable: companies-house: …)
 …
 Something selected can't run.
 ```
@@ -174,9 +176,39 @@ None of them has a monthly limit. [Usage and billing](#usage-and-billing) lists 
 
 ### Person searches
 
-`companies-house` and `recherche-entreprises` also accept a Person and look for officers with that name. No specialist takes a Person yet, so you can't start a person search from a session.
+`person-profiler` searches `companies-house` and `recherche-entreprises` for officers with a person's name, to find the companies the person runs. Without the `companies_house` key it uses only the French register.
 
-**Each match stays its own Person**, with the companies found for them and the month of birth where the register gives it. A shared name never merges a match with the person you searched for. vante reuses a known Person only when both carry the same registry identifier, for example an officer an earlier run recorded.
+**You choose who is searched.** Start a search in one of these ways:
+
+| You have | Do |
+|---|---|
+| A name, in a new investigation | `vante inv new roe --seed "person:Jane Doe"` |
+| A name, in a session | `/seed person:Jane Doe`, without quotes |
+| A Person vante already knows, such as an officer | `/run person-profiler e5`, or `/seed e5` to make them a seed too |
+
+`/run` starts the search at once. A seed gives you a proposed lead to approve. A typed name always creates a new Person, so use the ID for someone vante already knows. You can also ask the lead agent, whose proposal waits for you under every policy.
+
+**A seeded Person is searched without asking you if the [auto-approve policy](#scope-and-approval) is `passive` or `on`.** The search sends the name to the registers. To decide each time, keep the policy `off`. After `vante inv new`, an approved search starts when you open the session.
+
+**Nobody is searched only because vante found them.** Officers from a company lookup get no `person-profiler` proposal, whatever the policy.
+
+**The results start no work.** A name search finds mostly strangers, so vante proposes no leads for the people and companies it finds. Pick the ones worth following and start them yourself, for example with `/run org-profiler e12`, or ask the lead agent to propose them.
+
+#### People with the same name
+
+**Each match stays its own Person**, with the companies found for them and the month of birth where the register gives it. A shared name never merges a match with the person you searched for. The exception is a match with a registry identifier the subject already carries, for example when you search for an officer an earlier run recorded. That match is the subject, and its companies are added to it.
+
+`person-profiler` is told to propose `same_as` only when more than the name supports it. That is an instruction to a model, so check the evidence yourself before you confirm the claim:
+
+- **Month of birth.** The same one supports a match, and a different one rules it out. It isn't proof, because people with a common name can share it.
+- **Address.** Compare what you know of the person with the registered office of the match's companies. Many companies can share one address.
+- **Company.** The match runs a company you already link to the person. The same entity ID, or the full legal name, counts; a similar name doesn't.
+
+A rare name, a single result or the country is no evidence. Leave a match open when nothing else supports it. Confirming merges the two people and can't be undone. One person can have several records in a register, so more than one match can be right.
+
+**No match proves little.** It shows only that these registers returned nobody for the name as written. French officers can opt out, and other countries aren't covered.
+
+#### What a search returns
 
 | | `companies-house` | `recherche-entreprises` |
 |---|---|---|
@@ -185,7 +217,7 @@ None of them has a monthly limit. [Usage and billing](#usage-and-billing) lists 
 | `max_people` counts | Search results, including organizations, which are then left out | People recorded, and companies read for each way to split the name |
 | The total counts | Search results | Matching companies, not people |
 
-**Write a French name with the first names first**, as in `Camille Exemple`. The French register searches first names and family name separately, so vante tries each way to split the name in that order. `Exemple Camille` is searched with `Camille` as the family name. That usually finds nobody, and vante doesn't report it as a failure. A single word is searched as a family name.
+**Write a name for the French register as `Camille Exemple` or `EXEMPLE, Camille`.** The register searches first names and family name separately. Without a comma, vante takes the first names to come first and tries each way to split the name. A comma marks the family name, as Companies House writes its officers. `Exemple Camille` without a comma is searched with `Camille` as the family name. That usually finds nobody, or the wrong people, and vante doesn't report it as a failure. A single word is searched as a family name.
 
 **`incomplete` means the register has more matches than vante read.** The result then carries a total. The French register counts companies for each split of the name, and vante gives the largest count, or the number of people it found if that is higher. The register stops counting at 10,000, so a total of 10,000 means at least that many. The total can also come with a `failed` or `rate_limited` result. `vante export --format json` lists both under the run's `outcomes`.
 
@@ -193,7 +225,7 @@ None of them has a monthly limit. [Usage and billing](#usage-and-billing) lists 
 
 - The register ignores some short words, so it can't find a name that contains one, and vante doesn't send it. They include the initials C, D, J, L, M, N, S, T and Y, as in `J. Exemple`, and names such as `Ma` or `Sa`. Particles such as `de` and `la` are fine.
 - Other initials, as in `A. Exemple`, are searched but match only an officer registered with that initial. An empty result says little, so use the full first name.
-- vante tries at most 8 splits, so a name of ten words or more can be searched only in part.
+- vante tries at most 8 splits, so a name of ten words or more without a comma can be searched only in part.
 - An answer, a company or an officer vante can't read also counts as a failure.
 
 ### Shodan
@@ -270,7 +302,7 @@ Name XposedOrNot in every report that uses its breaches. `email-recon` is told t
 By default, `infra-mapper` uses `shodan` for IPs and `email-recon` uses `xposedornot` for emails. You can't switch off a single adapter. If the terms rule out your use, leave its specialist out of `specialists` at the top of the project's `vante.toml`, which also turns off that specialist's other adapters. This example runs neither.
 
 ```toml
-specialists = ["username-hunter", "page-reader", "org-profiler"]
+specialists = ["username-hunter", "page-reader", "org-profiler", "person-profiler"]
 ```
 
 ## The session
@@ -314,7 +346,7 @@ A claim awaits your decision. It records the assertion, a confidence score, the 
 
 ## Reviewing claims
 
-Use `/claims` to see proposed claims across the project, oldest first. Use `/claims all` for the full history or filter with `/claims confirmed` and `/claims rejected`. Use `/claims l4` to list the claims lead `l4` proposed.
+Use `/claims` to see proposed claims across the project, oldest first. Use `/claims all` for the full history or filter with `/claims confirmed` and `/claims rejected`. Use `/claims l4` to list the claims the specialist proposed in lead `l4`. It leaves out [claims from adapters](#following-an-email-across-domains).
 
 Inspect the relationship before deciding. The detail view shows the assertion, status, confidence score, rationale, originating investigation, evidence IDs and sources, endpoint states and any decision.
 
@@ -356,7 +388,7 @@ Specialists propose claims too, so a single lead can leave many claims for you. 
 
 `/run` takes the same lists and ranges of entity IDs and creates one lead for all of them. It creates none if an ID is unknown or names an entity the specialist doesn't accept.
 
-A claim's detail names the lead that proposed it, for example `Origin: acme · lead l4`.
+The detail of a specialist's claim names its lead, for example `Origin: acme · lead l4`. Claims that come straight from an adapter name no lead, so finish with a plain `/claims` to see those too.
 
 ## Merging two entities
 
@@ -396,8 +428,11 @@ Specialists turn leads into collection. Each one runs its own adapters, and only
 | `infra-mapper` | domain, IP | dns, subfinder, crtsh, rdap, shodan |
 | `page-reader` | URL | archive-page, fetch-page |
 | `org-profiler` | organization | gleif, companies-house, recherche-entreprises, web-search |
+| `person-profiler` | person, [only if chosen](#person-searches) | companies-house, recherche-entreprises |
 
-What an adapter records is a **fact**, backed by its evidence. The exceptions arrive as claims: maigret's medium-confidence matches, and the name and company on a [Gravatar](#gravatar) profile. What a specialist infers from it, such as a candidate username from an address's local part, a person named on a team page or the registry entry it judges to be the subject's company, is a **claim** for you to decide. When a lead finishes, the transcript shows each new claim once, in the same format as claims from chat.
+What an adapter records is a **fact**, backed by its evidence. The exceptions arrive as claims: maigret's medium-confidence matches, the name and company on a [Gravatar](#gravatar) profile, and a `same_as` when a registry record carries identifiers of two known entities. What a specialist infers from it, such as a candidate username from an address's local part, a person named on a team page or the registry entry it judges to be the subject's company, is a **claim** for you to decide. When a lead finishes, the transcript shows each new claim from the specialist once, in the same format as claims from chat.
+
+**Check `/claims` for the claims from adapters.** They don't record their lead, so the transcript doesn't announce them and `/claims l<id>` doesn't list them.
 
 Here is how a fictional case grows from one email seed.
 
@@ -409,9 +444,9 @@ vante inv new acme --seed email:jane@acme.com --purpose "Fictional training case
 2. The new domain and URLs lead to `infra-mapper` and `page-reader` proposals. `infra-mapper` maps the domain's records, subdomains, certificates and registration, and new IPs lead to another `infra-mapper` proposal, which looks up their allocations and what Shodan last saw there.
 3. `page-reader` reads result pages and the archived team page and proposes, for example, `Jane Doe`, `Acme Corp` and `Jane Doe employed_by Acme Corp`, citing the capture.
 4. You confirm the claims the evidence supports. Confirming starts no work. Ask the lead agent what to look at next. It can propose `username-hunter` for a confirmed username and `org-profiler` for the confirmed organization, and these leads wait for you.
-5. `org-profiler` chooses the [company registers](#company-registers) to search. It records registry matches with their LEIs, company numbers, parents and officers, and proposes `same_as` between the subject and the match it judges to be the same company. Confirming it merges the two. Later runs find the merged organization again through its registry identifiers.
+5. `org-profiler` chooses the [company registers](#company-registers) to search. It records registry matches with their LEIs, company numbers, parents and officers, and proposes `same_as` between the subject and the match it judges to be the same company. Confirming it merges the two. Later runs find the merged organization again through its registry identifiers. Its officers start no search. To look at one, [choose them](#person-searches).
 
-Under `/auto passive`, the blackboard's passive proposals run without waiting. At each step, `/leads` shows the backlog and `/claims l<id>` what a lead proposed. The result is a sourced graph across people, infrastructure and companies, the claims you decided, the ones still open and the leads you haven't run.
+Under `/auto passive`, the blackboard's passive proposals run without waiting. At each step, `/leads` shows the backlog and `/claims l<id>` what a lead's specialist proposed. The result is a sourced graph across people, infrastructure and companies, the claims you decided, the ones still open and the leads you haven't run.
 
 Some results stay deliberately weak. A handle on a platform says nothing about who uses it. maigret's low-confidence matches stay in the run's artifact. Since ICANN's 2025 Registration Data Policy, most registrant fields are redacted, and vante never guesses them. Search results record URLs but no relation to what was searched for. A breach shows that a source lists the address, not that its owner had an account. Shodan's vulnerabilities are unconfirmed.
 
@@ -519,7 +554,7 @@ Configured secrets are redacted, but an error can quote case data, such as a dom
 
 These work on `main` today: projects and investigations, sessions with the lead agent, claims and merges, leads and scope, every adapter and specialist in this guide, `/usage adapters`, `vante graph` and `vante export`.
 
-The rest of [M6](m6.md) adds a specialist that finds the companies a person runs in the UK and French registers. A German register isn't built, because the terms of the source considered for it are still to be decided. M7 adds interactive graph exploration (`/graph`) and the report agent (`/report`). Until then, both commands only say they are planned. Have I Been Pwned is out for now, because its email lookups need a paid key. JavaScript rendering and PDF text extraction aren't planned yet. OpenCorporates is out, because its free tier is too small and its share-alike licence doesn't fit a private investigation.
+A German register isn't built, because the terms of the source considered for it are still to be decided. M7 adds interactive graph exploration (`/graph`) and the report agent (`/report`). Until then, both commands only say they are planned. Have I Been Pwned is out for now, because its email lookups need a paid key. JavaScript rendering and PDF text extraction aren't planned yet. OpenCorporates is out, because its free tier is too small and its share-alike licence doesn't fit a private investigation.
 
 ## Working offline
 
