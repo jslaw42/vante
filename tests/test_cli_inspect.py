@@ -405,6 +405,10 @@ def test_graph_rejects_bad_arguments_and_unknown_entity(project: Path) -> None:
     assert missing.exit_code == 1
     assert "e999" in missing.stderr
 
+    too_large = runner.invoke(app, ["graph", f"e{10**30}"])
+    assert too_large.exit_code == 1
+    assert too_large.stderr == missing.stderr.replace("e999", f"e{10**30}")
+
     for args in (
         ["graph", "--depth", "2"],
         ["graph", "--depth", "1"],

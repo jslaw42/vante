@@ -50,6 +50,8 @@ from vante.specialists import Specialist, specialist_capabilities
 from vante.store import Actor, LeadState, Store
 
 E1 = VanteId.parse("e1")
+HUGE = 10**30
+"""An ID number too large for SQLite's integers."""
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 DIGEST = "sha256:" + "ab" * 32
 SUBFINDER_IMAGE = f"ghcr.io/jslaw42/vante-adapter-subfinder@{DIGEST}"
@@ -659,7 +661,7 @@ async def test_entity_shows_details_relations_and_evidence(tmp_path: Path) -> No
 
     console, buf = capture_console()
     pipe = Script()
-    pipe.send_text("/entity e1\n/entity e2\n/entity e99\n/entity l1\n/quit\n")
+    pipe.send_text(f"/entity e1\n/entity e2\n/entity e99\n/entity e{HUGE}\n/entity l1\n/quit\n")
     await run_session(
         project,
         "acme",
@@ -678,7 +680,8 @@ async def test_entity_shows_details_relations_and_evidence(tmp_path: Path) -> No
     assert "v1" in out
     assert "seed" in out
     assert "observed subdomain" in out
-    assert "e99" in out
+    assert "No entity e99." in out
+    assert f"No entity e{HUGE}." in out
     assert "not an entity ID" in out
 
 
@@ -2180,7 +2183,8 @@ async def test_jobs_detail_of_an_undispatched_lead_help_and_invalid_ids(tmp_path
             proposed_by=Actor.ANALYST,
         )
     out = await scripted_session(
-        project, f"/help\n/jobs l1\n/jobs e1\n/jobs l99\n/jobs {other.id}\n/jobs l1 l2\n"
+        project,
+        f"/help\n/jobs l1\n/jobs e1\n/jobs l99\n/jobs l{HUGE}\n/jobs {other.id}\n/jobs l1 l2\n",
     )
     assert "List jobs or show progress" in out
     assert "l1 · proposed · infra-mapper" in out
@@ -2190,6 +2194,7 @@ async def test_jobs_detail_of_an_undispatched_lead_help_and_invalid_ids(tmp_path
     assert f"{other.id} belongs to investigation 'beta'." in out
     assert "'e1' is not a lead ID" in out
     assert "No lead l99." in out
+    assert f"No lead l{HUGE}." in out
     assert "Usage: /jobs [<lead-id>]" in out
 
 

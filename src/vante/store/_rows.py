@@ -85,10 +85,19 @@ def row_id(row: sqlite3.Row, column: str = "id") -> int:
     return value
 
 
+_MAX_ROW_NUMBER = 2**63 - 1
+"""The largest integer SQLite stores; binding a larger one raises `OverflowError`."""
+
+
 def number(vante_id: VanteId, kind: IdKind) -> int:
-    """The row number behind a vante ID, after checking that it names the right kind."""
+    """The row number behind a vante ID, after checking that it names the right kind.
+
+    Raises `UnknownIdError` for a number too large to be a row's.
+    """
     if not isinstance(vante_id, VanteId) or vante_id.kind is not kind:
         raise TypeError(f"expected a vante ID of kind {kind.name.lower()}, got {vante_id!r}")
+    if vante_id.number > _MAX_ROW_NUMBER:
+        raise UnknownIdError(f"no {kind.name.lower()} {vante_id}")
     return vante_id.number
 
 
@@ -735,7 +744,7 @@ def _audit_entry_from_row(row: sqlite3.Row) -> AuditEntry:
 
 def claim_decision(conn: sqlite3.Connection, claim_id: VanteId) -> AuditEntry | None:
     """The latest audited decision on a claim, or `None` if none was audited."""
-    number(claim_id, IdKind.CLAIM)
+    claim(conn, number(claim_id, IdKind.CLAIM))  # raises UnknownIdError if there is none
     row = conn.execute(
         """
         SELECT audit_log.*, investigations.name AS investigation

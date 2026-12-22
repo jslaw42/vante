@@ -1402,7 +1402,7 @@ class Session:
             return None
         try:
             lead = await self.store.get_lead(lead_id)
-        except (UnknownIdError, OverflowError):
+        except UnknownIdError:
             self.echo(f"No lead {lead_id}.", style="red")
             return None
         if lead.investigation != self.investigation:

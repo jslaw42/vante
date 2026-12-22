@@ -1,5 +1,5 @@
 import math
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -489,6 +489,54 @@ async def test_only_a_proposed_claim_can_be_decided(store: Store) -> None:
             await tx.reject_claim(claim.id, investigation=INVESTIGATION)
         with pytest.raises(UnknownIdError, match="c99"):
             await tx.reject_claim(VanteId(IdKind.CLAIM, 99), investigation=INVESTIGATION)
+
+
+# The largest number SQLite's integers hold, the first past it and one far beyond.
+@pytest.mark.parametrize("number", [2**63 - 1, 2**63, 10**30])
+@pytest.mark.parametrize(
+    ("kind", "look_up"),
+    [
+        (IdKind.ENTITY, Store.get_entity),
+        (IdKind.ENTITY, Store.evidence_for),
+        (IdKind.ENTITY, Store.relations_of),
+        (IdKind.ENTITY, Store.neighbors),
+        (IdKind.EVIDENCE, Store.get_evidence),
+        (IdKind.CLAIM, Store.get_claim),
+        (IdKind.CLAIM, Store.merge_preview),
+        (IdKind.CLAIM, Store.claim_decision),
+        (IdKind.LEAD, Store.get_lead),
+        (IdKind.LEAD, lambda store, lead: store.list_usage(INVESTIGATION, lead=lead)),
+    ],
+)
+async def test_a_lookup_refuses_unknown_ids_of_any_size(
+    store: Store,
+    kind: IdKind,
+    look_up: Callable[[Store, VanteId], Awaitable[object]],
+    number: int,
+) -> None:
+    unknown = VanteId(kind, number)
+
+    with pytest.raises(UnknownIdError, match=f"^no {kind.name.lower()} {unknown}$"):
+        await look_up(store, unknown)
+
+
+@pytest.mark.parametrize("number", [99, 2**63, 10**30])
+async def test_a_write_refuses_unknown_ids_of_any_size(store: Store, number: int) -> None:
+    jane = await entity(store, EntityType.PERSON, "Jane Doe")
+    page = await analyst_input(store, "page capture")
+    claim = VanteId(IdKind.CLAIM, number)
+    evidence = VanteId(IdKind.EVIDENCE, number)
+    lead = VanteId(IdKind.LEAD, number)
+
+    with pytest.raises(UnknownIdError, match=f"^no claim {claim}$"):
+        await propose(store, Relation(RelationType.EMPLOYED_BY, jane.id, claim), page)
+    async with store.write() as tx:
+        with pytest.raises(UnknownIdError, match=f"^no evidence {evidence}$"):
+            await tx.upsert_entity(
+                Entity(type=EntityType.PERSON, value="John Doe"), evidence=evidence
+            )
+        with pytest.raises(UnknownIdError, match=f"^no lead {lead}$"):
+            await tx.take_claim_notices(lead)
 
 
 async def test_confirming_a_relation_claim_stores_the_relation(store: Store) -> None:
