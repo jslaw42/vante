@@ -29,10 +29,10 @@ from vante.adapters.base import (
     AdapterRunError,
     InputEntity,
     RunContext,
-    redact_url,
 )
 from vante.adapters.http import RateLimitedError, SourceClient, SourceError
 from vante.config import DnsSettings
+from vante.redaction import redact_url
 from vante.schema import (
     AdapterScope,
     ArtifactRecord,

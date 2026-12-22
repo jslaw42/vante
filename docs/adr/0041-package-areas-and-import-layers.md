@@ -56,7 +56,7 @@ A split turns the module into a package with the same import path. Its `__init__
 | Project (#294) | `project/`: `_layout.py` (paths, finding a project or investigation, `ProjectError`), which the others import; `_locking.py` (with recovery), `_creation.py` (projects, investigations and their config templates), `_seeds.py`. |
 | Container runner (#297) | `container_runner/`: `_run.py` (one adapter run), `_hardening.py` (the flags, limits and root refusal every container gets), `_client.py` (the `ContainerCli` interface and `DockerCli`), `_process.py`, `_network.py` (forwarder and probes), `_mounts.py`, `_cleanup.py`, `_output.py`, `_interrupts.py`. `__init__` exports the run, the client and the checks other areas use. |
 | Lead dispatcher (#300) | `agents/dispatcher.py` stays and coordinates `agents/_pulls.py`, `agents/_holds.py` (scope and provider checks) and `agents/_lead_run.py` (the lifecycle of one lead). It stays in `agents` because it runs specialists and their checkpoint threads. Lead state stays in the store (ADR-0005, ADR-0022). |
-| Redaction (#301) | `redaction/`: `_matching.py` (one algorithm for text and bytes), `_hooks.py` (logging and warnings), `_exceptions.py`, `_process.py` (the owner of the process-wide redactor). `_process` installs the hooks and passes them a function that returns the current redactor; the hooks never import `_process`. |
+| Redaction (#301) | `redaction/`: `_matching.py` (one algorithm for text and bytes), `_redactor.py` (`Redactor`, the secrets and what they are redacted from), `_urls.py` (`redact_url`), `_hooks.py` (logging and warnings), `_exceptions.py`, `_process.py` (the owner of the process-wide redactor). `_process` installs the hooks and passes them a function that returns the current redactor; the hooks never import `_process`. |
 
 ## How import paths change
 
@@ -75,8 +75,7 @@ Today's violations are listed in `tests/import_exceptions.txt`, one sorted `impo
 | Exception | How it goes away |
 | --- | --- |
 | `project` → `store._db` | `vante.store` exports the WAL checkpoint (#294) |
-| `export` → `adapters.base` | `redact_url` moves to `redaction` (#301) |
-| `egress` → `adapters.base` | The same move, and `refuse_unproxyable` takes the adapter's name and proxy support instead of its manifest (#306) |
+| `egress` → `adapters.base` | `refuse_unproxyable` takes the adapter's name and proxy support instead of its manifest (#306) |
 | `keys` → `adapters.registry` | The caller passes the names of the required keys (#306) |
 
 ## Considered Options

@@ -25,7 +25,6 @@ from vante.redaction import (
     configure_redactor,
     install_logging_redaction,
     process_redactor,
-    reset_redactor,
 )
 
 
@@ -327,8 +326,6 @@ def test_keychain_keys_resolved_later_are_registered_on_process_redactor(
     assert process_redactor().redact_text("shodan-late-keychain sk-gw-late-keychain") == (
         "[REDACTED:keys.shodan] [REDACTED:providers.gateway.api_key]"
     )
-    reset_redactor()
-    assert process_redactor().is_empty
 
 
 def test_redacting_filter_redacts_messages_args_urls_tracebacks_and_preserves_numbers() -> None:

@@ -20,7 +20,7 @@ from vante.project import (
     new_investigation,
     project_lock,
 )
-from vante.redaction import Redactor, register_secret, reset_redactor
+from vante.redaction import Redactor, register_secret, using_redactor
 from vante.schema import EntityType
 from vante.store import Store
 
@@ -252,8 +252,7 @@ async def test_checkpoints_redact_configured_secrets_on_disk_and_round_trip(
 async def test_open_checkpointer_follows_process_redactor_by_default(tmp_path: Path) -> None:
     project = await init_project(tmp_path / "case")
     key_value = "keychain-secret-token-42"
-    reset_redactor()
-    try:
+    with using_redactor(Redactor()):
         async with open_checkpointer(project) as checkpointer:
             # Register key after opening checkpointer, mirroring lazy keychain/config sync.
             register_secret("keys.hibp", key_value)
@@ -266,8 +265,6 @@ async def test_open_checkpointer_follows_process_redactor_by_default(tmp_path: P
             assert state.values["messages"][0].content == "hibp=[REDACTED:keys.hibp]"
 
         assert key_value.encode("utf-8") not in _all_checkpoint_bytes(project)
-    finally:
-        reset_redactor()
 
 
 def test_redacting_serializer_implements_protocol_and_handles_basic_encodings() -> None:

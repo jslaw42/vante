@@ -30,10 +30,10 @@ import httpcore2
 import httpx2
 from pydantic import AnyUrl
 
-from vante.adapters.base import AdapterManifest, redact_url
+from vante.adapters.base import AdapterManifest
 from vante.config import DIRECT, Config
 from vante.errors import VanteError
-from vante.redaction import RedactingFilter
+from vante.redaction import RedactingFilter, redact_url
 
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
 """The environment's proxy variables, which vante's HTTP clients never follow."""
