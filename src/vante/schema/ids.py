@@ -15,7 +15,7 @@ from enum import StrEnum
 from typing import Self, override
 
 _PATTERN = re.compile(r"([evcl])([1-9][0-9]*)")
-_ID_ARGUMENT = re.compile(r"-?[evcl]\d+($|[-,])|,")
+_ID_ARGUMENT = re.compile(r"-?[evcl][0-9]+($|[-,])|,")
 _MAX_RANGE = 10_000
 
 

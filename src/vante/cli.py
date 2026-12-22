@@ -649,7 +649,7 @@ def graph(
     """Inspect confirmed entities and relations as a graph or neighborhood."""
     entity_id: VanteId | None = None
     if entity is not None:
-        entity_id = _id(entity, IdKind.ENTITY)
+        entity_id = _parse_id(entity, IdKind.ENTITY)
     elif depth is not None or direction is not None:
         _fail("--depth and --direction require an entity ID, e.g. `vante graph e1 --depth 2`")
     try:
@@ -1179,7 +1179,7 @@ def dev_run(
     ] = None,
 ) -> None:
     """Run an adapter, native or container, against an entity and store what it returns."""
-    entity_id = _id(entity, IdKind.ENTITY)
+    entity_id = _parse_id(entity, IdKind.ENTITY)
     try:
         project = find_project(Path.cwd())
 
@@ -1313,7 +1313,7 @@ def dev_lead(
     # Lazy import keeps non-agent CLI commands free of LangChain and LangGraph (ADR-0005).
     from vante.agents import LeadDispatcher, LeadDispatchError, open_checkpointer
 
-    lead_id = _id(lead, IdKind.LEAD)
+    lead_id = _parse_id(lead, IdKind.LEAD)
     try:
         project = find_project(Path.cwd())
 
@@ -1466,7 +1466,7 @@ def dev_chat(
     _echo_proposals(result.proposed_leads)
 
 
-def _id(text: str, kind: IdKind) -> VanteId:
+def _parse_id(text: str, kind: IdKind) -> VanteId:
     try:
         return parse_id(text, kind)
     except InvalidVanteIdError as error:

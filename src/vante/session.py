@@ -110,6 +110,7 @@ from vante.providers import ModelInUse, model_route, models_in_use, remote_when_
 from vante.redaction import process_redactor, sync_redactor
 from vante.schema import (
     IdKind,
+    InvalidVanteIdError,
     RelationType,
     Scope,
     VanteId,
@@ -1100,7 +1101,7 @@ class Session:
             return True
         try:
             lead_ids = parse_ids(args, IdKind.LEAD)
-        except ValueError as error:
+        except InvalidVanteIdError as error:
             self.echo(str(error), style="red")
             return True
 
@@ -1168,7 +1169,7 @@ class Session:
             return True
         try:
             lead_ids = parse_ids(args, IdKind.LEAD)
-        except ValueError as error:
+        except InvalidVanteIdError as error:
             self.echo(str(error), style="red")
             return True
 
@@ -1268,7 +1269,7 @@ class Session:
             return True
         try:
             entity_ids = parse_ids(args[1:], IdKind.ENTITY)
-        except ValueError as error:
+        except InvalidVanteIdError as error:
             self.echo(str(error), style="red")
             return True
 
@@ -1328,7 +1329,7 @@ class Session:
         """The lead `text` names in this investigation, or `None` after echoing why not."""
         try:
             lead_id = parse_id(text, IdKind.LEAD)
-        except ValueError as error:
+        except InvalidVanteIdError as error:
             self.echo(str(error), style="red")
             return None
         try:
@@ -1422,7 +1423,7 @@ class Session:
             return True
         try:
             entity_id = parse_id(args[0], IdKind.ENTITY)
-        except ValueError as error:
+        except InvalidVanteIdError as error:
             self.echo(str(error), style="red")
             return True
         try:
@@ -1535,7 +1536,7 @@ class Session:
         if is_id_argument(raw):
             try:
                 parsed = parse_id(raw, IdKind.CLAIM, IdKind.LEAD)
-            except ValueError as error:
+            except InvalidVanteIdError as error:
                 self.echo(str(error), style="red")
                 return True
             if parsed.kind is IdKind.CLAIM:
@@ -1591,7 +1592,7 @@ class Session:
             return True
         try:
             parsed = parse_id(args[0], IdKind.CLAIM)
-        except ValueError as error:
+        except InvalidVanteIdError as error:
             self.echo(str(error), style="red")
             return True
         every_claim = {claim.id: claim for claim in await self.store.claims()}
@@ -1668,7 +1669,7 @@ class Session:
             tokens.append(word)
         try:
             ids = parse_ids(tokens, IdKind.CLAIM)
-        except ValueError as error:
+        except InvalidVanteIdError as error:
             self.echo(str(error), style="red")
             return True
 

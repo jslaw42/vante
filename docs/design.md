@@ -81,6 +81,8 @@ The analyst chats with the lead agent in plain text and uses slash commands:
 | `/find <text>` | Search the transcript, like Ctrl-F |
 | `/report` | Write a report |
 
+Every command that takes `<ids>` accepts the same forms: single IDs, comma-separated lists and inclusive ranges, such as `l1 l4,l6 l8-l12`. `/approve` and `/dismiss` take lead IDs, `/reject` claim IDs and `/run` entity IDs.
+
 [M4 — Analyst control and knowledge management](m4.md) adds evidence-backed claims from chat, review, explicit seeding, scope checks and offline usage inspection. [M5 — North-star collection](m5.md) adds the people, web, certificate, registration and corporate adapters the [north-star scenario](#north-star-scenario) needs. [M6 — More sources](m6.md) adds breach, open-port and profile lookups, more company registers and person searches. M7 adds interactive graph exploration and reporting. The CLI already supports `vante graph` and GraphML export.
 
 A session resolves its providers, models and trusted providers once, when it opens; config changes take effect in the next session. Provider approvals are read before each request instead, so an approval or revocation made in another terminal applies at once. It starts by showing each role's model and where its requests go, and warns prominently when local and remote providers are mixed. On resume it says which models changed since the conversation was last used, and when the same model reference now points at another endpoint, asks for a provider approval before sending the conversation to a new endpoint, keeps the history the new model can use and reports, without deleting anything, what it can't (ADR-0028).

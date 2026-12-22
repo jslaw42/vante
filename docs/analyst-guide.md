@@ -223,6 +223,8 @@ Specialists propose claims too, so a single lead can leave many claims for you. 
 
 `/reject` takes several IDs and ranges, as `/approve` does, and applies one reason to all of them. If the reason itself starts with an ID, put `--` before it, as in `/reject c13 -- c12 covers it`. `/confirm` takes one claim at a time, because a confirmation can merge entities.
 
+`/run` takes the same lists and ranges of entity IDs and creates one lead for all of them. It creates none if an ID is unknown or names an entity the specialist doesn't accept.
+
 A claim's detail names the lead that proposed it, for example `Origin: acme · lead l4`.
 
 ## Merging two entities
