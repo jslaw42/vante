@@ -3,6 +3,7 @@
 import ast
 from collections.abc import Iterator
 from dataclasses import dataclass
+from functools import cache
 from importlib.util import resolve_name
 from pathlib import Path
 
@@ -29,9 +30,10 @@ def _module_name(path: Path) -> str:
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
-def file_imports(module: str, path: Path) -> list[Import]:
+@cache
+def file_imports(module: str, path: Path) -> tuple[Import, ...]:
     package = module if path.name == "__init__.py" else module.rpartition(".")[0]
-    return list(imports_in(path.read_text(encoding="utf-8"), str(path), package))
+    return tuple(imports_in(path.read_text(encoding="utf-8"), str(path), package))
 
 
 def imports_in(source: str, filename: str, package: str) -> Iterator[Import]:
@@ -47,7 +49,8 @@ def imports_in(source: str, filename: str, package: str) -> Iterator[Import]:
         elif isinstance(node, ast.Call):
             target = _dynamic_import_target(node)
             if target is not None:
-                yield Import(node.lineno, resolve_name(target, package))
+                anchor = _string_argument(node, 1, "package") or package
+                yield Import(node.lineno, resolve_name(target, anchor))
 
 
 def _dynamic_import_target(node: ast.Call) -> str | None:
@@ -61,12 +64,13 @@ def _dynamic_import_target(node: ast.Call) -> str | None:
     )
     if name not in _DYNAMIC_IMPORTERS:
         return None
-    arg: ast.expr | None = node.args[0] if node.args else None
-    if arg is None:
-        for keyword in node.keywords:
-            if keyword.arg == "name":
-                arg = keyword.value
-                break
+    return _string_argument(node, 0, "name")
+
+
+def _string_argument(node: ast.Call, position: int, keyword: str) -> str | None:
+    """The literal string passed at `position` or as `keyword`, if there is one."""
+    named = [found.value for found in node.keywords if found.arg == keyword]
+    arg = next(iter([*node.args[position : position + 1], *named]), None)
     if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
         return arg.value
     return None

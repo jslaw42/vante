@@ -1,34 +1,34 @@
 # The package is divided into areas that import only downwards
 
-Most of vante's modules sit side by side in `src/vante`, several of them over a thousand lines long, and nothing says which may use which. Splitting them one by one would let every split invent its own structure. So each module belongs to an **area**, the areas are stacked in layers, and a test checks every import against them.
+Most of vante's modules sit side by side in `src/vante`, several of them over a thousand lines long, and nothing says which may use which. Splitting them one by one would let every split invent its own structure. So each module belongs to an **area**, the areas are stacked in layers, and a test checks the imports against them.
 
-**An area is one import path.** The area `store` is `vante.store` and everything below it. Some areas also own modules that still sit beside them at the top level. A new module goes into its area's package, never to the top level.
+**An area is one import path.** The area `store` is `vante.store` and everything below it. Some areas also own modules that still sit beside them at the top level, such as `vante.panel` for `session`; `LAYERS` in `tests/test_package_layout.py` lists them. A new module goes into its area's package, never to the top level.
 
 **Imports point down.** A module may import its own area and any area in a lower layer, but not another area in its own layer. The table lists the layers from the top.
 
-| Layer | Area | What belongs in it | Top-level modules it also owns today |
-| --- | --- | --- | --- |
-| 13 | `cli` | Commands: parse arguments, call other areas, print | `__main__`, `inspect` |
-| 12 | `session` | The interactive session: turn loop, commands, questions, display | `agent_tabs`, `completions`, `panel`, `transcript` |
-| 12 | `setup` | Preparing and diagnosing a machine | `doctor` |
-| 11 | `agents` | The lead agent, specialists, dispatcher and checkpoints, and the tools object they reach domain data through | `agent_tools` |
-| 10 | `llm` | The chat model factory and tracing | `telemetry` |
-| 10 | `runner` | One adapter run, from egress to ingest | `ingest` |
-| 9 | `project` | A project on disk: lock, recovery, creation, seeds | |
-| 8 | `leads` | Lead scope, proposals and the analyst's decisions on leads | `blackboard`, `lead_scope` |
-| 7 | `specialists` | Specialist definitions and what they can run here | |
-| 6 | `container_runner` | Containers and the images they run | `tools` |
-| 5 | `claims` | Reviewing and deciding claims | `claim_review` |
-| 5 | `progress` | What running jobs report about themselves | |
-| 4 | `adapters` | The adapter protocol, native adapters, manifests, the registry | |
-| 4 | `export` | Stored data as output: serialization, exports, usage totals | `usage` |
-| 4 | `providers` | Provider approvals, transport and summaries, without LangChain | `approvals`, `llm_transport` |
-| 3 | `egress` | Routes and the HTTP transport that takes them | |
-| 3 | `keys` | API keys from config and keychain | |
-| 3 | `store` | The knowledge base: all SQL, models, artifacts | |
-| 2 | `redaction` | Removing secrets from text, bytes, logs and errors | |
-| 1 | `config` | Settings, their layers and paths | |
-| 1 | `schema` | Entity and relation vocabulary, IDs, the adapter contract | |
+| Layer | Area | What belongs in it |
+| --- | --- | --- |
+| 13 | `cli` | Commands: parse arguments, call other areas, print |
+| 12 | `session` | The interactive session: turn loop, commands, questions, display |
+| 12 | `setup` | Preparing and diagnosing a machine |
+| 11 | `agents` | The lead agent, specialists, dispatcher and checkpoints, and the tools object they reach domain data through |
+| 10 | `llm` | The chat model factory and tracing |
+| 10 | `runner` | One adapter run, from egress to ingest |
+| 9 | `project` | A project on disk: lock, recovery, creation, seeds |
+| 8 | `leads` | Lead scope, proposals and the analyst's decisions on leads |
+| 7 | `specialists` | Specialist definitions and what they can run here |
+| 6 | `container_runner` | Containers and the images they run |
+| 5 | `claims` | Reviewing and deciding claims |
+| 5 | `progress` | What running jobs report about themselves |
+| 4 | `adapters` | The adapter protocol, native adapters, manifests, the registry |
+| 4 | `export` | Stored data as output: serialization, exports, usage totals |
+| 4 | `providers` | Provider approvals, transport and summaries, without LangChain |
+| 3 | `egress` | Routes and the HTTP transport that takes them |
+| 3 | `keys` | API keys from config and keychain |
+| 3 | `store` | The knowledge base: all SQL, models, artifacts |
+| 2 | `redaction` | Removing secrets from text, bytes, logs and errors |
+| 1 | `config` | Settings, their layers and paths |
+| 1 | `schema` | Entity and relation vocabulary, IDs, the adapter contract |
 
 `vante` itself holds only `__version__`, which everything may import.
 
@@ -36,25 +36,25 @@ Three more rules:
 
 - **Private modules:** a module whose name starts with `_` is imported only within its area.
 - **Terminal libraries:** only `session` and `cli` import Rich, Textual, prompt_toolkit or Typer. Everything below them runs and is tested without a terminal.
-- **The framework seam of ADR-0005 stands.** Only `vante.agents`, `vante.llm` and `vante.telemetry` import LangChain or LangGraph. `agent_tools` belongs to the `agents` area but stays outside its package, because it must not import them. `cli` imports `agents`, `llm` and `session` inside functions, so that starting a command doesn't load LangChain.
+- **The framework seam of ADR-0005 stands.** Only `vante.agents`, `vante.llm` and `vante.telemetry` import LangChain or LangGraph. `agent_tools` belongs to the `agents` area but stays outside its package, because it must not import them. `telemetry` belongs to `llm` but stays at `vante.telemetry` for good: `cli` imports it at startup to switch tracing off before anything loads LangChain (ADR-0010). `cli` imports the packages `agents`, `llm` and `session` only inside functions.
 
 `claims` sits below `leads`, so confirming a claim can't start work (ADR-0027). `llm` sits above the domain areas, so only the agents and what builds on them reach a chat model.
 
 ## Where the planned splits go
 
-A split turns the module into a package with the same import path. Its `__init__` is the interface: it exports what other areas use. Modules behind it that no other area needs start with `_`. They import each other directly, not through `__init__`. The names below are the target; a split may divide a listed module further, but not move its job to another area.
+A split turns the module into a package with the same import path. Its `__init__` is the interface: it exports what other areas use. Modules behind it that no other area needs start with `_`. They import each other directly, not through `__init__`. The names below are the target; a split may divide a listed module further, but not move its responsibility to another area.
 
 | Split | Target |
 | --- | --- |
-| Lead and claim decisions (#284) | `leads/decisions.py` for approving, dismissing, running and cancelling, `claims/decisions.py` for confirming and rejecting. Each decision takes the store, writes its change and audit entry in one transaction, and returns a result. The session starts or stops the lead through the dispatcher. |
+| Lead and claim decisions (#284) | `leads/decisions.py` for approving, dismissing and running, `claims/decisions.py` for confirming and rejecting. Each decision takes the store, writes its change and audit entry in one transaction, and returns a result. The session then starts the lead through the dispatcher. Cancelling stays in the dispatcher, which owns the running task and returns the lead to approved: it writes that change and the analyst's audit entry in one transaction, or only the entry if the lead was still queued. |
 | Session (#285) | `session/`: `_commands.py`, `_turns.py` (turn loop and queue), `_questions.py`, `_rendering.py`. `__init__` exports `run_session`; the session class only coordinates. |
-| Store (#287) | `store/`: `_investigations.py` (with seeds), `_evidence.py`, `_entities.py` (with relations), `_claims.py`, `_leads.py`, `_audit.py`, `_usage.py`, each with its reads and writes. They replace `_rows.py` and `_writes.py`. `store.py` keeps `Store` and the transaction; `_db.py` keeps connection and migrations. |
+| Store (#287) | `store/`: `_investigations.py` (with seeds), `_evidence.py`, `_entities.py` (with relations), `_claims.py`, `_leads.py`, `_audit.py`, `_usage.py`, each with its reads and writes. `_values.py` holds the conversions they share, `_snapshot.py` the reads that span domains. Together they replace `_rows.py` and `_writes.py`. `store.py` keeps `Store` and the transaction; `_db.py` keeps connection and migrations. |
 | CLI (#292) | `cli/`: one module per command group (`_inv.py`, `_ls.py`, `_tools.py`, `_providers.py`, `_dev.py`), plus modules for the top-level commands. `__init__` assembles them and exports `app`. No other command module imports `_dev.py`. |
 | Config (#293) | `config/`: `_sections.py` (each section with the layers that may set it), `_loading.py` (files and environment), `_providers.py`, `_paths.py`. |
-| Project (#294) | `project/`: `_locking.py` (with recovery), `_creation.py` (projects, investigations and their config templates), `_seeds.py`. |
-| Container runner (#297) | `container_runner/`: `_client.py` (the `ContainerCli` interface and `DockerCli`), `_process.py`, `_network.py` (forwarder and probes), `_mounts.py`, `_cleanup.py`, `_output.py`, `_interrupts.py`. `__init__` exports the run, the client and the checks other areas use. |
+| Project (#294) | `project/`: `_layout.py` (paths, finding a project or investigation, `ProjectError`), which the others import; `_locking.py` (with recovery), `_creation.py` (projects, investigations and their config templates), `_seeds.py`. |
+| Container runner (#297) | `container_runner/`: `_run.py` (one adapter run), `_hardening.py` (the flags, limits and root refusal every container gets), `_client.py` (the `ContainerCli` interface and `DockerCli`), `_process.py`, `_network.py` (forwarder and probes), `_mounts.py`, `_cleanup.py`, `_output.py`, `_interrupts.py`. `__init__` exports the run, the client and the checks other areas use. |
 | Lead dispatcher (#300) | `agents/dispatcher.py` stays and coordinates `agents/_pulls.py`, `agents/_holds.py` (scope and provider checks) and `agents/_lead_run.py` (the lifecycle of one lead). It stays in `agents` because it runs specialists and their checkpoint threads. Lead state stays in the store (ADR-0005, ADR-0022). |
-| Redaction (#301) | `redaction/`: `_matching.py` (one algorithm for text and bytes), `_hooks.py` (logging and warnings), `_exceptions.py`, `_process.py` (the owner of the process-wide redactor). |
+| Redaction (#301) | `redaction/`: `_matching.py` (one algorithm for text and bytes), `_hooks.py` (logging and warnings), `_exceptions.py`, `_process.py` (the owner of the process-wide redactor). `_process` installs the hooks and passes them a function that returns the current redactor; the hooks never import `_process`. |
 
 ## How import paths change
 
@@ -66,7 +66,7 @@ A split turns the module into a package with the same import path. Its `__init__
 
 ## How the rules are checked
 
-`tests/test_package_layout.py` holds the layers as data and parses every file in `src/vante`, including imports inside functions, `TYPE_CHECKING` blocks and `import_module` calls with a fixed name. It fails on an import the rules forbid and on a module without an area.
+`tests/test_package_layout.py` holds the layers as data and parses every file in `src/vante`, including imports inside functions, `TYPE_CHECKING` blocks and `import_module` calls with a fixed name. It fails on an import the rules forbid and on a module without an area. It doesn't follow attributes, so use `from vante.x import y` instead of `import vante.x`, which it rejects. Review covers the rest: that modules skip their own package's `__init__`, that only `cli/__init__` imports `_dev.py`, and that no exception is added.
 
 Today's violations are listed in `tests/import_exceptions.txt`, one sorted `importer -> imported` line each, so that parallel PRs removing different lines rarely conflict. A line that no longer matches an import fails the test, so whoever removes the import removes the line. New lines aren't added. If a split moves an excepted import to another file, its line changes with it.
 

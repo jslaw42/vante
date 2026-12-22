@@ -6,6 +6,7 @@ matches an import fails here too.
 """
 
 from collections.abc import Collection, Mapping
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -65,8 +66,8 @@ def _targets(found: Import, modules: Collection[str]) -> set[str]:
     """The modules `found` imports: `from vante import config` means `vante.config`."""
     if not found.names:
         return {found.module}
-    submodules = {f"{found.module}.{name}" for name in found.names}
-    return {name if name in modules else found.module for name in submodules}
+    candidates = {f"{found.module}.{name}" for name in found.names}
+    return {name if name in modules else found.module for name in candidates}
 
 
 def _violation(importer: str, imported: str) -> str | None:
@@ -91,6 +92,7 @@ def _violation(importer: str, imported: str) -> str | None:
     return None
 
 
+@cache
 def _violations() -> dict[str, str]:
     """Today's violations as exception entries, each with its reason."""
     files = source_files()
@@ -139,6 +141,18 @@ def test_modules_listed_beside_their_area_exist() -> None:
     assert sorted(listed - source_files().keys()) == []
 
 
+def test_vante_is_imported_by_name() -> None:
+    """`import vante.x` would reach any module as an attribute, unseen by these checks."""
+    plain = [
+        f"{module}:{found.line}"
+        for module, path in source_files().items()
+        for found in file_imports(module, path)
+        if not found.names and found.module.split(".")[0] == "vante"
+    ]
+
+    assert plain == [], "Write `from vante.x import y`"
+
+
 def test_the_package_root_imports_nothing_from_vante() -> None:
     imports = file_imports("vante", source_files()["vante"])
 
@@ -176,6 +190,8 @@ def test_layout_rules(importer: str, imported: str, reason: str | None) -> None:
         ("from .store import Store\n", {"vante.store"}),
         ("def late():\n    from vante.config import Config\n", {"vante.config"}),
         ('import_module("vante.config")\n', {"vante.config"}),
+        ('import_module(".config", package="vante")\n', {"vante.config"}),
+        ('import_module(".store", "vante.store")\n', {"vante.store.store"}),
     ],
 )
 def test_import_targets(source: str, targets: set[str]) -> None:

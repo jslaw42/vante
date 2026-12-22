@@ -7,6 +7,7 @@ startup does not load LangChain eagerly.
 
 import subprocess
 import sys
+from collections.abc import Iterable
 
 import pytest
 from source_imports import SRC_ROOT, Import, file_imports, imports_in, source_files
@@ -24,7 +25,7 @@ def _is_forbidden_import(target: str) -> bool:
     return top_level.startswith(FORBIDDEN_PREFIXES)
 
 
-def _forbidden(imports: list[Import]) -> list[tuple[int, str]]:
+def _forbidden(imports: Iterable[Import]) -> list[tuple[int, str]]:
     return [(found.line, found.module) for found in imports if _is_forbidden_import(found.module)]
 
 
@@ -63,7 +64,7 @@ def test_only_allowed_modules_import_langchain_or_langgraph() -> None:
 def test_boundary_checker_detects_top_level_and_lazy_imports(
     source: str, expected: list[tuple[int, str]]
 ) -> None:
-    assert _forbidden(list(imports_in(source, "<test>", "vante"))) == expected
+    assert _forbidden(imports_in(source, "<test>", "vante")) == expected
 
 
 @pytest.mark.parametrize(
