@@ -4,15 +4,16 @@ The commands run against the fixture registry, and the container CLI is a fake t
 runs Docker.
 """
 
-import os
 import platform
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from cli_support import runner
 from fake_containers import FakeContainerCli
-from fake_registry import KNOWN_ADAPTERS, adapters_with_terms
-from typer.testing import CliRunner
+from fake_registry import FORWARDER_IMAGE as FORWARDER
+from fake_registry import KNOWN_ADAPTERS, REGISTRY_FIXTURES, adapters_with_terms
+from fake_registry import SUBFINDER_IMAGE as SUBFINDER
 
 import vante
 from vante import cli
@@ -20,39 +21,19 @@ from vante.adapters.dns import DnsAdapter
 from vante.adapters.registry import load_registry
 from vante.cli import app
 
-runner = CliRunner()
-
-REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
-SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
-FORWARDER = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "1" * 64
+pytestmark = pytest.mark.usefixtures("clean_environment", "registry_specialists", "cli_registry")
 
 
 @pytest.fixture(autouse=True)
 def environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
+    containers: FakeContainerCli,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No real global config or `VANTE_*` variables, the fixture registry and a wide table."""
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    """A wide table, outside a project, and none of the pinned images pulled yet."""
     monkeypatch.setenv("COLUMNS", "200")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(
-        cli,
-        "adapter_registry",
-        lambda: load_registry(
-            adapters_dir=REGISTRY_FIXTURES / "adapters", lock=REGISTRY_FIXTURES / "images.lock"
-        ),
-    )
-
-
-@pytest.fixture
-def containers(monkeypatch: pytest.MonkeyPatch) -> FakeContainerCli:
-    """A container CLI that has none of the pinned images yet."""
-    fake = FakeContainerCli(missing_images={SUBFINDER, FORWARDER})
-    monkeypatch.setattr(cli, "container_cli", lambda: fake)
-    return fake
+    containers.missing_images = {SUBFINDER, FORWARDER}
 
 
 def rows(output: str) -> dict[str, list[str]]:
@@ -285,15 +266,6 @@ def test_a_failed_pull_is_reported_and_the_other_images_are_still_pulled(
     assert result.stderr == f"error: egress-forwarder: pulling {FORWARDER} failed with status 1\n"
     assert "subfinder: pulled, 100.0 MB\n" in result.stdout
     assert result.stdout.endswith("\n2 images, 200.0 MB in total\n")
-
-
-@pytest.fixture
-def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    directory = tmp_path / "case"
-    directory.mkdir()
-    monkeypatch.chdir(directory)
-    assert runner.invoke(app, ["init"]).exit_code == 0
-    return directory
 
 
 def test_info_shows_the_manifest_image_limits_with_their_layer_and_hardening_exceptions(

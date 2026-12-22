@@ -1,11 +1,40 @@
-"""Registry variants shared by lead and session tests."""
+"""The fixture registry, its variants and what its adapters print."""
 
 import shutil
 from pathlib import Path
 
-from vante.adapters.registry import Registry, load_registry
+from fake_containers import jsonl
 
-FIXTURES = Path(__file__).parent / "fixtures" / "registry"
+from vante.adapters.registry import Registry, load_registry
+from vante.schema import (
+    AdapterInfo,
+    EntityRecord,
+    EntityType,
+    HeaderRecord,
+    IdEndpoint,
+    RefEndpoint,
+    RelationRecord,
+    RelationType,
+    VanteId,
+)
+
+REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
+FIXTURES = REGISTRY_FIXTURES
+"""Old name, importable until #280."""
+DIGEST = "sha256:" + "ab" * 32
+SUBFINDER_IMAGE = f"ghcr.io/jslaw42/vante-adapter-subfinder@{DIGEST}"
+FORWARDER_IMAGE = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "1" * 64
+
+E1 = VanteId.parse("e1")
+HEADER = HeaderRecord(
+    contract_version="1.1", adapter=AdapterInfo(name="subfinder", version="2.6.7")
+)
+WWW = EntityRecord(ref="www", type=EntityType.DOMAIN, value="www.example.com")
+WWW_UNDER_E1 = RelationRecord(
+    type=RelationType.SUBDOMAIN_OF, source=RefEndpoint(ref="www"), target=IdEndpoint(id=E1)
+)
+FOUND_WWW = jsonl(HEADER, WWW, WWW_UNDER_E1)
+"""What the fixture registry's subfinder prints when it finds www.example.com under e1."""
 
 
 KNOWN_ADAPTERS = (
@@ -14,17 +43,24 @@ KNOWN_ADAPTERS = (
 )
 
 
+def fixture_registry() -> Registry:
+    return load_registry(
+        adapters_dir=REGISTRY_FIXTURES / "adapters",
+        lock=REGISTRY_FIXTURES / "images.lock",
+    )
+
+
 def active_subfinder_registry(tmp_path: Path) -> Registry:
     """The fixture registry, but with subfinder active instead of passive."""
-    adapters = shutil.copytree(FIXTURES / "adapters", tmp_path / "active-adapters")
+    adapters = shutil.copytree(REGISTRY_FIXTURES / "adapters", tmp_path / "active-adapters")
     manifest = adapters / "subfinder" / "manifest.toml"
     manifest.write_text(manifest.read_text().replace('scope = "passive"', 'scope = "active"'))
-    return load_registry(adapters_dir=adapters, lock=FIXTURES / "images.lock")
+    return load_registry(adapters_dir=adapters, lock=REGISTRY_FIXTURES / "images.lock")
 
 
 def adapters_with_terms(tmp_path: Path, name: str, terms: str) -> Path:
     """The fixture registry's adapters, but the manifest of `name` states its source's terms."""
-    adapters = shutil.copytree(FIXTURES / "adapters", tmp_path / "adapters")
+    adapters = shutil.copytree(REGISTRY_FIXTURES / "adapters", tmp_path / "adapters")
     manifest = adapters / name / "manifest.toml"
     manifest.write_text(f'terms = "{terms}"\n' + manifest.read_text())
     return adapters
@@ -32,7 +68,7 @@ def adapters_with_terms(tmp_path: Path, name: str, terms: str) -> Path:
 
 def adapters_with_holehe_keys(tmp_path: Path, required_keys: str) -> Path:
     """Keep the bundled specialists' manifests when changing holehe's required keys."""
-    adapters = shutil.copytree(FIXTURES / "adapters", tmp_path / "adapters")
+    adapters = shutil.copytree(REGISTRY_FIXTURES / "adapters", tmp_path / "adapters")
     manifest = adapters / "holehe" / "manifest.toml"
     manifest.write_text(
         manifest.read_text().replace('required_keys = ["hibp"]', f"required_keys = {required_keys}")

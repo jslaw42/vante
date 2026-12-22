@@ -1,50 +1,27 @@
 """Deciding project claims in the session: `/confirm` and `/reject`, audited and offline."""
 
 import sqlite3
-from dataclasses import dataclass
 from pathlib import Path
 
-from test_session import environment, setup_project
-from test_session_claims import review, sections
+import pytest
+from session_support import (
+    ACME_CORP,
+    JANE,
+    Proposed,
+    proposed_claims,
+    review,
+    sections,
+    setup_project,
+)
 
-from vante.project import CHECKPOINTS_NAME, new_investigation
-from vante.schema import Entity, EntityType, RelationType, VanteId
-from vante.store import AnalystInput, ClaimStatus, Relation, Store
+from vante.project import CHECKPOINTS_NAME
+from vante.store import ClaimStatus, Store
 from vante.store.store import DATABASE_NAME
 
-__all__ = ["environment"]
+pytestmark = pytest.mark.usefixtures("session_environment")
 
-JANE = Entity(type=EntityType.PERSON, value="Jane Doe")
-ACME_CORP = Entity(type=EntityType.ORGANIZATION, value="Acme Corp")
-
-
-@dataclass(frozen=True)
-class Proposed:
-    jane: VanteId
-    acme_corp: VanteId
-    employed_by: VanteId
-    said: VanteId
-
-
-async def proposed_claims(project: Path) -> Proposed:
-    """c1 Jane Doe, c2 Acme Corp and c3 `c1 employed_by c2`, all proposed in `beta`."""
-    await new_investigation(project, "beta", ["domain:example.org"], purpose="Other case")
-    async with await Store.open(project) as store, store.write() as tx:
-        said = await tx.record_evidence(AnalystInput("beta", "Jane Doe works at Acme Corp"))
-        claims = [
-            await tx.propose_claim(
-                asserts, investigation="beta", confidence=0.8, rationale="said", evidence=[said]
-            )
-            for asserts in (JANE, ACME_CORP)
-        ]
-        works = await tx.propose_claim(
-            Relation(RelationType.EMPLOYED_BY, claims[0].id, claims[1].id),
-            investigation="beta",
-            confidence=0.7,
-            rationale="works at",
-            evidence=[said],
-        )
-    return Proposed(claims[0].id, claims[1].id, works.id, said)
+# Old homes of these helpers: importable here until #280.
+__all__ = ["ACME_CORP", "JANE", "Proposed"]
 
 
 async def test_reject_with_a_reason_survives_reopening_without_checkpoints(

@@ -9,26 +9,33 @@ from pathlib import Path
 
 import httpx
 import pytest
+from cli_support import ACCOUNT, GLOBAL, lines, runner
 from conftest import MemoryKeyring
 from fake_containers import DAEMON_DOWN, FakeContainerCli
 from fake_provider import FakeEndpoint
 from fake_proxy import FakeProxy
-from typer.testing import CliRunner
+from fake_registry import REGISTRY_FIXTURES, fixture_registry
+from fake_registry import SUBFINDER_IMAGE as SUBFINDER
 
 from vante import cli
-from vante.adapters.registry import Registry, load_registry
+from vante.adapters.registry import Registry
 from vante.cli import app
 from vante.container_runner import Completed
 
-runner = CliRunner()
+pytestmark = pytest.mark.usefixtures("clean_environment", "registry_specialists")
 
-REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
-SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
-ACCOUNT = "providers.gateway.api_key@https://gateway.example/v1"
-GLOBAL = (
-    '[providers.gateway]\nbase_url = "https://gateway.example/v1"\n'
-    '[models]\nlead = "gateway:big-model"\n'
-)
+
+@pytest.fixture(autouse=True)
+def environment(
+    global_config: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A configured provider, the fixture registry without holehe and a wide table."""
+    monkeypatch.setenv("COLUMNS", "400")
+    monkeypatch.chdir(tmp_path)
+    global_config.write_text(GLOBAL)
+    monkeypatch.setattr(cli, "adapter_registry", pinned_registry)
 
 
 @pytest.fixture(autouse=True)
@@ -39,35 +46,9 @@ def provider_key(fake_keyring: MemoryKeyring) -> None:
 
 
 def pinned_registry() -> Registry:
-    registry = load_registry(
-        adapters_dir=REGISTRY_FIXTURES / "adapters", lock=REGISTRY_FIXTURES / "images.lock"
-    )
+    registry = fixture_registry()
     adapters = {name: a for name, a in registry.adapters.items() if name != "holehe"}
     return Registry(adapters, registry.images)
-
-
-@pytest.fixture(autouse=True)
-def environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
-) -> None:
-    """No real global config or `VANTE_*` variables, the fixture registry and a wide table."""
-    for name in list(os.environ):
-        if name.startswith(("VANTE_", "OPENAI_", "AZURE_OPENAI_")):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    config_toml = tmp_path / "xdg" / "vante" / "config.toml"
-    config_toml.parent.mkdir(parents=True)
-    config_toml.write_text(GLOBAL)
-    monkeypatch.setenv("COLUMNS", "400")
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli, "adapter_registry", pinned_registry)
-
-
-@pytest.fixture
-def containers(monkeypatch: pytest.MonkeyPatch) -> FakeContainerCli:
-    fake = FakeContainerCli()
-    monkeypatch.setattr(cli, "container_cli", lambda: fake)
-    return fake
 
 
 @pytest.fixture
@@ -75,10 +56,6 @@ def network(monkeypatch: pytest.MonkeyPatch) -> FakeProxy:
     fake = FakeProxy(handler=lambda request: httpx.Response(200), protocol="http")
     monkeypatch.setattr(cli, "egress_network", lambda: fake)
     return fake
-
-
-def lines(output: str) -> list[str]:
-    return [" ".join(line.split()) for line in output.splitlines()]
 
 
 def test_doctor_says_what_can_run_section_by_section_and_exits_0(
@@ -185,14 +162,6 @@ def test_doctor_shows_llm_egress_profile_and_exits_1_when_unreachable(
     )
     assert "s3cret-pass" not in fail_result.output
     assert "Something selected can't run." in fail_shown
-
-
-@pytest.fixture
-def endpoint(monkeypatch: pytest.MonkeyPatch) -> FakeEndpoint:
-    """The endpoint every LLM request reaches."""
-    fake = FakeEndpoint()
-    fake.install(monkeypatch)
-    return fake
 
 
 def llm_section(stdout: str) -> list[str]:

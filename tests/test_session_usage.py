@@ -4,15 +4,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from fake_llm import ScriptedChatModel
+from fake_llm import ScriptedChatModel, install_model
 from fake_terminal import PanelOutput
-from test_session import environment, install_model, scripted_session, setup_project
+from session_support import row, scripted_session, setup_project, table_rows
 
 from vante.project import new_investigation
 from vante.schema import SubjectOutcomeRecord, VanteId
 from vante.store import Actor, AdapterRun, Lead, Store
 
-__all__ = ["environment"]
+pytestmark = pytest.mark.usefixtures("session_environment")
+
 
 ENDPOINT = "https://gateway.example/v1"
 
@@ -51,23 +52,6 @@ async def create_lead(project: Path, investigation: str) -> Lead:
             rationale="map",
             proposed_by=Actor.ANALYST,
         )
-
-
-def table_rows(out: str) -> list[list[str]]:
-    """The cells of every table row in `out`, header included."""
-    return [
-        [cell.strip() for cell in line.replace("┃", "│").split("│")]
-        for line in out.splitlines()
-        if "│" in line or "┃" in line
-    ]
-
-
-def row(out: str, label: str) -> list[str]:
-    """The cells of the table row whose first cell is `label`."""
-    for cells in table_rows(out):
-        if cells[0] == label:
-            return cells
-    raise AssertionError(f"no row {label!r} in:\n{out}")
 
 
 async def test_usage_totals_calls_and_tokens_by_role_for_this_investigation_only(

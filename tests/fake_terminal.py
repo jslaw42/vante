@@ -1,7 +1,9 @@
 """Drive a Textual session headlessly and read its transcript widgets."""
 
 import asyncio
+import io
 from collections.abc import Awaitable, Callable
+from typing import override
 
 from rich.console import Console
 from rich.text import Text
@@ -123,3 +125,27 @@ class Script:
                         await asyncio.gather(task, return_exceptions=True)
 
         return run
+
+
+def capture_console() -> tuple[Console, io.StringIO]:
+    buf = io.StringIO()
+    return Console(file=buf, width=120, no_color=True), buf
+
+
+class PullAnswer(PanelOutput):
+    """Send one answer on the event loop after the question has been rendered."""
+
+    def __init__(self, send: Callable[[str], None], answer: str):
+        self.send = send
+        self.answer = answer
+        self.text = ""
+        self.answered = False
+
+    @override
+    def write(self, data: str) -> None:
+        if self.answered:
+            return
+        self.text += data
+        if "[Y/n]" in self.text:
+            self.answered = True
+            self.after_paint = lambda: self.send(self.answer + "\n")

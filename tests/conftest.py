@@ -1,11 +1,22 @@
 import os
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 from typing import override
 
 import keyring
 import pytest
+from cli_support import runner
+from fake_containers import FakeContainerCli
+from fake_dns import RESOLVER, dns_transport
+from fake_llm import FAKE_LEAD
+from fake_provider import FakeEndpoint
+from fake_registry import REGISTRY_FIXTURES, fixture_registry
 from keyring.backend import KeyringBackend
+from provider_support import GLOBAL_CONFIG
+
+from vante import cli
+from vante.cli import app
 
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
 
@@ -136,11 +147,97 @@ def backoff_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 @pytest.fixture
 def registry_specialists(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pair the reduced fixture registry with its matching specialist definitions."""
-    from pathlib import Path
-
-    from vante import cli
     from vante.specialists import definition
 
-    directory = Path(__file__).parent / "fixtures/registry/specialists"
+    directory = REGISTRY_FIXTURES / "specialists"
     monkeypatch.setattr(definition, "bundled_specialists_dir", lambda: directory)
     monkeypatch.setattr(cli, "specialists_dir", lambda: directory)
+
+
+@pytest.fixture
+def clean_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No real global config, and none of a developer's vante or provider variables."""
+    for name in list(os.environ):
+        if name.startswith(("VANTE_", "OPENAI_", "AZURE_OPENAI_")):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+
+
+@pytest.fixture
+def global_config(tmp_path: Path, clean_environment: None) -> Path:
+    """Where the test's global config goes. The file doesn't exist yet; its directory does."""
+    path = tmp_path / "xdg" / "vante" / "config.toml"
+    path.parent.mkdir(parents=True)
+    return path
+
+
+@pytest.fixture
+def dns_replay(clean_environment: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The resolver is fake, and commands get its recorded answers."""
+    monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
+    monkeypatch.setattr(cli, "dev_run_transport", dns_transport)
+
+
+@pytest.fixture
+def cli_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Commands use the fixture registry instead of the shipped adapters."""
+    monkeypatch.setattr(cli, "adapter_registry", fixture_registry)
+
+
+@pytest.fixture
+def containers(monkeypatch: pytest.MonkeyPatch) -> FakeContainerCli:
+    """The container CLI that commands use: it never runs Docker, and has every image."""
+    fake = FakeContainerCli()
+    monkeypatch.setattr(cli, "container_cli", lambda: fake)
+    return fake
+
+
+@pytest.fixture
+def endpoint(monkeypatch: pytest.MonkeyPatch) -> FakeEndpoint:
+    """The endpoint every LLM request reaches."""
+    fake = FakeEndpoint()
+    fake.install(monkeypatch)
+    return fake
+
+
+@pytest.fixture
+def session_environment(
+    dns_replay: None, registry_specialists: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a session reads from its surroundings: recorded DNS answers, the fixture specialists
+    and a fake lead model."""
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
+
+
+@pytest.fixture
+def provider_environment(
+    global_config: Path,
+    registry_specialists: None,
+    cli_registry: None,
+    containers: FakeContainerCli,
+) -> None:
+    """A global config with the two loopback providers of `provider_support`."""
+    global_config.write_text(GLOBAL_CONFIG)
+
+
+@pytest.fixture
+def cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty current directory."""
+    directory = tmp_path / "case"
+    directory.mkdir()
+    monkeypatch.chdir(directory)
+    return directory
+
+
+@pytest.fixture
+def project(cwd: Path) -> Path:
+    """A project in the current directory, made with `vante init`."""
+    assert runner.invoke(app, ["init"]).exit_code == 0
+    return cwd
+
+
+@pytest.fixture
+def acme(project: Path) -> None:
+    """The investigation `acme` in `project`, with example.com as its seed."""
+    result = runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"])
+    assert result.exit_code == 0, result.output

@@ -3,49 +3,26 @@
 The OS keychain is an in-memory keyring. Nothing here sends a request: `list` reads config only.
 """
 
-import os
 from pathlib import Path
 
 import keyring
 import pytest
+from cli_support import ACCOUNT, KEY, lines, runner
 from fake_provider import FakeEndpoint
-from typer.testing import CliRunner
 
 from vante.cli import app
 
-runner = CliRunner()
-
-KEY = "sk-gw-fake-key-for-tests-0123456789"
-ACCOUNT = "providers.gateway.api_key@https://gateway.example/v1"
+pytestmark = pytest.mark.usefixtures("clean_environment", "global_config")
 
 
 @pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """No real global config or `VANTE_*` variables, and a wide terminal."""
-    for name in list(os.environ):
-        if name.startswith(("VANTE_", "OPENAI_")):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    (tmp_path / "xdg" / "vante").mkdir(parents=True)
+def environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A wide terminal, outside a project."""
     monkeypatch.setenv("COLUMNS", "400")
     monkeypatch.chdir(tmp_path)
-
-
-@pytest.fixture
-def global_config(tmp_path: Path) -> Path:
-    return tmp_path / "xdg" / "vante" / "config.toml"
-
-
-@pytest.fixture
-def endpoint(monkeypatch: pytest.MonkeyPatch) -> FakeEndpoint:
-    """An endpoint every LLM request would reach, to show that none does."""
-    fake = FakeEndpoint()
-    fake.install(monkeypatch)
-    return fake
-
-
-def lines(output: str) -> list[str]:
-    return [" ".join(line.split()) for line in output.splitlines()]
 
 
 def test_list_shows_each_provider_with_where_its_key_comes_from_but_never_the_key(
