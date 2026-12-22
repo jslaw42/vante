@@ -33,8 +33,17 @@ INTERNETDB = "https://internetdb.shodan.io"
 _ARTIFACT = "shodan.json"
 
 _GLOBAL_UNICAST = ipaddress.IPv6Network("2000::/3")
-"""The only IPv6 block IANA allocates public addresses from. It leaves out the blocks that wrap
-an IPv4 address, such as NAT64's, which could be a private one."""
+"""The only IPv6 block IANA allocates public addresses from. Python also calls some addresses
+outside it global, such as NAT64's, which can wrap a private IPv4 address."""
+
+_ATTRIBUTES = {
+    "ports": "shodan_ports",
+    "cpes": "shodan_cpes",
+    "hostnames": "shodan_hostnames",
+    "tags": "shodan_tags",
+    "vulns": "shodan_unconfirmed_vulnerabilities",
+}
+"""The snapshot attribute each field of InternetDB's answer becomes."""
 
 
 def _escaped(text: str) -> str:
@@ -62,14 +71,8 @@ class _Host(BaseModel):
 
     def attributes(self) -> dict[str, JsonValue]:
         """The snapshot attributes that have a value."""
-        fields: dict[str, JsonValue] = {
-            "shodan_ports": [*self.ports],
-            "shodan_cpes": [*self.cpes],
-            "shodan_hostnames": [*self.hostnames],
-            "shodan_tags": [*self.tags],
-            "shodan_unconfirmed_vulnerabilities": [*self.vulns],
-        }
-        return {name: value for name, value in fields.items() if bool(value)}
+        found = self.model_dump()
+        return {name: found[field] for field, name in _ATTRIBUTES.items() if found[field]}
 
 
 class ShodanAdapter:
@@ -85,8 +88,9 @@ class ShodanAdapter:
 
     A 404 means Shodan has no data, which is a result: the IP comes back without attributes, so
     earlier ones go. A subject whose lookup fails is reported failed or rate limited and keeps
-    them. An address outside the public internet is reported failed, as rdap does, and never
-    sent. Every answer goes into one JSON artifact.
+    them. An address outside the public internet is never sent and reported failed, the outcome
+    rdap gives it too. Every answer, a 404 included, goes into one JSON artifact; other error
+    responses don't.
     """
 
     manifest = AdapterManifest(
@@ -101,15 +105,7 @@ class ShodanAdapter:
         timeout=timedelta(minutes=5),
         proxy=True,
         required_keys=frozenset(),
-        snapshot_attributes=frozenset(
-            {
-                "shodan_ports",
-                "shodan_cpes",
-                "shodan_hostnames",
-                "shodan_tags",
-                "shodan_unconfirmed_vulnerabilities",
-            }
-        ),
+        snapshot_attributes=frozenset(_ATTRIBUTES.values()),
         terms="Non-commercial use only without an enterprise licence from Shodan.",
     )
 
@@ -133,11 +129,11 @@ async def _look_up(
 ) -> EntityRecord:
     """The address with everything Shodan knows about it; the answer goes into `captured`.
 
-    Raises `SourceError` when InternetDB won't answer, and `ValueError` for an answer vante
-    can't read.
+    Raises `SourceError` when InternetDB won't answer, and `ValueError` for an address that isn't
+    public or an answer vante can't read.
     """
     if not _is_public(ip):
-        raise SourceError(f"{ip} isn't a public address")
+        raise ValueError(f"{ip} isn't a public address")
     url = f"{INTERNETDB}/{ip}"
     reply = await source.send("GET", url, timeout=30)
     if not reply.is_success and reply.status_code != 404:
