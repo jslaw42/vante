@@ -136,13 +136,13 @@ A **project** is a case workspace holding several **investigations** that share 
 
 - One **lead agent**. It talks with the analyst, keeps the **brief**, triages leads and delegates. It never calls collection adapters itself.
 - **Specialists** defined declaratively in Markdown files with TOML front matter (accepted entity types, adapter allowlist, optional model override and step limit, then the prompt; ADR-0024). v1 ships built-in specialists only, in the same file format a project directory could use later. A specialist runs only with the adapters on its allowlist that can run right now (or, in the session, that the analyst agrees to pull), and one with none is disabled. Its lead's rationale, its subjects' values and its tool results reach it delimited and labelled as untrusted data (ADR-0034). It works only on its lead's subjects:
-  - `email-recon`: user-scanner, email-domain, web search (XposedOrNot and Gravatar in M6). Accepts Email.
+  - `email-recon`: user-scanner, email-domain, web search, XposedOrNot, Gravatar. Accepts Email.
   - `username-hunter`: maigret, web search. Accepts Username.
-  - `infra-mapper`: subfinder, DNS, crt.sh, RDAP (Shodan in M6). Accepts Domain, IP.
-  - `org-profiler`: GLEIF, Companies House, web search (the French register in M6). Accepts Organization.
+  - `infra-mapper`: subfinder, DNS, crt.sh, RDAP, Shodan. Accepts Domain, IP.
+  - `org-profiler`: GLEIF, Companies House, the French register, web search. Accepts Organization.
   - `page-reader`: archived and live page capture. Accepts URL.
   - `person-profiler` (M6): company registers by person name. Accepts Person, and starts only from people someone chose (ADR-0038).
-  - [M5](m5.md#specialists) lists their allowlists. Every specialist can propose claims, which the analyst decides.
+  - [M5](m5.md#specialists) and [M6](m6.md#specialists) list their allowlists. Every specialist can propose claims, which the analyst decides.
 - **Blackboard:** when entities of a type a specialist accepts enter the knowledge base, that specialist gets a cheap, rule-based chance to propose a lead. When a lead finishes, the new entities it found become one lead per specialist that accepts them, and proposals stop a configured number of hops from the seeds (ADR-0023). The lead agent and the analyst decide what runs. The auto-approve policy applies to blackboard proposals only; leads the lead agent proposes always wait for the analyst, because its context holds untrusted text from collected sources (ADR-0034).
 - **Delegation is proposing a lead** (ADR-0022). The lead agent, the blackboard and the analyst all propose leads the same way, and only the **lead dispatcher** runs them, once approved. Specialists suggest next steps in their reports instead. Because "spawn a subagent" is this one primitive, a specialist could later spawn sub-specialists (a hierarchical topology). v1 caps the depth at 1 in config.
 
@@ -202,7 +202,7 @@ Every adapter returns **JSONL in vante's entity/relation/evidence schema**. vant
 The stream starts with a header carrying the `contract_version`, and vante rejects a major version it doesn't support. New entities are referenced by batch-local refs, input entities by their vante IDs. vante, not the adapter, writes the adapter run's evidence record (ADR-0016).
 
 - **Container adapters** run external tools (user-scanner, maigret, subfinder, …) in vante-maintained images. The image contains the tool plus a small wrapper. It receives input entities as JSON on stdin, writes JSONL to stdout, and writes raw output to the mounted run directory. Parsing is deterministic and happens inside the image, so no host-side code is needed per tool.
-- **Native adapters** query plain HTTP APIs (RDAP/WHOIS, DNS, crt.sh, Shodan, XposedOrNot, Wayback, web search, page fetch) inside vante, under the same contract, proxy and scope rules. They yield the same records in-process and go through the same ingest path. DNS uses DNS over HTTPS so it follows the egress (ADR-0019). A native adapter may also derive its records from its input alone, as `email-domain` does, and then sends no network traffic at all (§5, "Egress").
+- **Native adapters** query plain HTTP APIs (RDAP/WHOIS, DNS, crt.sh, Shodan, XposedOrNot, Gravatar, Wayback, web search, page fetch) inside vante, under the same contract, proxy and scope rules. They yield the same records in-process and go through the same ingest path. DNS uses DNS over HTTPS so it follows the egress (ADR-0019). A native adapter may also derive its records from its input alone, as `email-domain` does, and then sends no network traffic at all (§5, "Egress").
 
 Each adapter has a **manifest**: accepted and produced entity types, passive/active, snapshot attributes (ADR-0039), required API keys, batch support, timeout, whether it can run behind a proxy, whether it sends network traffic at all (native adapters only), optionally the source's terms of use (shown by `vante tools info`, gating nothing) and (for container adapters) the image and resource limits. A container adapter's manifest is `adapters/<name>/manifest.toml`, shipped in the wheel; its version comes from the image tag (ADR-0020). One registry and one `run_adapter` serve both kinds.
 
@@ -223,13 +223,13 @@ Each adapter has a **manifest**: accepted and produced entity types, passive/act
 
 | Domain | Adapters |
 |---|---|
-| People | user-scanner (email), maigret (username), Gravatar (email, M6) |
-| Infra | subfinder, DNS (batched), crt.sh, RDAP/WHOIS, Shodan InternetDB (M6, no key) |
-| Corporate | GLEIF (no key), UK Companies House (free key), the French register (M6, no key), OpenRegister for Germany (M6, free key) |
+| People | user-scanner (email), maigret (username), Gravatar (email, no key) |
+| Infra | subfinder, DNS (batched), crt.sh, RDAP/WHOIS, Shodan InternetDB (no key) |
+| Corporate | GLEIF (no key), UK Companies House (free key), the French register (no key), OpenRegister for Germany (M6, free key) |
 | Web | `web-search` (the analyst's SearXNG instance), `fetch-page` (live capture plus extracted text), `archive-page` (Internet Archive capture) |
-| Breach metadata | XposedOrNot (M6, no key) |
+| Breach metadata | XposedOrNot (no key) |
 
-Specialists that work on emails, usernames or organizations can search the web. Page fetch takes URLs, so result pages reach a page-reading specialist through leads (ADR-0023). Fetching a page on a subject host is active, and reading its archived copy is passive (ADR-0033). Facts an LLM extracts from page text are claims that cite the capture. [M5](m5.md#adapters) builds the adapters the north-star scenario needs, and [M6](m6.md#adapters) adds the ones marked M6.
+Specialists that work on emails, usernames or organizations can search the web. Page fetch takes URLs, so result pages reach a page-reading specialist through leads (ADR-0023). Fetching a page on a subject host is active, and reading its archived copy is passive (ADR-0033). Facts an LLM extracts from page text are claims that cite the capture. [M5](m5.md#adapters) builds the adapters the north-star scenario needs, and [M6](m6.md#adapters) adds Shodan, XposedOrNot, Gravatar and the French register. Those marked M6 are still planned.
 
 ### Egress (ADR-0021)
 

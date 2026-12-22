@@ -2,7 +2,7 @@
 
 vante (from *advantage*) is an open-source agent harness for OSINT work. An analyst starts a project, seeds an investigation, and a lead agent hands collection work to specialists that drive OSINT tools in containers. Everything found lands in a persistent, evidence-backed knowledge base, and the analyst steers the work by approving or dismissing the leads the agents propose.
 
-> **Pre-alpha.** On `main`, you can chat with the lead agent, review claims, merge entities, choose seeds, approve leads and inspect token and adapter usage. Specialists follow an email address to its accounts, usernames, domain, infrastructure, web pages and the company behind it with its officers. Planned next: [M6](docs/m6.md) adds breach, open-port and profile lookups, the French and German company registers and person searches. M7 brings interactive graph exploration and reports.
+> **Pre-alpha.** On `main`, you can chat with the lead agent, review claims, merge entities, choose seeds, approve leads and inspect token and adapter usage. Specialists follow an email address to its accounts, Gravatar profile, breaches, usernames, domain, infrastructure with open ports, web pages and the company behind it with its officers. Planned next: the French and German company registers and person searches, which complete [M6](docs/m6.md). M7 brings interactive graph exploration and reports.
 
 ## Install
 
@@ -35,6 +35,8 @@ vante open acme                                   # chat, review claims, approve
 By default, proposed leads wait for your approval and investigations permit only passive collection. The [analyst guide](docs/analyst-guide.md) walks through a session.
 
 Two sources need one more step. Web search queries your own [SearXNG](https://docs.searxng.org/) instance with its JSON format enabled, and the UK company register needs a free [Companies House](https://developer.company-information.service.gov.uk/) API key. The search URL goes in the global config, `~/.config/vante/config.toml`, as `[search] url`. Store the key in the OS keychain or set `VANTE_KEYS__COMPANIES_HOUSE`. The other sources work without them. See [Sources and keys](docs/analyst-guide.md#sources-and-keys).
+
+Some sources restrict use. Commercial use of Shodan or XposedOrNot data needs a paid licence, and XposedOrNot requires credit. Both run by default, and following a source's [terms of use](docs/analyst-guide.md#terms-of-use) is your responsibility.
 
 `vante export --format json --output acme.json` writes the knowledge base with every piece of evidence. vante records the tokens each model call reports but leaves billing and spending limits to your provider or gateway.
 
