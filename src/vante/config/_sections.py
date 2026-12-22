@@ -31,7 +31,10 @@ class GleifSettings(_Section):
 
 
 class RechercheEntreprisesSettings(_Section):
-    """What the recherche-entreprises adapter keeps of a search for an Organization's name."""
+    """How many French companies to keep per organization name, and officers per person's."""
 
     max_matches: int = Field(default=5, ge=1, le=25)
     """How many of the search's top matches it records; the API returns at most 25 a page."""
+    max_people: int = Field(default=10, ge=1, le=25)
+    """How many officers with a person's name it records, and how many companies it reads for
+    each split of the name; the API returns at most 25 a page."""
