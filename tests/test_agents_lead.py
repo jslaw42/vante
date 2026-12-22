@@ -1389,7 +1389,7 @@ async def test_streaming_inserts_newline_between_model_calls_in_one_turn(
 async def test_brief_prompt_notes_entity_cutoff_when_exceeding_limit(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(lead_module, "_BRIEF_ENTITY_LIMIT", 2)
+    monkeypatch.setattr("vante.agents._lead_prompts._BRIEF_ENTITY_LIMIT", 2)
     reg = fixture_registry()
     containers = FakeContainerCli()
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")

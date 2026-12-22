@@ -16,16 +16,15 @@ the original claim, whatever was decided since, and reuses the message's evidenc
 different messages or replies never share a key, even when a server reuses tool call IDs.
 """
 
-import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Any
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
-from langchain_core.tools import BaseTool, InjectedToolCallId, StructuredTool, ToolException
+from langchain_core.tools import BaseTool, InjectedToolCallId, StructuredTool
 from pydantic import BaseModel, ConfigDict, Field
 
-from vante.redaction import process_redactor
+from vante.agents.langchain_tools import tool_error, tool_payload
 from vante.schema import (
     HARD_IDENTIFIER_TYPES,
     Entity,
@@ -82,6 +81,19 @@ class _ChatEntityArgs(_ProposeEntityArgs):
 
 class _ChatRelationArgs(_ProposeRelationArgs):
     cites_message: bool = Field(default=False, description=_CITES_MESSAGE)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Support:
+    """What a proposal rests on: the arguments both tools take, as their schemas describe them.
+
+    The tools validate them against `_ProposalArgs` first, so the names here must match it.
+    """
+
+    confidence: float
+    rationale: str
+    evidence: Sequence[str] = ()
+    cites_message: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,50 +171,39 @@ class ClaimProposals:
         self,
         type: EntityType,
         value: str,
-        confidence: float,
-        rationale: str,
         tool_call_id: Annotated[str, InjectedToolCallId],
-        evidence: list[str] | None = None,
-        cites_message: bool = False,
+        **support: Any,
     ) -> str:
         try:
             asserts = Entity(type=type, value=value)
         except ValueError as error:
-            raise _tool_error(f"invalid {type.value} {value!r}: {error}") from None
-        key = self._key(tool_call_id)
-        return await self._propose(asserts, key, confidence, rationale, evidence, cites_message)
+            raise tool_error(f"invalid {type.value} {value!r}: {error}") from None
+        return await self._propose(asserts, self._key(tool_call_id), _Support(**support))
 
     async def _propose_relation(
         self,
         source: str,
         type: RelationType,
         target: str,
-        confidence: float,
-        rationale: str,
         tool_call_id: Annotated[str, InjectedToolCallId],
-        evidence: list[str] | None = None,
-        cites_message: bool = False,
+        **support: Any,
     ) -> str:
         asserts = Relation(type, _endpoint(source), _endpoint(target))
-        key = self._key(tool_call_id)
-        return await self._propose(asserts, key, confidence, rationale, evidence, cites_message)
+        return await self._propose(asserts, self._key(tool_call_id), _Support(**support))
 
-    async def _propose(
-        self,
-        asserts: Entity | Relation,
-        key: str,
-        confidence: float,
-        rationale: str,
-        evidence: list[str] | None,
-        cites_message: bool,
-    ) -> str:
-        cited = [_parse_id(raw, IdKind.EVIDENCE) for raw in evidence or ()]
-        if self._lead is not None and (not cited or cites_message):
-            raise _tool_error("cite existing evidence IDs for a specialist claim")
-        if not cited and not cites_message:
-            raise _tool_error("cite the analyst's message, existing evidence IDs or both")
-        if not rationale.strip():
-            raise _tool_error("a claim's rationale must not be blank")
+    def _cited_evidence(self, support: _Support) -> list[VanteId]:
+        """The existing evidence `support` cites; refuses support a claim can't rest on."""
+        cited = [_parse_id(raw, IdKind.EVIDENCE) for raw in support.evidence]
+        if self._lead is not None and (not cited or support.cites_message):
+            raise tool_error("cite existing evidence IDs for a specialist claim")
+        if not cited and not support.cites_message:
+            raise tool_error("cite the analyst's message, existing evidence IDs or both")
+        if not support.rationale.strip():
+            raise tool_error("a claim's rationale must not be blank")
+        return cited
+
+    async def _propose(self, asserts: Entity | Relation, key: str, support: _Support) -> str:
+        cited = self._cited_evidence(support)
         reply = self._current()
         try:
             if await self._store.proposed_claim(self._investigation, key) is None:
@@ -213,7 +214,7 @@ class ClaimProposals:
                         await self._store.get_evidence(evidence_id)
                     return existing
             async with self._store.write() as tx:
-                if cites_message:
+                if support.cites_message:
                     message = await tx.record_analyst_message(
                         self._investigation,
                         key=f"chat:{reply.message_id}",
@@ -223,20 +224,20 @@ class ClaimProposals:
                 proposal = await tx.propose_claim_with_outcome(
                     asserts,
                     investigation=self._investigation,
-                    confidence=confidence,
-                    rationale=rationale,
+                    confidence=support.confidence,
+                    rationale=support.rationale,
                     evidence=list(dict.fromkeys(cited)),
                     proposal_key=key,
                     originating_lead=self._lead,
                 )
         except (StoreError, ValueError) as error:
-            raise _tool_error(str(error)) from None
+            raise tool_error(str(error)) from None
         claim = proposal.claim
         if all(c.id != claim.id for c in self.proposed):
             self.proposed.append(claim)
         if proposal.outcome is ProposalOutcome.NEW and self._on_new is not None:
             self._on_new(claim)
-        return _payload(
+        return tool_payload(
             {
                 "claim": str(claim.id),
                 "status": claim.status.value,
@@ -247,14 +248,14 @@ class ClaimProposals:
     async def _existing_fact(self, asserts: Entity | Relation) -> str | None:
         if isinstance(asserts, Relation):
             relation = await self._fact(asserts)
-            return _payload({"relation": relation}) if relation is not None else None
+            return tool_payload({"relation": relation}) if relation is not None else None
         if asserts.type not in HARD_IDENTIFIER_TYPES:
             return None
         known = await self._store.find_entities(asserts.type, asserts.value)
         if len(known) != 1:
             return None
         fact = known[0]
-        return _payload({"entity": str(fact.id), "asserts": f"{fact.type.value}: {fact.value}"})
+        return tool_payload({"entity": str(fact.id), "asserts": f"{fact.type.value}: {fact.value}"})
 
     async def _fact(self, relation: Relation) -> str | None:
         """The stored relation `relation` already is, if both endpoints are entities."""
@@ -264,7 +265,7 @@ class ClaimProposals:
             source = await self._store.get_entity(relation.source)
             target = await self._store.get_entity(relation.target)
         except StoreError as error:
-            raise _tool_error(str(error)) from None
+            raise tool_error(str(error)) from None
         for stored in await self._store.relations_of(source.id):
             if (stored.type, stored.source, stored.target) == (relation.type, source.id, target.id):
                 return f"{source.id} -[{relation.type.value}]-> {target.id}"
@@ -290,14 +291,4 @@ def _parse_id(raw: str, *kinds: IdKind, hint: str = "") -> VanteId:
     try:
         return parse_id(raw, *kinds)
     except InvalidVanteIdError as error:
-        raise _tool_error(f"{error}{hint}") from None
-
-
-def _payload(data: dict[str, object]) -> str:
-    return process_redactor().redact_text(
-        json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    )
-
-
-def _tool_error(message: str) -> ToolException:
-    return ToolException(process_redactor().redact_text(message))
+        raise tool_error(f"{error}{hint}") from None

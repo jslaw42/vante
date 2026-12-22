@@ -1596,7 +1596,7 @@ async def test_hostile_text_stays_inside_untrusted_data_blocks_even_from_older_c
 
         # The first attempt stores the opening message as versions without labels wrote it.
         with monkeypatch.context() as older:
-            older.setattr(specialist_module, "_initial_user_message", lambda *_: HOSTILE)
+            older.setattr(specialist_module, "initial_message", lambda *_: HOSTILE)
             with pytest.raises(RuntimeError, match="interrupted"):
                 await run()
         outcome = await run()
