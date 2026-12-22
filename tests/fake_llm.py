@@ -33,7 +33,7 @@ the injected fake stands in for whatever the model names."""
 
 
 def graph_result(message: BaseMessage) -> dict[str, Any]:
-    """Decode a graph result as shown to the lead agent."""
+    """Decode a JSON tool result as shown to the lead agent or a specialist."""
     text = message.text
     assert text.startswith("<untrusted_data>")
     assert text.endswith("</untrusted_data>")

@@ -70,6 +70,7 @@ from vante.agents._runtime import (
 from vante.agents._tool_calls import check_tool_calls, corrective_update
 from vante.agents.claims import ClaimProposals
 from vante.agents.langchain_tools import langchain_tools
+from vante.agents.untrusted import UNTRUSTED_RULE, untrusted, untrusted_result
 from vante.config import Config, ModelRole, model_endpoint
 from vante.container_runner import ContainerCli
 from vante.ingest import IngestError
@@ -234,7 +235,7 @@ async def run_specialist(
     async def model_node(state: _SpecialistState) -> dict[str, Any]:
         prompt_messages: list[BaseMessage] = [
             SystemMessage(content=system_prompt),
-            *state.messages,
+            *(_prompt_message(m, lead, subjects) for m in state.messages),
         ]
         with track_step("model_call"):
             response = await ask_model(model, prompt_messages, thought_source=thought_source)
@@ -397,16 +398,17 @@ def _build_system_prompt(
     lines = [
         specialist.prompt.strip(),
         "",
+        UNTRUSTED_RULE,
+        "",
         "## Lead context",
         f"- Lead ID: {lead.id}",
         f"- Investigation: {lead.investigation}",
-        f"- Rationale: {lead.rationale}",
+        f"- Rationale: {untrusted(lead.rationale)}",
         f"- Step limit: {specialist.max_steps}",
         "",
         "## Subject entities (only these may be passed to run_adapter)",
     ]
-    for entity in subjects:
-        lines.append(f"- {entity.id} ({entity.type.value}: {entity.value})")
+    lines.append(_untrusted_list(f"- {e.id} ({e.type.value}: {e.value})" for e in subjects))
 
     lines.append("")
     lines.append("## Effective allowlist for starting")
@@ -427,8 +429,12 @@ def _build_system_prompt(
     if classified.left_off:
         lines.append("")
         lines.append("## Left off by the investigation scope (passive only)")
-        for pair in classified.left_off:
-            lines.append(f"- {pair.describe()}: run_adapter skips this subject for it")
+        lines.append(
+            _untrusted_list(
+                f"- {pair.describe()}: run_adapter skips this subject for it"
+                for pair in classified.left_off
+            )
+        )
 
     lines.extend(
         [
@@ -442,6 +448,11 @@ def _build_system_prompt(
     return "\n".join(lines)
 
 
+def _untrusted_list(items: Iterable[str]) -> str:
+    """List items in one untrusted data block, each on its own line."""
+    return untrusted("\n" + "\n".join(items) + "\n")
+
+
 def _unavailable_note(adapter: AdapterCapability) -> str:
     if adapter.pullable:
         return f"image not pulled yet; run `vante tools pull {adapter.name}`"
@@ -452,11 +463,22 @@ def _initial_user_message(lead: Lead, subjects: Sequence[StoredEntity]) -> str:
     subject_list = ", ".join(f"{e.id} ({e.type.value}:{e.value})" for e in subjects)
     return (
         f"Investigate lead {lead.id} for investigation {lead.investigation!r}. "
-        f"Rationale: {lead.rationale}. "
-        f"Subjects: {subject_list}. "
+        f"Rationale: {untrusted(lead.rationale)}. "
+        f"Subjects: {untrusted(subject_list)}. "
         "Run appropriate allowlisted adapters on these subjects, inspect the graph if helpful, "
         "and call `finish(report=...)` when done."
     )
+
+
+def _prompt_message(
+    message: BaseMessage, lead: Lead, subjects: Sequence[StoredEntity]
+) -> BaseMessage:
+    """Label untrusted text on every read, including in older checkpoints."""
+    if isinstance(message, HumanMessage):  # always vante's own initial message
+        return message.model_copy(update={"content": _initial_user_message(lead, subjects)})
+    if isinstance(message, ToolMessage):
+        return untrusted_result(message)
+    return message
 
 
 def _build_finish_tool(recorded_reports: list[str]) -> BaseTool:
