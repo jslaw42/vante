@@ -65,6 +65,10 @@ class AdapterManifest:
     """Whether the adapter can run behind a proxy egress profile (ADR-0021)."""
     required_keys: frozenset[str]
     """The API keys, by their name in the global config, it can't run without."""
+    snapshot_attributes: frozenset[str] = frozenset()
+    """The entity attributes that describe the time of the lookup, such as open ports. On every
+    entity a run returns as a fact, its values replace this adapter's earlier ones as a set, and
+    one it leaves out is gone. No other adapter may write them (ADR-0039)."""
     image: PinnedImage | None = None
     """The pinned image a container adapter runs; `None` for a native adapter."""
     resources: Resources | None = None

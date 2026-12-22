@@ -113,8 +113,34 @@ class Evidence:
 
 
 @dataclass(frozen=True, slots=True)
+class SnapshotAttributes:
+    """The newest answer one adapter gave for an entity's snapshot attributes (ADR-0039).
+
+    `observed_at` is when the adapter run in `evidence` started, so it never makes an
+    answer look newer than it is. `names` are all the attributes the run answered for,
+    sorted; one the entity doesn't have had no value then.
+    """
+
+    adapter: str
+    observed_at: datetime
+    evidence: VanteId
+    names: tuple[str, ...]
+
+    def is_newer_than(self, other: "SnapshotAttributes") -> bool:
+        """Whether this answer replaces `other`; of two runs at one time, the later stored."""
+        return (self.observed_at, self.evidence.number) > (
+            other.observed_at,
+            other.evidence.number,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class StoredEntity:
-    """An entity in the knowledge base, with the evidence it rests on."""
+    """An entity in the knowledge base, with the evidence it rests on.
+
+    `attributes` include the current snapshot attributes; `snapshots` say which those
+    are and when each adapter observed them.
+    """
 
     id: VanteId
     type: EntityType
@@ -123,6 +149,7 @@ class StoredEntity:
     attributes: dict[str, JsonValue] = field(hash=False)
     evidence: tuple[VanteId, ...]
     identifiers: tuple[str, ...] = ()
+    snapshots: tuple[SnapshotAttributes, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

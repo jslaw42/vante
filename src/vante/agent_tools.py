@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from vante.export import serialize_evidence
+from vante.export import serialize_evidence, serialize_snapshots
 from vante.schema import (
     HARD_IDENTIFIER_TYPES,
     EntityType,
@@ -472,6 +472,8 @@ def _entity(entity: StoredEntity) -> ToolResult:
     }
     if entity.attributes:
         result["attributes"] = entity.attributes
+    if entity.snapshots:
+        result["snapshots"] = serialize_snapshots(entity)
     _cite_evidence(result, str(entity.id), entity.evidence)
     return result
 

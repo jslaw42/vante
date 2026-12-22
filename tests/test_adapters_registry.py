@@ -203,6 +203,11 @@ def test_a_manifest_missing_a_key_is_refused_naming_the_key(tmp_path: Path) -> N
         ("required_keys = []", 'required_keys = []\nterms = "Credit it.\\nPay."', "terms"),
         ("required_keys = []", 'required_keys = []\nterms = "Credit it.\\rPay."', "terms"),
         ("required_keys = []", 'required_keys = []\nterms = "\\u001b[2JPay."', "terms"),
+        (
+            "required_keys = []",
+            'required_keys = []\nsnapshot_attributes = [" "]',
+            "snapshot_attributes[0]",
+        ),
     ],
 )
 def test_a_manifest_with_an_invalid_value_is_refused_naming_the_key(
@@ -280,3 +285,38 @@ def test_a_manifest_that_isnt_utf_8_is_refused_naming_the_file(tmp_path: Path) -
 
     with pytest.raises(ManifestError, match="not valid TOML"):
         load_registry(adapters_dir=tmp_path / "adapters", lock=FIXTURES / "images.lock")
+
+
+def test_a_manifest_names_its_snapshot_attributes_and_the_registry_their_owner(
+    tmp_path: Path,
+) -> None:
+    content = GOOD_MANIFEST.replace(
+        "required_keys = []", 'required_keys = []\nsnapshot_attributes = ["ports"]'
+    )
+
+    registry = registry_with_manifest(tmp_path, "subfinder", content)
+
+    manifest = registry.get("subfinder").manifest
+    assert manifest is not None
+    assert manifest.snapshot_attributes == {"ports"}
+    assert registry.snapshot_owners(other_than="dns") == {
+        (EntityType.DOMAIN, "ports"): "subfinder",
+        (EntityType.IP, "ports"): "subfinder",
+    }
+    assert registry.snapshot_owners(other_than="subfinder") == {}
+
+
+def test_two_adapters_cant_name_the_same_snapshot_attribute_on_one_entity_type(
+    tmp_path: Path,
+) -> None:
+    content = GOOD_MANIFEST.replace(
+        "required_keys = []", 'required_keys = []\nsnapshot_attributes = ["ports"]'
+    )
+    people = content.replace('produces = ["domain", "ip"]', 'produces = ["person"]')
+    registry_with_manifest(tmp_path, "subfinder", content)
+    registry_with_manifest(tmp_path, "maigret", people)
+
+    with pytest.raises(ManifestError) as caught:
+        registry_with_manifest(tmp_path, "holehe", content)
+
+    assert "holehe and subfinder adapters both name 'ports'" in str(caught.value)

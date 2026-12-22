@@ -150,13 +150,13 @@ def merge_preview_lines(claim: Claim, preview: MergePreview) -> list[str]:
         f"  Merges {_entity_label(merged)}; {merged.id} will redirect to {survivor.id}",
         f"  Evidence {survivor.id} gains: " + (", ".join(map(str, preview.evidence)) or "none"),
     ]
-    if merged.attributes:
-        added = sorted(merged.attributes.keys() - survivor.attributes.keys())
-        kept = sorted(merged.attributes.keys() & survivor.attributes.keys())
-        if added:
-            lines.append("  Copies attributes: " + ", ".join(added))
-        if kept:
-            lines.append("  Keeps existing values for: " + ", ".join(kept))
+    observed = {n for e in (survivor, merged) for s in e.snapshots for n in s.names}
+    copied = merged.attributes.keys() - observed
+    if added := sorted(copied - survivor.attributes.keys()):
+        lines.append("  Copies attributes: " + ", ".join(added))
+    if kept := sorted(copied & survivor.attributes.keys()):
+        lines.append("  Keeps existing values for: " + ", ".join(kept))
+    lines += _snapshot_lines(survivor, merged)
     existing = {(r.type, r.source, r.target) for r in preview.survivor_relations}
     for relation in preview.relations:
         source = survivor.id if relation.source == merged.id else relation.source
@@ -170,6 +170,27 @@ def merge_preview_lines(claim: Claim, preview: MergePreview) -> list[str]:
         existing.add(key)
     if not preview.relations:
         lines.append(f"  No relations of {merged.id} move")
+    return lines
+
+
+def _snapshot_lines(survivor: StoredEntity, merged: StoredEntity) -> list[str]:
+    """Which adapter's snapshot attributes the survivor ends up with (ADR-0039)."""
+    current = {snapshot.adapter: snapshot for snapshot in survivor.snapshots}
+    lines = []
+    for theirs in merged.snapshots:
+        ours = current.get(theirs.adapter)
+        stays = theirs
+        if ours is None:
+            effect = f"Takes the {theirs.adapter} snapshot"
+        elif ours.evidence == theirs.evidence:
+            effect = f"Combines the {theirs.adapter} snapshots"
+        elif theirs.is_newer_than(ours):
+            effect = f"Takes the newer {theirs.adapter} snapshot"
+        else:
+            effect = f"Keeps the newer {ours.adapter} snapshot"
+            stays = ours
+        observed_at = format_timestamp(stays.observed_at)
+        lines.append(f"  {effect} ({observed_at}) of: {', '.join(stays.names)}")
     return lines
 
 

@@ -89,6 +89,10 @@ class NativeAdapter[S]:
     def produces(self) -> Collection[EntityType]:
         return self.manifest.produces
 
+    @property
+    def snapshot_attributes(self) -> Collection[str]:
+        return self.manifest.snapshot_attributes
+
 
 @dataclass(frozen=True, kw_only=True)
 class ContainerAdapter:
@@ -127,6 +131,11 @@ class ContainerAdapter:
     def produces(self) -> Collection[EntityType]:
         """The entity types it yields, from its manifest file, even before its image is pinned."""
         return self.manifest_file.produces
+
+    @property
+    def snapshot_attributes(self) -> Collection[str]:
+        """The attributes a later run replaces, from its manifest file."""
+        return self.manifest_file.snapshot_attributes
 
 
 type RegisteredAdapter = NativeAdapter[Any] | ContainerAdapter
@@ -274,6 +283,19 @@ class Registry:
             raise UnknownAdapterError(f"no adapter named {name!r}; known adapters: {known}")
         return adapter
 
+    def snapshot_owners(self, *, other_than: str) -> dict[tuple[EntityType, str], str]:
+        """The snapshot attributes the adapter `other_than` may not write, with their owners.
+
+        An adapter owns its names on the entity types it produces (ADR-0039).
+        """
+        return {
+            (entity_type, attribute): adapter.name
+            for adapter in self
+            if adapter.name != other_than
+            for entity_type in adapter.produces
+            for attribute in adapter.snapshot_attributes
+        }
+
     def __iter__(self) -> Iterator[RegisteredAdapter]:
         """The adapters in name order."""
         return iter([self.adapters[name] for name in sorted(self.adapters)])
@@ -282,8 +304,8 @@ class Registry:
 def load_registry(*, adapters_dir: Path, lock: Path) -> Registry:
     """The native adapters plus the container adapters in `adapters_dir`, pinned by `lock`.
 
-    Raises `ManifestError` for an invalid manifest or adapter name, and `ImagesLockError`
-    for an invalid lock.
+    Raises `ManifestError` for an invalid manifest or adapter name or a snapshot attribute two
+    adapters name, and `ImagesLockError` for an invalid lock.
     """
     images = read_images_lock(lock)
     adapters: dict[str, RegisteredAdapter] = dict(NATIVE_ADAPTERS)
@@ -300,7 +322,17 @@ def load_registry(*, adapters_dir: Path, lock: Path) -> Registry:
         image = images.get(name)
         manifest = None if image is None else manifest_file.adapter_manifest(name, image)
         adapters[name] = ContainerAdapter(name=name, manifest_file=manifest_file, manifest=manifest)
-    return Registry(adapters, images)
+    registry = Registry(adapters, images)
+    for adapter in registry:
+        owners = registry.snapshot_owners(other_than=adapter.name)
+        for entity_type in sorted(adapter.produces):
+            for attribute in sorted(adapter.snapshot_attributes):
+                if (owner := owners.get((entity_type, attribute))) is not None:
+                    raise ManifestError(
+                        f"the {adapter.name} and {owner} adapters both name {attribute!r} on "
+                        f"{entity_type} entities as a snapshot attribute; only one may write it"
+                    )
+    return registry
 
 
 def bundled_registry() -> Registry:

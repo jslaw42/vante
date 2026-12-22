@@ -131,7 +131,9 @@ def langchain_tools(tools: AgentTools) -> list[BaseTool]:
                 "text in their value or normalized key. Without arguments it lists every "
                 "entity, oldest first; with text, a hard identifier matching it however it is "
                 "written comes first. Each entity has its vante ID, type, value, its "
-                "attributes if it has any, and the IDs of the evidence it rests on.",
+                "attributes if it has any, and the IDs of the evidence it rests on. `snapshots` "
+                "says when an adapter observed attributes that change over time; a name listed "
+                "there but missing from the attributes had no value then.",
                 _FACTS,
                 _CITED,
                 capped("entities"),

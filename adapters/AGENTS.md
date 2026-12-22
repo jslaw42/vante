@@ -6,6 +6,10 @@ A native adapter lives in `src/vante/adapters/<name>.py`; `dns.py` is the refere
 
 Pass a `RetryPolicy` only when the source needs one, such as crt.sh retrying 404 and timeouts, and a shared `RequestPace` when the source publishes a rate limit, as GLEIF does. A limit too long to wait out in a run, such as Gravatar's 100 an hour, gets no pace: the run reports `rate_limited` instead. A request timeout shorter than the manifest's goes in `send(..., timeout=...)`, and the manifest's timeout must cover what the run's requests and their waits can add up to; the `vante.adapters.http` docstring gives the bound. Tests never sleep: the autouse `backoff_waits` fixture records the waits instead. Replay recorded responses through `httpx.MockTransport`, rate limits and partial failures included.
 
+## Snapshot attributes
+
+An attribute that describes the time of the lookup, such as an IP's open ports, goes in the manifest's `snapshot_attributes` (ADR-0039). Every entity record a run returns is then a complete answer for those names: leaving one out says it has no value now and removes the earlier one. So return no entity record for a subject whose lookup failed. A name belongs to one adapter on each entity type it produces; ingest refuses it from any other adapter, and in a claim.
+
 ## Adapter images
 
 Each container adapter lives in `adapters/<name>/`, where `<name>` matches `[a-z0-9][a-z0-9-]*`. How vante runs the image (flags, mounts, stdin and stdout) is ADR-0020; `subfinder/` is the reference for wrapping a command-line tool, `archive-page/` for taking the shared wrapper code.

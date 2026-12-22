@@ -4,6 +4,7 @@ import asyncio
 import io
 import os
 from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, override
 
@@ -47,7 +48,7 @@ from vante.schema import (
 )
 from vante.session import SAVED_TRANSCRIPT_NAME, run_session
 from vante.specialists import Specialist, specialist_capabilities
-from vante.store import Actor, LeadState, Store
+from vante.store import Actor, AdapterRun, LeadState, Store
 
 E1 = VanteId.parse("e1")
 HUGE = 10**30
@@ -658,6 +659,27 @@ async def test_entity_shows_details_relations_and_evidence(tmp_path: Path) -> No
         await tx.upsert_relation(
             Relation(type=RelationType.SUBDOMAIN_OF, source=www.id, target=E1), evidence=ev
         )
+        looked_up = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
+        run = await tx.record_evidence(
+            AdapterRun(
+                investigation="acme",
+                adapter="scanner",
+                adapter_version="1.0",
+                contract_version="1.2",
+                image_digest=None,
+                command="scanner lookup",
+                started_at=looked_up,
+                ended_at=looked_up,
+                egress="direct",
+                endpoint=None,
+                exit_status=0,
+            )
+        )
+        await tx.upsert_entity(
+            Entity(type=EntityType.DOMAIN, value="www.example.com", attributes={"ports": [22]}),
+            evidence=run,
+            snapshot_attributes={"ports", "tags"},
+        )
 
     console, buf = capture_console()
     pipe = Script()
@@ -682,6 +704,8 @@ async def test_entity_shows_details_relations_and_evidence(tmp_path: Path) -> No
     assert "observed subdomain" in out
     assert "No entity e99." in out
     assert f"No entity e{HUGE}." in out
+    assert "ports: [22]" in out
+    assert "Observed by scanner at 2026-12-14T09:00:00Z (v3): ports, tags" in out
     assert "not an entity ID" in out
 
 

@@ -20,6 +20,8 @@ as with `vante dev run`.
   "investigations": [{"name", "created_at", "seeds": [entity ID, ...]}],
   "entities": [{"id", "type", "value", "normalized_key" (null for a soft type),
                 "attributes", optional "identifiers" (sorted registry identifiers),
+                optional "snapshots": [{"adapter", "observed_at", "attributes": [name, ...],
+                                        "evidence": evidence ID}],
                 "evidence": [evidence ID, ...]}],
   "redirects": {merged-away entity ID: surviving entity ID},
   "relations": [{"type", "source", "target", "attributes", "evidence": [...]}],
@@ -39,7 +41,9 @@ as with `vante dev run`.
 }
 ```
 
-`entities` holds only current entities; a merged-away ID appears in
+An entity's `snapshots` say when an adapter observed the attributes a later run
+replaces (ADR-0039); a listed name missing from the entity's `attributes` had no
+value then. `entities` holds only current entities; a merged-away ID appears in
 `redirects` and wherever it was cited before the merge. A claimed relation's
 endpoints may be claim IDs. Artifacts are referred to by their SHA-256 only:
 their bytes stay in the project's `artifacts/` directory. The export holds no
@@ -48,10 +52,10 @@ out.
 
 GraphML (`--format graphml`) writes a GraphML 1.0 directed graph of confirmed
 facts only — current entities as `<node>`s and confirmed relations as `<edge>`s
-— keeping unconfirmed claims out of visual layouts (ADR-0003). All 16 `<key>`s
+— keeping unconfirmed claims out of visual layouts (ADR-0003). All `<key>`s
 are always declared in fixed order; optional `<data>` elements (`normalized_key`
-on soft types, `seed_investigations` on non-seeds) are omitted when absent,
-`attributes` are canonical compact sorted JSON, and characters disallowed in
+on soft types, `seed_investigations` on non-seeds, `snapshots`) are omitted when absent,
+`attributes` and `snapshots` are canonical compact sorted JSON, and characters disallowed in
 XML 1.0 are replaced with `U+FFFD`.
 """
 
@@ -99,6 +103,7 @@ _GRAPHML_KEYS: tuple[_GraphmlKey, ...] = (
     _GraphmlKey("n_evidence_count", "node", "evidence_count", "int"),
     _GraphmlKey("n_attributes", "node", "attributes", "string"),
     _GraphmlKey("n_identifiers", "node", "identifiers", "string"),
+    _GraphmlKey("n_snapshots", "node", "snapshots", "string"),
     _GraphmlKey("e_label", "edge", "label", "string"),
     _GraphmlKey("e_type", "edge", "type", "string"),
     _GraphmlKey("e_evidence", "edge", "evidence", "string"),
@@ -167,6 +172,8 @@ def _add_node(graph: ET.Element, entity: StoredEntity, seed_investigations: list
     _add_data(node, "n_attributes", _compact_json(entity.attributes))
     if entity.identifiers:
         _add_data(node, "n_identifiers", _compact_json(entity.identifiers))
+    if entity.snapshots:
+        _add_data(node, "n_snapshots", _compact_json(serialize_snapshots(entity)))
 
 
 def _add_edge(graph: ET.Element, relation: StoredRelation) -> None:
@@ -270,8 +277,22 @@ def serialize_entity(entity: StoredEntity) -> dict[str, object]:
         "normalized_key": entity.normalized_key,
         "attributes": entity.attributes,
         **({"identifiers": list(entity.identifiers)} if entity.identifiers else {}),
+        **({"snapshots": serialize_snapshots(entity)} if entity.snapshots else {}),
         "evidence": _ids(entity.evidence),
     }
+
+
+def serialize_snapshots(entity: StoredEntity) -> list[dict[str, object]]:
+    """When each adapter observed the entity's snapshot attributes (ADR-0039)."""
+    return [
+        {
+            "adapter": snapshot.adapter,
+            "observed_at": format_timestamp(snapshot.observed_at),
+            "attributes": list(snapshot.names),
+            "evidence": str(snapshot.evidence),
+        }
+        for snapshot in entity.snapshots
+    ]
 
 
 def serialize_evidence(
