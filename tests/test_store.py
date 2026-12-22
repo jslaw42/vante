@@ -508,7 +508,7 @@ async def test_only_a_proposed_claim_can_be_decided(store: Store) -> None:
         (IdKind.LEAD, lambda store, lead: store.list_usage(INVESTIGATION, lead=lead)),
     ],
 )
-async def test_an_id_too_large_for_sqlite_is_unknown(
+async def test_a_lookup_refuses_unknown_ids_of_any_size(
     store: Store,
     kind: IdKind,
     look_up: Callable[[Store, VanteId], Awaitable[object]],

@@ -223,7 +223,10 @@ class Transaction:
         )
 
     async def take_claim_notices(self, lead: VanteId) -> list[Claim]:
-        """Consume new proposals once, even if a failed lead is run again."""
+        """Consume new proposals once, even if a failed lead is run again.
+
+        Raises `UnknownIdError` if there is no such lead.
+        """
         return await self._run(lambda conn: _writes.take_claim_notices(conn, lead))
 
     async def confirm_claim(
@@ -702,7 +705,8 @@ class Store:
         """The audit entry of the analyst's decision on `claim`.
 
         `None` while the claim is proposed, and for a claim decided before
-        vante audited decisions, whose acting investigation is unknown.
+        vante audited decisions, whose acting investigation is unknown. Raises
+        `UnknownIdError` if there is no such claim.
         """
         return await self._read(lambda conn: _rows.claim_decision(conn, claim))
 
