@@ -296,9 +296,12 @@ async def question(app: SessionApp, pilot: Pilot[None]) -> None:
 @pytest.mark.parametrize("action", [send, search, question])
 async def test_transcript_returns_when_the_analyst_needs_it(
     action: Callable[[SessionApp, Pilot[None]], object],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     progress = JobProgress()
     app = panel(progress)
+    # The action itself must uncover the transcript, not the next periodic redraw.
+    monkeypatch.setattr(app, "set_interval", lambda *_args, **_kwargs: None)
     async with reading(app) as pilot:
         with running(progress, MAPPER):
             await pilot.press("right")

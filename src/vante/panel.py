@@ -401,6 +401,7 @@ class SessionApp(App[None], inherit_bindings=False):
         if line is not None and line.strip():
             self._opened = None
             self.transcript.follow()
+            self.redraw()
         return line
 
     async def find(self, query: str) -> None:
