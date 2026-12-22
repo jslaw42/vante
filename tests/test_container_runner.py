@@ -42,16 +42,13 @@ from vante.ingest import IngestError
 from vante.project import init_project, new_investigation
 from vante.runner import run_adapter
 from vante.schema import (
-    AdapterInfo,
     ArtifactRecord,
     ContractRecord,
     EntityRecord,
     EntityType,
-    HeaderRecord,
     VanteId,
 )
 from vante.store import AdapterRun, ArtifactRef, Snapshot, Store
-
 
 pytestmark = pytest.mark.usefixtures("clean_environment")
 

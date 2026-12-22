@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from fake_containers import FakeContainerCli, jsonl
+from fake_registry import DIGEST, REGISTRY_FIXTURES
 from pydantic import BaseModel, HttpUrl, JsonValue, SecretStr
 
 from vante.adapters.images import PinnedImage
@@ -18,8 +19,6 @@ from vante.schema import AdapterInfo, AdapterInput, HeaderRecord
 from vante.store import Store
 
 ADAPTERS = Path(__file__).parents[1] / "adapters"
-FIXTURES = Path(__file__).parent / "fixtures" / "registry"
-DIGEST = "sha256:" + "ab" * 32
 
 pytestmark = pytest.mark.usefixtures("clean_environment")
 
@@ -40,7 +39,7 @@ class _FixtureConfig(Config):
 def fixture_registry(tmp_path: Path, declaration: str) -> Registry:
     """A registry of one adapter, `fixture-tool`: the subfinder fixture plus `declaration`."""
     path = tmp_path / "manifest.toml"
-    source = (FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
+    source = (REGISTRY_FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
     path.write_text(f"{declaration}\n{source}")
     manifest_file = read_manifest_file(path)
     image = PinnedImage(repository="example/fixture", tag="1.0-0123456789ab", digest=DIGEST)
@@ -185,11 +184,11 @@ def test_a_manifest_declaring_a_setting_it_cant_receive_is_refused(
 ) -> None:
     path = tmp_path / "adapters" / adapter / "manifest.toml"
     path.parent.mkdir(parents=True)
-    source = (FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
+    source = (REGISTRY_FIXTURES / "adapters" / "subfinder" / "manifest.toml").read_text()
     path.write_text(f'settings = ["{name}"]\n{source}')
 
     with pytest.raises(ManifestError) as caught:
-        load_registry(adapters_dir=tmp_path / "adapters", lock=FIXTURES / "images.lock")
+        load_registry(adapters_dir=tmp_path / "adapters", lock=REGISTRY_FIXTURES / "images.lock")
 
     assert str(caught.value).startswith(f"{path}:\n  - {problem}")
 
