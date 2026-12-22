@@ -69,7 +69,7 @@ from vante.approvals import (
     provider_use,
     trusted_providers,
 )
-from vante.blackboard import Blackboard, FinishedLead, hold_reason, scope_refusal
+from vante.blackboard import Blackboard, FinishedLead, scope_refusal
 from vante.claim_review import (
     UNKNOWN_ORIGIN,
     assertion,
@@ -85,6 +85,12 @@ from vante.claim_review import (
     origin,
     rejected_endpoints,
 )
+from vante.claims import (
+    ClaimRefusedError,
+    confirm_claim,
+    preview_confirmation,
+    reject_claims,
+)
 from vante.completions import Argument, CommandCompletion
 from vante.config import (
     AutoApprovePolicy,
@@ -97,6 +103,14 @@ from vante.config import (
 from vante.container_runner import ContainerCli, DockerCli
 from vante.export import format_timestamp
 from vante.lead_scope import lead_scope
+from vante.leads import (
+    LeadDecisions,
+    RunConditions,
+    RunRefusedError,
+    approve_leads,
+    create_manual_run,
+    dismiss_leads,
+)
 from vante.panel import SessionApp, SessionDriver, run_app
 from vante.progress import Job, job_detail
 from vante.project import (
@@ -113,7 +127,6 @@ from vante.redaction import process_redactor, sync_redactor
 from vante.schema import (
     IdKind,
     InvalidVanteIdError,
-    RelationType,
     Scope,
     VanteId,
     is_id_argument,
@@ -121,7 +134,6 @@ from vante.schema import (
     parse_ids,
 )
 from vante.specialists import (
-    AdapterCapability,
     AdapterState,
     Specialist,
     SpecialistCapabilities,
@@ -135,7 +147,6 @@ from vante.store import (
     ClaimStatus,
     Evidence,
     EvidenceKind,
-    InvalidTransitionError,
     Investigation,
     Lead,
     LeadState,
@@ -143,7 +154,6 @@ from vante.store import (
     Store,
     StoredEntity,
     StoreError,
-    Transaction,
     UnknownIdError,
     UsageRecord,
 )
@@ -1005,109 +1015,57 @@ class Session:
         return True
 
     async def _cmd_approve(self, args: list[str]) -> bool:
-        try:
-            lead_ids = parse_ids(args, IdKind.LEAD)
-        except InvalidVanteIdError as error:
-            self.echo(str(error), style="red")
+        lead_ids = self._parse_ids(args, IdKind.LEAD)
+        if lead_ids is None:
             return True
-
-        approved: list[Lead] = []
-        errors: list[str] = []
-        # Approval is checked against the lead's scope now, not when it was proposed. The
-        # adapters' scopes come from the manifests, so the session's snapshot is current.
-        allowlists = {c.specialist.name: c.adapters for c in self.capabilities}
-        async with self.store.write() as tx:
-            for lead_id in lead_ids:
-                try:
-                    lead = await tx.get_lead(lead_id)
-                except UnknownIdError:
-                    errors.append(f"{lead_id}: no such lead")
-                    continue
-                if lead.investigation != self.investigation:
-                    errors.append(f"{lead_id}: belongs to investigation {lead.investigation!r}")
-                    continue
-                if lead.state in (LeadState.PROPOSED, LeadState.FAILED):
-                    refusal = await self._refuse_approval(tx, lead, allowlists.get(lead.specialist))
-                    if refusal is not None:
-                        errors.append(f"{lead_id}: {refusal}")
-                        continue
-                try:
-                    updated = await tx.transition_lead(
-                        lead_id, LeadState.APPROVED, actor=Actor.ANALYST
-                    )
-                except InvalidTransitionError:
-                    errors.append(f"{lead_id}: cannot approve (currently {lead.state.value})")
-                    continue
-                approved.append(updated)
-
-        for lead in approved:
+        # The adapters' scopes come from the manifests, so the session's snapshot is current.
+        decisions = await approve_leads(
+            self.store,
+            self.investigation,
+            lead_ids,
+            self._run_conditions(),
+        )
+        for lead in decisions.decided:
             self.dispatcher.start(lead.id)
-        if approved:
-            ids = ", ".join(str(lead.id) for lead in approved)
-            self.echo(f"Approved {ids}.", style="green")
-        for msg in errors:
-            self.echo(msg, style="red")
+        self._show_lead_decisions("Approved", decisions, style="green")
         return True
-
-    async def _refuse_approval(
-        self, tx: Transaction, lead: Lead, adapters: Sequence[AdapterCapability] | None
-    ) -> str | None:
-        """Why the analyst can't approve `lead` now, or `None` (ADR-0031, ADR-0033).
-
-        `adapters` is its specialist's whole allowlist, `None` for an unknown specialist. A
-        lead whose scope changed since it was proposed records its new scope and waits for a
-        fresh approval, so no approval given for the other scope covers it.
-        """
-        allow_active = self.config.allow_active
-        if adapters is None:
-            return scope_refusal(lead.scope, allow_active=allow_active)
-        current = await lead_scope(tx, adapters, lead.subjects, allow_active=allow_active)
-        reason = hold_reason(lead, current, allow_active=allow_active)
-        if reason is not None and lead.scope is not current.scope:
-            await tx.hold_lead(lead.id, scope=current.scope, reason=reason)
-        return reason
 
     async def _cmd_dismiss(self, args: list[str]) -> bool:
+        lead_ids = self._parse_ids(args, IdKind.LEAD)
+        if lead_ids is None:
+            return True
+        decisions = await dismiss_leads(self.store, self.investigation, lead_ids)
+        for lead in decisions.decided:
+            await self.dispatcher.cancel(lead.id)  # Only a queued lead still has a task.
+        self._show_lead_decisions("Dismissed", decisions, running_hint=" (use /cancel first)")
+        return True
+
+    def _parse_ids(self, args: Sequence[str], kind: IdKind) -> list[VanteId] | None:
+        """The IDs of `kind` in `args`, or `None` after echoing why they aren't valid."""
         try:
-            lead_ids = parse_ids(args, IdKind.LEAD)
+            return parse_ids(args, kind)
         except InvalidVanteIdError as error:
             self.echo(str(error), style="red")
-            return True
+            return None
 
-        dismissed: list[Lead] = []
-        errors: list[str] = []
-        async with self.store.write() as tx:
-            for lead_id in lead_ids:
-                try:
-                    lead = await tx.get_lead(lead_id)
-                except UnknownIdError:
-                    errors.append(f"{lead_id}: no such lead")
-                    continue
-                if lead.investigation != self.investigation:
-                    errors.append(f"{lead_id}: belongs to investigation {lead.investigation!r}")
-                    continue
-                try:
-                    updated = await tx.transition_lead(
-                        lead_id, LeadState.DISMISSED, actor=Actor.ANALYST
-                    )
-                except InvalidTransitionError:
-                    hint = " (use /cancel first)" if lead.state is LeadState.RUNNING else ""
-                    errors.append(f"{lead_id}: cannot dismiss (currently {lead.state.value}){hint}")
-                    continue
-                dismissed.append(updated)
+    def _run_conditions(self) -> RunConditions:
+        return RunConditions(specialists=self.capabilities, allow_active=self.config.allow_active)
 
-        # Cancel any queued (not yet running) tasks for leads that actually became dismissed.
-        active = set(self.dispatcher.active_leads())
-        for lead in dismissed:
-            if lead.id in active:
-                await self.dispatcher.cancel(lead.id)
-
-        if dismissed:
-            ids = ", ".join(str(lead.id) for lead in dismissed)
-            self.echo(f"Dismissed {ids}.")
-        for msg in errors:
-            self.echo(msg, style="red")
-        return True
+    def _show_lead_decisions(
+        self,
+        done: str,
+        decisions: LeadDecisions,
+        *,
+        style: str | None = None,
+        running_hint: str = "",
+    ) -> None:
+        """Show what was `done` to which leads, and why the others were refused."""
+        if decisions.decided:
+            ids = ", ".join(str(lead.id) for lead in decisions.decided)
+            self.echo(f"{done} {ids}.", style=style)
+        for refusal in decisions.refused:
+            hint = running_hint if refusal.state is LeadState.RUNNING else ""
+            self.echo(f"{refusal.lead}: {refusal.reason}{hint}", style="red")
 
     async def _cmd_auto(self, args: list[str]) -> bool:
         if not args:
@@ -1140,76 +1098,25 @@ class Session:
         return True
 
     async def _cmd_run(self, args: list[str]) -> bool:
-        specialist_name = args[0]
+        entity_ids = self._parse_ids(args[1:], IdKind.ENTITY)
+        if entity_ids is None:
+            return True
         self.capabilities = await self.dispatcher.current_capabilities(self.investigation)
-        caps_by_name = {c.specialist.name: c for c in self.capabilities}
-        caps = caps_by_name.get(specialist_name)
-        if caps is None:
-            known = ", ".join(sorted(caps_by_name)) or "none"
-            self.echo(
-                f"Unknown specialist {specialist_name!r}; known specialists: {known}",
-                style="red",
-            )
-            return True
-        if not caps.enabled:
-            reason = caps.disabled_reason or "unavailable"
-            self.echo(
-                f"Specialist {specialist_name!r} is disabled ({reason}).",
-                style="red",
-            )
-            return True
         try:
-            entity_ids = parse_ids(args[1:], IdKind.ENTITY)
-        except InvalidVanteIdError as error:
+            run = await create_manual_run(
+                self.store,
+                self.investigation,
+                args[0],
+                entity_ids,
+                self._run_conditions(),
+            )
+        except RunRefusedError as error:
             self.echo(str(error), style="red")
             return True
-
-        resolved_entities: list[StoredEntity] = []
-        seen_ids: set[VanteId] = set()
-        for entity_id in entity_ids:
-            try:
-                entity = await self.store.get_entity(entity_id)
-            except UnknownIdError:
-                self.echo(f"No entity {entity_id}.", style="red")
-                return True
-            if entity.type not in caps.specialist.accepts:
-                accepted = ", ".join(sorted(t.value for t in caps.specialist.accepts))
-                self.echo(
-                    f"Specialist {specialist_name!r} does not accept {entity.type.value} "
-                    f"({entity.id}); accepts: {accepted}",
-                    style="red",
-                )
-                return True
-            if entity.id not in seen_ids:
-                seen_ids.add(entity.id)
-                resolved_entities.append(entity)
-
-        classified = await lead_scope(
-            self.store,
-            caps.proposal_adapters(allow_active=self.config.allow_active),
-            [entity.id for entity in resolved_entities],
-            allow_active=self.config.allow_active,
-        )
-        explanation = classified.explanation()
-        if not classified.subjects:
-            self.echo(f"Nothing for {specialist_name!r} to run. {explanation}", style="red")
-            return True
-        if explanation is not None:
-            self.echo(explanation, style="yellow")
-        rationale = f"Manual run of {specialist_name} requested by analyst"
-        async with self.store.write() as tx:
-            lead = await tx.create_lead(
-                self.investigation,
-                specialist=specialist_name,
-                subjects=[entity.id for entity in classified.subjects],
-                rationale=rationale if explanation is None else f"{rationale}. {explanation}",
-                scope=classified.scope,
-                proposed_by=Actor.ANALYST,
-                depth=0,
-            )
-            lead = await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
-
+        lead = run.lead
         self.dispatcher.start(lead.id)
+        if run.explanation is not None:
+            self.echo(run.explanation, style="yellow")
         targets = ", ".join(str(eid) for eid in lead.subjects)
         self.echo(
             f"Created and approved {lead.id} ({lead.specialist} on {targets}).", style="green"
@@ -1287,16 +1194,7 @@ class Session:
         if lead_id not in self.dispatcher.active_leads():
             self.echo(f"Lead {lead_id} is not running (currently {lead.state.value}).")
             return True
-        cancelled = await self.dispatcher.cancel(lead_id)
-        if cancelled:
-            async with self.store.write() as tx:
-                await tx.append_audit(
-                    self.investigation,
-                    actor=Actor.ANALYST,
-                    action="lead_cancelled",
-                    subject=lead_id,
-                    details={"returned_to": LeadState.APPROVED.value},
-                )
+        if await self.dispatcher.cancel_as_analyst(lead_id):
             self.echo(f"Cancelled {lead_id} (returned to approved).", style="yellow")
         else:
             self.echo(f"Lead {lead_id} already finished.")
@@ -1428,7 +1326,7 @@ class Session:
             return True
         status = None if raw == "all" else ClaimStatus(raw)
         # Load every piece of store data before printing so background output can't interleave.
-        every_claim = {claim.id: claim for claim in await self.store.claims()}
+        every_claim = await self._claims()
         shown = [claim for claim in every_claim.values() if status in (None, claim.status)]
         if lead is not None:
             shown = [claim for claim in shown if claim.originating_lead == lead]
@@ -1468,62 +1366,44 @@ class Session:
         except InvalidVanteIdError as error:
             self.echo(str(error), style="red")
             return True
-        every_claim = {claim.id: claim for claim in await self.store.claims()}
-        claim = self._proposed_claim(parsed, every_claim)
-        if claim is None:
-            return True
-        rejected = rejected_endpoints(claim, every_claim)
-        if rejected:
-            self.echo(f"{claim.id} is {blocked_reason(rejected)}.", style="red")
-            return True
         merge: MergePreview | None = None
-        if claim.asserts.type is RelationType.SAME_AS:
-            merge = await self._approved_merge(claim)
-            if merge is None:
-                return True
         try:
-            async with self.store.write() as tx:
-                # The store refuses the merge unless the store still matches the preview.
-                confirmed = await tx.confirm_claim(
-                    claim.id, investigation=self.investigation, merge=merge
-                )
+            claim, merge = await preview_confirmation(self.store, parsed)
+            if merge is not None and not await self._approves_merge(claim, merge):
+                return True
+            confirmed = await confirm_claim(
+                self.store, parsed, investigation=self.investigation, merge=merge
+            )
+        except ClaimRefusedError as error:
+            self._show_claim_refusal(error)
+            return True
         except StoreError as error:
-            again = f"; run /confirm {claim.id} to review it again" if merge else ""
-            self.echo(f"{claim.id}: {error}{again}", style="red")
+            again = f"; run /confirm {parsed} to review it again" if merge else ""
+            self.echo(f"{parsed}: {error}{again}", style="red")
             return True
         if merge is not None:
-            self.echo(
-                f"Confirmed {confirmed.id} in {self.investigation}: {merge_outcome(merge)}. "
-                "Confirming adds no seed and starts no work.",
-                style="green",
-            )
-            return True
-        summary = await self._assertion(confirmed, every_claim)
+            outcome = merge_outcome(merge)
+            label = str(confirmed.id)
+        else:
+            outcome = fact_label(confirmed)
+            label = f"{confirmed.id} ({await self._assertion(confirmed, await self._claims())})"
         self.echo(
-            f"Confirmed {confirmed.id} ({summary}) in {self.investigation}: "
-            f"{fact_label(confirmed)}. Confirming adds no seed and starts no work.",
+            f"Confirmed {label} in {self.investigation}: {outcome}. "
+            "Confirming adds no seed and starts no work.",
             style="green",
         )
         return True
 
-    async def _approved_merge(self, claim: Claim) -> MergePreview | None:
-        """Preview the merge a same_as claim makes and ask for a second, explicit yes.
-
-        Returns the approved preview, or `None` after saying why nothing was written.
-        """
-        try:
-            preview = await self.store.merge_preview(claim.id)
-        except StoreError as error:
-            self.echo(f"{claim.id}: {error}", style="red")
-            return None
+    async def _approves_merge(self, claim: Claim, preview: MergePreview) -> bool:
+        """Show the merge a same_as claim makes and ask for a second, explicit yes."""
         for line in merge_preview_lines(claim, preview):
             self.echo(_redact(line), style="yellow")
-        if not await self._ask(
+        approved = await self._ask(
             _redact(merge_question(claim, preview)), default=False, drop_typeahead=True
-        ):
+        )
+        if not approved:
             self.echo(f"Merge cancelled; {claim.id} stays proposed and nothing changed.")
-            return None
-        return preview
+        return approved
 
     async def _cmd_reject(self, args: list[str]) -> bool:
         tokens = []
@@ -1537,50 +1417,40 @@ class Session:
                 reason = args[0][match.start() :]
                 break
             tokens.append(word)
-        try:
-            ids = parse_ids(tokens, IdKind.CLAIM)
-        except InvalidVanteIdError as error:
-            self.echo(str(error), style="red")
-            return True
-
-        every_claim = {claim.id: claim for claim in await self.store.claims()}
-        proposed = [cid for cid in ids if self._proposed_claim(cid, every_claim) is not None]
-        if not proposed:
+        ids = self._parse_ids(tokens, IdKind.CLAIM)
+        if ids is None:
             return True
         try:
-            async with self.store.write() as tx:
-                for claim_id in proposed:
-                    every_claim[claim_id] = await tx.reject_claim(
-                        claim_id, investigation=self.investigation, reason=reason
-                    )
+            result = await reject_claims(
+                self.store, ids, investigation=self.investigation, reason=reason
+            )
         except StoreError as error:
             self.echo(f"Could not reject claims: {error}", style="red")
             return True
-        rejected = set(proposed)
-        for claim_id in proposed:
-            claim = every_claim[claim_id]
+        for refusal in result.refused:
+            self._show_claim_refusal(refusal)
+        if result.rejected:
+            await self._show_rejections(result.rejected)
+        return True
+
+    async def _show_rejections(self, claims: Sequence[Claim]) -> None:
+        """Show the rejected claims and the relation claims they now block."""
+        every_claim = await self._claims()
+        for claim in claims:
             summary = await self._assertion(claim, every_claim)
             self.echo(f"Rejected {claim.id} ({summary}).")
+        rejected = {claim.id for claim in claims}
         for dependent in every_claim.values():
             blocked = rejected_endpoints(dependent, every_claim)
             if rejected.intersection(blocked):
                 self.echo(f"{dependent.id} is now {blocked_reason(blocked)}.", style="yellow")
-        return True
 
-    def _proposed_claim(
-        self, parsed: VanteId, every_claim: Mapping[VanteId, Claim]
-    ) -> Claim | None:
-        claim = every_claim.get(parsed)
-        if claim is None:
-            self.echo(f"No claim {parsed}. Use /claims to list proposed claims.", style="red")
-            return None
-        if claim.status is not ClaimStatus.PROPOSED:
-            self.echo(
-                f"{claim.id} was already {claim.status.value}; a decision can't be changed.",
-                style="red",
-            )
-            return None
-        return claim
+    def _show_claim_refusal(self, error: ClaimRefusedError) -> None:
+        hint = " Use /claims to list proposed claims." if error.unknown else ""
+        self.echo(f"{error}{hint}", style="red")
+
+    async def _claims(self) -> dict[VanteId, Claim]:
+        return {claim.id: claim for claim in await self.store.claims()}
 
     async def _assertion(self, claim: Claim, every_claim: Mapping[VanteId, Claim]) -> str:
         entities = await self._load_entities(
@@ -1590,7 +1460,7 @@ class Session:
 
     async def _show_claim(self, claim_id: VanteId) -> bool:
         # Load every piece of store data before printing so background output can't interleave.
-        every_claim = {claim.id: claim for claim in await self.store.claims()}
+        every_claim = await self._claims()
         claim = every_claim.get(claim_id)
         if claim is None:
             self.echo(f"No claim {claim_id}. Use /claims all to list claims.", style="red")
