@@ -4,35 +4,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from store_support import INVESTIGATION, analyst_input, entity, propose
 
-from vante.schema import (
-    Entity,
-    EntityType,
-    IdKind,
-    InvalidIdentifierError,
-    RelationType,
-    VanteId,
-)
+from vante.schema import Entity, EntityType, IdKind, InvalidIdentifierError, RelationType, VanteId
 from vante.store import (
     AdapterRun,
     AnalystInput,
     ArtifactRef,
-    Claim,
-    ClaimStatus,
     Relation,
     Store,
-    StoredEntity,
     StoredRelation,
     StoreError,
     UnknownIdError,
 )
-
-INVESTIGATION = "acme"
-
-
-async def analyst_input(store: Store, description: str = "the analyst typed it") -> VanteId:
-    async with store.write() as tx:
-        return await tx.record_evidence(AnalystInput(INVESTIGATION, description))
 
 
 async def test_an_entity_is_stored_with_its_evidence_and_read_back_by_id(store: Store) -> None:
@@ -155,6 +139,8 @@ async def test_evidence_names_a_registered_investigation(store: Store) -> None:
 
 
 RAW = b'{"found": true}\n'
+
+
 RAW_SHA256 = "e359add73be26f420af34a1d9dbb5dc3f1dfb2b9a5004f03971f364b3c35987d"
 
 
@@ -223,12 +209,6 @@ async def test_analyst_input_is_evidence_too(store: Store) -> None:
     stored = await store.get_evidence(evidence)
     assert stored.record == AnalystInput(INVESTIGATION, "seed from the brief")
     assert stored.kind == "analyst_input"
-
-
-async def entity(store: Store, entity_type: EntityType, value: str) -> StoredEntity:
-    evidence = await analyst_input(store, f"{entity_type} {value}")
-    async with store.write() as tx:
-        return await tx.upsert_entity(Entity(type=entity_type, value=value), evidence=evidence)
 
 
 async def test_a_relation_is_stored_once_with_all_its_evidence(store: Store) -> None:
@@ -335,154 +315,6 @@ async def test_the_evidence_for_an_entity_or_relation_is_read_in_full(store: Sto
     assert relation_evidence == [domain_evidence[0]]
 
 
-async def test_a_claimed_entity_is_not_an_entity_until_confirmed(store: Store) -> None:
-    page = await analyst_input(store, "page capture")
-    jane = Entity(type=EntityType.PERSON, value="Jane Doe", attributes={"role": "CFO"})
-
-    async with store.write() as tx:
-        claim = await tx.propose_claim(
-            jane,
-            investigation=INVESTIGATION,
-            confidence=0.7,
-            rationale="named as CFO on the team page",
-            evidence=[page],
-        )
-
-    assert claim.id.kind is IdKind.CLAIM
-    assert claim == Claim(
-        id=claim.id,
-        asserts=jane,
-        confidence=0.7,
-        rationale="named as CFO on the team page",
-        evidence=(page,),
-        status=ClaimStatus.PROPOSED,
-        fact=None,
-        originating_investigation=INVESTIGATION,
-        decided_at=None,
-    )
-    assert await store.get_claim(claim.id) == claim
-    assert await store.claims(ClaimStatus.PROPOSED) == [claim]
-    assert await store.claims(ClaimStatus.CONFIRMED) == []
-    assert await store.find_entities(EntityType.PERSON, "Jane Doe") == []
-
-
-async def test_a_claim_needs_evidence_and_a_confidence_from_0_to_1(store: Store) -> None:
-    jane = Entity(type=EntityType.PERSON, value="Jane Doe")
-    evidence = await analyst_input(store)
-
-    async with store.write() as tx:
-        with pytest.raises(StoreError, match="evidence"):
-            await tx.propose_claim(
-                jane, investigation=INVESTIGATION, confidence=0.5, rationale="because", evidence=[]
-            )
-        with pytest.raises(UnknownIdError, match="v99"):
-            await tx.propose_claim(
-                jane,
-                investigation=INVESTIGATION,
-                confidence=0.5,
-                rationale="because",
-                evidence=[VanteId(IdKind.EVIDENCE, 99)],
-            )
-        with pytest.raises(ValueError, match="confidence"):
-            await tx.propose_claim(
-                jane,
-                investigation=INVESTIGATION,
-                confidence=1.5,
-                rationale="because",
-                evidence=[evidence],
-            )
-        with pytest.raises(ValueError, match="rationale"):
-            await tx.propose_claim(
-                jane,
-                investigation=INVESTIGATION,
-                confidence=0.5,
-                rationale=" ",
-                evidence=[evidence],
-            )
-
-    assert await store.claims() == []
-
-
-async def propose(store: Store, asserts: Entity | Relation, evidence: VanteId) -> Claim:
-    async with store.write() as tx:
-        return await tx.propose_claim(
-            asserts,
-            investigation=INVESTIGATION,
-            confidence=0.8,
-            rationale="it looks that way",
-            evidence=[evidence],
-        )
-
-
-async def test_confirming_an_entity_claim_makes_it_a_fact(store: Store) -> None:
-    page = await analyst_input(store, "page capture")
-    claim = await propose(store, Entity(type=EntityType.PERSON, value="Jane Doe"), page)
-
-    async with store.write() as tx:
-        confirmed = await tx.confirm_claim(claim.id, investigation=INVESTIGATION, note="seen it")
-
-    assert confirmed.status is ClaimStatus.CONFIRMED
-    assert isinstance(confirmed.fact, VanteId)
-    jane = await store.get_entity(confirmed.fact)
-    assert (jane.type, jane.value) == (EntityType.PERSON, "Jane Doe")
-    assert jane.evidence[0] == page
-    [_, confirmation] = await store.evidence_for(jane.id)
-    assert confirmation.record == AnalystInput(INVESTIGATION, f"confirmed {claim.id}: seen it")
-    assert await store.claims(ClaimStatus.PROPOSED) == []
-    assert await store.claims(ClaimStatus.CONFIRMED) == [confirmed]
-
-
-async def test_confirming_a_claimed_hard_identifier_merges_it(store: Store) -> None:
-    known = await entity(store, EntityType.EMAIL, "jane@acme.com")
-    page = await analyst_input(store, "page capture")
-    claim = await propose(store, Entity(type=EntityType.EMAIL, value="JANE@acme.com"), page)
-
-    async with store.write() as tx:
-        confirmed = await tx.confirm_claim(claim.id, investigation=INVESTIGATION)
-
-    assert confirmed.fact == known.id
-    [_, from_page, confirmation] = await store.evidence_for(known.id)
-    assert from_page.id == page
-    assert confirmation.record == AnalystInput(INVESTIGATION, f"confirmed {claim.id}")
-
-
-async def test_rejecting_a_claim_keeps_it_and_makes_no_fact(store: Store) -> None:
-    page = await analyst_input(store, "page capture")
-    claim = await propose(store, Entity(type=EntityType.PERSON, value="Jane Doe"), page)
-
-    async with store.write() as tx:
-        rejected = await tx.reject_claim(claim.id, investigation=INVESTIGATION)
-
-    assert rejected.decided_at is not None
-    assert rejected == Claim(
-        id=claim.id,
-        asserts=claim.asserts,
-        confidence=claim.confidence,
-        rationale=claim.rationale,
-        evidence=claim.evidence,
-        status=ClaimStatus.REJECTED,
-        fact=None,
-        originating_investigation=INVESTIGATION,
-        decided_at=rejected.decided_at,
-    )
-    assert await store.find_entities(EntityType.PERSON, "Jane Doe") == []
-
-
-async def test_only_a_proposed_claim_can_be_decided(store: Store) -> None:
-    page = await analyst_input(store, "page capture")
-    claim = await propose(store, Entity(type=EntityType.PERSON, value="Jane Doe"), page)
-    async with store.write() as tx:
-        await tx.reject_claim(claim.id, investigation=INVESTIGATION)
-
-    async with store.write() as tx:
-        with pytest.raises(StoreError, match="rejected"):
-            await tx.confirm_claim(claim.id, investigation=INVESTIGATION)
-        with pytest.raises(StoreError, match="rejected"):
-            await tx.reject_claim(claim.id, investigation=INVESTIGATION)
-        with pytest.raises(UnknownIdError, match="c99"):
-            await tx.reject_claim(VanteId(IdKind.CLAIM, 99), investigation=INVESTIGATION)
-
-
 # The largest number SQLite's integers hold, the first past it and one far beyond.
 @pytest.mark.parametrize("number", [2**63 - 1, 2**63, 10**30])
 @pytest.mark.parametrize(
@@ -531,163 +363,6 @@ async def test_a_write_refuses_unknown_ids_of_any_size(store: Store, number: int
             await tx.take_claim_notices(lead)
 
 
-async def test_confirming_a_relation_claim_stores_the_relation(store: Store) -> None:
-    jane = await entity(store, EntityType.PERSON, "Jane Doe")
-    acme = await entity(store, EntityType.ORGANIZATION, "ACME Corp")
-    page = await analyst_input(store, "page capture")
-    employed = Relation(RelationType.EMPLOYED_BY, jane.id, acme.id, {"title": "CFO"})
-    claim = await propose(store, employed, page)
-    assert await store.relations_of(jane.id) == []
-
-    async with store.write() as tx:
-        confirmed = await tx.confirm_claim(claim.id, investigation=INVESTIGATION)
-
-    [relation] = await store.relations_of(jane.id)
-    assert (relation.type, relation.source, relation.target) == (
-        RelationType.EMPLOYED_BY,
-        jane.id,
-        acme.id,
-    )
-    assert relation.attributes == {"title": "CFO"}
-    assert relation.evidence[0] == page
-    assert len(relation.evidence) == 2
-    assert confirmed.fact == relation
-
-
-async def test_a_relation_to_a_claimed_entity_waits_for_that_claim(store: Store) -> None:
-    acme = await entity(store, EntityType.ORGANIZATION, "ACME Corp")
-    page = await analyst_input(store, "page capture")
-    jane_claim = await propose(store, Entity(type=EntityType.PERSON, value="Jane Doe"), page)
-    employed_claim = await propose(
-        store, Relation(RelationType.EMPLOYED_BY, jane_claim.id, acme.id), page
-    )
-
-    async with store.write() as tx:
-        with pytest.raises(StoreError, match=f"confirm {jane_claim.id} first"):
-            await tx.confirm_claim(employed_claim.id, investigation=INVESTIGATION)
-        jane = await tx.confirm_claim(jane_claim.id, investigation=INVESTIGATION)
-        employed = await tx.confirm_claim(employed_claim.id, investigation=INVESTIGATION)
-
-    assert isinstance(employed.fact, StoredRelation)
-    assert employed.fact.source == jane.fact
-    assert employed.fact.target == acme.id
-
-
-async def test_a_claimed_relation_must_be_allowed_in_a_claim(store: Store) -> None:
-    jane = await entity(store, EntityType.PERSON, "Jane Doe")
-    acme = await entity(store, EntityType.ORGANIZATION, "ACME Corp")
-    one = await entity(store, EntityType.EMAIL, "jane@acme.com")
-    two = await entity(store, EntityType.EMAIL, "jdoe@acme.com")
-    page = await analyst_input(store, "page capture")
-
-    async with store.write() as tx:
-        for relation in (
-            Relation(RelationType.SAME_AS, jane.id, acme.id),
-            Relation(RelationType.SAME_AS, one.id, two.id),
-            Relation(RelationType.SAME_AS, jane.id, jane.id),
-            Relation(RelationType.EMPLOYED_BY, acme.id, jane.id),
-        ):
-            with pytest.raises(StoreError):
-                await tx.propose_claim(
-                    relation,
-                    investigation=INVESTIGATION,
-                    confidence=0.5,
-                    rationale="r",
-                    evidence=[page],
-                )
-
-
-async def test_confirming_same_as_merges_into_the_older_entity(store: Store) -> None:
-    acme = await entity(store, EntityType.ORGANIZATION, "ACME Corp")
-    handle = await entity(store, EntityType.USERNAME, "jdoe")
-    first, second = await analyst_input(store, "first"), await analyst_input(store, "second")
-    async with store.write() as tx:
-        jane = await tx.upsert_entity(
-            Entity(type=EntityType.PERSON, value="Jane Doe", attributes={"born": 1980}),
-            evidence=first,
-        )
-        await tx.upsert_relation(
-            Relation(RelationType.EMPLOYED_BY, jane.id, acme.id), evidence=first
-        )
-        jd = await tx.upsert_entity(
-            Entity(type=EntityType.PERSON, value="J. Doe", attributes={"born": 1981, "city": "X"}),
-            evidence=second,
-        )
-        await tx.upsert_relation(
-            Relation(RelationType.EMPLOYED_BY, jd.id, acme.id), evidence=second
-        )
-        await tx.upsert_relation(
-            Relation(RelationType.USES_ALIAS, jd.id, handle.id), evidence=second
-        )
-    page = await analyst_input(store, "both names on one page")
-    claim = await propose(store, Relation(RelationType.SAME_AS, jd.id, jane.id), page)
-
-    async with store.write() as tx:
-        confirmed = await tx.confirm_claim(
-            claim.id, investigation=INVESTIGATION, merge=await tx.merge_preview(claim.id)
-        )
-
-    assert confirmed.fact == jane.id
-    survivor = await store.get_entity(jane.id)
-    assert await store.get_entity(jd.id) == survivor
-    assert survivor.value == "Jane Doe"
-    assert survivor.attributes == {"born": 1980, "city": "X"}
-    assert survivor.evidence[:3] == (first, second, page)
-    [*_, confirmation] = await store.evidence_for(jd.id)
-    assert confirmation.record == AnalystInput(INVESTIGATION, f"confirmed {claim.id}")
-    relations = await store.relations_of(jane.id)
-    assert await store.relations_of(jd.id) == relations
-    assert [(r.type, r.source, r.target, r.evidence) for r in relations] == [
-        (RelationType.EMPLOYED_BY, jane.id, acme.id, (first, second)),
-        (RelationType.USES_ALIAS, jane.id, handle.id, (second,)),
-    ]
-    assert await store.relations_of(acme.id) == relations[:1]
-    assert await store.find_entities(EntityType.PERSON, "J. Doe") == [survivor]
-
-
-async def test_a_merged_away_id_keeps_resolving_after_later_merges(store: Store) -> None:
-    one = await entity(store, EntityType.ORGANIZATION, "ACME")
-    two = await entity(store, EntityType.ORGANIZATION, "ACME Corp")
-    three = await entity(store, EntityType.ORGANIZATION, "ACME Corporation")
-    page = await analyst_input(store, "page capture")
-    later = await propose(store, Relation(RelationType.SAME_AS, one.id, two.id), page)
-    first = await propose(store, Relation(RelationType.SAME_AS, two.id, three.id), page)
-    also = await propose(store, Relation(RelationType.SAME_AS, three.id, one.id), page)
-
-    async with store.write() as tx:
-        await tx.confirm_claim(
-            first.id, investigation=INVESTIGATION, merge=await tx.merge_preview(first.id)
-        )
-        await tx.confirm_claim(
-            later.id, investigation=INVESTIGATION, merge=await tx.merge_preview(later.id)
-        )
-        redundant = await tx.confirm_claim(
-            also.id, investigation=INVESTIGATION, merge=await tx.merge_preview(also.id)
-        )
-
-    assert redundant.fact == one.id
-    for merged in (two, three):
-        assert (await store.get_entity(merged.id)).id == one.id
-
-
-async def test_a_pending_claim_on_a_merged_away_entity_follows_the_redirect(store: Store) -> None:
-    jane = await entity(store, EntityType.PERSON, "Jane Doe")
-    jd = await entity(store, EntityType.PERSON, "J. Doe")
-    acme = await entity(store, EntityType.ORGANIZATION, "ACME Corp")
-    page = await analyst_input(store, "page capture")
-    same = await propose(store, Relation(RelationType.SAME_AS, jane.id, jd.id), page)
-    employed = await propose(store, Relation(RelationType.EMPLOYED_BY, jd.id, acme.id), page)
-
-    async with store.write() as tx:
-        await tx.confirm_claim(
-            same.id, investigation=INVESTIGATION, merge=await tx.merge_preview(same.id)
-        )
-        confirmed = await tx.confirm_claim(employed.id, investigation=INVESTIGATION)
-
-    assert isinstance(confirmed.fact, StoredRelation)
-    assert confirmed.fact.source == jane.id
-
-
 async def test_a_snapshot_holds_the_whole_knowledge_base(store: Store) -> None:
     sha256 = await store.put_artifact(RAW)
     async with store.write() as tx:
@@ -731,27 +406,6 @@ async def test_a_snapshot_holds_the_whole_knowledge_base(store: Store) -> None:
     assert [e.kind for e in snapshot.evidence] == ["adapter_run", "analyst_input"]
     assert snapshot.evidence[0] == await store.get_evidence(run)
     assert snapshot.claims == [same, await store.get_claim(open_claim.id)]
-
-
-async def test_same_as_between_ids_of_one_entity_is_refused(store: Store) -> None:
-    jane = await entity(store, EntityType.PERSON, "Jane Doe")
-    jd = await entity(store, EntityType.PERSON, "J. Doe")
-    page = await analyst_input(store, "page capture")
-    same = await propose(store, Relation(RelationType.SAME_AS, jane.id, jd.id), page)
-    async with store.write() as tx:
-        await tx.confirm_claim(
-            same.id, investigation=INVESTIGATION, merge=await tx.merge_preview(same.id)
-        )
-
-    async with store.write() as tx:
-        with pytest.raises(StoreError, match="already"):
-            await tx.propose_claim(
-                Relation(RelationType.SAME_AS, jd.id, jane.id),
-                investigation=INVESTIGATION,
-                confidence=0.5,
-                rationale="r",
-                evidence=[page],
-            )
 
 
 @pytest.mark.parametrize("number", [math.nan, math.inf, -math.inf])

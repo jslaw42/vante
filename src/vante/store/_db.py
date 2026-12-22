@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from importlib import resources
 from pathlib import Path
 
-from vante.store import _writes
+from vante.store import _merging
 from vante.store.models import StoreError
 
 BUSY_TIMEOUT_SECONDS = 5.0
@@ -83,7 +83,7 @@ def migrate(conn: sqlite3.Connection) -> None:
             conn.execute(f"PRAGMA user_version = {version:d}")
         if current < 9:
             # After every schema step, because it merges entities with the current code.
-            _writes.migrate_account_aliases(conn)
+            _merging.migrate_account_aliases(conn)
         conn.execute("COMMIT")
     except BaseException:
         if conn.in_transaction:

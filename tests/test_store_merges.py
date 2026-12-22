@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from session_support import dump
+from store_support import INVESTIGATION, analyst_input, propose
 
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.store import (
@@ -19,6 +20,7 @@ from vante.store import (
     Scope,
     Store,
     StoredEntity,
+    StoredRelation,
     StoreError,
 )
 
@@ -236,3 +238,115 @@ async def test_a_redirect_chain_resolves_seeds_and_lead_subjects_after_reopening
             assert (await reopened.get_entity(old)).id == one.id
         async with reopened.write() as tx:
             assert not await tx.add_seed(ACME, two.id)
+
+
+async def test_confirming_same_as_merges_into_the_older_entity(store: Store) -> None:
+    acme = await entity(store, EntityType.ORGANIZATION, "ACME Corp")
+    handle = await entity(store, EntityType.USERNAME, "jdoe")
+    first, second = await analyst_input(store, "first"), await analyst_input(store, "second")
+    async with store.write() as tx:
+        jane = await tx.upsert_entity(
+            Entity(type=EntityType.PERSON, value="Jane Doe", attributes={"born": 1980}),
+            evidence=first,
+        )
+        await tx.upsert_relation(
+            Relation(RelationType.EMPLOYED_BY, jane.id, acme.id), evidence=first
+        )
+        jd = await tx.upsert_entity(
+            Entity(type=EntityType.PERSON, value="J. Doe", attributes={"born": 1981, "city": "X"}),
+            evidence=second,
+        )
+        await tx.upsert_relation(
+            Relation(RelationType.EMPLOYED_BY, jd.id, acme.id), evidence=second
+        )
+        await tx.upsert_relation(
+            Relation(RelationType.USES_ALIAS, jd.id, handle.id), evidence=second
+        )
+    page = await analyst_input(store, "both names on one page")
+    claim = await propose(store, Relation(RelationType.SAME_AS, jd.id, jane.id), page)
+
+    async with store.write() as tx:
+        confirmed = await tx.confirm_claim(
+            claim.id, investigation=INVESTIGATION, merge=await tx.merge_preview(claim.id)
+        )
+
+    assert confirmed.fact == jane.id
+    survivor = await store.get_entity(jane.id)
+    assert await store.get_entity(jd.id) == survivor
+    assert survivor.value == "Jane Doe"
+    assert survivor.attributes == {"born": 1980, "city": "X"}
+    assert survivor.evidence[:3] == (first, second, page)
+    [*_, confirmation] = await store.evidence_for(jd.id)
+    assert confirmation.record == AnalystInput(INVESTIGATION, f"confirmed {claim.id}")
+    relations = await store.relations_of(jane.id)
+    assert await store.relations_of(jd.id) == relations
+    assert [(r.type, r.source, r.target, r.evidence) for r in relations] == [
+        (RelationType.EMPLOYED_BY, jane.id, acme.id, (first, second)),
+        (RelationType.USES_ALIAS, jane.id, handle.id, (second,)),
+    ]
+    assert await store.relations_of(acme.id) == relations[:1]
+    assert await store.find_entities(EntityType.PERSON, "J. Doe") == [survivor]
+
+
+async def test_a_merged_away_id_keeps_resolving_after_later_merges(store: Store) -> None:
+    one = await entity(store, EntityType.ORGANIZATION, "ACME")
+    two = await entity(store, EntityType.ORGANIZATION, "ACME Corp")
+    three = await entity(store, EntityType.ORGANIZATION, "ACME Corporation")
+    page = await analyst_input(store, "page capture")
+    later = await propose(store, Relation(RelationType.SAME_AS, one.id, two.id), page)
+    first = await propose(store, Relation(RelationType.SAME_AS, two.id, three.id), page)
+    also = await propose(store, Relation(RelationType.SAME_AS, three.id, one.id), page)
+
+    async with store.write() as tx:
+        await tx.confirm_claim(
+            first.id, investigation=INVESTIGATION, merge=await tx.merge_preview(first.id)
+        )
+        await tx.confirm_claim(
+            later.id, investigation=INVESTIGATION, merge=await tx.merge_preview(later.id)
+        )
+        redundant = await tx.confirm_claim(
+            also.id, investigation=INVESTIGATION, merge=await tx.merge_preview(also.id)
+        )
+
+    assert redundant.fact == one.id
+    for merged in (two, three):
+        assert (await store.get_entity(merged.id)).id == one.id
+
+
+async def test_a_pending_claim_on_a_merged_away_entity_follows_the_redirect(store: Store) -> None:
+    jane = await entity(store, EntityType.PERSON, "Jane Doe")
+    jd = await entity(store, EntityType.PERSON, "J. Doe")
+    acme = await entity(store, EntityType.ORGANIZATION, "ACME Corp")
+    page = await analyst_input(store, "page capture")
+    same = await propose(store, Relation(RelationType.SAME_AS, jane.id, jd.id), page)
+    employed = await propose(store, Relation(RelationType.EMPLOYED_BY, jd.id, acme.id), page)
+
+    async with store.write() as tx:
+        await tx.confirm_claim(
+            same.id, investigation=INVESTIGATION, merge=await tx.merge_preview(same.id)
+        )
+        confirmed = await tx.confirm_claim(employed.id, investigation=INVESTIGATION)
+
+    assert isinstance(confirmed.fact, StoredRelation)
+    assert confirmed.fact.source == jane.id
+
+
+async def test_same_as_between_ids_of_one_entity_is_refused(store: Store) -> None:
+    jane = await entity(store, EntityType.PERSON, "Jane Doe")
+    jd = await entity(store, EntityType.PERSON, "J. Doe")
+    page = await analyst_input(store, "page capture")
+    same = await propose(store, Relation(RelationType.SAME_AS, jane.id, jd.id), page)
+    async with store.write() as tx:
+        await tx.confirm_claim(
+            same.id, investigation=INVESTIGATION, merge=await tx.merge_preview(same.id)
+        )
+
+    async with store.write() as tx:
+        with pytest.raises(StoreError, match="already"):
+            await tx.propose_claim(
+                Relation(RelationType.SAME_AS, jd.id, jane.id),
+                investigation=INVESTIGATION,
+                confidence=0.5,
+                rationale="r",
+                evidence=[page],
+            )

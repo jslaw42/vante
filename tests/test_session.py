@@ -1280,7 +1280,7 @@ async def test_entity_loads_all_data_before_printing_so_background_output_never_
 async def test_auto_keeps_previous_policy_when_audit_write_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from vante.store.store import Transaction
+    from vante.store import Transaction
 
     project = await setup_project(tmp_path)
     original_append = Transaction.append_audit
@@ -1655,7 +1655,7 @@ async def test_quit_during_report_commit_still_shows_committed_summary(
     from collections.abc import AsyncGenerator
     from contextlib import asynccontextmanager
 
-    from vante.store.store import Transaction
+    from vante.store import Transaction
 
     project = await setup_project(tmp_path)
     specialist = ScriptedChatModel(

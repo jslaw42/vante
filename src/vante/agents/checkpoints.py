@@ -26,7 +26,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from vante.project import CHECKPOINTS_NAME, ProjectError
 from vante.redaction import Redactor, process_redactor
-from vante.store._db import BUSY_TIMEOUT_SECONDS
+from vante.store import BUSY_TIMEOUT_SECONDS
 
 _MSGPACK_PACK_OPTIONS = ormsgpack.OPT_NON_STR_KEYS | ormsgpack.OPT_REPLACE_SURROGATES
 _ROUTING_CONFIG_KEYS = frozenset({"thread_id", "checkpoint_ns", "checkpoint_id"})
