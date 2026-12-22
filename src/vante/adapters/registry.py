@@ -33,6 +33,7 @@ from vante.adapters.shodan import INTERNETDB, ShodanAdapter
 from vante.adapters.web_search import WebSearchAdapter, WebSearchOptions, search_refusal
 from vante.adapters.xposedornot import BREACH_ANALYTICS, XposedOrNotAdapter
 from vante.config import Config, CrtshSettings, DnsSettings, GleifSettings, user_cache_dir
+from vante.errors import VanteError
 from vante.schema import AdapterScope, EntityType
 
 
@@ -274,7 +275,7 @@ EGRESS_FORWARDER = "egress-forwarder"
 """The egress forwarder's name in `adapters/` and `images.lock`: an image, not an adapter."""
 
 
-class UnknownAdapterError(LookupError):
+class UnknownAdapterError(VanteError, LookupError):
     """No adapter has the name that was asked for."""
 
 

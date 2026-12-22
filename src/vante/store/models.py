@@ -6,10 +6,11 @@ from enum import StrEnum
 
 from pydantic import JsonValue
 
+from vante.errors import VanteError
 from vante.schema import Entity, EntityType, RelationType, Scope, SubjectOutcomeRecord, VanteId
 
 
-class StoreError(Exception):
+class StoreError(VanteError):
     """A write would break a rule of the knowledge base, or the database can't be used."""
 
 

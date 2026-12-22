@@ -38,6 +38,7 @@ from pydantic import SecretStr
 
 from vante import llm_transport
 from vante.config import Config, ConfigError, ModelRole, ThinkingLevel, resolve_model
+from vante.errors import VanteError
 from vante.llm_transport import (
     ProbeResult,
     ProbeStatus,
@@ -87,7 +88,7 @@ _RETRIED_STATUSES = frozenset({429, 503})
 """Rate limited or overloaded: the provider refused the request without working on it."""
 
 
-class LlmError(Exception):
+class LlmError(VanteError):
     """A chat model couldn't be built: no model or key, an unknown role or provider, or a
     refused route."""
 

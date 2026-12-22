@@ -33,6 +33,7 @@ from vante.config import (
     parse_model_reference,
     resolve_model,
 )
+from vante.errors import VanteError
 
 __all__ = [
     "LEAD_AGENT",
@@ -56,11 +57,11 @@ APPROVALS_NAME = "approvals.json"
 type SettingSource = Callable[[str], str | None]
 
 
-class ApprovalError(Exception):
+class ApprovalError(VanteError):
     """The approval store can't be read or written."""
 
 
-class ProviderNotApproved(Exception):
+class ProviderNotApproved(VanteError):
     """A provider isn't approved for the project, so nothing was sent to it."""
 
 

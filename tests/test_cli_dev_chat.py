@@ -209,6 +209,22 @@ def test_dev_chat_exits_cleanly_on_recursion_limit_after_streamed_text(
     assert "recursion limit" in result.output
 
 
+def test_dev_chat_reports_a_providers_error_reply_without_a_traceback(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    new_investigation("acme", "domain:example.com")
+    # The LLM client raises a ValueError when a provider answers with an error body.
+    fake = ScriptedChatModel(script=[ValueError("the model is overloaded")])
+    monkeypatch.setattr(llm, "test_chat_model", lambda *_: fake)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
+
+    result = runner.invoke(app, ["dev", "chat", "acme", "Hello"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "error: the model is overloaded" in result.stderr
+
+
 def test_dev_chat_is_hidden_from_top_level_help() -> None:
     top = runner.invoke(app, ["--help"])
     assert top.exit_code == 0

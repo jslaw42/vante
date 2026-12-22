@@ -48,6 +48,7 @@ from datetime import datetime
 from pathlib import Path
 
 from vante.adapters.base import AdapterManifest, InputEntity, redact_url
+from vante.errors import VanteError
 from vante.redaction import Redactor
 from vante.schema import (
     CONTRACT_VERSION,
@@ -82,7 +83,7 @@ type _Endpoint = RefEndpoint | IdEndpoint
 type _AnyRelation = RelationRecord | ClaimedRelationRecord
 
 
-class IngestError(Exception):
+class IngestError(VanteError):
     """An adapter run's records were refused, so nothing from the run was stored.
 
     `line` is the 1-based position of the record that broke a rule, which is
@@ -497,9 +498,7 @@ class _Writer:
     async def entity(self, record: EntityRecord) -> None:
         if record.identifiers:
             stored, conflicts = await self._tx.upsert_registry_entity(
-                record,
-                evidence=self._evidence,
-                snapshot_attributes=self._snapshot_attributes,
+                record, evidence=self._evidence, snapshot_attributes=self._snapshot_attributes
             )
             for other in conflicts:
                 claim = await self._tx.propose_claim(

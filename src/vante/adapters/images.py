@@ -27,6 +27,8 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import override
 
+from vante.errors import VanteError
+
 ADAPTER_NAME = re.compile(r"[a-z0-9][a-z0-9-]*")
 """What an adapter or image name in `adapters/` may look like (adapters/AGENTS.md)."""
 
@@ -51,7 +53,7 @@ _PIN = re.compile(
 _PIN_FORMAT = "<repository>:<TOOL_VERSION>-<tree>@sha256:<digest>"
 
 
-class ImagesLockError(Exception):
+class ImagesLockError(VanteError):
     """`images.lock` isn't in the format the images workflow writes."""
 
 

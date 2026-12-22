@@ -29,6 +29,7 @@ Most of vante's modules sit side by side in `src/vante`, several of them over a 
 | 2 | `redaction` | Removing secrets from text, bytes, logs and errors |
 | 1 | `config` | Settings, their layers and paths |
 | 1 | `schema` | Entity and relation vocabulary, IDs, the adapter contract |
+| 0 | `errors` | `VanteError`, the base class of errors meant for the analyst. The errors themselves live in their own areas |
 
 `vante` itself holds only `__version__`, which everything may import.
 
