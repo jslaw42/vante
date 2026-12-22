@@ -9,9 +9,16 @@ from fake_containers import FakeContainerCli
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
 from fake_registry import fixture_registry
 from langchain_core.messages import AIMessage, ToolMessage
+from lead_support import turn_setup
 
 from vante import llm
-from vante.agents import ChatTurnResult, chat_turn, investigation_thread_id, open_checkpointer
+from vante.agents import (
+    ChatTurnResult,
+    TurnCallbacks,
+    chat_turn,
+    investigation_thread_id,
+    open_checkpointer,
+)
 from vante.agents.claims import ClaimProposals
 from vante.config import Config, load_config
 from vante.schema import Entity, EntityType, RelationType, VanteId
@@ -43,14 +50,7 @@ def script(monkeypatch: pytest.MonkeyPatch, *turns: ScriptedTurn | str) -> Scrip
 async def chat(store: Store, project: Path, text: str) -> ChatTurnResult:
     config, caps = await setup(project)
     async with open_checkpointer(project) as checkpointer:
-        return await chat_turn(
-            store=store,
-            investigation="acme",
-            text=text,
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
-        )
+        return await chat_turn(turn_setup(store, checkpointer, config, caps), text)
 
 
 def entity(type_: str, value: str, **extra: Any) -> ScriptedCall:
@@ -420,13 +420,9 @@ async def test_only_genuinely_new_claims_are_announced_once_each(
         config, caps = await setup(project)
         async with open_checkpointer(project) as checkpointer:
             second = await chat_turn(
-                store=store,
-                investigation="acme",
-                text=MESSAGE,
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-                on_claim=lambda claim: announced.append(str(claim.id)),
+                turn_setup(store, checkpointer, config, caps),
+                MESSAGE,
+                TurnCallbacks(on_claim=lambda claim: announced.append(str(claim.id))),
             )
 
     # The rejected c1 comes back unchanged, and repeating the statement returns c2 again.

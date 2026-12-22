@@ -31,12 +31,14 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.outputs import ChatGenerationChunk
+from lead_support import turn_setup
 
 from vante.agents import (
     DEFAULT_MAX_MESSAGES,
     ChatTurnResult,
     LeadAgentError,
     ReportTurnResult,
+    TurnCallbacks,
     chat_turn,
     initial_brief,
     investigation_thread_id,
@@ -124,13 +126,9 @@ async def test_chat_turn_calls_graph_tool_streams_reply_records_usage_and_builds
         assert "- e1 (domain: example.com)" in expected_brief
 
         result = await chat_turn(
-            store=store,
-            investigation="acme",
-            text="What domains do we have?",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
-            on_text=streamed.append,
+            turn_setup(store, checkpointer, config, caps),
+            "What domains do we have?",
+            TurnCallbacks(on_text=streamed.append),
         )
         usage = await store.list_usage("acme")
         inv_after = await store.get_investigation("acme")
@@ -214,28 +212,19 @@ async def test_propose_lead_creates_audited_lead_under_off_and_passive_policy_an
     reg = fixture_registry()
     containers = FakeContainerCli()
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    assert config.auto_approve is AutoApprovePolicy.OFF
     caps = await specialist_capabilities(config, reg, containers)
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
-        # Turn 1: policy off -> stays proposed, audited with actor=lead_agent.
+        # Turn 1: auto-approve off -> stays proposed, audited with actor=lead_agent.
         first = await chat_turn(
-            store=store,
-            investigation="acme",
-            text="Propose infra-mapper for example.com.",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
-            policy=AutoApprovePolicy.OFF,
+            turn_setup(store, checkpointer, config, caps), "Propose infra-mapper for example.com."
         )
-        # Turn 2: policy passive still requires analyst approval.
+        # Turn 2: auto-approve passive still requires analyst approval.
+        passive = config.model_copy(update={"auto_approve": AutoApprovePolicy.PASSIVE})
         second = await chat_turn(
-            store=store,
-            investigation="acme",
-            text="Propose it again with passive auto-approve.",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
-            policy=AutoApprovePolicy.PASSIVE,
+            turn_setup(store, checkpointer, passive, caps),
+            "Propose it again with passive auto-approve.",
         )
         audit = await store.audit_log("acme")
 
@@ -329,12 +318,7 @@ async def test_propose_lead_returns_tool_errors_for_invalid_specialist_or_subjec
 
         async with open_checkpointer(project) as checkpointer:
             result = await chat_turn(
-                store=store,
-                investigation="acme",
-                text="Try invalid proposals.",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
+                turn_setup(store, checkpointer, config, caps), "Try invalid proposals."
             )
 
     assert result.reply == "Handled refusals."
@@ -357,13 +341,7 @@ async def test_report_turn_returns_none_when_no_unreported_leads(
     caps = await specialist_capabilities(config, reg, containers)
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
-        result = await report_turn(
-            store=store,
-            investigation="acme",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
-        )
+        result = await report_turn(turn_setup(store, checkpointer, config, caps))
         inv = await store.get_investigation("acme")
 
     assert result is None
@@ -470,21 +448,9 @@ async def test_report_turn_delivers_finished_leads_once_updates_brief_and_audits
         caps = await specialist_capabilities(config, reg, containers)
 
         async with open_checkpointer(project) as checkpointer:
-            first = await report_turn(
-                store=store,
-                investigation="acme",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-            )
+            first = await report_turn(turn_setup(store, checkpointer, config, caps))
             # Second call immediately afterwards delivers nothing (delivered once).
-            second = await report_turn(
-                store=store,
-                investigation="acme",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-            )
+            second = await report_turn(turn_setup(store, checkpointer, config, caps))
 
         inv_after = await store.get_investigation("acme")
         l1_after = await store.get_lead(l1.id)
@@ -576,14 +542,12 @@ async def test_chat_turn_delivers_pending_reports_before_answering(
 
         async with open_checkpointer(project) as checkpointer:
             result = await chat_turn(
-                store=store,
-                investigation="acme",
-                text="What changed?",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-                on_report=lambda r: events.append(f"report:{r.summary}"),
-                on_text=lambda chunk: events.append(f"text:{chunk}"),
+                turn_setup(store, checkpointer, config, caps),
+                "What changed?",
+                TurnCallbacks(
+                    on_report=lambda r: events.append(f"report:{r.summary}"),
+                    on_text=lambda chunk: events.append(f"text:{chunk}"),
+                ),
             )
 
         l1_after = await store.get_lead(l1.id)
@@ -625,13 +589,7 @@ async def test_message_trimming_keeps_system_prompt_and_recent_messages_while_ch
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         for i in range(1, 5):
             await chat_turn(
-                store=store,
-                investigation="acme",
-                text=f"question-{i}",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-                max_messages=4,
+                turn_setup(store, checkpointer, config, caps, max_messages=4), f"question-{i}"
             )
         stored = await checkpointer.aget_tuple(
             {"configurable": {"thread_id": investigation_thread_id("acme")}}
@@ -702,12 +660,8 @@ async def test_deleting_checkpoints_db_keeps_brief_and_starts_fresh_conversation
 
         async with open_checkpointer(project) as checkpointer:
             await chat_turn(
-                store=store,
-                investigation="acme",
-                text="Remember this secret phrase: alpha-bravo.",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
+                turn_setup(store, checkpointer, config, caps),
+                "Remember this secret phrase: alpha-bravo.",
             )
 
         # Delete checkpoints.db and any WAL/SHM files.
@@ -723,14 +677,7 @@ async def test_deleting_checkpoints_db_keeps_brief_and_starts_fresh_conversation
         install_model(monkeypatch, lambda *_: fresh_fake)
 
         async with open_checkpointer(project) as checkpointer:
-            result = await chat_turn(
-                store=store,
-                investigation="acme",
-                text="Where are we?",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-            )
+            result = await chat_turn(turn_setup(store, checkpointer, config, caps), "Where are we?")
 
     assert result.reply == "Fresh answer using stored brief."
     sent = fresh_fake.calls[0].messages
@@ -755,14 +702,7 @@ async def test_unanswered_tool_call_continues_from_last_complete_turn_without_da
     install_model(monkeypatch, lambda *_: fake1)
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
-        await chat_turn(
-            store=store,
-            investigation="acme",
-            text="Turn 1 question",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
-        )
+        await chat_turn(turn_setup(store, checkpointer, config, caps), "Turn 1 question")
 
         # Turn 2 emits a tool call, then is cancelled mid-tool before any ToolMessage is written.
         tool_started = asyncio.Event()
@@ -784,14 +724,7 @@ async def test_unanswered_tool_call_continues_from_last_complete_turn_without_da
         install_model(monkeypatch, lambda *_: fake2)
 
         task = asyncio.create_task(
-            chat_turn(
-                store=store,
-                investigation="acme",
-                text="Turn 2 interrupted",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-            )
+            chat_turn(turn_setup(store, checkpointer, config, caps), "Turn 2 interrupted")
         )
         await tool_started.wait()
         task.cancel()
@@ -814,12 +747,7 @@ async def test_unanswered_tool_call_continues_from_last_complete_turn_without_da
         install_model(monkeypatch, lambda *_: fake3)
 
         recovered = await chat_turn(
-            store=store,
-            investigation="acme",
-            text="Turn 3 question",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
+            turn_setup(store, checkpointer, config, caps), "Turn 3 question"
         )
 
     assert recovered.reply == "Turn 3 recovered cleanly."
@@ -857,14 +785,7 @@ async def test_cut_short_first_turn_deletes_thread_and_starts_empty(
         install_model(monkeypatch, lambda *_: fake1)
 
         task = asyncio.create_task(
-            chat_turn(
-                store=store,
-                investigation="acme",
-                text="Aborted first turn",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-            )
+            chat_turn(turn_setup(store, checkpointer, config, caps), "Aborted first turn")
         )
         await tool_started.wait()
         task.cancel()
@@ -877,12 +798,7 @@ async def test_cut_short_first_turn_deletes_thread_and_starts_empty(
         install_model(monkeypatch, lambda *_: fake2)
 
         result = await chat_turn(
-            store=store,
-            investigation="acme",
-            text="Fresh first question",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
+            turn_setup(store, checkpointer, config, caps), "Fresh first question"
         )
         # Verify checkpoints.db has only the fresh turn's messages and no trace of the aborted one.
         latest = await checkpointer.aget_tuple(
@@ -942,13 +858,7 @@ async def test_incomplete_report_turn_leaves_brief_audit_and_reported_at_unchang
 
         async with open_checkpointer(project) as checkpointer:
             with pytest.raises(LeadAgentError):
-                await report_turn(
-                    store=store,
-                    investigation="acme",
-                    capabilities=caps,
-                    config=config,
-                    checkpointer=checkpointer,
-                )
+                await report_turn(turn_setup(store, checkpointer, config, caps))
 
             # Brief, audit log, and reported_at are all unchanged!
             inv_mid = await store.get_investigation("acme")
@@ -968,13 +878,7 @@ async def test_incomplete_report_turn_leaves_brief_audit_and_reported_at_unchang
             )
             install_model(monkeypatch, lambda *_: healthy_fake)
 
-            delivered = await report_turn(
-                store=store,
-                investigation="acme",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-            )
+            delivered = await report_turn(turn_setup(store, checkpointer, config, caps))
 
             inv_after = await store.get_investigation("acme")
             l1_after = await store.get_lead(l1.id)
@@ -1036,13 +940,9 @@ async def test_chat_turn_streams_multiple_chunks_incrementally(
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         result = await chat_turn(
-            store=store,
-            investigation="acme",
-            text="Hi",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
-            on_text=chunks.append,
+            turn_setup(store, checkpointer, config, caps),
+            "Hi",
+            TurnCallbacks(on_text=chunks.append),
         )
         usage = await store.list_usage("acme")
 
@@ -1152,12 +1052,7 @@ async def test_propose_lead_rejects_disabled_specialist_and_computes_hop_depth(
 
         async with open_checkpointer(project) as checkpointer:
             result = await chat_turn(
-                store=store,
-                investigation="acme",
-                text="Follow up on sub.example.com",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
+                turn_setup(store, checkpointer, config, caps), "Follow up on sub.example.com"
             )
 
     # First call was refused with a ToolMessage; second succeeded with depth = parent(0) + 1 = 1.
@@ -1207,13 +1102,9 @@ async def test_lead_agent_redacts_secrets_in_chat_and_brief(
 
         async with open_checkpointer(project) as checkpointer:
             result = await chat_turn(
-                store=store,
-                investigation="acme",
-                text="Status?",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-                on_text=streamed.append,
+                turn_setup(store, checkpointer, config, caps),
+                "Status?",
+                TurnCallbacks(on_text=streamed.append),
             )
         inv = await store.get_investigation("acme")
 
@@ -1247,13 +1138,9 @@ async def test_streaming_redacts_secret_split_across_four_char_chunks(
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         result = await chat_turn(
-            store=store,
-            investigation="acme",
-            text="Check status",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
-            on_text=emitted.append,
+            turn_setup(store, checkpointer, config, caps),
+            "Check status",
+            TurnCallbacks(on_text=emitted.append),
         )
 
     assert all(api_key not in chunk for chunk in emitted)
@@ -1284,23 +1171,9 @@ async def test_trim_messages_keeps_current_turn_from_human_when_tool_heavy_turn_
     caps = await specialist_capabilities(config, reg, containers)
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
-        await chat_turn(
-            store=store,
-            investigation="acme",
-            text="Turn 1",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
-            max_messages=4,
-        )
+        await chat_turn(turn_setup(store, checkpointer, config, caps, max_messages=4), "Turn 1")
         result = await chat_turn(
-            store=store,
-            investigation="acme",
-            text="Turn 2 heavy",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
-            max_messages=4,
+            turn_setup(store, checkpointer, config, caps, max_messages=4), "Turn 2 heavy"
         )
 
     assert result.reply == "Turn 2 final answer."
@@ -1351,22 +1224,10 @@ async def test_trim_messages_with_small_limit_and_parallel_tool_calls_never_spli
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         await chat_turn(
-            store=store,
-            investigation="acme",
-            text="Earlier question",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
-            max_messages=2,
+            turn_setup(store, checkpointer, config, caps, max_messages=2), "Earlier question"
         )
         result = await chat_turn(
-            store=store,
-            investigation="acme",
-            text="Run parallel checks",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
-            max_messages=2,
+            turn_setup(store, checkpointer, config, caps, max_messages=2), "Run parallel checks"
         )
 
     assert result.reply == "All three parallel calls answered."
@@ -1425,12 +1286,8 @@ async def test_chat_turn_redacts_analyst_input_and_propose_lead_tool_errors_befo
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         result = await chat_turn(
-            store=store,
-            investigation="acme",
-            text=f"Please do not send {api_key} to the model.",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
+            turn_setup(store, checkpointer, config, caps),
+            f"Please do not send {api_key} to the model.",
         )
 
     assert result.reply == "Handled errors cleanly."
@@ -1467,14 +1324,7 @@ async def test_graph_recursion_error_is_wrapped_in_lead_agent_error(
         # 1) chat_turn wraps GraphRecursionError in LeadAgentError.
         install_model(monkeypatch, lambda *_: ScriptedChatModel(script=list(looping_calls)))
         with pytest.raises(LeadAgentError, match="recursion limit"):
-            await chat_turn(
-                store=store,
-                investigation="acme",
-                text="Loop forever",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-            )
+            await chat_turn(turn_setup(store, checkpointer, config, caps), "Loop forever")
 
         # 2) report_turn wraps GraphRecursionError in LeadAgentError and leaves vante.db untouched.
         async with store.write() as tx:
@@ -1494,13 +1344,7 @@ async def test_graph_recursion_error_is_wrapped_in_lead_agent_error(
 
         install_model(monkeypatch, lambda *_: ScriptedChatModel(script=list(looping_calls)))
         with pytest.raises(LeadAgentError, match="recursion limit"):
-            await report_turn(
-                store=store,
-                investigation="acme",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-            )
+            await report_turn(turn_setup(store, checkpointer, config, caps))
 
         inv = await store.get_investigation("acme")
         l1_after = await store.get_lead(l1.id)
@@ -1533,13 +1377,9 @@ async def test_streaming_inserts_newline_between_model_calls_in_one_turn(
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         result = await chat_turn(
-            store=store,
-            investigation="acme",
-            text="Check domains",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
-            on_text=streamed.append,
+            turn_setup(store, checkpointer, config, caps),
+            "Check domains",
+            TurnCallbacks(on_text=streamed.append),
         )
 
     assert "".join(streamed) == "Checking entities...\nFound e1."
@@ -1582,13 +1422,7 @@ async def test_brief_prompt_notes_entity_cutoff_when_exceeding_limit(
         install_model(monkeypatch, lambda *_: fake)
 
         async with open_checkpointer(project) as checkpointer:
-            await report_turn(
-                store=store,
-                investigation="acme",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-            )
+            await report_turn(turn_setup(store, checkpointer, config, caps))
 
     # 1 seed entity + 4 extra IP entities = 5 total; limit=2 leaves 3 omitted.
     brief_prompt = str(fake.calls[1].messages[1].content)
@@ -1632,11 +1466,7 @@ async def test_report_of_failed_attempt_does_not_consume_successful_retry(
 
         async def deliver() -> ReportTurnResult | None:
             return await report_turn(
-                store=store,
-                investigation="acme",
-                capabilities=(),
-                config=load_config(project_dir=project),
-                checkpointer=checkpointer,
+                turn_setup(store, checkpointer, load_config(project_dir=project), ())
             )
 
         assert await deliver() is not None
@@ -1671,12 +1501,7 @@ async def test_chat_turn_runs_no_call_from_an_invalid_reply_and_corrects_once(
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         result = await chat_turn(
-            store=store,
-            investigation="acme",
-            text="Propose something.",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
+            turn_setup(store, checkpointer, config, caps), "Propose something."
         )
         leads = await store.list_leads("acme")
 
@@ -1700,26 +1525,12 @@ async def test_chat_turn_fails_after_a_failed_correction_and_the_next_turn_start
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         with pytest.raises(LeadAgentError, match=r"^invalid tool call .*launch_scan"):
-            await chat_turn(
-                store=store,
-                investigation="acme",
-                text="Scan it.",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-            )
+            await chat_turn(turn_setup(store, checkpointer, config, caps), "Scan it.")
         assert len(failing.calls) == 2
 
         recovering = ScriptedChatModel(script=["Fresh start."])
         install_model(monkeypatch, lambda *_: recovering)
-        result = await chat_turn(
-            store=store,
-            investigation="acme",
-            text="Hello again.",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
-        )
+        result = await chat_turn(turn_setup(store, checkpointer, config, caps), "Hello again.")
 
     assert result.reply == "Fresh start."
     sent = recovering.calls[0].messages
@@ -1753,13 +1564,7 @@ async def test_report_turn_with_a_failed_correction_writes_no_brief_and_leaves_r
 
         async with open_checkpointer(project) as checkpointer:
             with pytest.raises(LeadAgentError, match=r"^invalid tool call"):
-                await report_turn(
-                    store=store,
-                    investigation="acme",
-                    capabilities=caps,
-                    config=config,
-                    checkpointer=checkpointer,
-                )
+                await report_turn(turn_setup(store, checkpointer, config, caps))
         inv = await store.get_investigation("acme")
         lead = await store.get_lead(l1.id)
 
@@ -1807,14 +1612,7 @@ async def test_chat_turn_turns_a_context_limit_error_into_advice(
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         with pytest.raises(LeadAgentError) as raised:
-            await chat_turn(
-                store=store,
-                investigation="acme",
-                text="Summarize everything.",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-            )
+            await chat_turn(turn_setup(store, checkpointer, config, caps), "Summarize everything.")
 
     message = str(raised.value)
     assert FAKE_LEAD in message
@@ -1832,14 +1630,7 @@ async def test_chat_turn_leaves_other_provider_errors_alone(
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         with pytest.raises(_ProviderError):
-            await chat_turn(
-                store=store,
-                investigation="acme",
-                text="Hi",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-            )
+            await chat_turn(turn_setup(store, checkpointer, config, caps), "Hi")
 
 
 # Through a real provider: an OpenAI-compatible endpoint that streams
@@ -1859,14 +1650,9 @@ async def _chat_against(
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         try:
             result: ChatTurnResult | BaseException = await chat_turn(
-                store=store,
-                investigation="acme",
-                text="What do we have?",
-                capabilities=caps,
-                config=config,
-                checkpointer=checkpointer,
-                on_text=shown.append,
-                llm_network=endpoint.network,
+                turn_setup(store, checkpointer, config, caps, llm_network=endpoint.network),
+                "What do we have?",
+                TurnCallbacks(on_text=shown.append),
             )
         except Exception as error:
             result = error
@@ -1939,14 +1725,9 @@ async def _think_against(
         async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
             for text in texts:
                 await chat_turn(
-                    store=store,
-                    investigation="acme",
-                    text=text,
-                    capabilities=caps,
-                    config=config,
-                    checkpointer=checkpointer,
-                    on_text=shown.append,
-                    llm_network=endpoint.network,
+                    turn_setup(store, checkpointer, config, caps, llm_network=endpoint.network),
+                    text,
+                    TurnCallbacks(on_text=shown.append),
                 )
     return events, shown
 
@@ -2053,21 +1834,18 @@ async def test_propose_lead_under_on_holds_an_active_lead_even_when_permitted(
     )
     install_model(monkeypatch, lambda *_: fake)
     inv_dir = project / "investigations" / "acme"
-    (inv_dir / "vante.toml").write_text(f"allow_active = {str(allow_active).lower()}\n")
+    (inv_dir / "vante.toml").write_text(
+        f'auto_approve = "on"\nallow_active = {str(allow_active).lower()}\n'
+    )
     config = load_config(project_dir=project, investigation_dir=inv_dir)
+    assert config.auto_approve is AutoApprovePolicy.ON
     caps = await specialist_capabilities(
         config, active_subfinder_registry(tmp_path), FakeContainerCli()
     )
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         result = await chat_turn(
-            store=store,
-            investigation="acme",
-            text="Propose infra-mapper for example.com.",
-            capabilities=caps,
-            config=config,
-            checkpointer=checkpointer,
-            policy=AutoApprovePolicy.ON,
+            turn_setup(store, checkpointer, config, caps), "Propose infra-mapper for example.com."
         )
 
     (lead,) = result.proposed_leads
