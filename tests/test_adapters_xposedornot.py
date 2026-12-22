@@ -190,7 +190,8 @@ async def test_paste_summaries_stay_in_the_artifact(tmp_path: Path) -> None:
 
     _header, artifact = records
     assert isinstance(artifact, ArtifactRecord)
-    assert "pastebin.com" in (tmp_path / artifact.path).read_text()
+    [captured] = json.loads((tmp_path / artifact.path).read_text())
+    assert captured["response"]["PastesSummary"] == body["PastesSummary"]
 
 
 async def test_an_hourly_limit_is_reported_at_once_and_stops_the_run_asking(
