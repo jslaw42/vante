@@ -63,7 +63,8 @@ def listing(*breaches: object) -> Handler:
     """An answer listing just these breaches."""
     body = json.loads(fixture("breaches"))
     body["ExposedBreaches"] = {"breaches_details": list(breaches)}
-    return lambda _request: httpx.Response(200, json=body)
+    content = json.dumps(body).encode()  # ASCII with escapes, so it can carry any text.
+    return lambda _request: httpx.Response(200, content=content)
 
 
 def breach(name: object, **fields: object) -> dict[str, Any]:
@@ -218,9 +219,9 @@ async def test_a_block_for_going_over_the_limits_counts_as_a_rate_limit(tmp_path
         sent.append(request)
         return httpx.Response(403, json={"detail": {"error": "Access blocked"}})
 
-    records = await replay(tmp_path, blocked)
+    records = await replay(tmp_path, blocked, LISTED, "b@widgets.example")
 
-    assert outcomes(records) == [("e1", "rate_limited")]
+    assert outcomes(records) == [("e1", "rate_limited"), ("e2", "rate_limited")]
     assert len(sent) == 1
 
 
@@ -281,6 +282,34 @@ async def test_an_unreadable_breach_fails_the_subject_but_keeps_the_rest(
     async with await Store.open(project) as store:
         [canva] = [await store.get_entity(i) for i in result.summary.new_entities]
     assert (canva.value, canva.attributes) == ("Canva", {"date": "2019"})
+
+
+async def test_text_that_isnt_valid_unicode_doesnt_fail_the_run(tmp_path: Path) -> None:
+    half_an_emoji = "\ud83d"
+    project = await init_project(tmp_path / "case")
+    await new_investigation(project, "case", [f"email:{LISTED}"])
+    email = VanteId.parse("e1")
+    listed = listing(
+        breach("Canva", details=half_an_emoji), breach("Adobe", domain=f"{half_an_emoji}.com")
+    )
+
+    result = await run_adapter(
+        project, "xposedornot", email, "case", transport=httpx.MockTransport(listed)
+    )
+
+    # The description is never recorded, but the domain would be an attribute.
+    assert [(o.subject, o.status) for o in result.summary.outcomes] == [(email, "failed")]
+    async with await Store.open(project) as store:
+        assert [(await store.get_entity(i)).value for i in result.summary.new_entities] == ["Canva"]
+
+
+async def test_the_artifact_keeps_text_that_isnt_valid_unicode_escaped(tmp_path: Path) -> None:
+    records = await replay(tmp_path, listing(breach("Canva", details="\ud83d")))
+
+    [artifact] = [r for r in records if isinstance(r, ArtifactRecord)]
+    [captured] = json.loads((tmp_path / artifact.path).read_text())
+    [canva] = captured["response"]["ExposedBreaches"]["breaches_details"]
+    assert canva["details"] == "\ud83d"
 
 
 async def test_two_emails_in_one_breach_share_it(tmp_path: Path) -> None:

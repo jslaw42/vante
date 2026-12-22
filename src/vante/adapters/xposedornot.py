@@ -10,8 +10,9 @@ import json
 from collections.abc import AsyncIterator
 from datetime import timedelta
 from pathlib import Path
+from typing import Annotated
 
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import AfterValidator, BaseModel, Field, JsonValue
 
 from vante import __version__
 from vante.adapters.base import AdapterManifest, AdapterScope, RunContext
@@ -40,17 +41,25 @@ PACE = RequestPace(2, period=1)
 _ARTIFACT = "xposedornot.json"
 
 
+def _encodable(text: str) -> str:
+    text.encode()  # A lone surrogate raises a `ValueError`; the store couldn't save it.
+    return text
+
+
+type _Text = Annotated[str, AfterValidator(_encodable)]
+
+
 class _Breach(BaseModel):
     """One breach, as much of it as the adapter reads."""
 
-    name: str = Field(alias="breach")
-    date: str | None = Field(default=None, alias="xposed_date")
-    domain: str | None = None
+    name: _Text = Field(alias="breach")
+    date: _Text | None = Field(default=None, alias="xposed_date")
+    domain: _Text | None = None
     records: int | None = Field(default=None, alias="xposed_records")
-    data: str | None = Field(default=None, alias="xposed_data")
+    data: _Text | None = Field(default=None, alias="xposed_data")
 
     def attributes(self) -> dict[str, JsonValue]:
-        """What the source says about the breach, without the fields it leaves empty."""
+        """What the source says about the breach, without the fields it leaves empty or 0."""
         kinds: list[JsonValue] = [
             kind.strip() for kind in (self.data or "").split(";") if kind.strip()
         ]
@@ -64,7 +73,8 @@ class _Breach(BaseModel):
 
 
 class _ExposedBreaches(BaseModel):
-    breaches: list[JsonValue] = Field(alias="breaches_details")
+    # Not `JsonValue`, which refuses the whole list for one text that isn't valid Unicode.
+    breaches: list[object] = Field(alias="breaches_details")
 
 
 class _Answer(BaseModel):
@@ -77,7 +87,7 @@ class XposedOrNotAdapter:
 
     Each becomes a Breach, under XposedOrNot's name for it, that the email is `exposed_in`. Its
     date (a year), domain, number of records and kinds of data are attributes. The source sends
-    no leaked records. Every answer goes into one JSON artifact, the only place its summary of
+    no leaked records. Every JSON answer goes into one artifact, the only place its summary of
     pastes is kept.
 
     An address in no breach gives nothing, which is a result. XposedOrNot answers the same for
@@ -124,6 +134,7 @@ class _Lookup:
         self._source = source
         self._breaches: dict[str, EntityRecord] = {}
         self._relations: list[RelationRecord] = []
+        self._blocked = False
         self.captured: list[dict[str, JsonValue]] = []
 
     async def run(self, email: VanteId, address: str) -> SubjectStatus | None:
@@ -139,17 +150,20 @@ class _Lookup:
     def records(self) -> list[ContractRecord]:
         return [*self._breaches.values(), *self._relations]
 
-    async def _read(self, address: str) -> list[JsonValue]:
+    async def _read(self, address: str) -> list[object]:
         """The address's breaches; the answer goes into the artifact.
 
         Raises `SourceError` when XposedOrNot won't answer, and `ValueError` for an answer that
         doesn't say whether there are breaches.
         """
+        if self._blocked:
+            raise RateLimitedError("not sent, XposedOrNot blocks this client")
         reply = await self._source.send(
             "GET", BREACH_ANALYTICS, params={"email": address}, timeout=30
         )
         if reply.status_code == 403:
-            # It blocks a client for a day that keeps going over the limits.
+            # For a day, XposedOrNot blocks any client that keeps going over its limits.
+            self._blocked = True
             raise RateLimitedError(f"GET {BREACH_ANALYTICS} answered 403")
         if not reply.is_success:
             raise SourceError(f"GET {BREACH_ANALYTICS} answered {reply.status_code}")
@@ -158,7 +172,7 @@ class _Lookup:
         exposed = _Answer.model_validate(body).exposed
         return [] if exposed is None else exposed.breaches
 
-    def _record(self, email: VanteId, found: list[JsonValue]) -> SubjectStatus | None:
+    def _record(self, email: VanteId, found: list[object]) -> SubjectStatus | None:
         """Record each breach once, though XposedOrNot can list one twice: `failed` if vante
         can't read one."""
         status: SubjectStatus | None = None
@@ -191,7 +205,9 @@ class _Lookup:
 
 
 def _write_artifact(artifact_dir: Path, captured: list[dict[str, JsonValue]]) -> ArtifactRecord:
-    content = (json.dumps(captured, indent=2, ensure_ascii=False) + "\n").encode()
+    text = json.dumps(captured, indent=2, ensure_ascii=False) + "\n"
+    # A lone surrogate, which JSON can carry but UTF-8 can't, goes back to its JSON escape.
+    content = text.encode(errors="backslashreplace")
     (artifact_dir / _ARTIFACT).write_bytes(content)
     return ArtifactRecord(
         path=_ARTIFACT, sha256=hashlib.sha256(content).hexdigest(), media_type="application/json"
