@@ -1408,7 +1408,7 @@ async def test_the_model_is_told_the_sources_total_when_a_list_is_incomplete(
         )
 
     assert outcome.succeeded, outcome.error
-    first, again = [json.loads(str(r.content)) for r in tool_results(fake)[:2]]
+    first, again = [graph_result(r) for r in tool_results(fake)[:2]]
     assert first["incomplete_subjects"] == ["e1"]
     assert first["source_totals"] == {"e1": 137}
     assert "failed_subjects" not in first
