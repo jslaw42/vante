@@ -2,136 +2,68 @@
 
 import asyncio
 import io
-import os
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, override
 
-import httpx
 import pytest
-from fake_containers import DAEMON_DOWN, FakeContainerCli, jsonl
-from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
-from fake_registry import active_subfinder_registry
-from fake_terminal import PanelOutput, Script
+from fake_containers import DAEMON_DOWN, FakeContainerCli
+from fake_dns import dns_transport
+from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn, install_model
+from fake_registry import (
+    DIGEST,
+    E1,
+    FOUND_WWW,
+    HEADER,
+    REGISTRY_FIXTURES,
+    SUBFINDER_IMAGE,
+    WWW,
+    WWW_UNDER_E1,
+    active_subfinder_registry,
+    fixture_registry,
+)
+from fake_terminal import PanelOutput, PullAnswer, Script, capture_console
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 from rich.console import Console
-from test_adapters_dns import RESOLVER, replay_fixtures
+from session_support import saved_transcript, scripted_session, setup_project
 
 from vante import __version__, llm
-from vante.adapters.registry import Registry, load_registry
+from vante.adapters.registry import load_registry
 from vante.agents import LeadDispatcher
-from vante.blackboard import Blackboard
-from vante.config import Config, ModelRole, load_config
+from vante.config import ModelRole
 from vante.container_runner import Completed
 from vante.panel import SessionApp
 from vante.progress import JobProgress, job_detail, track_step
 from vante.project import (
     INVESTIGATIONS_DIR,
     ProjectLockedError,
-    init_project,
     new_investigation,
     project_lock,
 )
 from vante.schema import (
-    AdapterInfo,
-    EntityRecord,
     EntityType,
-    HeaderRecord,
-    IdEndpoint,
-    RefEndpoint,
-    RelationRecord,
     RelationType,
     Scope,
     VanteId,
 )
-from vante.session import SAVED_TRANSCRIPT_NAME, run_session
-from vante.specialists import Specialist, specialist_capabilities
+from vante.session import run_session
+from vante.specialists import Specialist
 from vante.store import Actor, AdapterRun, LeadState, Store
 
-E1 = VanteId.parse("e1")
+pytestmark = pytest.mark.usefixtures("session_environment")
+
 HUGE = 10**30
 """An ID number too large for SQLite's integers."""
-REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
-DIGEST = "sha256:" + "ab" * 32
-SUBFINDER_IMAGE = f"ghcr.io/jslaw42/vante-adapter-subfinder@{DIGEST}"
 
-HEADER = HeaderRecord(
-    contract_version="1.1", adapter=AdapterInfo(name="subfinder", version="2.6.7")
-)
-WWW = EntityRecord(ref="www", type=EntityType.DOMAIN, value="www.example.com")
-WWW_UNDER_E1 = RelationRecord(
-    type=RelationType.SUBDOMAIN_OF, source=RefEndpoint(ref="www"), target=IdEndpoint(id=E1)
-)
-FOUND_WWW = jsonl(HEADER, WWW, WWW_UNDER_E1)
+# Old homes of these helpers: importable here until #280.
+__all__ = ["DIGEST", "HEADER", "WWW", "WWW_UNDER_E1"]
 
 
 @pytest.fixture(autouse=True)
-def environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
-) -> None:
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
-    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
-
-
-def fixture_registry() -> Registry:
-    return load_registry(
-        adapters_dir=REGISTRY_FIXTURES / "adapters",
-        lock=REGISTRY_FIXTURES / "images.lock",
-    )
-
-
-def dns_transport() -> httpx.MockTransport:
-    return httpx.MockTransport(replay_fixtures)
-
-
-def install_model(
-    monkeypatch: pytest.MonkeyPatch,
-    factory: Callable[[ModelRole, Config, str], Any],
-) -> None:
-    monkeypatch.setattr(llm, "test_chat_model", factory)
-    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
-
-
-def saved_transcript(project: Path, investigation: str = "acme") -> Path:
-    return project / INVESTIGATIONS_DIR / investigation / SAVED_TRANSCRIPT_NAME
-
-
-def capture_console() -> tuple[Console, io.StringIO]:
-    buf = io.StringIO()
-    return Console(file=buf, width=120, no_color=True), buf
-
-
-async def setup_project(
-    tmp_path: Path,
-    *,
-    name: str = "acme",
-    seeds: list[str] | None = None,
-    purpose: str = "Map perimeter",
-    containers: FakeContainerCli | None = None,
-) -> Path:
-    directory = await init_project(tmp_path / "case")
-    reg = fixture_registry()
-    cli = FakeContainerCli(stdout=FOUND_WWW) if containers is None else containers
-
-    async def board() -> Blackboard:
-        cfg = load_config(project_dir=directory)
-        caps = await specialist_capabilities(cfg, reg, cli)
-        return Blackboard.from_config(cfg, caps)
-
-    await new_investigation(
-        directory,
-        name,
-        seeds if seeds is not None else ["domain:example.com"],
-        purpose=purpose,
-        blackboard=board,
-    )
-    return directory
+def environment(session_environment: None) -> None:
+    """Old name of `session_environment` for the modules that import it; goes with #280."""
 
 
 async def test_session_opens_with_compact_header_and_keeps_detail_in_status(
@@ -1520,37 +1452,6 @@ async def test_report_holds_proposal_when_policy_changes_and_updates_brief(
         assert (await store.get_investigation("acme")).brief == "Check the perimeter again."
 
 
-async def scripted_session(
-    project: Path,
-    lines: str,
-    *steps: tuple[str, str],
-    output: PanelOutput | None = None,
-    capture: tuple[Console, io.StringIO] | None = None,
-) -> str:
-    console, buf = capture or capture_console()
-    pipe = Script()
-    task = asyncio.create_task(
-        run_session(
-            project,
-            "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            driver=pipe.drive(output or PanelOutput(), console),
-        )
-    )
-    try:
-        async with asyncio.timeout(5):
-            pipe.send_text(lines)
-            for marker, reply in steps:
-                while marker not in buf.getvalue():
-                    await asyncio.sleep(0.01)
-                pipe.send_text(reply)
-    finally:
-        pipe.send_text("/quit\ny\n")
-        await asyncio.wait_for(task, 5)
-    return buf.getvalue()
-
-
 async def test_reopen_delivers_pending_reports_before_commands_and_resumes_thread(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1811,25 +1712,6 @@ async def test_quit_during_report_commit_still_shows_committed_summary(
     async with await Store.open(project) as store:
         assert (await store.get_lead(VanteId.parse("l1"))).reported_at is not None
     assert buf.getvalue().splitlines().count("• Mapping complete.") == 1
-
-
-class PullAnswer(PanelOutput):
-    """Send one answer on the event loop after the question has been rendered."""
-
-    def __init__(self, send: Callable[[str], None], answer: str):
-        self.send = send
-        self.answer = answer
-        self.text = ""
-        self.answered = False
-
-    @override
-    def write(self, data: str) -> None:
-        if self.answered:
-            return
-        self.text += data
-        if "[Y/n]" in self.text:
-            self.answered = True
-            self.after_paint = lambda: self.send(self.answer + "\n")
 
 
 @pytest.mark.parametrize("answer", ["yes", "no", ""])

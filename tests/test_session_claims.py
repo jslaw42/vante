@@ -1,24 +1,29 @@
 """Reviewing project claims in the session: `/claims` lists and inspects them, offline."""
 
-import io
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from rich.console import Console
-from test_session import environment, saved_transcript, scripted_session, setup_project
-from test_session_usage import row, table_rows
+from session_support import (
+    ACME_CORP,
+    JANE,
+    review,
+    row,
+    saved_transcript,
+    sections,
+    setup_project,
+    table_rows,
+)
 
 from vante.project import new_investigation
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.store import AnalystInput, Relation, Store
 from vante.store.store import DATABASE_NAME
 
-__all__ = ["environment"]
+pytestmark = pytest.mark.usefixtures("session_environment")
 
-JANE = Entity(type=EntityType.PERSON, value="Jane Doe")
-ACME_CORP = Entity(type=EntityType.ORGANIZATION, value="Acme Corp")
+
 HISTORICAL = Entity(type=EntityType.PERSON, value="John Roe")
 
 
@@ -69,25 +74,6 @@ async def mixed_claims(project: Path) -> Claims:
         )
     conn.close()
     return Claims(jane.id, acme_corp.id, employed_by.id, historical.id, said)
-
-
-async def review(project: Path, lines: str) -> str:
-    """Run `lines` in a session wide enough that table cells don't wrap."""
-    buf = io.StringIO()
-    return await scripted_session(
-        project, lines, capture=(Console(file=buf, width=240, no_color=True), buf)
-    )
-
-
-def sections(out: str, *markers: str) -> list[str]:
-    """`out` cut at each marker in turn: the text before the first, then one part per marker."""
-    parts: list[str] = []
-    rest = out
-    for marker in markers:
-        before, found, rest = rest.partition(marker)
-        assert found, f"no {marker!r} in:\n{out}"
-        parts.append(before)
-    return [*parts, rest]
 
 
 def listed(out: str) -> list[str]:

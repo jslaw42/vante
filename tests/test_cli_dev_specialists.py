@@ -1,48 +1,28 @@
 """The hidden `vante dev specialists` command: capabilities table for debugging and tests."""
 
-import os
 from pathlib import Path
 
 import pytest
+from cli_support import runner
 from fake_containers import FakeContainerCli
-from typer.testing import CliRunner
+from fake_registry import REGISTRY_FIXTURES
+from fake_registry import SUBFINDER_IMAGE as SUBFINDER
 
 from vante import cli
 from vante.adapters.registry import load_registry
 from vante.cli import app
 
-runner = CliRunner()
-
-REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
-SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
+pytestmark = pytest.mark.usefixtures("clean_environment", "registry_specialists", "cli_registry")
 
 
 @pytest.fixture(autouse=True)
 def environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No real global config, wide terminal, fixture registry and fake container CLI."""
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    """A wide terminal, outside a project."""
     monkeypatch.setenv("COLUMNS", "220")
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(
-        cli,
-        "adapter_registry",
-        lambda: load_registry(
-            adapters_dir=REGISTRY_FIXTURES / "adapters",
-            lock=REGISTRY_FIXTURES / "images.lock",
-        ),
-    )
-
-
-@pytest.fixture
-def containers(monkeypatch: pytest.MonkeyPatch) -> FakeContainerCli:
-    fake = FakeContainerCli()
-    monkeypatch.setattr(cli, "container_cli", lambda: fake)
-    return fake
 
 
 def cells(output: str, name: str) -> list[str]:

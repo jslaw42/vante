@@ -1,25 +1,12 @@
 import asyncio
-import re
 from pathlib import Path
 
 import pytest
-from typer.testing import CliRunner
+from cli_support import COMMENTED_SETTING, runner
 
 from vante.cli import app
 from vante.config import Config, load_config
 from vante.store import Store, StoreError
-
-runner = CliRunner()
-
-_COMMENTED_SETTING = re.compile(r"^# (\[[a-z_.]+\]|[a-z_]+ = .+)$", re.MULTILINE)
-
-
-@pytest.fixture
-def cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    directory = tmp_path / "case"
-    directory.mkdir()
-    monkeypatch.chdir(directory)
-    return directory
 
 
 def test_init_creates_a_project_in_the_current_directory(cwd: Path, tmp_path: Path) -> None:
@@ -79,7 +66,7 @@ def test_the_commented_out_settings_in_the_project_config_are_valid(
     runner.invoke(app, ["init"])
     config_file = cwd / "vante.toml"
     text = config_file.read_text(encoding="utf-8")
-    config_file.write_text(_COMMENTED_SETTING.sub(r"\1", text), encoding="utf-8")
+    config_file.write_text(COMMENTED_SETTING.sub(r"\1", text), encoding="utf-8")
 
     config = load_config(project_dir=cwd, env={"XDG_CONFIG_HOME": str(tmp_path / "xdg")})
 

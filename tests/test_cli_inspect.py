@@ -7,10 +7,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from fake_containers import FakeContainerCli
-from typer.testing import CliRunner
+from cli_support import runner
 
-from vante import cli
 from vante.cli import app
 from vante.inspect import _neighborhood_tree
 from vante.schema import Entity, EntityType, IdKind, RelationType, VanteId
@@ -26,22 +24,8 @@ from vante.store import (
     Subgraph,
 )
 
-runner = CliRunner()
-
-
-@pytest.fixture(autouse=True)
-def fake_containers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`inv new` asks the container CLI which specialists can propose: a fake answers."""
-    monkeypatch.setattr(cli, "container_cli", FakeContainerCli)
-
-
-@pytest.fixture
-def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    directory = tmp_path / "case"
-    directory.mkdir()
-    monkeypatch.chdir(directory)
-    assert runner.invoke(app, ["init"]).exit_code == 0
-    return directory
+pytestmark = pytest.mark.usefixtures("containers")
+"""`inv new` asks the container CLI which specialists can propose: a fake answers."""
 
 
 def test_ls_on_empty_project_prints_empty_message_and_empty_json(project: Path) -> None:

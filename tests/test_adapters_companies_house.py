@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fake_companies_house import PEOPLE, officer_register
 from fake_containers import FakeContainerCli
 
 from vante.adapters.base import AdapterRunError, InputEntity, RunContext
@@ -21,7 +22,6 @@ from vante.store import AdapterRun, LeadState, Store
 
 KEY = "test-api-key"
 REPLIES = json.loads((Path(__file__).parent / "fixtures/companies_house/replies.json").read_text())
-PEOPLE = json.loads((Path(__file__).parent / "fixtures/companies_house/people.json").read_text())
 
 
 async def replay(
@@ -326,18 +326,6 @@ async def test_an_officer_page_that_vanishes_midway_fails_the_subject(tmp_path: 
 
     assert [r.value for r in records if r.kind == "entity"] == ["EXAMPLE LIMITED", "SMITH, Lee"]
     assert [r.status for r in records if r.kind == "outcome"] == ["failed"]
-
-
-def officer_register(request: httpx.Request) -> httpx.Response:
-    """Companies House's officer search and appointments, as recorded for three officers."""
-    path, start = request.url.path, request.url.params.get("start_index", "0")
-    if path == "/search/officers":
-        limit = int(request.url.params["items_per_page"])
-        return httpx.Response(
-            200, json=PEOPLE["search"] | {"items": PEOPLE["search"]["items"][:limit]}
-        )
-    pages = {str(page["start_index"]): page for page in PEOPLE[path.split("/")[2]]}
-    return httpx.Response(200, json=pages[start])
 
 
 def people_config(**settings: int) -> Config:

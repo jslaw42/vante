@@ -2,11 +2,11 @@
 
 import json
 import os
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import httpx
 import pytest
+from graphml_support import GRAPHML_NS, data_map, graph_of, parse_xml, tag
 from test_adapters_dns import RESOLVER, replay_fixtures
 
 import vante
@@ -16,29 +16,8 @@ from vante.runner import run_adapter
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.store import AnalystInput, Relation, Store
 
-GRAPHML_NS = "http://graphml.graphdrawing.org/xmlns"
 XSI_NS = "http://www.w3.org/2001/XMLSchema-instance"
 GRAPHML_SCHEMA_LOCATION = f"{GRAPHML_NS} http://graphml.graphdrawing.org/xmlns/1.0/graphml.xsd"
-
-
-def tag(name: str) -> str:
-    return f"{{{GRAPHML_NS}}}{name}"
-
-
-def parse_xml(text: str) -> ET.Element:
-    """Parse GraphML produced by vante in tests."""
-    return ET.fromstring(text)  # noqa: S314
-
-
-def data_map(element: ET.Element) -> dict[str, str]:
-    """Direct `<data key=...>` children of a graph, node, or edge element."""
-    return {child.attrib["key"]: child.text or "" for child in element.findall(tag("data"))}
-
-
-def graph_of(text: str) -> ET.Element:
-    graph = parse_xml(text).find(tag("graph"))
-    assert graph is not None
-    return graph
 
 
 @pytest.fixture(autouse=True)

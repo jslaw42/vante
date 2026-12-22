@@ -1,62 +1,25 @@
 """The hidden `vante dev chat <investigation> "<text>"` CLI command: one lead-agent chat turn."""
 
 import asyncio
-import os
 from pathlib import Path
 
 import pytest
-from fake_containers import FakeContainerCli
+from cli_support import new_investigation, runner
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn, graph_result
 from langchain_core.messages import ToolMessage
-from test_container_runner import REGISTRY_FIXTURES
-from typer.testing import CliRunner
 
-from vante import cli, llm
-from vante.adapters.registry import load_registry
+from vante import llm
 from vante.agents import lead as lead_module
 from vante.cli import app
 from vante.schema import VanteId
 from vante.store import Actor, LeadState, Store
 
-runner = CliRunner()
-
-
-@pytest.fixture(autouse=True)
-def environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
-) -> None:
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setattr(cli, "container_cli", FakeContainerCli)
-    monkeypatch.setattr(
-        cli,
-        "adapter_registry",
-        lambda: load_registry(
-            adapters_dir=REGISTRY_FIXTURES / "adapters",
-            lock=REGISTRY_FIXTURES / "images.lock",
-        ),
-    )
-
-
-@pytest.fixture
-def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    directory = tmp_path / "case"
-    directory.mkdir()
-    monkeypatch.chdir(directory)
-    assert runner.invoke(app, ["init"]).exit_code == 0
-    return directory
-
-
-def new_investigation(name: str, *seeds: str, purpose: str = "") -> None:
-    args = ["inv", "new", name]
-    for seed in seeds:
-        args += ["--seed", seed]
-    if purpose:
-        args += ["--purpose", purpose]
-    result = runner.invoke(app, args)
-    assert result.exit_code == 0, result.output
+pytestmark = pytest.mark.usefixtures(
+    "clean_environment",
+    "registry_specialists",
+    "cli_registry",
+    "containers",
+)
 
 
 def test_dev_chat_runs_one_turn_with_tools_proposes_lead_and_records_usage(

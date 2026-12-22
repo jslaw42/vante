@@ -2,7 +2,7 @@
 egress at start, a warning when local and remote providers are mixed, endpoint details in
 `/status`, a snapshot of the config taken at open, and what changed on resume.
 
-Sessions run against the in-memory OpenAI-compatible endpoints of `test_provider_approvals`
+Sessions run against the in-memory OpenAI-compatible endpoints of `provider_support`
 and the assertions read the transcript and the requests the endpoints received.
 """
 
@@ -16,21 +16,11 @@ import pytest
 from fake_llm import ScriptedChatModel
 from fake_provider import FakeEndpoint, Reply, Status
 from langchain_core.messages import AIMessage
-from test_provider_approvals import (
-    HOME,
-    OTHER,
-    endpoint,
-    environment,
-    override_models,
-    project,
-    questions,
-    reached,
-    session,
-)
+from provider_support import HOME, OTHER, override_models, questions, reached, session
 
 from vante import llm
 
-__all__ = ["endpoint", "environment", "project"]  # fixtures shared with the approval tests
+pytestmark = pytest.mark.usefixtures("provider_environment", "acme")
 
 
 async def test_session_start_shows_each_role_model_and_how_it_travels(

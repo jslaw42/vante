@@ -7,23 +7,17 @@ from typing import Any, override
 
 import pytest
 from fake_containers import FakeContainerCli
-from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn
-from fake_terminal import PanelOutput, Script
+from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn, install_model
+from fake_registry import fixture_registry
+from fake_terminal import PanelOutput, Script, capture_console
 from rich.console import Console
-from test_session import (
-    capture_console,
-    environment,
-    fixture_registry,
-    install_model,
-    scripted_session,
-    setup_project,
-)
-from test_session_claim_decisions import proposed_claims
+from session_support import notices, proposed_claims, scripted_session, setup_project
 
 from vante.session import run_session
 from vante.store import ClaimStatus, Store
 
-__all__ = ["environment"]
+pytestmark = pytest.mark.usefixtures("session_environment")
+
 
 LONG_NAME = "Acme International Holdings and Subsidiaries of the Greater Metropolitan Area"
 
@@ -49,10 +43,6 @@ def relation(source: str, type_: str, target: str) -> ScriptedCall:
         "cites_message": True,
     }
     return ScriptedCall("propose_relation", args)
-
-
-def notices(out: str) -> list[str]:
-    return [line.strip() for line in out.splitlines() if line.strip().startswith("Proposed c")]
 
 
 async def test_new_claims_appear_once_each_and_repeats_stay_quiet(

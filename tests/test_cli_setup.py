@@ -5,7 +5,6 @@ and the LLM provider is the real client over a fake transport.
 """
 
 import logging
-import os
 import re
 import tomllib
 from pathlib import Path
@@ -14,14 +13,17 @@ from typing import Any, override
 import keyring
 import pytest
 import typer
+from cli_support import ACCOUNT, GLOBAL, KEY, LABEL, lines, runner
 from fake_containers import FakeContainerCli
 from fake_provider import FakeEndpoint
 from fake_proxy import FakeProxy, Tunnel
+from fake_registry import FORWARDER_IMAGE as FORWARDER
+from fake_registry import REGISTRY_FIXTURES
+from fake_registry import SUBFINDER_IMAGE as SUBFINDER
 from keyring.backend import KeyringBackend
 from keyring.backends import chainer, fail
 from keyring.compat import properties
 from keyring.errors import PasswordSetError
-from typer.testing import CliRunner
 
 from vante import cli, llm_transport
 from vante.adapters.images import ImagesLockError
@@ -30,37 +32,20 @@ from vante.adapters.registry import Registry, load_registry
 from vante.cli import app
 from vante.config import ConfigError
 
-runner = CliRunner()
-
-REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
-FORWARDER = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "1" * 64
-SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
-KEY = "sk-gw-fake-key-for-tests-0123456789"
-LABEL = "providers.gateway.api_key"
-ACCOUNT = f"{LABEL}@https://gateway.example/v1"
-GLOBAL = (
-    '[providers.gateway]\nbase_url = "https://gateway.example/v1"\n'
-    '[models]\nlead = "gateway:big-model"\n'
-)
-CONNECTED = (
-    "✓ gateway https://gateway.example/v1/models answered HTTP 200: the endpoint is reachable "
-    "over HTTP; that doesn't show that a model is available or supports tool calling"
-)
-MODELS = "✓ models lead gateway:big-model, specialist gateway:big-model, report gateway:big-model"
-
 
 @pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """No real global config or `VANTE_*` variables, a registry with sizes, a wide table."""
-    for name in list(os.environ):
-        if name.startswith(("VANTE_", "OPENAI_", "AZURE_OPENAI_")):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    config_toml = tmp_path / "xdg" / "vante" / "config.toml"
-    config_toml.parent.mkdir(parents=True)
-    config_toml.write_text(GLOBAL)
+def environment(
+    global_config: Path,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A configured provider, a registry with sizes, no image pulled yet and a wide table."""
     monkeypatch.setenv("COLUMNS", "400")
     monkeypatch.chdir(tmp_path)
+    global_config.write_text(GLOBAL)
+    if "containers" in request.fixturenames:  # other tests must not reach a container CLI
+        request.getfixturevalue("containers").missing_images = {FORWARDER, SUBFINDER}
     lock = tmp_path / "images.lock"
     lock.write_text(
         (REGISTRY_FIXTURES / "images.lock").read_text()
@@ -74,27 +59,17 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli, "adapter_registry", registry)
 
 
-@pytest.fixture
-def containers(monkeypatch: pytest.MonkeyPatch) -> FakeContainerCli:
-    fake = FakeContainerCli(missing_images={FORWARDER, SUBFINDER})
-    monkeypatch.setattr(cli, "container_cli", lambda: fake)
-    return fake
+CONNECTED = (
+    "✓ gateway https://gateway.example/v1/models answered HTTP 200: the endpoint is reachable "
+    "over HTTP; that doesn't show that a model is available or supports tool calling"
+)
+MODELS = "✓ models lead gateway:big-model, specialist gateway:big-model, report gateway:big-model"
 
 
 @pytest.fixture
-def provider(monkeypatch: pytest.MonkeyPatch) -> FakeEndpoint:
-    fake = FakeEndpoint()
-    fake.install(monkeypatch)
-    return fake
-
-
-@pytest.fixture
-def global_config(tmp_path: Path) -> Path:
-    return tmp_path / "xdg" / "vante" / "config.toml"
-
-
-def lines(output: str) -> list[str]:
-    return [" ".join(line.split()) for line in output.splitlines()]
+def provider(endpoint: FakeEndpoint) -> FakeEndpoint:
+    """The endpoint of the configured provider."""
+    return endpoint
 
 
 def test_setup_checks_the_runtime_pulls_images_and_stores_a_key_it_was_asked_to_check(

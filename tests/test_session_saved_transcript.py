@@ -9,22 +9,16 @@ from pathlib import Path
 from typing import Any, override
 
 import pytest
-from fake_llm import ScriptedChatModel
+from fake_llm import ScriptedChatModel, install_model
 from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 from rich.console import Console
-from test_session import (
-    environment,
-    install_model,
-    saved_transcript,
-    scripted_session,
-    setup_project,
-)
+from session_support import saved_transcript, scripted_session, setup_project
 
 from vante import llm
 from vante.project import INVESTIGATIONS_DIR
 
-__all__ = ["environment"]
+pytestmark = pytest.mark.usefixtures("session_environment")
 
 
 def saved(project: Path) -> str:

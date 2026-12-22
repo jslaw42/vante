@@ -6,93 +6,43 @@ endpoint the requests reached.
 """
 
 import asyncio
-import io
-import os
-from collections.abc import Callable
 from pathlib import Path
-from typing import override
 
 import pytest
-from fake_containers import FakeContainerCli
+from cli_support import runner
 from fake_provider import FakeEndpoint, Reply
-from fake_terminal import PanelOutput, Script
-from rich.console import Console
-from test_container_runner import REGISTRY_FIXTURES
-from typer.testing import CliRunner
+from provider_support import (
+    GLOBAL_CONFIG,
+    HOME,
+    OTHER,
+    Answer,
+    override_models,
+    questions,
+    reached,
+    session,
+)
 
-from vante import cli
-from vante.adapters.registry import load_registry
 from vante.cli import app
 from vante.schema import VanteId
-from vante.session import run_session
 from vante.store import Actor, LeadState, Store
 
-runner = CliRunner()
-
-HOME = "http://localhost:8001/v1"
-OTHER = "http://localhost:8002/v1"
-GLOBAL_CONFIG = f"""\
-[providers.home]
-base_url = "{HOME}"
-auth = false
-
-[providers.other]
-base_url = "{OTHER}"
-auth = false
-
-[models]
-lead = "home:small"
-"""
+# Old homes of these helpers: importable here until #280.
+__all__ = ["GLOBAL_CONFIG", "Answer"]
 
 
 @pytest.fixture(autouse=True)
-def environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
-) -> None:
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    xdg = tmp_path / "xdg"
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
-    (xdg / "vante").mkdir(parents=True)
-    (xdg / "vante" / "config.toml").write_text(GLOBAL_CONFIG)
-    monkeypatch.setattr(cli, "container_cli", FakeContainerCli)
-    monkeypatch.setattr(
-        cli,
-        "adapter_registry",
-        lambda: load_registry(
-            adapters_dir=REGISTRY_FIXTURES / "adapters",
-            lock=REGISTRY_FIXTURES / "images.lock",
-        ),
-    )
+def environment(provider_environment: None) -> None:
+    """Run every test here against the two loopback providers."""
 
 
 @pytest.fixture
-def endpoint(monkeypatch: pytest.MonkeyPatch) -> FakeEndpoint:
-    fake = FakeEndpoint(replies=[Reply(text="Nothing new yet.")])
-    fake.install(monkeypatch)
-    return fake
-
-
-@pytest.fixture
-def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    directory = tmp_path / "case"
-    directory.mkdir()
-    monkeypatch.chdir(directory)
-    assert runner.invoke(app, ["init"]).exit_code == 0
-    result = runner.invoke(app, ["inv", "new", "acme", "--seed", "domain:example.com"])
-    assert result.exit_code == 0, result.output
-    return directory
+def project(project: Path, acme: None) -> Path:
+    """The shared project, with the investigation `acme` in it."""
+    return project
 
 
 def override_lead(directory: Path, model: str) -> None:
     override_models(directory, lead=model)
-
-
-def override_models(directory: Path, **models: str) -> None:
-    config = directory / "vante.toml"
-    lines = "".join(f'{role} = "{model}"\n' for role, model in models.items())
-    config.write_text(config.read_text() + f"\n[models]\n{lines}")
 
 
 def lead(project: Path, lead_id: str) -> tuple[LeadState, Actor | None, str | None]:
@@ -110,11 +60,6 @@ def lead(project: Path, lead_id: str) -> tuple[LeadState, Actor | None, str | No
             return found.state, (approvers[0] if approvers else None), found.error
 
     return asyncio.run(read())
-
-
-def reached(endpoint: FakeEndpoint) -> set[str]:
-    """The base URLs that received a chat completion."""
-    return {f"{r.url.scheme}://{r.url.host}:{r.url.port}/v1" for r in endpoint.chat_requests()}
 
 
 def test_unattended_chat_refuses_an_unapproved_override_and_sends_nothing(
@@ -276,83 +221,6 @@ def test_an_auto_approved_lead_still_needs_the_provider_approved(
     assert state is LeadState.FAILED
     assert error is not None
     assert "vante providers approve other" in error
-
-
-class Answer(PanelOutput):
-    """Answers the first provider question once it has been drawn, as the analyst would, then
-    types `after`. `typeahead` arrives while the question is still being drawn."""
-
-    def __init__(
-        self, send: Callable[[str], None], answer: str, after: str, typeahead: str = ""
-    ) -> None:
-        self.send = send
-        self.answer = answer
-        self.after = after
-        self.typeahead = typeahead
-        self.text = ""
-        self.answered = False
-
-    @override
-    def write(self, data: str) -> None:
-        self.text += data
-        if not self.answered and "[y/N]" in self.text:
-            self.answered = True
-            if self.typeahead:
-                self.send(self.typeahead)
-            self.after_paint = lambda: self.send(f"{self.answer}\n{self.after}")
-
-
-def questions(out: str) -> int:
-    """How many provider questions a session asked."""
-    return out.count("would use a provider this project hasn't approved")
-
-
-async def session(
-    project: Path,
-    lines: str,
-    answer: str = "n",
-    after: str = "/quit\n",
-    *,
-    quit_after_lead: bool = False,
-    after_reply: str | None = None,
-    typeahead: str = "",
-) -> str:
-    """Run a session that types `lines`, answers the first provider question with `answer` and
-    then types `after` (or quits once a lead finishes, or once `after_reply` is shown); returns
-    the console output."""
-    buf = io.StringIO()
-    console = Console(file=buf, width=200, no_color=True)
-    pipe = Script()
-    output = Answer(pipe.send_text, answer, after if after_reply is None else "", typeahead)
-    pipe.send_text(lines)
-
-    async def quit_after_reply(reply: str) -> None:
-        while reply not in buf.getvalue():
-            await asyncio.sleep(0.01)
-        pipe.send_text(after)
-
-    waiting = None if after_reply is None else asyncio.create_task(quit_after_reply(after_reply))
-
-    async def quit_on_finish(*_: object) -> None:
-        pipe.send_text("/quit\n")
-
-    await asyncio.wait_for(
-        run_session(
-            project,
-            "acme",
-            registry=load_registry(
-                adapters_dir=REGISTRY_FIXTURES / "adapters",
-                lock=REGISTRY_FIXTURES / "images.lock",
-            ),
-            containers=FakeContainerCli(),
-            driver=pipe.drive(output, console),
-            on_lead_finished=quit_on_finish if quit_after_lead else None,
-        ),
-        timeout=10,
-    )
-    if waiting is not None:
-        waiting.cancel()
-    return buf.getvalue()
 
 
 async def test_denying_a_provider_in_a_session_sends_nothing_and_the_session_goes_on(

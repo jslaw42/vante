@@ -1,64 +1,21 @@
 """The hidden `vante dev lead <l-id>` CLI command: running one approved lead end to end."""
 
 import asyncio
-import os
 from pathlib import Path
 
-import httpx
 import pytest
+from cli_support import new_investigation, runner
 from fake_containers import FakeContainerCli
 from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_registry import FOUND_WWW, SUBFINDER_IMAGE
 from langchain_core.messages import ToolMessage
-from test_adapters_dns import RESOLVER, replay_fixtures
-from test_container_runner import DIGEST, FOUND_WWW, REGISTRY_FIXTURES
-from typer.testing import CliRunner
 
 from vante import cli, llm
-from vante.adapters.registry import load_registry
 from vante.cli import app
 from vante.schema import VanteId
 from vante.store import Actor, AdapterRun, LeadState, Store
 
-runner = CliRunner()
-SUBFINDER_IMAGE = f"ghcr.io/jslaw42/vante-adapter-subfinder@{DIGEST}"
-
-
-@pytest.fixture(autouse=True)
-def environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
-) -> None:
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
-    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
-    monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx.MockTransport(replay_fixtures))
-    monkeypatch.setattr(
-        cli,
-        "adapter_registry",
-        lambda: load_registry(
-            adapters_dir=REGISTRY_FIXTURES / "adapters",
-            lock=REGISTRY_FIXTURES / "images.lock",
-        ),
-    )
-
-
-@pytest.fixture
-def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    directory = tmp_path / "case"
-    directory.mkdir()
-    monkeypatch.chdir(directory)
-    assert runner.invoke(app, ["init"]).exit_code == 0
-    return directory
-
-
-def new_investigation(name: str, *seeds: str) -> None:
-    args = ["inv", "new", name]
-    for seed in seeds:
-        args += ["--seed", seed]
-    result = runner.invoke(app, args)
-    assert result.exit_code == 0, result.output
+pytestmark = pytest.mark.usefixtures("session_environment", "cli_registry")
 
 
 def approve_lead(project: Path, lead_id: str) -> None:

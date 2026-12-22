@@ -8,18 +8,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import override
 
+import pytest
 from fake_containers import FakeContainerCli
+from fake_registry import fixture_registry
 from fake_terminal import PanelOutput, Script
 from rich.console import Console
-from test_session import environment, fixture_registry, setup_project
-from test_session_claims import review
+from session_support import dump, review, setup_project
 
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.session import run_session
 from vante.store import AnalystInput, ClaimStatus, Relation, Store
 from vante.store.store import DATABASE_NAME
 
-__all__ = ["environment"]
+pytestmark = pytest.mark.usefixtures("session_environment")
+
 
 QUESTION = "[y/N]"
 
@@ -58,25 +60,6 @@ async def merge_claim(project: Path) -> Merge:
             evidence=[page],
         )
     return Merge(jane.id, j_doe.id, acme.id, same.id, page)
-
-
-def dump(project: Path) -> list[tuple[object, ...]]:
-    """Every row of every table, to show a cancelled merge wrote nothing."""
-    conn = sqlite3.connect(project / DATABASE_NAME)
-    try:
-        tables = [
-            row[0]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
-            )
-        ]
-        return [
-            (table, *row)
-            for table in tables
-            for row in conn.execute(f"SELECT * FROM {table}")  # noqa: S608 - table names
-        ]
-    finally:
-        conn.close()
 
 
 class Answer(PanelOutput):

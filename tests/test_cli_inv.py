@@ -1,5 +1,4 @@
 import asyncio
-import re
 import shutil
 import sqlite3
 from collections.abc import Awaitable, Callable, Sequence
@@ -7,8 +6,8 @@ from pathlib import Path
 from typing import override
 
 import pytest
+from cli_support import COMMENTED_SETTING, runner
 from fake_containers import FakeContainerCli
-from typer.testing import CliRunner
 
 from vante import cli
 from vante.blackboard import Blackboard
@@ -28,33 +27,15 @@ from vante.store import (
     Transaction,
 )
 
-runner = CliRunner()
+pytestmark = pytest.mark.usefixtures("containers")
+"""`inv new` asks the container CLI which specialists can propose: a fake answers."""
+
 
 SUBFINDER = (
     "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:"
     "607cf26766c1dad7d09111613cc2af0da5ae3f865a0394cd0f4143845a55277d"
 )
 """The subfinder image the shipped images.lock pins, by digest."""
-
-
-@pytest.fixture(autouse=True)
-def containers(monkeypatch: pytest.MonkeyPatch) -> FakeContainerCli:
-    """A container CLI that never runs Docker; every pinned image is pulled."""
-    fake = FakeContainerCli()
-    monkeypatch.setattr(cli, "container_cli", lambda: fake)
-    return fake
-
-
-_COMMENTED_SETTING = re.compile(r"^# (\[[a-z_.]+\]|[a-z_]+ = .+)$", re.MULTILINE)
-
-
-@pytest.fixture
-def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    directory = tmp_path / "case"
-    directory.mkdir()
-    monkeypatch.chdir(directory)
-    assert runner.invoke(app, ["init"]).exit_code == 0
-    return directory
 
 
 def read_store[T](project: Path, read: Callable[[Store], Awaitable[T]]) -> T:
@@ -92,7 +73,7 @@ def test_the_commented_out_settings_in_the_investigation_config_are_valid(
     investigation = project / "investigations" / "acme"
     config_file = investigation / "vante.toml"
     text = config_file.read_text(encoding="utf-8")
-    config_file.write_text(_COMMENTED_SETTING.sub(r"\1", text), encoding="utf-8")
+    config_file.write_text(COMMENTED_SETTING.sub(r"\1", text), encoding="utf-8")
 
     config = load_config(
         project_dir=project,

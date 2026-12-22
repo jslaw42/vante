@@ -11,6 +11,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, override
 
+import pytest
 from langchain_core.callbacks import AsyncCallbackManagerForLLMRun, CallbackManagerForLLMRun
 from langchain_core.language_models.base import LanguageModelInput
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -26,6 +27,9 @@ from langchain_core.runnables import Runnable
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 from pydantic import PrivateAttr, SkipValidation, field_validator
+
+from vante import llm
+from vante.config import Config, ModelRole
 
 FAKE_LEAD = "fake:scripted-model"
 """The lead model tests that inject a fake chat model configure: vante ships no default, and
@@ -220,3 +224,11 @@ def _tool_name(tool: Any) -> str:
         if isinstance(name, str):
             return name
     return str(getattr(tool, "name", tool))
+
+
+def install_model(
+    monkeypatch: pytest.MonkeyPatch,
+    factory: Callable[[ModelRole, Config, str], Any],
+) -> None:
+    monkeypatch.setattr(llm, "test_chat_model", factory)
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)

@@ -2,17 +2,14 @@
 
 import asyncio
 import hashlib
-import os
 from pathlib import Path
 
 import httpx
 import pytest
+from cli_support import new_investigation, runner
+from fake_companies_house import officer_register
 from fake_containers import FakeContainerCli
-from fake_registry import KNOWN_ADAPTERS
-from test_adapters_companies_house import officer_register
-from test_adapters_dns import RESOLVER, replay_fixtures
-from test_container_runner import FOUND_WWW
-from typer.testing import CliRunner
+from fake_registry import FOUND_WWW, KNOWN_ADAPTERS, REGISTRY_FIXTURES
 
 from vante import cli
 from vante.adapters.registry import load_registry
@@ -20,38 +17,11 @@ from vante.cli import app
 from vante.schema import IdKind, VanteId
 from vante.store import Actor, AdapterRun, ArtifactRef, Lead, LeadState, Snapshot, Store
 
-runner = CliRunner()
-
-
-@pytest.fixture(autouse=True)
-def environment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, registry_specialists: None
-) -> None:
-    """No real global config or network: the resolver is fake and answers from fixtures."""
-    for name in os.environ:
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
-    monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx.MockTransport(replay_fixtures))
-    monkeypatch.setattr(cli, "container_cli", FakeContainerCli)
-
-
-@pytest.fixture
-def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    directory = tmp_path / "case"
-    directory.mkdir()
-    monkeypatch.chdir(directory)
-    assert runner.invoke(app, ["init"]).exit_code == 0
-    return directory
-
-
-def new_investigation(name: str, *seeds: str) -> None:
-    args = ["inv", "new", name]
-    for seed in seeds:
-        args += ["--seed", seed]
-    result = runner.invoke(app, args)
-    assert result.exit_code == 0, result.output
+pytestmark = pytest.mark.usefixtures(
+    "registry_specialists",
+    "dns_replay",
+    "containers",
+)
 
 
 def snapshot(project: Path) -> Snapshot:
@@ -290,9 +260,6 @@ def test_a_run_whose_source_has_more_matches_says_the_list_is_incomplete(
 
     assert result.exit_code == 0, result.output
     assert "The list for e1 is incomplete: the source has 137 matches.\n" in result.output
-
-
-REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 
 
 def use_registry(monkeypatch: pytest.MonkeyPatch, adapters_dir: Path) -> None:

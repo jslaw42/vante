@@ -8,10 +8,9 @@ from collections.abc import Callable, Coroutine
 from pathlib import Path
 from typing import Any
 
-import dns.message
-import dns.rdatatype
 import httpx
 import pytest
+from fake_dns import FIXTURES, RESOLVER, replay_fixtures
 
 import vante
 from vante.adapters.base import Adapter, AdapterRunError, InputEntity, RunContext
@@ -19,33 +18,10 @@ from vante.adapters.dns import MAX_CONCURRENT_QUERIES, DnsAdapter
 from vante.config import DnsSettings
 from vante.schema import AdapterScope, EntityType, VanteId, parse_record, serialize_record
 
-FIXTURES = Path(__file__).parent / "fixtures" / "dns"
-RESOLVER = "https://doh.example/dns-query"
-
-
 type Handler = (
     Callable[[httpx.Request], httpx.Response]
     | Callable[[httpx.Request], Coroutine[Any, Any, httpx.Response]]
 )
-
-
-def replay_fixtures(request: httpx.Request) -> httpx.Response:
-    """Answer a DoH POST with the recorded response for its query name and type."""
-    assert request.method == "POST"
-    assert (request.url.scheme, request.url.host, request.url.path) == (
-        "https",
-        "doh.example",
-        "/dns-query",
-    )
-    assert request.headers["content-type"] == "application/dns-message"
-    question = dns.message.from_wire(request.content).question[0]
-    name = question.name.to_text(omit_final_dot=True)
-    rdtype = dns.rdatatype.to_text(question.rdtype)
-    fixture = FIXTURES / f"{name}-{rdtype}.bin"
-    assert fixture.is_file(), f"no recorded response for {name} {rdtype}"
-    return httpx.Response(
-        200, headers={"content-type": "application/dns-message"}, content=fixture.read_bytes()
-    )
 
 
 async def run_dns(

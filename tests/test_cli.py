@@ -1,9 +1,7 @@
-from typer.testing import CliRunner
+from cli_support import runner
 
 from vante import __version__
 from vante.cli import app
-
-runner = CliRunner()
 
 
 def test_version_flag_prints_installed_version() -> None:

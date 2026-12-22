@@ -3,23 +3,21 @@
 import asyncio
 import hashlib
 import json
-import os
 import re
 from pathlib import Path
 
-import httpx
 import pytest
-from fake_containers import FakeContainerCli
-from test_adapters_dns import RESOLVER, replay_fixtures
-from test_export_graphml import data_map, graph_of, parse_xml, tag
-from typer.testing import CliRunner
+from cli_support import runner
+from fake_dns import RESOLVER
+from graphml_support import data_map, graph_of, parse_xml, tag
 
 import vante
-from vante import cli
 from vante.cli import app
 from vante.store import Store
 
-runner = CliRunner()
+pytestmark = pytest.mark.usefixtures("containers")
+"""`inv new` asks the container CLI which specialists can propose: a fake answers."""
+
 
 _EXPECTED_DNS_RELATIONS = [
     ("resolves_to", "example.com", "192.0.2.1"),
@@ -28,21 +26,6 @@ _EXPECTED_DNS_RELATIONS = [
     ("name_server", "example.com", "ns1.example.com"),
     ("name_server", "example.com", "ns2.example.com"),
 ]
-
-
-@pytest.fixture(autouse=True)
-def fake_containers(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`inv new` asks the container CLI which specialists can propose: a fake answers."""
-    monkeypatch.setattr(cli, "container_cli", FakeContainerCli)
-
-
-@pytest.fixture
-def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    directory = tmp_path / "case"
-    directory.mkdir()
-    monkeypatch.chdir(directory)
-    assert runner.invoke(app, ["init"]).exit_code == 0
-    return directory
 
 
 @pytest.mark.usefixtures("project")
@@ -123,31 +106,21 @@ def artifact(project: Path, sha256: str) -> bytes:
     return asyncio.run(read())
 
 
-def _run_walking_skeleton(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    for name in os.environ:
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+def _run_walking_skeleton(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VANTE_DNS__RESOLVER", f"{RESOLVER}?key=s3cret")
-    monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx.MockTransport(replay_fixtures))
-    project = tmp_path / "case"
-    project.mkdir()
-    monkeypatch.chdir(project)
-
     for args in (
-        ["init"],
         ["inv", "new", "acme", "--seed", "domain:example.com"],
         ["dev", "run", "dns", "e1"],
     ):
         result = runner.invoke(app, args)
         assert result.exit_code == 0, result.output
-    return project
 
 
+@pytest.mark.usefixtures("dns_replay")
 def test_the_walking_skeleton_from_init_to_export(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    project = _run_walking_skeleton(tmp_path, monkeypatch)
+    _run_walking_skeleton(monkeypatch)
     result = runner.invoke(app, ["export", "--format", "json"])
 
     assert result.exit_code == 0, result.output
@@ -180,10 +153,9 @@ def test_the_walking_skeleton_from_init_to_export(
     }
 
 
-def test_the_walking_skeleton_from_init_to_graphml_export(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _run_walking_skeleton(tmp_path, monkeypatch)
+@pytest.mark.usefixtures("dns_replay", "project")
+def test_the_walking_skeleton_from_init_to_graphml_export(monkeypatch: pytest.MonkeyPatch) -> None:
+    _run_walking_skeleton(monkeypatch)
     result = runner.invoke(app, ["export", "--format", "graphml"])
 
     assert result.exit_code == 0, result.output
