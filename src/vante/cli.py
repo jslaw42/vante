@@ -9,6 +9,7 @@ the machine ready.
 """
 
 import asyncio
+import errno
 import sys
 from collections.abc import Callable, Coroutine, Generator, Sequence
 from contextlib import contextmanager
@@ -26,16 +27,11 @@ from rich.text import Text
 from typer.core import TyperGroup
 
 from vante import __version__
-from vante.adapters.base import AdapterRunError
-from vante.adapters.images import ImagesLockError
-from vante.adapters.manifest import ManifestError
-from vante.adapters.registry import Registry, UnknownAdapterError, bundled_registry
+from vante.adapters.registry import Registry, bundled_registry
 from vante.approvals import (
     LEAD_AGENT,
-    ApprovalError,
     Approvals,
     ProviderGate,
-    ProviderNotApproved,
     provider_use,
     sharing_warning,
     trusted_providers,
@@ -54,8 +50,8 @@ from vante.config import (
 )
 from vante.container_runner import ContainerCli, DockerCli, PullError
 from vante.doctor import Check, Status, diagnose
+from vante.errors import VanteError
 from vante.export import export_graphml, export_json
-from vante.ingest import IngestError
 from vante.inspect import (
     InspectOutput,
     JsonOutput,
@@ -85,7 +81,7 @@ from vante.project import (
 )
 from vante.providers import provider_summaries
 from vante.redaction import process_redactor, redact_exception, redacting_errors
-from vante.runner import AdapterRunResult, RunnerError, run_adapter
+from vante.runner import AdapterRunResult, run_adapter
 from vante.schema import (
     EntityType,
     IdKind,
@@ -98,8 +94,6 @@ from vante.setup import run_setup
 from vante.specialists import (
     AdapterState,
     SpecialistCapabilities,
-    SpecialistError,
-    UnknownSpecialistError,
     bundled_specialists_dir,
     load_specialists,
     specialist_capabilities,
@@ -112,13 +106,11 @@ from vante.store import (
     LeadState,
     Store,
     StoredEntity,
-    StoreError,
 )
 from vante.telemetry import apply_process_tracing
 from vante.tools import (
     Pulled,
     ToolInfo,
-    UnknownToolError,
     format_size,
     list_tools,
     pull_image,
@@ -140,8 +132,26 @@ def _redacted_usage_errors(ctx: typer.Context) -> Generator[None]:
         raise
 
 
-class _RedactingGroup(TyperGroup):
-    """The root group: redacts usage errors and every error that escapes a command.
+@contextmanager
+def _reported_failures() -> Generator[None]:
+    """Show an error meant for the analyst as a message and exit with status 1.
+
+    Commands let these errors through unless they have something to add, such as which file
+    couldn't be written. Any other error is a bug in vante and keeps its traceback.
+    """
+    try:
+        yield
+    # These two are the analyst's to fix as well: a directory they can't write, or text that
+    # can't be encoded, from an argument that isn't UTF-8 or for a terminal that isn't.
+    except (VanteError, OSError, UnicodeEncodeError) as error:
+        if isinstance(error, OSError) and error.errno == errno.EPIPE:
+            raise  # Typer exits quietly when the reader of the output is gone
+        _fail(str(error))
+
+
+class _RootGroup(TyperGroup):
+    """The root group: reports failures, and redacts usage errors and every error that escapes
+    a command.
 
     Its methods take Click's base context, which Typer gives no public name, hence `Any`.
     """
@@ -159,12 +169,12 @@ class _RedactingGroup(TyperGroup):
 
     @override
     def invoke(self, ctx: Any) -> Any:
-        with _redacted_usage_errors(ctx):
+        with _reported_failures(), _redacted_usage_errors(ctx):
             return super().invoke(ctx)
 
 
 app = typer.Typer(
-    cls=_RedactingGroup,
+    cls=_RootGroup,
     no_args_is_help=True,
     add_completion=False,
     # A traceback's locals can hold a secret that no message shows (ADR-0014).
@@ -231,15 +241,9 @@ def init(
 ) -> None:
     """Create a project: its config, knowledge base and artifact store. Offers to run
     `vante setup` first when no lead model or no LLM provider key is configured."""
-    try:
-        check_project_target(directory)
-    except ProjectError as error:
-        _fail(str(error))
+    check_project_target(directory)
     _offer_setup()
-    try:
-        project = asyncio.run(init_project(directory))
-    except (ProjectError, StoreError, OSError) as error:
-        _fail(str(error))
+    project = asyncio.run(init_project(directory))
     typer.echo(f"Created a project in {project}")
     typer.echo("Next: vante inv new <name> --seed type:value")
 
@@ -247,10 +251,6 @@ def init(
 def interactive() -> bool:
     """Whether someone at a terminal can answer questions: the seam for tests."""
     return bool(sys.stdin.isatty())
-
-
-_SETUP_ERRORS = (ManifestError, ImagesLockError, ConfigError, OSError)
-"""What stops `vante setup` before it finishes, other than the analyst."""
 
 
 def _offer_setup() -> None:
@@ -284,7 +284,7 @@ def _offer_setup() -> None:
         if typer.confirm(f"{question} Run `vante setup` first?", default=True):
             _run_setup()
         return
-    except _SETUP_ERRORS as error:
+    except (VanteError, OSError) as error:
         _error(str(error))
     except (typer.Abort, KeyboardInterrupt):  # Ctrl-D or Ctrl-C
         typer.echo()
@@ -319,35 +319,22 @@ def inv_new(
     ] = "",
 ) -> None:
     """Create an investigation in the current project, with its seeds and optional purpose."""
-    try:
-        project = find_project(Path.cwd())
-        check_project_config(project)
+    project = find_project(Path.cwd())
+    check_project_config(project)
 
-        async def _create() -> NewInvestigation:
-            async with project_lock(project):
-                # New seeds propose leads (ADR-0027). The new investigation's own config is all
-                # commented out, so the project's config is the one that applies.
-                return await new_investigation(
-                    project,
-                    name,
-                    seeds or [],
-                    purpose=purpose,
-                    blackboard=lambda: _blackboard(project, None, adapter_registry()),
-                )
+    async def _create() -> NewInvestigation:
+        async with project_lock(project):
+            # New seeds propose leads (ADR-0027). The new investigation's own config is all
+            # commented out, so the project's config is the one that applies.
+            return await new_investigation(
+                project,
+                name,
+                seeds or [],
+                purpose=purpose,
+                blackboard=lambda: _blackboard(project, None, adapter_registry()),
+            )
 
-        created = asyncio.run(_create())
-    except (
-        ProjectError,
-        StoreError,
-        SpecialistError,
-        UnknownSpecialistError,
-        ManifestError,
-        ImagesLockError,
-        ConfigError,
-        RunnerError,
-        OSError,
-    ) as error:
-        _fail(str(error))
+    created = asyncio.run(_create())
     typer.echo(f"Created investigation {name} in {created.path}")
     if created.purpose:
         typer.echo(f"Purpose: {created.purpose}")
@@ -377,7 +364,6 @@ def open_session(
             "vante open requires an interactive terminal. stdin and stdout must both be terminals"
         )
     # Lazy imports keep non-session CLI commands free of LangChain and LangGraph (ADR-0005).
-    from vante.agents import LeadDispatchError
     from vante.session import run_session
 
     try:
@@ -398,21 +384,6 @@ def open_session(
         )
     except KeyboardInterrupt:
         return
-    except (
-        LeadDispatchError,
-        SpecialistError,
-        UnknownSpecialistError,
-        ManifestError,
-        ImagesLockError,
-        ProjectError,
-        RunnerError,
-        AdapterRunError,
-        IngestError,
-        ConfigError,
-        StoreError,
-        OSError,
-    ) as error:
-        _fail(str(error))
 
 
 class ExportFormat(StrEnum):
@@ -439,11 +410,8 @@ def export(
     ] = None,
 ) -> None:
     """Export the project's knowledge base as JSON (full) or GraphML (confirmed graph)."""
-    try:
-        project = find_project(Path.cwd())
-        text = asyncio.run(_EXPORTERS[export_format](project))
-    except (ProjectError, StoreError, OSError) as error:
-        _fail(str(error))
+    project = find_project(Path.cwd())
+    text = asyncio.run(_EXPORTERS[export_format](project))
     if output is None:
         typer.echo(text, nl=False)
         return
@@ -491,20 +459,17 @@ def _run_ls_entities(
     limit: int | None,
     as_json: bool,
 ) -> None:
-    try:
-        project = find_project(Path.cwd())
-        output = asyncio.run(
-            render_entities(
-                project,
-                entity_type=entity_type,
-                investigation=investigation,
-                query=query,
-                limit=limit,
-                as_json=as_json,
-            )
+    project = find_project(Path.cwd())
+    output = asyncio.run(
+        render_entities(
+            project,
+            entity_type=entity_type,
+            investigation=investigation,
+            query=query,
+            limit=limit,
+            as_json=as_json,
         )
-    except (ProjectError, StoreError, ValueError, OSError) as error:
-        _fail(str(error))
+    )
     _render_output(output)
 
 
@@ -555,11 +520,8 @@ def ls_entities(
 @ls.command("inv")
 def ls_inv(as_json: JsonTableOpt = False) -> None:
     """List investigations in the project."""
-    try:
-        project = find_project(Path.cwd())
-        output = asyncio.run(render_investigations(project, as_json=as_json))
-    except (ProjectError, StoreError, OSError) as error:
-        _fail(str(error))
+    project = find_project(Path.cwd())
+    output = asyncio.run(render_investigations(project, as_json=as_json))
     _render_output(output)
 
 
@@ -572,11 +534,8 @@ def ls_claims(
     as_json: JsonTableOpt = False,
 ) -> None:
     """List claims in the project's knowledge base."""
-    try:
-        project = find_project(Path.cwd())
-        output = asyncio.run(render_claims(project, status=status, as_json=as_json))
-    except (ProjectError, StoreError, OSError) as error:
-        _fail(str(error))
+    project = find_project(Path.cwd())
+    output = asyncio.run(render_claims(project, status=status, as_json=as_json))
     _render_output(output)
 
 
@@ -597,19 +556,16 @@ def ls_evidence(
     as_json: JsonTableOpt = False,
 ) -> None:
     """List evidence records in the project's knowledge base."""
-    try:
-        project = find_project(Path.cwd())
-        output = asyncio.run(
-            render_evidence(
-                project,
-                investigation=investigation,
-                kind=kind,
-                limit=limit,
-                as_json=as_json,
-            )
+    project = find_project(Path.cwd())
+    output = asyncio.run(
+        render_evidence(
+            project,
+            investigation=investigation,
+            kind=kind,
+            limit=limit,
+            as_json=as_json,
         )
-    except (ProjectError, StoreError, ValueError, OSError) as error:
-        _fail(str(error))
+    )
     _render_output(output)
 
 
@@ -652,20 +608,17 @@ def graph(
         entity_id = _parse_id(entity, IdKind.ENTITY)
     elif depth is not None or direction is not None:
         _fail("--depth and --direction require an entity ID, e.g. `vante graph e1 --depth 2`")
-    try:
-        project = find_project(Path.cwd())
-        output = asyncio.run(
-            render_graph(
-                project,
-                entity=entity_id,
-                depth=1 if depth is None else depth,
-                direction=Direction.BOTH if direction is None else direction,
-                relation_types=relations,
-                as_json=as_json,
-            )
+    project = find_project(Path.cwd())
+    output = asyncio.run(
+        render_graph(
+            project,
+            entity=entity_id,
+            depth=1 if depth is None else depth,
+            direction=Direction.BOTH if direction is None else direction,
+            relation_types=relations,
+            as_json=as_json,
         )
-    except (ProjectError, StoreError, ValueError, OSError) as error:
-        _fail(str(error))
+    )
     _render_output(output)
 
 
@@ -713,11 +666,8 @@ def _containers(config: Config) -> ContainerCli:
 @tools.command("list")
 def tools_list() -> None:
     """List every adapter: its kind, scope, entity types, pull status and download size."""
-    try:
-        config = _tools_config()
-        found = asyncio.run(list_tools(adapter_registry(), _containers(config)))
-    except (ManifestError, ImagesLockError, ConfigError, RunnerError, OSError) as error:
-        _fail(str(error))
+    config = _tools_config()
+    found = asyncio.run(list_tools(adapter_registry(), _containers(config)))
     table = Table(show_edge=False)
     for column in ("Name", "Kind", "Scope", "Accepts → Produces", "Pulled", "Size"):
         table.add_column(column, no_wrap=column != "Accepts → Produces")
@@ -744,10 +694,7 @@ def tools_list() -> None:
 def providers_list() -> None:
     """List the configured LLM providers: endpoint, where the key comes from (never the key),
     transport, streaming, the roles that use each and where it is defined. Sends nothing."""
-    try:
-        config = _tools_config()
-    except ConfigError as error:
-        _fail(str(error))
+    config = _tools_config()
     summaries = provider_summaries(config)
     if not summaries:
         _echo(
@@ -777,12 +724,9 @@ def tools_pull(
     """Pull adapter images by their pinned digest. Only this and `vante setup` touch the
     registry."""
     names = names or []
-    try:
-        config = _tools_config()
-        plan = pull_plan(adapter_registry(), names)
-        containers = _containers(config)
-    except (ManifestError, ImagesLockError, ConfigError, UnknownToolError, OSError) as error:
-        _fail(str(error))
+    config = _tools_config()
+    plan = pull_plan(adapter_registry(), names)
+    containers = _containers(config)
     failed = False
     for name in plan.native:
         typer.echo(f"{name}: a native adapter, built into vante, so there is nothing to pull")
@@ -802,8 +746,6 @@ def tools_pull(
             _echo(f"error: {name}: {error}", err=True)
             failed = True
             continue
-        except RunnerError as error:
-            _fail(str(error))
         size = "size unknown" if pulled.size is None else format_size(pulled.size)
         typer.echo(f"{name}: {'already pulled' if pulled.already_pulled else 'pulled'}, {size}")
         count += 1
@@ -826,17 +768,14 @@ def tools_info(
     name: Annotated[str, typer.Argument(help="The adapter to describe, e.g. subfinder.")],
 ) -> None:
     """Show an adapter's manifest, pinned image, effective limits and hardening exceptions."""
-    try:
-        project, investigation = _config_dirs()
-        config = load_config(project_dir=project, investigation_dir=investigation)
-        info = tool_info(
-            adapter_registry(),
-            name,
-            config,
-            lambda key: setting_source(key, project_dir=project, investigation_dir=investigation),
-        )
-    except (ManifestError, ImagesLockError, ConfigError, UnknownAdapterError, OSError) as error:
-        _fail(str(error))
+    project, investigation = _config_dirs()
+    config = load_config(project_dir=project, investigation_dir=investigation)
+    info = tool_info(
+        adapter_registry(),
+        name,
+        config,
+        lambda key: setting_source(key, project_dir=project, investigation_dir=investigation),
+    )
     _echo_tool_info(info)
     if project is not None and investigation is None and (names := _investigations(project)):
         typer.echo(
@@ -931,34 +870,24 @@ def doctor(
     """Check what can run here, and why not: the container runtime, the project's mount,
     images, egress profiles, the LLM configuration, adapters and specialists. Sends nothing to
     an LLM provider unless --test-llm is given. Removes stale leftovers of earlier runs."""
-    try:
-        project, investigation = _config_dirs()
-        config = load_config(project_dir=project, investigation_dir=investigation)
-        registry = adapter_registry()
-        specialists = load_specialists(specialists_dir(), registry)
-        report = asyncio.run(
-            diagnose(
-                registry,
-                _containers(config),
-                config,
-                project=project,
-                network=egress_network(),
-                specialists=specialists,
-                source=lambda key: setting_source(
-                    key, project_dir=project, investigation_dir=investigation
-                ),
-                test_llm=test_llm,
-            )
+    project, investigation = _config_dirs()
+    config = load_config(project_dir=project, investigation_dir=investigation)
+    registry = adapter_registry()
+    specialists = load_specialists(specialists_dir(), registry)
+    report = asyncio.run(
+        diagnose(
+            registry,
+            _containers(config),
+            config,
+            project=project,
+            network=egress_network(),
+            specialists=specialists,
+            source=lambda key: setting_source(
+                key, project_dir=project, investigation_dir=investigation
+            ),
+            test_llm=test_llm,
         )
-    except (
-        ManifestError,
-        ImagesLockError,
-        SpecialistError,
-        UnknownSpecialistError,
-        ConfigError,
-        OSError,
-    ) as error:
-        _fail(str(error))
+    )
     source = setting_source("egress.profile", project_dir=project, investigation_dir=investigation)
     selected = "the default" if source is None else f"selected by {source}"
     sections = (
@@ -1063,17 +992,14 @@ def setup(
     """Get this machine ready: check the container runtime, pull the adapter images, configure
     an LLM provider and the lead model if none is configured, and store the provider's API key
     in the OS keychain. Safe to run again: it only asks about what isn't done yet."""
-    try:
-        ready = _run_setup(minimal=minimal, test_llm=test_llm, yes=yes)
-    except _SETUP_ERRORS as error:
-        _fail(str(error))
+    ready = _run_setup(minimal=minimal, test_llm=test_llm, yes=yes)
     if not ready:
         raise typer.Exit(1)
 
 
 def _run_setup(*, minimal: bool = False, test_llm: bool = False, yes: bool = False) -> bool:
-    """Run `vante setup` in the terminal and say whether this machine is ready; raises one of
-    `_SETUP_ERRORS` when setup can't go on."""
+    """Run `vante setup` in the terminal and say whether this machine is ready; raises a
+    `VanteError` or an `OSError` when setup can't go on."""
     config = load_config()
     ready = run_setup(
         _TerminalPrompter(yes=yes),
@@ -1094,12 +1020,9 @@ def _run_setup(*, minimal: bool = False, test_llm: bool = False, yes: bool = Fal
 @providers.command("approvals")
 def providers_approvals() -> None:
     """List the provider approvals of the current project."""
-    try:
-        project = find_project(Path.cwd())
-        config = load_config(project_dir=project)
-        approvals = Approvals().for_project(project)
-    except (ProjectError, ConfigError, ApprovalError) as error:
-        _fail(str(error))
+    project = find_project(Path.cwd())
+    config = load_config(project_dir=project)
+    approvals = Approvals().for_project(project)
     if not approvals:
         _echo(f"No provider approvals for the project {project}.")
         return
@@ -1119,21 +1042,18 @@ def providers_approve(
     name: Annotated[str, typer.Argument(help="The provider alias to approve, e.g. openrouter.")],
 ) -> None:
     """Approve one provider for the current project, for example ahead of unattended work."""
-    try:
-        project = find_project(Path.cwd())
-        config = load_config(project_dir=project)
-        provider = config.providers.get(name)
-        if provider is None:
-            _fail(f"no provider named {name!r} is defined; {define_provider_advice(name)}")
-        if (name, provider.base_url) in trusted_providers(config):
-            _echo(
-                f"{name} ({provider.base_url}) is a trusted provider: your global role "
-                "defaults select it, so it needs no approval."
-            )
-            return
-        Approvals().approve(project, name, provider.base_url)
-    except (ProjectError, ConfigError, ApprovalError) as error:
-        _fail(str(error))
+    project = find_project(Path.cwd())
+    config = load_config(project_dir=project)
+    provider = config.providers.get(name)
+    if provider is None:
+        _fail(f"no provider named {name!r} is defined; {define_provider_advice(name)}")
+    if (name, provider.base_url) in trusted_providers(config):
+        _echo(
+            f"{name} ({provider.base_url}) is a trusted provider: your global role "
+            "defaults select it, so it needs no approval."
+        )
+        return
+    Approvals().approve(project, name, provider.base_url)
     _echo(f"Approved {name} ({provider.base_url}) for the project {project}.")
     _echo(sharing_warning())
     _echo(f"To withdraw it, run `vante providers revoke {name}`.")
@@ -1144,11 +1064,8 @@ def providers_revoke(
     name: Annotated[str, typer.Argument(help="The provider alias to revoke, e.g. openrouter.")],
 ) -> None:
     """Withdraw the current project's approval of one provider."""
-    try:
-        project = find_project(Path.cwd())
-        removed = Approvals().revoke(project, name)
-    except (ProjectError, ApprovalError) as error:
-        _fail(str(error))
+    project = find_project(Path.cwd())
+    removed = Approvals().revoke(project, name)
     if removed:
         _echo(f"Revoked the approval of {name} for the project {project}.")
     else:
@@ -1180,44 +1097,27 @@ def dev_run(
 ) -> None:
     """Run an adapter, native or container, against an entity and store what it returns."""
     entity_id = _parse_id(entity, IdKind.ENTITY)
-    try:
-        project = find_project(Path.cwd())
+    project = find_project(Path.cwd())
 
-        async def _run() -> tuple[str, AdapterRunResult]:
-            async with project_lock(project):
-                name = await choose_investigation(project, Path.cwd(), investigation)
-                registry = adapter_registry()
-                # A run outside any lead proposes leads for what it created (ADR-0023).
-                blackboard = await _blackboard(
-                    project, project / INVESTIGATIONS_DIR / name, registry
-                )
-                result = await run_adapter(
-                    project,
-                    adapter,
-                    entity_id,
-                    name,
-                    transport=dev_run_transport(),
-                    registry=registry,
-                    containers=container_cli(),
-                    blackboard=blackboard,
-                )
-                return name, result
+    async def _run() -> tuple[str, AdapterRunResult]:
+        async with project_lock(project):
+            name = await choose_investigation(project, Path.cwd(), investigation)
+            registry = adapter_registry()
+            # A run outside any lead proposes leads for what it created (ADR-0023).
+            blackboard = await _blackboard(project, project / INVESTIGATIONS_DIR / name, registry)
+            result = await run_adapter(
+                project,
+                adapter,
+                entity_id,
+                name,
+                transport=dev_run_transport(),
+                registry=registry,
+                containers=container_cli(),
+                blackboard=blackboard,
+            )
+            return name, result
 
-        name, result = asyncio.run(_run())
-    except (
-        SpecialistError,
-        UnknownSpecialistError,
-        ManifestError,
-        ImagesLockError,
-        ProjectError,
-        RunnerError,
-        AdapterRunError,
-        IngestError,
-        ConfigError,
-        StoreError,
-        OSError,
-    ) as error:
-        _fail(str(error))
+    name, result = asyncio.run(_run())
     target = result.input
     typer.echo(
         f"Ran {adapter} on {target.id} ({target.type} {target.value}) in investigation {name}: "
@@ -1251,19 +1151,8 @@ def specialists_dir() -> Path:
 @dev.command("specialists")
 def dev_specialists() -> None:
     """Print each specialist's status, effective allowlists and unavailable adapters."""
-    try:
-        project, investigation = _config_dirs()
-        _, found = asyncio.run(_capabilities(project, investigation, adapter_registry()))
-    except (
-        SpecialistError,
-        UnknownSpecialistError,
-        ManifestError,
-        ImagesLockError,
-        ConfigError,
-        RunnerError,
-        OSError,
-    ) as error:
-        _fail(str(error))
+    project, investigation = _config_dirs()
+    _, found = asyncio.run(_capabilities(project, investigation, adapter_registry()))
 
     table = Table(show_edge=False)
     for column in ("Specialist", "Status", "Accepts", "Proposing", "Runnable", "Unavailable"):
@@ -1311,49 +1200,33 @@ def dev_lead(
 ) -> None:
     """Run one approved lead to completion and print its specialist report."""
     # Lazy import keeps non-agent CLI commands free of LangChain and LangGraph (ADR-0005).
-    from vante.agents import LeadDispatcher, LeadDispatchError, open_checkpointer
+    from vante.agents import LeadDispatcher, open_checkpointer
 
     lead_id = _parse_id(lead, IdKind.LEAD)
-    try:
-        project = find_project(Path.cwd())
+    project = find_project(Path.cwd())
 
-        async def _run() -> FinishedLead:
-            async with (
-                project_lock(project),
-                await Store.open(project) as store,
-                open_checkpointer(project) as checkpointer,
-            ):
-                registry = adapter_registry()
-                specialists = load_specialists(specialists_dir(), registry)
-                dispatcher = LeadDispatcher(
-                    project=project,
-                    store=store,
-                    checkpointer=checkpointer,
-                    registry=registry,
-                    containers=container_cli(),
-                    specialists=specialists,
-                    session_pulls=None,
-                    transport=dev_run_transport(),
-                    network=egress_network(),
-                )
-                return await dispatcher.run_lead(lead_id)
+    async def _run() -> FinishedLead:
+        async with (
+            project_lock(project),
+            await Store.open(project) as store,
+            open_checkpointer(project) as checkpointer,
+        ):
+            registry = adapter_registry()
+            specialists = load_specialists(specialists_dir(), registry)
+            dispatcher = LeadDispatcher(
+                project=project,
+                store=store,
+                checkpointer=checkpointer,
+                registry=registry,
+                containers=container_cli(),
+                specialists=specialists,
+                session_pulls=None,
+                transport=dev_run_transport(),
+                network=egress_network(),
+            )
+            return await dispatcher.run_lead(lead_id)
 
-        finished = asyncio.run(_run())
-    except (
-        LeadDispatchError,
-        SpecialistError,
-        UnknownSpecialistError,
-        ManifestError,
-        ImagesLockError,
-        ProjectError,
-        RunnerError,
-        AdapterRunError,
-        IngestError,
-        ConfigError,
-        StoreError,
-        OSError,
-    ) as error:
-        _fail(str(error))
+    finished = asyncio.run(_run())
 
     if finished.lead.state is LeadState.FAILED:
         _echo_proposals(finished.proposals)
@@ -1383,7 +1256,6 @@ def dev_chat(
         chat_turn,
         open_checkpointer,
     )
-    from vante.llm import LlmError
 
     if not text.strip():
         _fail("chat message must not be blank")
@@ -1426,42 +1298,26 @@ def dev_chat(
                         ),
                     )
                 )
-                return await chat_turn(
-                    store=store,
-                    investigation=investigation,
-                    text=text,
-                    capabilities=capabilities,
-                    config=config,
-                    checkpointer=checkpointer,
-                    on_text=on_text,
-                    on_report=on_report,
-                )
+                try:
+                    return await chat_turn(
+                        store=store,
+                        investigation=investigation,
+                        text=text,
+                        capabilities=capabilities,
+                        config=config,
+                        checkpointer=checkpointer,
+                        on_text=on_text,
+                        on_report=on_report,
+                    )
+                except ValueError as error:  # how the LLM client reports a provider's error reply
+                    raise LeadAgentError(str(error)) from error
 
         result = asyncio.run(_run())
-    except (
-        LeadAgentError,
-        LlmError,
-        ProviderNotApproved,
-        ApprovalError,
-        SpecialistError,
-        UnknownSpecialistError,
-        ManifestError,
-        ImagesLockError,
-        ProjectError,
-        RunnerError,
-        ConfigError,
-        StoreError,
-        ValueError,
-        OSError,
-    ) as error:
+    finally:
         if streamed and not ends_with_newline:
             typer.echo()
-        _fail(str(error))
 
-    if streamed:
-        if not ends_with_newline:
-            typer.echo()
-    elif result.reply:
+    if not streamed and result.reply:
         _echo(result.reply)
     _echo_proposals(result.proposed_leads)
 

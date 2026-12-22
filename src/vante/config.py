@@ -63,13 +63,15 @@ from pydantic import (
 )
 from pydantic_core import ErrorDetails
 
+from vante.errors import VanteError
+
 ENV_PREFIX = "VANTE_"
 QUAD9_DOH = "https://dns.quad9.net/dns-query"
 
 HttpsUrl = Annotated[HttpUrl, UrlConstraints(allowed_schemes=["https"])]
 
 
-class ConfigError(Exception):
+class ConfigError(VanteError):
     """A config source holds a key that isn't allowed there, or a value that isn't valid."""
 
 
@@ -558,13 +560,13 @@ def is_plain_http_off_loopback(base_url: str) -> bool:
     return not base_url.startswith("https://") and not is_loopback_url(base_url)
 
 
-def _non_empty_key(value: SecretStr | None) -> SecretStr | None:
-    if value is not None and not value.get_secret_value().strip():
+def _non_empty_secret(value: SecretStr) -> SecretStr:
+    if not value.get_secret_value().strip():
         raise ValueError("must not be empty")
     return value
 
 
-ProviderKey = Annotated[SecretStr | None, AfterValidator(_non_empty_key)]
+ProviderKey = Annotated[SecretStr, AfterValidator(_non_empty_secret)] | None
 
 
 class _ProviderLayer(_Section):
@@ -614,12 +616,6 @@ class ProviderSettings(_Section):
                 "unencrypted"
             )
         return self
-
-
-def _non_empty_secret(value: SecretStr) -> SecretStr:
-    if not value.get_secret_value().strip():
-        raise ValueError("must not be empty")
-    return value
 
 
 KeyName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$")]

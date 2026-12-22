@@ -57,6 +57,7 @@ from vante.doctor import (
     probe_check,
     provider_check,
 )
+from vante.errors import VanteError
 from vante.keys import (
     configured_providers,
     keychain_chains_a_file_keyring,
@@ -99,7 +100,7 @@ class Prompter(Protocol):
         ...
 
 
-class SetupError(Exception):
+class SetupError(VanteError):
     """Setup can't write the global config without changing what else it says."""
 
 
@@ -297,8 +298,7 @@ class _LlmStep:
         if existing is None:
             base_url = self._ask_base_url()
             auth = prompter.confirm(
-                f"Does {base_url} need an API key?",
-                default=not is_loopback_url(base_url),
+                f"Does {base_url} need an API key?", default=not is_loopback_url(base_url)
             )
             if auth:
                 self._ask_key(alias, base_url)

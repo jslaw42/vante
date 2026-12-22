@@ -38,6 +38,7 @@ from vante.config import (
     QUAD9_DOH,
 )
 from vante.container_runner import remove_leftover_run_directories
+from vante.errors import VanteError
 from vante.schema import (
     Entity,
     EntityType,
@@ -173,7 +174,7 @@ _INVESTIGATION_CONFIG = f"""\
 """
 
 
-class ProjectError(Exception):
+class ProjectError(VanteError):
     """A project or investigation can't be created or found where it was asked for."""
 
 

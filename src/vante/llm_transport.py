@@ -43,6 +43,7 @@ from vante.egress import (
     refuse_environment_proxy,
     resolve_llm_egress,
 )
+from vante.errors import VanteError
 from vante.keys import (
     IgnoredVariable,
     ignored_variables_in,
@@ -60,7 +61,7 @@ PROBE_TIMEOUT = httpx2.Timeout(30.0, connect=10.0)
 _LIMITS = httpx2.Limits(max_connections=100, max_keepalive_connections=20)
 
 
-class TransportError(Exception):
+class TransportError(VanteError):
     """A provider can't be used: it isn't defined, has no key, or its route is refused."""
 
 

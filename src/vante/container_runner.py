@@ -65,6 +65,7 @@ from vante.adapters.base import (
 from vante.adapters.images import PinnedImage
 from vante.config import Config
 from vante.egress import Egress, is_loopback, proxy_address, proxy_via, shown_proxy
+from vante.errors import VanteError
 from vante.progress import StepOutcome, track_step
 from vante.schema import AdapterInput, ContractRecord, parse_record
 from vante.store.artifacts import DIRECTORY_NAME as ARTIFACTS_DIR
@@ -153,7 +154,7 @@ class ContainerProcess(Protocol):
         ...
 
 
-class PullError(Exception):
+class PullError(VanteError):
     """The container CLI couldn't pull an image."""
 
 
@@ -702,12 +703,7 @@ async def _route(
 
 
 async def _start_forwarder(
-    cli: ContainerCli,
-    host: _Host,
-    egress: Egress,
-    forwarder: PinnedImage,
-    network: str,
-    name: str,
+    cli: ContainerCli, host: _Host, egress: Egress, forwarder: PinnedImage, network: str, name: str
 ) -> str:
     """Create the egress network, start the forwarder on it and probe the proxy through it.
     Returns the forwarder's address on the egress network; any failure refuses the run."""

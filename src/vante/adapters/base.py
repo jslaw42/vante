@@ -19,6 +19,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from vante.adapters.images import PinnedImage
+from vante.errors import VanteError
 from vante.schema import (
     CONTRACT_VERSION,
     AdapterInfo,
@@ -152,12 +153,12 @@ def redact_url(url: str) -> str:
     return redacted
 
 
-class AdapterRunError(Exception):
+class AdapterRunError(VanteError):
     """An adapter run failed as a whole, for example because its source couldn't be reached.
 
     The run's records must not be ingested: they would be an incomplete picture.
     """
 
 
-class RunnerError(Exception):
+class RunnerError(VanteError):
     """An adapter run was refused before it started, so nothing was stored."""

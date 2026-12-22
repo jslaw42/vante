@@ -29,6 +29,7 @@ from pydantic_core import ErrorDetails, PydanticCustomError
 
 from vante.adapters.registry import Registry
 from vante.config import ModelReference, SpecialistName
+from vante.errors import VanteError
 from vante.schema import EntityType
 
 DEFAULT_MAX_STEPS = 20
@@ -40,11 +41,11 @@ _DELIMITER = "+++"
 _EntityTypes = Annotated[list[Annotated[EntityType, Strict(False)]], Field(min_length=1)]
 
 
-class SpecialistError(Exception):
+class SpecialistError(VanteError):
     """A specialist definition file is malformed, missing a key, or fails validation."""
 
 
-class UnknownSpecialistError(LookupError):
+class UnknownSpecialistError(VanteError, LookupError):
     """No specialist has the name that was asked for."""
 
 

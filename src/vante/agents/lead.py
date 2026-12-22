@@ -24,13 +24,7 @@ from dataclasses import dataclass
 from typing import Annotated, Any, cast
 
 import httpcore2
-from langchain_core.messages import (
-    AIMessage,
-    BaseMessage,
-    HumanMessage,
-    SystemMessage,
-    ToolMessage,
-)
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -61,6 +55,7 @@ from vante.agents.untrusted import UNTRUSTED_RULE, untrusted, untrusted_result
 from vante.blackboard import propose_lead as blackboard_propose_lead
 from vante.blackboard import scope_refusal
 from vante.config import AutoApprovePolicy, Config, ModelRole, model_endpoint
+from vante.errors import VanteError
 from vante.lead_scope import classify_lead
 from vante.llm import chat_model
 from vante.redaction import process_redactor, sync_redactor
@@ -100,7 +95,7 @@ type Policy = AutoApprovePolicy | Callable[[], AutoApprovePolicy]
 type OnReport = Callable[[ReportTurnResult], Awaitable[None] | None]
 
 
-class LeadAgentError(Exception):
+class LeadAgentError(VanteError):
     """A lead-agent turn could not complete cleanly."""
 
 

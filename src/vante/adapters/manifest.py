@@ -40,6 +40,7 @@ from pydantic_core import ErrorDetails, PydanticCustomError
 from vante.adapters.base import AdapterManifest, Resources
 from vante.adapters.images import PinnedImage
 from vante.config import MAX_TIMEOUT, ByteSize, Cpus, KeyName
+from vante.errors import VanteError
 from vante.schema import AdapterScope, EntityType
 
 MANIFEST_FILE = "manifest.toml"
@@ -48,7 +49,7 @@ MANIFEST_FILE = "manifest.toml"
 _EntityTypes = Annotated[list[Annotated[EntityType, Strict(False)]], Field(min_length=1)]
 
 
-class ManifestError(Exception):
+class ManifestError(VanteError):
     """A container adapter's `manifest.toml` is missing a key, has an unknown one or a bad value."""
 
 

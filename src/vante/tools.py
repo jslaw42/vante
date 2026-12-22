@@ -17,6 +17,7 @@ from vante.adapters.registry import AdapterKind, ContainerAdapter, RegisteredAda
 from vante.config import Config
 from vante.container_runner import ContainerCli, Limits, override_limits
 from vante.egress import resolve_egress
+from vante.errors import VanteError
 from vante.schema import AdapterScope, EntityType
 
 
@@ -208,7 +209,7 @@ def _byte_size(size: int) -> str:
     return f"{size}b"
 
 
-class UnknownToolError(LookupError):
+class UnknownToolError(VanteError, LookupError):
     """No adapter or pinned image has the name that was asked for."""
 
 

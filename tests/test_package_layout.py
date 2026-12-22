@@ -18,6 +18,7 @@ EXCEPTIONS_FILE = Path(__file__).with_name("import_exceptions.txt")
 # areas of its own layer. The area `x` is `vante.x` and everything below it, plus the modules
 # listed here that still sit beside it at the top level.
 LAYERS: tuple[Mapping[str, tuple[str, ...]], ...] = (
+    {"errors": ()},
     {"config": (), "schema": ()},
     {"redaction": ()},
     {"egress": (), "keys": (), "store": ()},

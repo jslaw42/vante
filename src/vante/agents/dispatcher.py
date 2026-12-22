@@ -40,6 +40,7 @@ from vante.approvals import ProviderGate, provider_use, trusted_providers
 from vante.blackboard import Blackboard, FinishedLead, finish_lead, hold_reason
 from vante.config import AutoApprovePolicy, Config, ModelRole, load_config, setting_source
 from vante.container_runner import ContainerCli, DockerCli, PullError
+from vante.errors import VanteError
 from vante.lead_scope import lead_scope
 from vante.progress import JobProgress
 from vante.project import INVESTIGATIONS_DIR
@@ -62,7 +63,7 @@ type OnLeadFinished = Callable[[FinishedLead], Awaitable[None] | None]
 type OnLeadError = Callable[[VanteId, BaseException], None]
 
 
-class LeadDispatchError(Exception):
+class LeadDispatchError(VanteError):
     """A lead cannot be dispatched (unknown lead ID or not in `approved` state)."""
 
 
@@ -142,8 +143,7 @@ class LeadDispatcher:
         if existing is not None and not existing.done():
             return existing
         task: asyncio.Task[FinishedLead] = asyncio.create_task(
-            self._run_one(lead_id),
-            name=f"vante-{thread_id(lead_id)}",
+            self._run_one(lead_id), name=f"vante-{thread_id(lead_id)}"
         )
         self._tasks[lead_id] = task
         self.progress.queue(lead_id)

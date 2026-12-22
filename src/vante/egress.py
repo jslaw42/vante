@@ -31,6 +31,7 @@ from pydantic import AnyUrl
 
 from vante.adapters.base import AdapterManifest, redact_url
 from vante.config import DIRECT, Config
+from vante.errors import VanteError
 from vante.redaction import RedactingFilter
 
 PROXY_VARIABLES = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY")
@@ -87,7 +88,7 @@ def install_log_scrubbing() -> None:
         hpack.setLevel(logging.WARNING)
 
 
-class EgressError(Exception):
+class EgressError(VanteError):
     """The run's egress can't be used, so the run must not start."""
 
 
