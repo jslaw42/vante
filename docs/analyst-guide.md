@@ -1,12 +1,12 @@
 # Analyst guide
 
-Follow a fictional case from the first chat message to a reviewed claim and an investigation seed, then follow one email address across accounts, infrastructure, web pages and company registries. The examples use `main`. Your IDs and the claims your model proposes may differ.
+Follow a fictional case from the first chat message to a reviewed claim and an investigation seed, then follow one email address across accounts, breaches, infrastructure, web pages and company registries. The examples use `main`. Your IDs and the claims your model proposes may differ.
 
 ## Which version
 
-Run `vante --help` and look for `open`, `providers` and `setup`. Release 0.1.0 predates these commands. It supports projects, investigations, inspection and export. Release 0.2.0 adds sessions, claims and leads.
+Run `vante --help` and look for `open`, `providers` and `setup`. Release 0.1.0 predates these commands. It supports projects, investigations, inspection and export. Release 0.2.0 adds sessions, claims and leads. Release 0.3.0 adds the specialists `email-recon`, `username-hunter`, `page-reader` and `org-profiler`, with their sources for people, web pages and companies. It also adds certificates, registration data and IP lookups to `infra-mapper`.
 
-The M5 sources, for people, infrastructure, web pages and companies, are on `main` only. Run `vante doctor` and look for `email-recon`, `page-reader` and `org-profiler` under the specialists. If they are missing, your version predates them.
+`shodan`, `xposedornot` and `gravatar` came after 0.3.0. Run `vante tools list` and look for them. If they are missing, your version predates them.
 
 To install the development version, run the following command.
 
@@ -45,7 +45,10 @@ vante collects through **adapters**. Container adapters run a tool in a hardened
 | `crtsh` | native | domain | subdomains and certificates from certificate transparency logs | nothing |
 | `rdap` | native | domain, IP | registrar, name servers, unredacted registrants, IP allocations and their holders | nothing |
 | `email-domain` | native, no network | email | the address's domain, skipping shared mail domains | nothing |
+| `shodan` | native | IP | open ports, software, hostnames, tags and unconfirmed vulnerabilities, as Shodan last saw them | nothing |
 | `user-scanner` | container | email | platforms the address is registered on | nothing |
+| `xposedornot` | native | email | breaches that list the address | nothing |
+| `gravatar` | native | email | the Gravatar profile and the accounts verified on it; the name and company as claims | nothing |
 | `maigret` | container | username | accounts with that handle on the 500 top-ranked platforms in maigret's database | nothing |
 | `web-search` | native | email, username, organization | result URLs with title and snippet | a search instance |
 | `archive-page` | container | URL | the newest Internet Archive capture and its text | nothing |
@@ -53,7 +56,7 @@ vante collects through **adapters**. Container adapters run a tool in a hardened
 | `gleif` | native | organization | LEI records, legal parents | nothing |
 | `companies-house` | native | organization | UK companies and their officers | the `companies_house` key |
 
-`vante tools list` shows every adapter with its scope and pull status. `vante tools info <adapter>` shows its manifest and limits.
+`vante tools list` shows every adapter with its scope and pull status. `vante tools info <adapter>` shows its manifest and limits, and the source's terms of use where the manifest states any. See [Terms of use](#terms-of-use).
 
 ### Web search
 
@@ -141,6 +144,83 @@ These settings go in the global config or the project's `vante.toml`. The defaul
 | `[fetch_page] user_agent` | a current desktop browser's | The `User-Agent` fetch-page sends and records |
 | `[gleif] max_matches` | `5` | How many LEI records it keeps per name, at most 20 |
 | `[companies_house] max_matches` | `5` | How many companies it reads officers for per name |
+
+### Shodan
+
+`shodan` reads InternetDB, Shodan's free lookup for IPv4 and IPv6 addresses. It sends the IP to Shodan and never contacts the address itself. It records what Shodan last saw as attributes of the IP.
+
+| Attribute | Holds |
+|---|---|
+| `shodan_ports` | Open ports |
+| `shodan_cpes` | Software, as CPE names |
+| `shodan_hostnames` | Hostnames Shodan links to the address |
+| `shodan_tags` | Shodan's tags |
+| `shodan_unconfirmed_vulnerabilities` | Vulnerabilities Shodan reports |
+
+- **The vulnerabilities aren't confirmed.** Shodan can infer them from a software version alone. Don't report a host as vulnerable because of them.
+- **The hostnames can belong to strangers** who share the address or used it before. vante keeps them as an attribute, so they never become Domains or start a lead.
+- **The data can be a week old or more**, because Shodan updates it weekly. A port can have opened or closed since.
+- **No data doesn't mean no open ports.** Shodan may know nothing about the address.
+- **Only public addresses are looked up.** vante never sends an address outside the public internet, such as `10.0.0.1`, and reports it as failed.
+
+These are **snapshot attributes**: they describe the IP at one time, so a later `shodan` run replaces all of them, and values Shodan no longer reports disappear. A failed or rate-limited lookup keeps the earlier ones. `/entity` and the exports show when vante looked them up and the evidence they rest on.
+
+```text
+› /entity e2
+e2 (ip): 1.1.1.1
+Attributes:
+  shodan_cpes: ['cpe:/a:cloudflare:cloudflare']
+  shodan_hostnames: ['one.one.one.one', …]
+  shodan_ports: [53, 80, 443, 2082, 2087, 8080]
+  shodan_tags: ['pqc']
+Observed by shodan at 2026-12-22T14:16:23.114158Z (v5): shodan_cpes, shodan_hostnames, shodan_ports, shodan_tags, shodan_unconfirmed_vulnerabilities
+```
+
+This example is Cloudflare's public resolver, and the hostnames left out here belong to strangers. The observed time is when vante asked, not when Shodan scanned the address. Shodan reported no vulnerabilities, so only the `Observed by` line names that attribute. Every earlier answer stays in the artifact of its adapter run.
+
+### XposedOrNot
+
+`xposedornot` sends the email address to XposedOrNot and records each breach that lists it as a Breach entity, linked by `exposed_in`. The breach's attributes are its year, the domain, the number of records and the kinds of data exposed, as far as XposedOrNot states them. `vante ls --type breach` lists the project's breaches, and `vante graph <e-id>` with a breach's ID shows which of the project's addresses it lists.
+
+- **`exposed_in` proves only that XposedOrNot lists the address in that breach.** It doesn't show that the owner had an account there, because breaches include spam lists and data combined from elsewhere.
+- **Finding no breach proves nothing.** XposedOrNot leaves out breaches it considers sensitive and addresses whose owners hide them.
+- **No leaked records.** vante never requests or stores them. XposedOrNot's summary of pastes stays in the run's artifact.
+
+A breach has no specialist, so it never starts a lead. A later run adds breaches and missing attributes but doesn't change the attributes a breach already has.
+
+### Gravatar
+
+`gravatar` looks up the profile for an email address. It sends the address's SHA-256 hash, not the address. A profile is found only under its owner's primary Gravatar address, so finding none doesn't show that the person has none.
+
+| From the profile | Recorded as |
+|---|---|
+| The address has a Gravatar profile | Fact: `has_account_on` the platform `gravatar`, with the location, job title, description and other filled-in fields as attributes |
+| A verified account the owner doesn't hide | Fact: `has_account_on` that platform, with the account's URL |
+| The display name | Claims: the Person, and that they own the address |
+| The company | Claims: the Organization, and that the Person is `employed_by` it |
+
+The owner writes the name and company, and Gravatar checks neither, so they wait for your decision like any other claim. The other fields are the owner's words too: the fact is that the profile says so, not that it is true. Without a display name, the company stays in the artifact only. vante uses no key, so Gravatar returns at most 4 verified accounts.
+
+Unlike Shodan's attributes, these aren't replaced by a later run. It adds what is new but keeps an earlier value, so a changed job title still shows the old one. The new answer is in that run's artifact.
+
+`/entity` lists the accounts but not the attributes of a relation. To read the profile's fields and account URLs, run `vante graph <e-id> --json` or `vante export --format json`.
+
+### Terms of use
+
+Some sources restrict what you may do with their data. vante shows these terms but doesn't enforce them, so following them is your responsibility.
+
+| Source | Terms |
+|---|---|
+| Shodan | Non-commercial use only without an enterprise licence from Shodan |
+| XposedOrNot | Non-commercial use only without a paid licence. Credit XposedOrNot (xposedornot.com) as the source. |
+
+Name XposedOrNot in every report that uses its breaches. `email-recon` is told to credit it, but check what you hand over. vante's manifest for `gravatar` states no terms and no required credit. The manifests are summaries, so read a source's own terms before you rely on it.
+
+By default, `infra-mapper` uses `shodan` for IPs and `email-recon` uses `xposedornot` for emails. You can't switch off a single adapter. If the terms rule out your use, leave its specialist out of `specialists` at the top of the project's `vante.toml`, which also turns off that specialist's other adapters. This example runs neither.
+
+```toml
+specialists = ["username-hunter", "page-reader", "org-profiler"]
+```
 
 ## The session
 
@@ -260,13 +340,13 @@ Specialists turn leads into collection. Each one runs its own adapters, and only
 
 | Specialist | Takes | Adapters |
 |---|---|---|
-| `email-recon` | email | user-scanner, email-domain, web-search |
+| `email-recon` | email | user-scanner, email-domain, web-search, xposedornot, gravatar |
 | `username-hunter` | username | maigret, web-search |
-| `infra-mapper` | domain, IP | dns, subfinder, crtsh, rdap |
+| `infra-mapper` | domain, IP | dns, subfinder, crtsh, rdap, shodan |
 | `page-reader` | URL | archive-page, fetch-page |
 | `org-profiler` | organization | gleif, companies-house, web-search |
 
-What an adapter records is a **fact**, backed by its evidence; maigret's medium-confidence matches are the exception and arrive as claims. What a specialist infers from it, such as a candidate username from an address's local part, a person named on a team page or the registry entry it judges to be the subject's company, is a **claim** for you to decide. When a lead finishes, the transcript shows each new claim once, in the same format as claims from chat.
+What an adapter records is a **fact**, backed by its evidence. The exceptions arrive as claims: maigret's medium-confidence matches, and the name and company on a [Gravatar](#gravatar) profile. What a specialist infers from it, such as a candidate username from an address's local part, a person named on a team page or the registry entry it judges to be the subject's company, is a **claim** for you to decide. When a lead finishes, the transcript shows each new claim once, in the same format as claims from chat.
 
 Here is how a fictional case grows from one email seed.
 
@@ -274,15 +354,15 @@ Here is how a fictional case grows from one email seed.
 vante inv new acme --seed email:jane@acme.com --purpose "Fictional training case"
 ```
 
-1. The blackboard proposes an `email-recon` lead. Approve it. `user-scanner` records the platforms the address is registered on, `email-domain` records `acme.com`, and `web-search` records result URLs. The specialist proposes candidate usernames, such as `jane`.
-2. The new domain and URLs lead to `infra-mapper` and `page-reader` proposals. `infra-mapper` maps the domain's records, subdomains, certificates and registration, and new IPs lead to another `infra-mapper` proposal.
+1. The blackboard proposes an `email-recon` lead. Approve it. `user-scanner` records the platforms the address is registered on, `email-domain` records `acme.com`, `web-search` records result URLs, and `xposedornot` records the breaches that list it. `gravatar` records the profile's accounts and claims the name and company written there. The specialist proposes candidate usernames, such as `jane`.
+2. The new domain and URLs lead to `infra-mapper` and `page-reader` proposals. `infra-mapper` maps the domain's records, subdomains, certificates and registration, and new IPs lead to another `infra-mapper` proposal, which looks up their allocations and what Shodan last saw there.
 3. `page-reader` reads result pages and the archived team page and proposes, for example, `Jane Doe`, `Acme Corp` and `Jane Doe employed_by Acme Corp`, citing the capture.
 4. You confirm the claims the evidence supports. Confirming starts no work. Ask the lead agent what to look at next. It can propose `username-hunter` for a confirmed username and `org-profiler` for the confirmed organization, and these leads wait for you.
 5. `org-profiler` records registry matches with their LEIs, company numbers, parents and officers, and proposes `same_as` between the subject and the match it judges to be the same company. Confirming it merges the two. Later runs find the merged organization again through its registry identifiers.
 
 Under `/auto passive`, the blackboard's passive proposals run without waiting. At each step, `/leads` shows the backlog and `/claims l<id>` what a lead proposed. The result is a sourced graph across people, infrastructure and companies, the claims you decided, the ones still open and the leads you haven't run.
 
-Some results stay deliberately weak. A handle on a platform says nothing about who uses it. maigret's low-confidence matches stay in the run's artifact. Since ICANN's 2025 Registration Data Policy, most registrant fields are redacted, and vante never guesses them. Search results record URLs but no relation to what was searched for.
+Some results stay deliberately weak. A handle on a platform says nothing about who uses it. maigret's low-confidence matches stay in the run's artifact. Since ICANN's 2025 Registration Data Policy, most registrant fields are redacted, and vante never guesses them. Search results record URLs but no relation to what was searched for. A breach shows that a source lists the address, not that its owner had an account. Shodan's vulnerabilities are unconfirmed.
 
 ## Scope and approval
 
@@ -355,7 +435,17 @@ Failed and rate limited count subjects an adapter reported so at least once. Run
 | A proxy service billed by traffic, if your egress profile uses one | A traffic cap |
 | Paid search engines you enable inside SearXNG | That engine's own limit. SearXNG's default engines need no account. |
 
-The M5 sources need no paid plan. Companies House allows 600 requests per 5 minutes per key, and GLEIF 60 a minute. Beyond that they answer that you are rate limited.
+For non-commercial use, no source in this guide needs a paid plan; for commercial use, see [Terms of use](#terms-of-use). Some limit how much you can ask.
+
+| Source | Limit |
+|---|---|
+| Companies House | 600 requests per 5 minutes per key |
+| GLEIF | 60 a minute |
+| Gravatar | 100 an hour |
+| XposedOrNot | 2 a second, 25 an hour and 100 a day from one IP address |
+| Shodan InternetDB | None published |
+
+vante spaces its requests to keep to GLEIF's limit and XposedOrNot's limit per second. It doesn't wait out an hourly or daily limit; the address is reported as rate limited instead. If you keep going over XposedOrNot's limits, it blocks you for a day, and vante reports that as rate limited too. vante doesn't remember a limit between leads, so wait an hour, or a day if XposedOrNot still refuses, before you run those addresses again.
 
 Usage is per investigation. When a provider reports no counts, vante shows `unknown` rather than zero and marks totals that leave them out as `(partial)`. Older records without an endpoint appear under `unknown endpoint`. The footer shows only this session's total.
 
@@ -365,7 +455,7 @@ Usage is per investigation. When a provider reports no counts, vante shows `unkn
 
 These work on `main` today: projects and investigations, sessions with the lead agent, claims and merges, leads and scope, every adapter and specialist in this guide, `/usage adapters`, `vante graph` and `vante export`.
 
-[M6](m6.md) adds more sources: Shodan for IPs, XposedOrNot and Gravatar for emails, the French and German company registers, and a specialist that finds the companies a person runs. M7 adds interactive graph exploration (`/graph`) and the report agent (`/report`). Until then, both commands only say they are planned. Have I Been Pwned is out for now, because its email lookups need a paid key. JavaScript rendering and PDF text extraction aren't planned yet. OpenCorporates is out, because its free tier is too small and its share-alike licence doesn't fit a private investigation.
+The rest of [M6](m6.md) adds the French and German company registers and a specialist that finds the companies a person runs. M7 adds interactive graph exploration (`/graph`) and the report agent (`/report`). Until then, both commands only say they are planned. Have I Been Pwned is out for now, because its email lookups need a paid key. JavaScript rendering and PDF text extraction aren't planned yet. OpenCorporates is out, because its free tier is too small and its share-alike licence doesn't fit a private investigation.
 
 ## Working offline
 
