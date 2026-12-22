@@ -55,7 +55,7 @@ _Avoid_: User (when the investigative role is meant), operator
 ## Knowledge
 
 **Entity**:
-A typed thing in the knowledge base, for example a Person, Organization, Username, Account, Platform, Email, Domain, IP, Certificate, URL or Document.
+A typed thing in the knowledge base, for example a Person, Organization, Username, Account, Platform, Breach, Email, Domain, IP, Certificate, URL or Document.
 _Avoid_: Node, object, artifact (for this meaning)
 
 **Normalized key**:
@@ -141,7 +141,7 @@ The append-only record of who did what in a project and when: an analyst, an aut
 _Avoid_: History, event log, journal
 
 **Hard identifier**:
-A value that identifies exactly one thing of its type once normalized, such as an email address, a domain, an IP, a bare username handle, a platform name, or a platform plus its account ID. Entities with the same hard identifier are the same entity.
+A value that identifies exactly one thing of its type once normalized, such as an email address, a domain, an IP, a bare username handle, a platform name, a breach name, or a platform plus its account ID. Entities with the same hard identifier are the same entity.
 _Avoid_: Unique key, selector, strong identifier
 
 ## Work

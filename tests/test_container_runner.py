@@ -277,7 +277,7 @@ async def test_stdin_carries_the_adapter_input_with_the_runs_entities(project: P
 
     run, _ = only_run(containers)
     assert json.loads(run.stdin) == {
-        "contract_version": "1.2",
+        "contract_version": "1.3",
         "subject_hosts": ["example.com"],
         "inputs": [{"id": "e1", "type": "domain", "value": "example.com"}],
         # Fixture manifest timeout is 300 s; minus 10% (30 s) shutdown margin gives 270 s.

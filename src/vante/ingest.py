@@ -297,8 +297,10 @@ class _Batch:
             )
 
     def _define(self, line: int, entity: EntityRecord, *, claimed: bool) -> None:
-        if entity.type in (EntityType.PLATFORM, EntityType.ACCOUNT) or entity.identifiers:
-            # Case folding can hide an echoed secret from the store's redactor.
+        named = entity.type in (EntityType.PLATFORM, EntityType.ACCOUNT, EntityType.BREACH)
+        if named or entity.identifiers:
+            # Case folding can hide an echoed secret from the store's redactor, and a
+            # redacted name would still be a valid one that unrelated breaches share.
             values = (
                 (*entity.identifiers, *entity.normalized_identifiers)
                 if entity.identifiers

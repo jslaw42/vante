@@ -34,6 +34,8 @@ class RelationType(StrEnum):
       Account → Username.
     - `employed_by`: the person works or worked for the organization. Person →
       Organization.
+    - `exposed_in`: a source lists the address in the breach. It doesn't show
+      that the owner had an account there (ADR-0037). Email → Breach.
     - `same_as`: both entities are the same thing. A soft type (Person,
       Organization, Location, Document) → the same type, and only inside a
       claim, never as a fact: confirming the claim is what merges the two
@@ -52,6 +54,7 @@ class RelationType(StrEnum):
     USES_ALIAS = "uses_alias"
     EMPLOYED_BY = "employed_by"
     HAS_ACCOUNT_ON = "has_account_on"
+    EXPOSED_IN = "exposed_in"
     IN_DOMAIN = "in_domain"
     COVERS = "covers"
     IN_NETBLOCK = "in_netblock"
@@ -69,6 +72,7 @@ _FACT_PAIRS: dict[RelationType, frozenset[tuple[EntityType, EntityType]]] = {
     RelationType.HAS_ACCOUNT_ON: frozenset(
         product((_E.EMAIL, _E.PHONE, _E.USERNAME), (_E.PLATFORM,))
     ),
+    RelationType.EXPOSED_IN: frozenset({(_E.EMAIL, _E.BREACH)}),
     RelationType.IN_DOMAIN: frozenset({(_E.EMAIL, _E.DOMAIN)}),
     RelationType.COVERS: frozenset({(_E.CERTIFICATE, _E.DOMAIN)}),
     RelationType.IN_NETBLOCK: frozenset({(_E.IP, _E.NETBLOCK)}),

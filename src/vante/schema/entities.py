@@ -39,6 +39,7 @@ class EntityType(StrEnum):
     - `organization`: a company, agency or group's name. Soft.
     - `username`: a bare handle without a platform, e.g. `jdoe`.
     - `platform`: the stable platform name, e.g. `twitter`.
+    - `breach`: a breach by its source's own name for it, e.g. `Adobe`.
     - `account`: one platform's account as `<platform>:<account ID>`, e.g. `github:12345`.
     - `email`: an email address.
     - `phone`: a phone number in E.164 form, e.g. `+14155550123`.
@@ -58,6 +59,7 @@ class EntityType(StrEnum):
     ORGANIZATION = "organization"
     USERNAME = "username"
     PLATFORM = "platform"
+    BREACH = "breach"
     ACCOUNT = "account"
     EMAIL = "email"
     PHONE = "phone"
@@ -300,6 +302,23 @@ def normalize_platform(value: str) -> str:
     return _PLATFORM_ALIASES.get(name.lower(), name.lower())
 
 
+# Append only (ADR-0037): another source's lowercased name → the name already shipped.
+_BREACH_ALIASES: dict[str, str] = {}
+
+
+def normalize_breach(value: str) -> str:
+    """Normalize a Breach: the source's own name for it, lowercased, e.g. `doordash-2026`.
+
+    Sources choose these names freely, so only blank names and names with line
+    breaks or other control characters are rejected. A name in the alias table
+    maps to the one vante already uses, so one breach keeps one key.
+    """
+    name = value.strip().lower()
+    if not name or not name.isprintable():
+        raise InvalidIdentifierError(f"not a breach name: {value!r}")
+    return _BREACH_ALIASES.get(name, name)
+
+
 def _company_number(value: str) -> str:
     return value.zfill(8) if value.isdigit() else value.upper()
 
@@ -377,6 +396,7 @@ def _is_ip_address(text: str) -> bool:
 _NORMALIZERS: dict[EntityType, Callable[[str], str]] = {
     EntityType.USERNAME: normalize_username,
     EntityType.PLATFORM: normalize_platform,
+    EntityType.BREACH: normalize_breach,
     EntityType.ACCOUNT: normalize_account,
     EntityType.EMAIL: normalize_email,
     EntityType.PHONE: normalize_phone,

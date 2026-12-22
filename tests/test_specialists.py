@@ -83,6 +83,14 @@ def test_builtin_email_recon_takes_emails_and_proposes_candidate_usernames() -> 
         assert instruction in recon.prompt
 
 
+@pytest.mark.parametrize("entity_type", [EntityType.PLATFORM, EntityType.BREACH])
+def test_no_builtin_specialist_accepts_platforms_or_breaches(entity_type: EntityType) -> None:
+    # So they receive no leads either (ADR-0032, ADR-0037).
+    specialists = bundled_specialists(bundled_registry()).values()
+
+    assert [s.name for s in specialists if entity_type in s.accepts] == []
+
+
 def test_optional_model_and_max_steps_load_when_specified(tmp_path: Path) -> None:
     content = """\
 +++

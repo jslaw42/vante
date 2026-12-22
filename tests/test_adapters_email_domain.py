@@ -99,7 +99,7 @@ async def test_output_starts_with_a_header_naming_the_adapter_at_vantes_version(
 
     assert records[0] == {
         "kind": "header",
-        "contract_version": "1.2",
+        "contract_version": "1.3",
         "adapter": {"name": "email-domain", "version": vante.__version__},
     }
 

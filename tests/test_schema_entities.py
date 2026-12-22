@@ -8,15 +8,17 @@ from vante.schema import (
     InvalidIdentifierError,
     normalized_key,
 )
+from vante.schema import entities as entities_module
 
 
-def test_there_are_fourteen_core_entity_types_with_snake_case_values() -> None:
+def test_there_are_fifteen_core_entity_types_with_snake_case_values() -> None:
     assert {entity_type.value for entity_type in EntityType} == {
         "person",
         "organization",
         "username",
         "account",
         "platform",
+        "breach",
         "email",
         "phone",
         "domain",
@@ -50,6 +52,8 @@ def test_soft_types_are_exactly_person_organization_location_and_document() -> N
         (EntityType.PHONE, "+1 415 555 0123", "+14155550123"),
         (EntityType.USERNAME, "@JDoe", "jdoe"),
         (EntityType.ACCOUNT, "GitHub:12345", "github:12345"),
+        (EntityType.BREACH, " DoorDash-2026 ", "doordash-2026"),
+        (EntityType.BREACH, "Exploit.In & Friends #1", "exploit.in & friends #1"),
     ],
 )
 def test_hard_identifier_types_get_a_normalized_key(
@@ -108,3 +112,18 @@ def test_platforms_and_accounts_share_stable_names() -> None:
         assert normalized_key(EntityType.PLATFORM, name) == "twitter"
         assert normalized_key(EntityType.ACCOUNT, f"{name}:Ab:3") == "twitter:Ab:3"
     assert normalized_key(EntityType.PLATFORM, " New.Service ") == "new.service"
+
+
+def test_a_breach_alias_maps_another_sources_name_to_the_shipped_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # No second breach source exists yet, so the shipped table has no rows to use here.
+    monkeypatch.setitem(entities_module._BREACH_ALIASES, "adobe systems", "adobe")
+
+    assert normalized_key(EntityType.BREACH, "Adobe Systems") == "adobe"
+
+
+@pytest.mark.parametrize("value", ["", "  ", "ado\nbe", "ado\x00be"])
+def test_a_breach_name_must_be_one_printable_line(value: str) -> None:
+    with pytest.raises(InvalidIdentifierError, match="not a breach name"):
+        normalized_key(EntityType.BREACH, value)

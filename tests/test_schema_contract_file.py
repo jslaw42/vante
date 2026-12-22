@@ -21,7 +21,7 @@ def test_contract_schema_is_json_schema_2020_12_naming_the_contract_version() ->
     schema = json.loads(contract_json_schema())
 
     assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
-    assert "contract version 1.2." in schema["description"]
+    assert "contract version 1.3." in schema["description"]
 
 
 def test_contract_schema_definitions_keep_their_model_names() -> None:
