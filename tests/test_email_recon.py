@@ -1,13 +1,12 @@
 """The built-in `email-recon` specialist, run end to end with a scripted model and fake adapters."""
 
-import json
 import os
 from pathlib import Path
 
 import httpx
 import pytest
 from fake_containers import FakeContainerCli, jsonl
-from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn, graph_result
 from langchain_core.messages import SystemMessage, ToolMessage
 
 from vante import llm
@@ -217,9 +216,7 @@ async def test_email_recon_runs_its_adapters_and_proposes_usernames_from_the_ema
         assert "propose_lead" not in first.tool_names
 
         # Each adapter ran once on the subject email.
-        summaries = [
-            json.loads(str(m.content)) for m in fake.calls[1].messages if isinstance(m, ToolMessage)
-        ]
+        summaries = [graph_result(m) for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
         assert [s["adapter"] for s in summaries] == [
             "user-scanner",
             "email-domain",

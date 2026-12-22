@@ -1,14 +1,13 @@
 """Search results reach page-reader through the blackboard (M5)."""
 
 import hashlib
-import json
 import os
 from pathlib import Path
 
 import httpx
 import pytest
 from fake_containers import FakeContainerCli, jsonl
-from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn, graph_result
 from langchain_core.messages import ToolMessage
 
 from vante import llm
@@ -139,8 +138,8 @@ async def test_passive_search_result_yields_claims_citing_only_the_archive_captu
     assert any("vante-adapter-archive-page@" in arg for arg in run.args)
     replies = [m for m in fake.calls[3].messages if isinstance(m, ToolMessage)]
     assert "active scope" in str(replies[0].content)
-    assert json.loads(str(replies[1].content))["evidence_ids"] == [capture]
-    assert json.loads(str(replies[-1].content))["untrusted_text"] == text.decode()
+    assert graph_result(replies[1])["evidence_ids"] == [capture]
+    assert graph_result(replies[-1])["untrusted_text"] == text.decode()
     assert [c.asserts for c in claims] == [
         Entity(type=EntityType.PERSON, value="Jane Doe"),
         Entity(type=EntityType.ORGANIZATION, value="Acme"),

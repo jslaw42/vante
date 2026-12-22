@@ -27,7 +27,14 @@ import dns.rrset
 import httpx
 import pytest
 from fake_containers import FakeContainerCli, FakeRun, jsonl
-from fake_llm import FAKE_LEAD, RecordedCall, ScriptedCall, ScriptedChatModel, ScriptedTurn
+from fake_llm import (
+    FAKE_LEAD,
+    RecordedCall,
+    ScriptedCall,
+    ScriptedChatModel,
+    ScriptedTurn,
+    graph_result,
+)
 from fake_proxy import FakeProxy
 from fake_terminal import PanelOutput, Script
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -365,7 +372,7 @@ def run_on(adapter: str, type_: str) -> Step:
 
 def _decoded(message: ToolMessage) -> Any:
     try:
-        return json.loads(str(message.content))
+        return graph_result(message)
     except ValueError:
         return str(message.content)
 
@@ -1161,7 +1168,7 @@ async def test_a_passive_investigation_reads_subject_hosts_from_the_archive_only
 
     # fetch-page read only the page off the subject hosts, and refused its redirect into one.
     fetched, archived = tool_answers(specialists)
-    fetched_answer = json.loads(str(fetched.content))
+    fetched_answer = graph_result(fetched)
     assert fetched_answer["inputs"] == [news]
     assert fetched_answer["failed_subjects"] == [news]
     [skipped] = fetched_answer["skipped"]
@@ -1173,7 +1180,7 @@ async def test_a_passive_investigation_reads_subject_hosts_from_the_archive_only
     [exchange] = fetch.exchanges
     assert "is on the subject host acme.com, and this run is passive" in str(exchange["refused"])
     # archive-page read both, the subject host's page included.
-    archived_answer = json.loads(str(archived.content))
+    archived_answer = graph_result(archived)
     assert archived_answer["inputs"] == [team, news]
     assert (await store_lead(project, reader.id)).state is LeadState.DONE
     assert specialists.unused() == {}
@@ -1284,7 +1291,7 @@ async def test_a_page_that_gives_orders_yields_only_claims_and_leads_awaiting_re
 
     # The specialist's orders were refused; only a claim came of the page.
     answers = tool_answers(specialists)
-    read = json.loads(str(answers[1].content))
+    read = graph_result(answers[1])
     assert INJECTION in read["untrusted_text"]
     assert "outside this lead's subjects" in str(answers[2].content)
     assert "outside the effective allowlist" in str(answers[3].content)
