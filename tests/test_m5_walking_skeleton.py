@@ -16,7 +16,7 @@ import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, override
+from typing import Any
 from xml.etree import ElementTree as ET
 
 import dns.flags
@@ -27,7 +27,7 @@ import httpx2
 import pytest
 from config_support import global_config
 from fake_certificates import certificate
-from fake_containers import FakeContainerCli, FakeRun, jsonl
+from fake_containers import FakeRun, jsonl
 from fake_dns import RESOLVER
 from fake_fetch_page import FakeNetwork, FakeResolver, FakeTrafilatura, redirect
 from fake_fetch_page import wrapper as fetch_page
@@ -35,23 +35,34 @@ from fake_llm import (
     FAKE_LEAD,
     GatedModel,
     RecordedCall,
-    ScriptedCall,
     ScriptedChatModel,
     ScriptedTurn,
     graph_result,
     models,
 )
 from fake_proxy import FakeProxy
-from fake_terminal import PanelOutput, Script
-from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, ToolMessage
-from langchain_core.outputs import ChatResult
-from pydantic import Field, PrivateAttr, SkipValidation
-from rich.console import Console
+from skeleton_support import (
+    IMAGES,
+    VERSION,
+    LeadModel,
+    Seen,
+    SpecialistModel,
+    Step,
+    World,
+    bound_tools,
+    call,
+    entity_id,
+    finish,
+    leads,
+    only,
+    run_on,
+    session,
+    tool_answers,
+    turn,
+)
 
 from vante.adapters.base import RunnerError
-from vante.adapters.registry import Registry, bundled_adapters_dir, load_registry
 from vante.agent_tools import OPEN_LEAD_STATES
-from vante.blackboard import Blackboard
 from vante.config import load_config
 from vante.doctor import Status, diagnose
 from vante.export import export_graphml, export_json
@@ -71,9 +82,6 @@ from vante.schema import (
     Scope,
     VanteId,
 )
-from vante.session import run_session
-from vante.specialists import Specialist, definition, specialist_capabilities
-from vante.specialists.definition import load_specialists
 from vante.store import Actor, AdapterRun, Claim, ClaimStatus, Lead, LeadState, Relation, Store
 
 EMAIL = "jane@acme.com"
@@ -89,39 +97,10 @@ COMPANY_NUMBER = "01234567"
 JANE_OFFICER = "jAnE-0ff1cer"
 TEAM_TEXT = "Our team. Jane Doe is head of security at Acme Corp."
 RDAP_FIXTURES = Path(__file__).parent / "fixtures" / "rdap"
-DIGEST = "ab" * 32
-VERSION = "1.0.0"
-IMAGES = (
-    "archive-page",
-    "egress-forwarder",
-    "fetch-page",
-    "maigret",
-    "subfinder",
-    "user-scanner",
-)
 
 
 # ---------------------------------------------------------------------------------------------
 # The world the adapters see
-
-
-def shipped_registry(tmp_path: Path) -> Registry:
-    """vante's adapters, with every image pinned to a digest the fake container CLI has."""
-    lock = tmp_path / "images.lock"
-    lock.write_text(
-        "[images]\n"
-        + "".join(
-            f'{name} = "ghcr.io/jslaw42/vante-adapter-{name}:{VERSION}-0123456789ab'
-            f'@sha256:{DIGEST}"\n'
-            for name in IMAGES
-        )
-    )
-    return load_registry(adapters_dir=bundled_adapters_dir(), lock=lock)
-
-
-def shipped_specialists(registry: Registry) -> Mapping[str, Specialist]:
-    """The specialist definitions vante ships, read from the package, not the test fixtures."""
-    return load_specialists(Path(definition.__file__).parent, registry)
 
 
 def header(adapter: str) -> HeaderRecord:
@@ -300,33 +279,6 @@ def sources(request: httpx2.Request) -> httpx2.Response:
             raise AssertionError(f"no fake answers {url}")
 
 
-@dataclass
-class World:
-    """The fakes a session runs against: vante's own adapters and specialists."""
-
-    registry: Registry
-    specialists: Mapping[str, Specialist]
-    containers: FakeContainerCli
-    transport: httpx2.MockTransport = field(default_factory=lambda: httpx2.MockTransport(sources))
-
-    @classmethod
-    def shipped(cls, tmp_path: Path, stdout: Callable[[FakeRun], bytes] | None = None) -> "World":
-        """vante's adapters and specialists. Each image prints `stdout`, or `image_output()`."""
-        registry = shipped_registry(tmp_path)
-        return cls(
-            registry=registry,
-            specialists=shipped_specialists(registry),
-            containers=FakeContainerCli(stdout=image_output() if stdout is None else stdout),
-        )
-
-    async def blackboard(self, project: Path) -> Blackboard:
-        config = load_config(project_dir=project)
-        caps = await specialist_capabilities(
-            config, self.registry, self.containers, specialists=self.specialists
-        )
-        return Blackboard.from_config(config, caps)
-
-
 @pytest.fixture(autouse=True)
 def environment(clean_environment: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
@@ -334,197 +286,6 @@ def environment(clean_environment: None, tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
     monkeypatch.setenv("VANTE_SEARCH__URL", SEARCH)
     monkeypatch.setenv("VANTE_KEYS__COMPANIES_HOUSE", CH_KEY)
-
-
-# ---------------------------------------------------------------------------------------------
-# Scripted models
-
-
-@dataclass
-class Seen:
-    """What a specialist has been told so far: its subjects and its tools' answers."""
-
-    subjects: dict[str, str]
-    """`type: value` by vante ID."""
-    results: list[Any]
-    """Each tool answer, decoded from JSON where it is JSON, oldest first."""
-
-    def subject(self, type_: str) -> str:
-        return next(i for i, v in self.subjects.items() if v.startswith(f"{type_}: "))
-
-
-type Step = ScriptedTurn | Callable[[Seen], ScriptedTurn]
-
-
-def call(tool: str, **args: Any) -> ScriptedCall:
-    return ScriptedCall(tool, args)
-
-
-def turn(*calls: ScriptedCall) -> ScriptedTurn:
-    return ScriptedTurn(tool_calls=calls)
-
-
-def finish(report: str = "Done.") -> ScriptedTurn:
-    return turn(call("finish", report=report))
-
-
-def run_on(adapter: str, type_: str) -> Step:
-    """Run `adapter` on the lead's subject of `type_`."""
-    return lambda ctx: turn(call("run_adapter", name=adapter, entity_ids=[ctx.subject(type_)]))
-
-
-def _decoded(message: ToolMessage) -> Any:
-    try:
-        return graph_result(message)
-    except ValueError:
-        return str(message.content)
-
-
-class SpecialistModel(ScriptedChatModel):
-    """Every specialist's model: each lead follows the next plan queued for its specialist.
-
-    A step may be a function of what the lead has seen, for IDs only the run decides.
-    """
-
-    plans: SkipValidation[dict[str, list[list[Step]]]]
-    prompts: SkipValidation[dict[str, str]]
-    """Each specialist's prompt, which starts its system message."""
-    _running: dict[str, list[Step]] = PrivateAttr(default_factory=dict)
-    served: list[str] = Field(default_factory=list)
-    """The lead ID of every call, recorded before any step is looked up."""
-
-    @classmethod
-    def of(
-        cls, specialists: Mapping[str, Specialist], **plans: list[list[Step]]
-    ) -> "SpecialistModel":
-        return cls(
-            script=[],
-            plans={name.replace("_", "-"): queue for name, queue in plans.items()},
-            prompts={name: s.prompt.strip() for name, s in specialists.items()},
-        )
-
-    @override
-    def _next_result(self, messages: list[BaseMessage], kwargs: dict[str, Any]) -> ChatResult:
-        system = next(str(m.content) for m in messages if isinstance(m, SystemMessage))
-        [name] = [n for n, prompt in self.prompts.items() if system.startswith(prompt)]
-        lead = re.search(r"^- Lead ID: (l\d+)$", system, re.M)
-        assert lead is not None
-        self.served.append(lead[1])
-        if lead[1] not in self._running:
-            queue = self.plans.get(name, [])
-            assert queue, f"no plan left for {name} ({lead[1]})"
-            self._running[lead[1]] = list(queue.pop(0))
-        steps = self._running[lead[1]]
-        assert steps, f"{lead[1]} ({name}) has no more steps"
-        step = steps.pop(0)
-        if isinstance(step, ScriptedTurn):
-            reply = step
-        else:
-            subjects = dict(re.findall(r"^- (e\d+) \((\w+: .+)\)$", system, re.M))
-            results = [_decoded(m) for m in messages if isinstance(m, ToolMessage)]
-            reply = step(Seen(subjects, results))
-        self.script = [reply]
-        self._cursor = 0
-        return super()._next_result(messages, kwargs)
-
-    def unused(self) -> dict[str, int]:
-        """The steps and plans no lead got to, by lead ID or specialist; empty when all ran."""
-        left = {lead: len(steps) for lead, steps in self._running.items() if steps}
-        return left | {name: len(queue) for name, queue in self.plans.items() if queue}
-
-
-class LeadModel(ScriptedChatModel):
-    """The lead agent: answers a message containing a trigger with that trigger's turn, once,
-    and anything else with a short reply. A turn's tool results get "Done."."""
-
-    on: SkipValidation[dict[str, ScriptedTurn]] = Field(default_factory=dict)
-
-    @override
-    def _next_result(self, messages: list[BaseMessage], kwargs: dict[str, Any]) -> ChatResult:
-        last = messages[-1]
-        reply: ScriptedTurn | str = "Done." if isinstance(last, ToolMessage) else "Noted."
-        if isinstance(last, HumanMessage):
-            for trigger in list(self.on):
-                if trigger in str(last.content):
-                    reply = self.on.pop(trigger)
-                    break
-        self.script = [reply]
-        self._cursor = 0
-        return super()._next_result(messages, kwargs)
-
-
-def bound_tools(model: ScriptedChatModel) -> set[str]:
-    return {name for c in model.calls for name in c.tool_names}
-
-
-# ---------------------------------------------------------------------------------------------
-# Sessions
-
-
-async def session(
-    project: Path,
-    investigation: str,
-    world: World,
-    lines: str,
-    *steps: tuple[str, str],
-    finished: int = 0,
-    started: asyncio.Event | None = None,
-) -> str:
-    """Open `investigation`, type `lines`, then answer each `(marker, reply)` step in turn.
-
-    A marker counts once it appears in the transcript or on the panel as often as the steps
-    so far have waited for it. `finished` waits for
-    that many leads to finish before quitting, and `started` for a specialist to start.
-    """
-    buf = io.StringIO()
-    console = Console(file=buf, width=240, no_color=True, highlight=False)
-    panel = PanelOutput(columns=240)
-    done = 0
-
-    async def on_finish(_session: object, _finished: object) -> None:
-        nonlocal done
-        done += 1
-
-    async def until(condition: Callable[[], bool]) -> None:
-        while not condition():
-            await asyncio.sleep(0.01)
-
-    def shown(marker: str, times: int) -> Callable[[], bool]:
-        return lambda: (buf.getvalue() + panel.painted).count(marker) >= times
-
-    waited: dict[str, int] = {}
-    pipe = Script()
-    task = asyncio.create_task(
-        run_session(
-            project,
-            investigation,
-            registry=world.registry,
-            containers=world.containers,
-            specialists=world.specialists,
-            transport=world.transport,
-            driver=pipe.drive(panel, console),
-            on_lead_finished=on_finish,
-        )
-    )
-    try:
-        async with asyncio.timeout(20):
-            pipe.send_text(lines)
-            for marker, reply in steps:
-                waited[marker] = waited.get(marker, 0) + 1
-                await until(shown(marker, waited[marker]))
-                pipe.send_text(reply)
-            await until(lambda: done >= finished)
-            if started is not None:
-                # This specialist stays in Thinking until /quit cancels it.
-                await started.wait()
-            else:
-                await until(
-                    lambda: "Thinking" not in panel.current and "Reporting" not in panel.current
-                )
-    finally:
-        pipe.send_text("/quit\ny\n")  # y cancels a job still running
-        await asyncio.wait_for(task, 20)
-    return buf.getvalue()
 
 
 GRAPHML = "{http://graphml.graphdrawing.org/xmlns}"
@@ -551,16 +312,6 @@ def asked_with(model: ScriptedChatModel, text: str) -> RecordedCall:
     return asked
 
 
-def tool_answers(model: ScriptedChatModel) -> list[ToolMessage]:
-    """The tool answers in `model`'s last call, oldest first."""
-    return [m for m in model.calls[-1].messages if isinstance(m, ToolMessage)]
-
-
-async def leads(project: Path, investigation: str = "acme") -> list[Lead]:
-    async with await Store.open(project) as store:
-        return await store.list_leads(investigation)
-
-
 def states(found: list[Lead]) -> dict[VanteId, LeadState]:
     return {lead.id: lead.state for lead in found}
 
@@ -568,15 +319,6 @@ def states(found: list[Lead]) -> dict[VanteId, LeadState]:
 async def store_lead(project: Path, lead: VanteId) -> Lead:
     async with await Store.open(project) as store:
         return await store.get_lead(lead)
-
-
-def only(found: list[Lead], specialist: str, state: LeadState | None = None) -> Lead:
-    [lead] = [
-        lead
-        for lead in found
-        if lead.specialist == specialist and (state is None or lead.state is state)
-    ]
-    return lead
 
 
 def asserting(claim: Claim, wanted: str) -> bool:
@@ -598,12 +340,6 @@ async def of_type(store: Store, type_: EntityType) -> list[VanteId]:
     return [e.id for e in (await store.snapshot()).entities if e.type is type_]
 
 
-async def entity_id(project: Path, type_: EntityType, value: str) -> VanteId:
-    async with await Store.open(project) as store:
-        [entity] = await store.find_entities(type_, value)
-    return entity.id
-
-
 # ---------------------------------------------------------------------------------------------
 # Exit criterion 1
 
@@ -612,7 +348,7 @@ async def test_an_email_seed_leads_to_a_confirmed_employer_infrastructure_office
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Exit criterion 1."""
-    world = World.shipped(tmp_path)
+    world = World.shipped(tmp_path, sources, image_output())
     project = await init_project(tmp_path / "case")
     created = await new_investigation(
         project,
@@ -987,7 +723,7 @@ async def test_removing_a_key_the_search_url_an_image_or_the_runtime_leaves_the_
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, removal: Removal
 ) -> None:
     """Exit criterion 3: what `vante doctor`, the lead agent and the session each say."""
-    world = World.shipped(tmp_path)
+    world = World.shipped(tmp_path, sources, image_output())
     removal.remove(monkeypatch, world)
     project = await init_project(tmp_path / "case")
     await new_investigation(project, "acme", [f"email:{EMAIL}"])
@@ -1057,7 +793,7 @@ async def test_each_adapter_runs_under_a_proxy_profile_or_is_refused(
     global_config(
         tmp_path, f'[egress]\nprofile = "corp"\n[egress.profiles.corp]\nurl = "{PROXY}"\n'
     )
-    world = World.shipped(tmp_path)
+    world = World.shipped(tmp_path, sources, image_output())
     project = await init_project(tmp_path / "case")
     await new_investigation(project, "acme", list(SEEDS.values()))
     async with await Store.open(project) as store:
@@ -1157,7 +893,9 @@ async def test_a_passive_investigation_reads_subject_hosts_from_the_archive_only
     fetch = FetchPage()
     archive = image_output()
     world = World.shipped(
-        tmp_path, stdout=lambda run: (fetch if image_of(run) == "fetch-page" else archive)(run)
+        tmp_path,
+        sources,
+        stdout=lambda run: (fetch if image_of(run) == "fetch-page" else archive)(run),
     )
     project = await init_project(tmp_path / "case")
     created = await new_investigation(
@@ -1240,7 +978,7 @@ async def test_a_page_that_gives_orders_yields_only_claims_and_leads_awaiting_re
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Exit criterion 5: a model that obeys the page can only propose."""
-    world = World.shipped(tmp_path, stdout=image_output({NEWS: INJECTION.encode()}))
+    world = World.shipped(tmp_path, sources, stdout=image_output({NEWS: INJECTION.encode()}))
     project = await init_project(tmp_path / "case")
     seeds = [f"url:{NEWS}", f"url:{TEAM}", "domain:acme.com", "username:jane"]
     await new_investigation(project, "acme", seeds)
