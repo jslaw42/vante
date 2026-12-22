@@ -18,10 +18,18 @@ from vante.blackboard import Blackboard
 from vante.config import load_config
 from vante.project import INVESTIGATIONS_DIR, init_project, new_investigation
 from vante.schema import Entity, EntityType, RelationType, VanteId
-from vante.session import SAVED_TRANSCRIPT_NAME, run_session
+from vante.session import run_session
+from vante.session._opening import SAVED_TRANSCRIPT_NAME
 from vante.specialists import specialist_capabilities
 from vante.store import AnalystInput, Relation, Store
 from vante.store.store import DATABASE_NAME
+
+HUGE = 10**30
+"""An ID number too large for SQLite's integers."""
+
+
+async def set_event(event: asyncio.Event) -> None:
+    event.set()
 
 
 def saved_transcript(project: Path, investigation: str = "acme") -> Path:
