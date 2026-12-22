@@ -6,7 +6,7 @@ Follow a fictional case from the first chat message to a reviewed claim and an i
 
 Run `vante --help` and look for `open`, `providers` and `setup`. Release 0.1.0 predates these commands. It supports projects, investigations, inspection and export. Release 0.2.0 adds sessions, claims and leads. Release 0.3.0 adds the specialists `email-recon`, `username-hunter`, `page-reader` and `org-profiler`, with their sources for people, web pages and companies. It also adds certificates, registration data and IP lookups to `infra-mapper`.
 
-`shodan`, `xposedornot` and `gravatar` came after 0.3.0. Run `vante tools list` and look for them. If they are missing, your version predates them.
+`shodan`, `xposedornot`, `gravatar` and `recherche-entreprises` came after 0.3.0. Run `vante tools list` and look for them. If they are missing, your version predates them. `companies-house` accepts a Person since then too.
 
 To install the development version, run the following command.
 
@@ -54,7 +54,8 @@ vante collects through **adapters**. Container adapters run a tool in a hardened
 | `archive-page` | container | URL | the newest Internet Archive capture and its text | nothing |
 | `fetch-page` | container | URL | the live page and its text | nothing |
 | `gleif` | native | organization | LEI records, legal parents | nothing |
-| `companies-house` | native | organization | UK companies and their officers | the `companies_house` key |
+| `companies-house` | native | organization, person | UK companies and their officers | the `companies_house` key |
+| `recherche-entreprises` | native | organization, person | French companies and their officers | nothing |
 
 `vante tools list` shows every adapter with its scope and pull status. `vante tools info <adapter>` shows its manifest and limits, and the source's terms of use where the manifest states any. See [Terms of use](#terms-of-use).
 
@@ -113,17 +114,17 @@ companies_house = "your-key"
 
 ### Checking what can run
 
-Run `vante doctor` after setup. It lists each adapter as able to run or not, with the reason, and each specialist with the adapters it can use. Without a search instance or the key, the other adapters keep working. In the following excerpt, neither is set, so `org-profiler` runs with `gleif` only.
+Run `vante doctor` after setup. It lists each adapter as able to run or not, with the reason, and each specialist with the adapters it can use. Without a search instance or the key, the other adapters keep working. In the following excerpt, neither is set, so `org-profiler` runs with `gleif` and `recherche-entreprises` only.
 
 ```text
 Adapters, under the egress profile direct (the default)
   …
-  ✗ companies-house can't run: it needs the companies_house key; set [keys] companies_house in the global config or VANTE_KEYS__COMPANIES_HOUSE, or store it in the OS keychain (service vante, account keys.companies_house)
+  ✗ companies-house       can't run: it needs the companies_house key; set [keys] companies_house in the global config or VANTE_KEYS__COMPANIES_HOUSE, or store it in the OS keychain (service vante, account keys.companies_house)
   …
-  ! web-search      can't run: web-search needs a search instance; set [search] url in the global config or VANTE_SEARCH__URL
+  ! web-search            can't run: web-search needs a search instance; set [search] url in the global config or VANTE_SEARCH__URL
 Specialists
   …
-  ! org-profiler    enabled (adapters: gleif; unavailable: companies-house: …; web-search: …)
+  ! org-profiler    enabled (adapters: gleif, recherche-entreprises; unavailable: companies-house: …; web-search: …)
 …
 Something selected can't run.
 ```
@@ -143,7 +144,57 @@ These settings go in the global config or the project's `vante.toml`. The defaul
 | `[web_search] results` | `10` | How many results it keeps per search |
 | `[fetch_page] user_agent` | a current desktop browser's | The `User-Agent` fetch-page sends and records |
 | `[gleif] max_matches` | `5` | How many LEI records it keeps per name, at most 20 |
-| `[companies_house] max_matches` | `5` | How many companies it reads officers for per name |
+| `[companies_house] max_matches` | `5` | How many companies it reads officers for per organization name, 1 to 100 |
+| `[companies_house] max_people` | `10` | How many results of an officer search it reads per person's name, 1 to 100 |
+| `[recherche_entreprises] max_matches` | `5` | How many companies it reads per organization name, 1 to 25 |
+| `[recherche_entreprises] max_people` | `10` | How many people it records per person's name, and how many companies it reads for each split of the name, 1 to 25 |
+
+### Company registers
+
+| Register | Covers | Key | Records |
+|---|---|---|---|
+| `gleif` | Companies in any country that have an LEI | none | The company with its LEI and, for UK, French and German companies where vante can read it, its number in the national register. Its direct and ultimate parents. No officers. |
+| `companies-house` | United Kingdom | `companies_house`, free | The company with its company number, and its current and resigned officers with their roles and dates |
+| `recherche-entreprises` | France | none | The company with its SIREN, and the officers the register lists with their roles, without dates |
+
+None of them has a monthly limit. [Usage and billing](#usage-and-billing) lists the limits they do have.
+
+**Germany is covered by GLEIF only.** vante finds a German company if it has an LEI. It doesn't find its officers, and it can't find German companies by person.
+
+**`org-profiler` chooses the registers.** It is told to run `gleif` first, then only the national registers of the countries its evidence points to, such as the address in a fitting LEI record or a legal form like Ltd or SARL. When the country is unknown, it is told to run both. When the country has no national register in vante, it is told to run none and report the gap. A web result that points to the UK or France can add that register at the end. These are instructions to a model, not rules vante enforces, so read in its report which registers it chose and why. `/usage adapters` shows which ones ran in the investigation.
+
+**Each match is a separate Organization.** A register finds companies by name, so a match can be a different company. If `org-profiler` judges one to be the subject, it proposes `same_as` for you to decide. A company search keeps the top matches and doesn't say when the register has more. If the right company is missing, raise `max_matches`.
+
+**Officers in the French register**
+
+- Officers who opted out of publication are left out. A sole trader who opted out is left out entirely.
+- The register gives the month of birth, not the day. vante records it as `month_of_birth`.
+- The register gives people no ID. vante recognises an officer on a later run by name and month of birth within one company. The same person at two companies is two Persons until you confirm a `same_as` claim.
+- An officer without a month of birth is recorded again on each run. So is an organization that is an officer without a SIREN.
+
+### Person searches
+
+`companies-house` and `recherche-entreprises` also accept a Person and look for officers with that name. No specialist takes a Person yet, so you can't start a person search from a session.
+
+**Each match stays its own Person**, with the companies found for them and the month of birth where the register gives it. A shared name never merges a match with the person you searched for. vante reuses a known Person only when both carry the same registry identifier, for example an officer an earlier run recorded.
+
+| | `companies-house` | `recherche-entreprises` |
+|---|---|---|
+| Records for each match | Every company they are or were an officer of | The companies among the results that list them |
+| Other officers of those companies | Left out | Left out |
+| `max_people` counts | Search results, including organizations, which are then left out | People recorded, and companies read for each way to split the name |
+| The total counts | Search results | Matching companies, not people |
+
+**Write a French name with the first names first**, as in `Camille Exemple`. The French register searches first names and family name separately, so vante tries each way to split the name in that order. `Exemple Camille` is searched with `Camille` as the family name. That usually finds nobody, and vante doesn't report it as a failure. A single word is searched as a family name.
+
+**`incomplete` means the register has more matches than vante read.** The result then carries a total. The French register counts companies for each split of the name, and vante gives the largest count, or the number of people it found if that is higher. The register stops counting at 10,000, so a total of 10,000 means at least that many. The total can also come with a `failed` or `rate_limited` result. `vante export --format json` lists both under the run's `outcomes`.
+
+**Some French names are reported `failed`.** Results found before or beside the failure are kept.
+
+- The register ignores some short words, so it can't find a name that contains one, and vante doesn't send it. They include the initials C, D, J, L, M, N, S, T and Y, as in `J. Exemple`, and names such as `Ma` or `Sa`. Particles such as `de` and `la` are fine.
+- Other initials, as in `A. Exemple`, are searched but match only an officer registered with that initial. An empty result says little, so use the full first name.
+- vante tries at most 8 splits, so a name of ten words or more can be searched only in part.
+- An answer, a company or an officer vante can't read also counts as a failure.
 
 ### Shodan
 
@@ -214,7 +265,7 @@ Some sources restrict what you may do with their data. vante shows these terms b
 | Shodan | Non-commercial use only without an enterprise licence from Shodan |
 | XposedOrNot | Non-commercial use only without a paid licence. Credit XposedOrNot (xposedornot.com) as the source. |
 
-Name XposedOrNot in every report that uses its breaches. `email-recon` is told to credit it, but check what you hand over. vante's manifest for `gravatar` states no terms and no required credit. The manifests are summaries, so read a source's own terms before you rely on it.
+Name XposedOrNot in every report that uses its breaches. `email-recon` is told to credit it, but check what you hand over. vante's manifests for `gravatar` and the company registers state no terms and no required credit. The manifests are summaries, so read a source's own terms before you rely on it.
 
 By default, `infra-mapper` uses `shodan` for IPs and `email-recon` uses `xposedornot` for emails. You can't switch off a single adapter. If the terms rule out your use, leave its specialist out of `specialists` at the top of the project's `vante.toml`, which also turns off that specialist's other adapters. This example runs neither.
 
@@ -344,7 +395,7 @@ Specialists turn leads into collection. Each one runs its own adapters, and only
 | `username-hunter` | username | maigret, web-search |
 | `infra-mapper` | domain, IP | dns, subfinder, crtsh, rdap, shodan |
 | `page-reader` | URL | archive-page, fetch-page |
-| `org-profiler` | organization | gleif, companies-house, web-search |
+| `org-profiler` | organization | gleif, companies-house, recherche-entreprises, web-search |
 
 What an adapter records is a **fact**, backed by its evidence. The exceptions arrive as claims: maigret's medium-confidence matches, and the name and company on a [Gravatar](#gravatar) profile. What a specialist infers from it, such as a candidate username from an address's local part, a person named on a team page or the registry entry it judges to be the subject's company, is a **claim** for you to decide. When a lead finishes, the transcript shows each new claim once, in the same format as claims from chat.
 
@@ -358,7 +409,7 @@ vante inv new acme --seed email:jane@acme.com --purpose "Fictional training case
 2. The new domain and URLs lead to `infra-mapper` and `page-reader` proposals. `infra-mapper` maps the domain's records, subdomains, certificates and registration, and new IPs lead to another `infra-mapper` proposal, which looks up their allocations and what Shodan last saw there.
 3. `page-reader` reads result pages and the archived team page and proposes, for example, `Jane Doe`, `Acme Corp` and `Jane Doe employed_by Acme Corp`, citing the capture.
 4. You confirm the claims the evidence supports. Confirming starts no work. Ask the lead agent what to look at next. It can propose `username-hunter` for a confirmed username and `org-profiler` for the confirmed organization, and these leads wait for you.
-5. `org-profiler` records registry matches with their LEIs, company numbers, parents and officers, and proposes `same_as` between the subject and the match it judges to be the same company. Confirming it merges the two. Later runs find the merged organization again through its registry identifiers.
+5. `org-profiler` chooses the [company registers](#company-registers) to search. It records registry matches with their LEIs, company numbers, parents and officers, and proposes `same_as` between the subject and the match it judges to be the same company. Confirming it merges the two. Later runs find the merged organization again through its registry identifiers.
 
 Under `/auto passive`, the blackboard's passive proposals run without waiting. At each step, `/leads` shows the backlog and `/claims l<id>` what a lead proposed. The result is a sourced graph across people, infrastructure and companies, the claims you decided, the ones still open and the leads you haven't run.
 
@@ -441,11 +492,12 @@ For non-commercial use, no source in this guide needs a paid plan; for commercia
 |---|---|
 | Companies House | 600 requests per 5 minutes per key |
 | GLEIF | 60 a minute |
+| French register (`recherche-entreprises`) | 7 a second from one IP address |
 | Gravatar | 100 an hour |
 | XposedOrNot | 2 a second, 25 an hour and 100 a day from one IP address |
 | Shodan InternetDB | None published |
 
-vante spaces its requests to keep to GLEIF's limit and XposedOrNot's limit per second. It doesn't wait out an hourly or daily limit; the address is reported as rate limited instead. If you keep going over XposedOrNot's limits, it blocks you for a day, and vante reports that as rate limited too. vante doesn't remember a limit between leads, so wait an hour, or a day if XposedOrNot still refuses, before you run those addresses again.
+vante spaces its requests to keep to the limits of GLEIF and the French register and XposedOrNot's limit per second. It doesn't wait out an hourly or daily limit; the address is reported as rate limited instead. If you keep going over XposedOrNot's limits, it blocks you for a day, and vante reports that as rate limited too. vante doesn't remember a limit between leads, so wait an hour, or a day if XposedOrNot still refuses, before you run those addresses again.
 
 Usage is per investigation. When a provider reports no counts, vante shows `unknown` rather than zero and marks totals that leave them out as `(partial)`. Older records without an endpoint appear under `unknown endpoint`. The footer shows only this session's total.
 
@@ -467,7 +519,7 @@ Configured secrets are redacted, but an error can quote case data, such as a dom
 
 These work on `main` today: projects and investigations, sessions with the lead agent, claims and merges, leads and scope, every adapter and specialist in this guide, `/usage adapters`, `vante graph` and `vante export`.
 
-The rest of [M6](m6.md) adds the French and German company registers and a specialist that finds the companies a person runs. M7 adds interactive graph exploration (`/graph`) and the report agent (`/report`). Until then, both commands only say they are planned. Have I Been Pwned is out for now, because its email lookups need a paid key. JavaScript rendering and PDF text extraction aren't planned yet. OpenCorporates is out, because its free tier is too small and its share-alike licence doesn't fit a private investigation.
+The rest of [M6](m6.md) adds a specialist that finds the companies a person runs in the UK and French registers. A German register isn't built, because the terms of the source considered for it are still to be decided. M7 adds interactive graph exploration (`/graph`) and the report agent (`/report`). Until then, both commands only say they are planned. Have I Been Pwned is out for now, because its email lookups need a paid key. JavaScript rendering and PDF text extraction aren't planned yet. OpenCorporates is out, because its free tier is too small and its share-alike licence doesn't fit a private investigation.
 
 ## Working offline
 

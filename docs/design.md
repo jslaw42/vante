@@ -226,11 +226,11 @@ Each adapter has a **manifest**: accepted and produced entity types, passive/act
 |---|---|
 | People | user-scanner (email), maigret (username), Gravatar (email, no key) |
 | Infra | subfinder, DNS (batched), crt.sh, RDAP/WHOIS, Shodan InternetDB (no key) |
-| Corporate | GLEIF (no key), UK Companies House (free key), the French register (no key), OpenRegister for Germany (M6, free key) |
+| Corporate | GLEIF (no key), UK Companies House (free key), the French register (no key). Germany is covered by GLEIF only; OpenRegister isn't built, because its terms are still to be decided |
 | Web | `web-search` (the analyst's SearXNG instance), `fetch-page` (live capture plus extracted text), `archive-page` (Internet Archive capture) |
 | Breach metadata | XposedOrNot (no key) |
 
-Specialists that work on emails, usernames or organizations can search the web. Page fetch takes URLs, so result pages reach a page-reading specialist through leads (ADR-0023). Fetching a page on a subject host is active, and reading its archived copy is passive (ADR-0033). Facts an LLM extracts from page text are claims that cite the capture. [M5](m5.md#adapters) builds the adapters the north-star scenario needs, and [M6](m6.md#adapters) adds Shodan, XposedOrNot, Gravatar and the French register. Those marked M6 are still planned.
+Specialists that work on emails, usernames or organizations can search the web. Page fetch takes URLs, so result pages reach a page-reading specialist through leads (ADR-0023). Fetching a page on a subject host is active, and reading its archived copy is passive (ADR-0033). Facts an LLM extracts from page text are claims that cite the capture. [M5](m5.md#adapters) builds the adapters the north-star scenario needs, and [M6](m6.md#adapters) adds Shodan, XposedOrNot, Gravatar and the French register, and lets the UK and French registers accept a Person.
 
 ### Egress (ADR-0021)
 
