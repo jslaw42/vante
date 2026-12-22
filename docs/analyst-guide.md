@@ -1,6 +1,6 @@
 # Analyst guide
 
-Follow a fictional case from the first chat message to a reviewed claim and an investigation seed, then follow one email address across accounts, breaches, infrastructure, web pages and company registries. The examples use `main`. Your IDs and the claims your model proposes may differ.
+Follow a fictional case from the first chat message to a reviewed claim and an investigation seed, then follow one email address across accounts, breaches, infrastructure, web pages and company registers. The examples use `main`. Your IDs and the claims your model proposes may differ.
 
 ## Which version
 
@@ -149,7 +149,7 @@ These settings go in the global config or the project's `vante.toml`. The defaul
 | `[companies_house] max_matches` | `5` | How many companies it reads officers for per organization name, 1 to 100 |
 | `[companies_house] max_people` | `10` | How many results of an officer search it reads per person's name, 1 to 100 |
 | `[recherche_entreprises] max_matches` | `5` | How many companies it reads per organization name, 1 to 25 |
-| `[recherche_entreprises] max_people` | `10` | How many people it records per person's name, and how many companies it reads for each split of the name, 1 to 25 |
+| `[recherche_entreprises] max_people` | `10` | How many people it records per person's name, and how many companies it reads for each [name split](#what-a-search-returns), 1 to 25 |
 
 ### Company registers
 
@@ -161,9 +161,9 @@ These settings go in the global config or the project's `vante.toml`. The defaul
 
 None of them has a monthly limit. [Usage and billing](#usage-and-billing) lists the limits they do have.
 
-**Germany is covered by GLEIF only.** vante finds a German company if it has an LEI. It doesn't find its officers, and it can't find German companies by person.
+**Germany is covered by GLEIF only.** vante can find a German company only if it has an LEI. It doesn't find the company's officers, and it can't find German companies by person.
 
-**`org-profiler` chooses the registers.** It is told to run `gleif` first, then only the national registers of the countries its evidence points to, such as the address in a fitting LEI record or a legal form like Ltd or SARL. When the country is unknown, it is told to run both. When the country has no national register in vante, it is told to run none and report the gap. A web result that points to the UK or France can add that register at the end. These are instructions to a model, not rules vante enforces, so read in its report which registers it chose and why. `/usage adapters` shows which ones ran in the investigation.
+**`org-profiler` chooses the registers.** It is told to run `gleif` first, then only the national registers of the countries its evidence points to, such as the address in a fitting LEI record or a legal form like Ltd or SARL. When the country is unknown, it is told to run both the UK and the French register. When the country has no national register in vante, it is told to run none and report the gap. A web result that points to the UK or France can add that register at the end. These are instructions to a model, not rules vante enforces, so read in its report which registers it chose and why. `/usage adapters` shows which ones ran in the investigation.
 
 **Each match is a separate Organization.** A register finds companies by name, so a match can be a different company. If `org-profiler` judges one to be the subject, it proposes `same_as` for you to decide. A company search keeps the top matches and doesn't say when the register has more. If the right company is missing, raise `max_matches`.
 
@@ -176,7 +176,7 @@ None of them has a monthly limit. [Usage and billing](#usage-and-billing) lists 
 
 ### Person searches
 
-`person-profiler` searches `companies-house` and `recherche-entreprises` for officers with a person's name, to find the companies the person runs. Without the `companies_house` key it uses only the French register.
+`person-profiler` searches `companies-house` and `recherche-entreprises` for officers with a person's name, to find the companies the person runs or ran. Without the `companies_house` key it uses only the French register.
 
 **You choose who is searched.** Start a search in one of these ways:
 
@@ -186,7 +186,7 @@ None of them has a monthly limit. [Usage and billing](#usage-and-billing) lists 
 | A name, in a session | `/seed person:Jane Doe`, without quotes |
 | A Person vante already knows, such as an officer | `/run person-profiler e5`, or `/seed e5` to make them a seed too |
 
-`/run` starts the search at once. A seed gives you a proposed lead to approve. A typed name always creates a new Person, so use the ID for someone vante already knows. You can also ask the lead agent, whose proposal waits for you under every policy.
+`/run` starts the search at once. A new seed gives you a proposed lead to approve, unless `person-profiler` already had a lead for that Person in this investigation. `/run` works then too. A typed name always creates a new Person, so use the ID for someone vante already knows. You can also ask the lead agent, whose proposal waits for you under every policy.
 
 **A seeded Person is searched without asking you if the [auto-approve policy](#scope-and-approval) is `passive` or `on`.** The search sends the name to the registers. To decide each time, keep the policy `off`. After `vante inv new`, an approved search starts when you open the session.
 
@@ -196,15 +196,15 @@ None of them has a monthly limit. [Usage and billing](#usage-and-billing) lists 
 
 #### People with the same name
 
-**Each match stays its own Person**, with the companies found for them and the month of birth where the register gives it. A shared name never merges a match with the person you searched for. The exception is a match with a registry identifier the subject already carries, for example when you search for an officer an earlier run recorded. That match is the subject, and its companies are added to it.
+**Each match stays its own Person**, with the month of birth where the register gives it. A shared name never merges a match with the subject, the Person you searched for. Only a registry identifier the subject already carries does, for example when you search for an officer an earlier run recorded. That match is the subject, and its companies are added to it.
 
 `person-profiler` is told to propose `same_as` only when more than the name supports it. That is an instruction to a model, so check the evidence yourself before you confirm the claim:
 
 - **Month of birth.** The same one supports a match, and a different one rules it out. It isn't proof, because people with a common name can share it.
-- **Address.** Compare what you know of the person with the registered office of the match's companies. Many companies can share one address.
+- **Address.** Compare what you know of the person with the registered office of the match's companies. French matches usually carry it. A UK person search doesn't record it, so look the company up first, for example with `/run org-profiler e12`. Many companies can share one address.
 - **Company.** The match runs a company you already link to the person. The same entity ID, or the full legal name, counts; a similar name doesn't.
 
-A rare name, a single result or the country is no evidence. Leave a match open when nothing else supports it. Confirming merges the two people and can't be undone. One person can have several records in a register, so more than one match can be right.
+A rare name, a single result or the country is no evidence. Leave a match open when nothing else supports it. Confirming merges the two Persons and can't be undone. One person can have several records in a register, so more than one match can be right.
 
 **No match proves little.** It shows only that these registers returned nobody for the name as written. French officers can opt out, and other countries aren't covered.
 
@@ -212,20 +212,25 @@ A rare name, a single result or the country is no evidence. Leave a match open w
 
 | | `companies-house` | `recherche-entreprises` |
 |---|---|---|
-| Records for each match | Every company they are or were an officer of | The companies among the results that list them |
+| Records for each match | Every company they are or were an officer of | The one company that lists them. The same person at another company is another match. |
 | Other officers of those companies | Left out | Left out |
-| `max_people` counts | Search results, including organizations, which are then left out | People recorded, and companies read for each way to split the name |
-| The total counts | Search results | Matching companies, not people |
+| `max_people` counts | Search results, including organizations, which are then left out | People recorded, and companies read for each name split |
+| What the total counts | Search results | Matching companies, not people |
 
-**Write a name for the French register as `Camille Exemple` or `EXEMPLE, Camille`.** The register searches first names and family name separately. Without a comma, vante takes the first names to come first and tries each way to split the name. A comma marks the family name, as Companies House writes its officers. `Exemple Camille` without a comma is searched with `Camille` as the family name. That usually finds nobody, or the wrong people, and vante doesn't report it as a failure. A single word is searched as a family name.
+**Write a name for the French register as `Camille Exemple` or `EXEMPLE, Camille`.** The register searches first names and family name separately, so vante has to split the name.
 
-**`incomplete` means the register has more matches than vante read.** The result then carries a total. The French register counts companies for each split of the name, and vante gives the largest count, or the number of people it found if that is higher. The register stops counting at 10,000, so a total of 10,000 means at least that many. The total can also come with a `failed` or `rate_limited` result. `vante export --format json` lists both under the run's `outcomes`.
+- Without a comma, vante takes the first names to come first and searches each **name split**, each way to divide the words into first names and a family name.
+- A comma marks the family name, as Companies House writes its officers.
+- `Exemple Camille` without a comma is searched with `Camille` as the family name. That usually finds nobody, or the wrong people, and vante doesn't report it as a failure.
+- A single word is searched as a family name.
+
+**`incomplete` means the register has more matches than vante read.** The result then carries a total. The French register counts companies for each name split, and vante gives the largest count, or the number of people it found if that is higher. The register stops counting at 10,000, so a total of 10,000 means at least that many. The total can also come with a `failed` or `rate_limited` result. `vante export --format json` lists the status and the total under the run's `outcomes`.
 
 **Some French names are reported `failed`.** Results found before or beside the failure are kept.
 
 - The register ignores some short words, so it can't find a name that contains one, and vante doesn't send it. They include the initials C, D, J, L, M, N, S, T and Y, as in `J. Exemple`, and names such as `Ma` or `Sa`. Particles such as `de` and `la` are fine.
 - Other initials, as in `A. Exemple`, are searched but match only an officer registered with that initial. An empty result says little, so use the full first name.
-- vante tries at most 8 splits, so a name of ten words or more without a comma can be searched only in part.
+- vante tries at most 8 name splits, so a name of ten words or more without a comma can be searched only in part.
 - An answer, a company or an officer vante can't read also counts as a failure.
 
 ### Shodan
@@ -320,7 +325,7 @@ Type plain text to talk to the lead agent. You can keep typing while jobs run. D
 | `/run <specialist> <ids>` | Create and approve a lead yourself, for example `/run infra-mapper e1 e3-e5` |
 | `/jobs [<lead-id>]`, `/cancel <lead-id>` | Show running work or cancel a job |
 | `/entity <entity-id>` | Show an entity, its relations and evidence |
-| `/claims [all\|confirmed\|rejected\|<claim-id>\|<lead-id>]` | List project claims, inspect one, or list one lead's claims |
+| `/claims [all\|confirmed\|rejected\|<claim-id>\|<lead-id>]` | List project claims, inspect one, or list the claims a lead's specialist proposed |
 | `/confirm <claim-id>` | Confirm one claim |
 | `/reject <ids> [reason]` | Reject one or more claims, for example `/reject c4 c6-c9` |
 | `/seed <type:value\|entity-id>` | Add a seed to this investigation |
@@ -388,7 +393,7 @@ Specialists propose claims too, so a single lead can leave many claims for you. 
 
 `/run` takes the same lists and ranges of entity IDs and creates one lead for all of them. It creates none if an ID is unknown or names an entity the specialist doesn't accept.
 
-The detail of a specialist's claim names its lead, for example `Origin: acme · lead l4`. Claims that come straight from an adapter name no lead, so finish with a plain `/claims` to see those too.
+The detail of a specialist's claim names its lead, for example `Origin: acme · lead l4`. Finish with a plain `/claims`, which also lists the claims from adapters.
 
 ## Merging two entities
 
@@ -444,7 +449,7 @@ vante inv new acme --seed email:jane@acme.com --purpose "Fictional training case
 2. The new domain and URLs lead to `infra-mapper` and `page-reader` proposals. `infra-mapper` maps the domain's records, subdomains, certificates and registration, and new IPs lead to another `infra-mapper` proposal, which looks up their allocations and what Shodan last saw there.
 3. `page-reader` reads result pages and the archived team page and proposes, for example, `Jane Doe`, `Acme Corp` and `Jane Doe employed_by Acme Corp`, citing the capture.
 4. You confirm the claims the evidence supports. Confirming starts no work. Ask the lead agent what to look at next. It can propose `username-hunter` for a confirmed username and `org-profiler` for the confirmed organization, and these leads wait for you.
-5. `org-profiler` chooses the [company registers](#company-registers) to search. It records registry matches with their LEIs, company numbers, parents and officers, and proposes `same_as` between the subject and the match it judges to be the same company. Confirming it merges the two. Later runs find the merged organization again through its registry identifiers. Its officers start no search. To look at one, [choose them](#person-searches).
+5. `org-profiler` chooses the [company registers](#company-registers) to search. It records registry matches with their LEIs, company numbers, parents and officers, and proposes `same_as` between the subject and the match it judges to be the same company. Confirming it merges the two. Later runs find the merged organization again through its registry identifiers. The officers it found start no work. To search for an officer's other companies, start a [person search](#person-searches).
 
 Under `/auto passive`, the blackboard's passive proposals run without waiting. At each step, `/leads` shows the backlog and `/claims l<id>` what a lead's specialist proposed. The result is a sourced graph across people, infrastructure and companies, the claims you decided, the ones still open and the leads you haven't run.
 
@@ -532,7 +537,7 @@ For non-commercial use, no source in this guide needs a paid plan; for commercia
 | XposedOrNot | 2 a second, 25 an hour and 100 a day from one IP address |
 | Shodan InternetDB | None published |
 
-vante spaces its requests to keep to the limits of GLEIF and the French register and XposedOrNot's limit per second. It doesn't wait out an hourly or daily limit; the address is reported as rate limited instead. If you keep going over XposedOrNot's limits, it blocks you for a day, and vante reports that as rate limited too. vante doesn't remember a limit between leads, so wait an hour, or a day if XposedOrNot still refuses, before you run those addresses again.
+vante spaces its requests to keep to GLEIF's limit, the French register's limit and XposedOrNot's limit per second. It doesn't wait out an hourly or daily limit; the address is reported as rate limited instead. If you keep going over XposedOrNot's limits, it blocks you for a day, and vante reports that as rate limited too. vante doesn't remember a limit between leads, so wait an hour, or a day if XposedOrNot still refuses, before you run those addresses again.
 
 Usage is per investigation. When a provider reports no counts, vante shows `unknown` rather than zero and marks totals that leave them out as `(partial)`. Older records without an endpoint appear under `unknown endpoint`. The footer shows only this session's total.
 
@@ -554,7 +559,7 @@ Configured secrets are redacted, but an error can quote case data, such as a dom
 
 These work on `main` today: projects and investigations, sessions with the lead agent, claims and merges, leads and scope, every adapter and specialist in this guide, `/usage adapters`, `vante graph` and `vante export`.
 
-A German register isn't built, because the terms of the source considered for it are still to be decided. M7 adds interactive graph exploration (`/graph`) and the report agent (`/report`). Until then, both commands only say they are planned. Have I Been Pwned is out for now, because its email lookups need a paid key. JavaScript rendering and PDF text extraction aren't planned yet. OpenCorporates is out, because its free tier is too small and its share-alike licence doesn't fit a private investigation.
+A German register isn't built, because it isn't confirmed that the source considered for it allows storing results. M7 adds interactive graph exploration (`/graph`) and the report agent (`/report`). Until then, both commands only say they are planned. Have I Been Pwned is out for now, because its email lookups need a paid key. JavaScript rendering and PDF text extraction aren't planned yet. OpenCorporates is out, because its free tier is too small and its share-alike licence doesn't fit a private investigation.
 
 ## Working offline
 

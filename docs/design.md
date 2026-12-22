@@ -203,7 +203,7 @@ Every adapter returns **JSONL in vante's entity/relation/evidence schema**. vant
 The stream starts with a header carrying the `contract_version`, and vante rejects a major version it doesn't support. New entities are referenced by batch-local refs, input entities by their vante IDs. vante, not the adapter, writes the adapter run's evidence record (ADR-0016).
 
 - **Container adapters** run external tools (user-scanner, maigret, subfinder, …) in vante-maintained images. The image contains the tool plus a small wrapper. It receives input entities as JSON on stdin, writes JSONL to stdout, and writes raw output to the mounted run directory. Parsing is deterministic and happens inside the image, so no host-side code is needed per tool.
-- **Native adapters** query plain HTTP APIs (RDAP/WHOIS, DNS, crt.sh, Shodan, XposedOrNot, Gravatar, Wayback, web search, page fetch) inside vante, under the same contract, proxy and scope rules. They yield the same records in-process and go through the same ingest path. DNS uses DNS over HTTPS so it follows the egress (ADR-0019). A native adapter may also derive its records from its input alone, as `email-domain` does, and then sends no network traffic at all (§5, "Egress").
+- **Native adapters** query plain HTTP APIs (RDAP/WHOIS, DNS, crt.sh, GLEIF, the UK and French company registers, Shodan, XposedOrNot, Gravatar, Wayback, web search, page fetch) inside vante, under the same contract, proxy and scope rules. They yield the same records in-process and go through the same ingest path. DNS uses DNS over HTTPS so it follows the egress (ADR-0019). A native adapter may also derive its records from its input alone, as `email-domain` does, and then sends no network traffic at all (§5, "Egress").
 
 Each adapter has a **manifest**: accepted and produced entity types, passive/active, snapshot attributes (ADR-0039), required API keys, batch support, timeout, whether it can run behind a proxy, whether it sends network traffic at all (native adapters only), optionally the source's terms of use (shown by `vante tools info`, gating nothing) and (for container adapters) the image, the resource limits and the config settings it receives. A container adapter's manifest is `adapters/<name>/manifest.toml`, shipped in the wheel; its version comes from the image tag (ADR-0020). One registry and one `run_adapter` serve both kinds.
 
@@ -226,7 +226,7 @@ Each adapter has a **manifest**: accepted and produced entity types, passive/act
 |---|---|
 | People | user-scanner (email), maigret (username), Gravatar (email, no key) |
 | Infra | subfinder, DNS (batched), crt.sh, RDAP/WHOIS, Shodan InternetDB (no key) |
-| Corporate | GLEIF (no key), UK Companies House (free key), the French register (no key). Germany is covered by GLEIF only; OpenRegister isn't built, because its terms are still to be decided |
+| Corporate | GLEIF (no key), UK Companies House (free key), the French register (no key). Germany is covered by GLEIF only; OpenRegister isn't built, because it isn't confirmed that its terms allow storing results |
 | Web | `web-search` (the analyst's SearXNG instance), `fetch-page` (live capture plus extracted text), `archive-page` (Internet Archive capture) |
 | Breach metadata | XposedOrNot (no key) |
 
