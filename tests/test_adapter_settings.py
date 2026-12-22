@@ -1,6 +1,5 @@
 """The config settings a container adapter's manifest declares, and what its run gets on stdin."""
 
-import os
 import shutil
 from pathlib import Path
 
@@ -22,6 +21,8 @@ ADAPTERS = Path(__file__).parents[1] / "adapters"
 FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 DIGEST = "sha256:" + "ab" * 32
 
+pytestmark = pytest.mark.usefixtures("clean_environment")
+
 
 class _FixtureSection(BaseModel):
     depth: int = 3
@@ -34,15 +35,6 @@ class _FixtureConfig(Config):
     """vante's config with a section for the adapter `fixture-tool`."""
 
     fixture_tool: _FixtureSection = _FixtureSection()
-
-
-@pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """No real global config or developer `VANTE_*` variables."""
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
 
 
 def fixture_registry(tmp_path: Path, declaration: str) -> Registry:
