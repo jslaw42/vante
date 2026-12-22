@@ -58,7 +58,7 @@ def test_no_log_is_created_until_something_goes_wrong() -> None:
 
 
 def test_only_the_owner_can_read_the_log_and_its_backups(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(error_log, "MAX_BYTES", 1000)
+    monkeypatch.setattr(error_log, "MAX_BYTES", 100)  # less than one entry
     path = error_log_path()
     path.parent.mkdir(parents=True)
     path.touch(mode=0o644)
