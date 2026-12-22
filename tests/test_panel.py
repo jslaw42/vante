@@ -316,6 +316,7 @@ async def test_arrows_move_the_highlight_through_the_completions() -> None:
         (["/", "enter"], "/leads"),
         (["/", "up", "enter"], "/quit"),
         ([*"/CLA", "enter"], "/claims"),
+        ([*"/fi", "enter"], "/find"),
         # A command that needs an argument waits for one, then the next Enter runs it.
         ([*"/ap", "enter", "down", "down", "enter", "enter"], "/approve l3"),
         ([*"/ap", "enter", "enter"], "/approve "),

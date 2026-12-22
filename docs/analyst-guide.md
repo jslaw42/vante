@@ -156,11 +156,11 @@ Type plain text to talk to the lead agent. You can keep typing while jobs run. D
 | `/auto [off\|passive\|on]` | Show or change the auto-approve policy for this session |
 | `/run <specialist> <ids>` | Create and approve a lead yourself, for example `/run infra-mapper e1 e3-e5` |
 | `/jobs [<lead-id>]`, `/cancel <lead-id>` | Show running work or cancel a job |
-| `/entity <e-id>` | Show an entity, its relations and evidence |
-| `/claims [all\|confirmed\|rejected\|<c-id>\|<l-id>]` | List project claims, inspect one, or list one lead's claims |
-| `/confirm <c-id>` | Confirm one claim |
+| `/entity <entity-id>` | Show an entity, its relations and evidence |
+| `/claims [all\|confirmed\|rejected\|<claim-id>\|<lead-id>]` | List project claims, inspect one, or list one lead's claims |
+| `/confirm <claim-id>` | Confirm one claim |
 | `/reject <ids> [reason]` | Reject one or more claims, for example `/reject c4 c6-c9` |
-| `/seed <type:value\|e-id>` | Add a seed to this investigation |
+| `/seed <type:value\|entity-id>` | Add a seed to this investigation |
 | `/usage [models\|adapters\|<lead-id>]`, `/status` | Token and adapter usage and the investigation's state |
 | `/quit` | Exit after confirming cancellation of any running jobs |
 

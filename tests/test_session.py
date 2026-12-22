@@ -717,7 +717,7 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
     assert "Did you mean '/approve'" in out
     assert "Unknown command '/zzz'" in out
     # Milestone notices
-    assert "/seed <type:value|e-id>" in out
+    assert "/seed <type:value|entity-id>" in out
     assert "/seed is not implemented yet" not in out
     assert "M7" in out
     for cmd, milestone in [
@@ -730,7 +730,7 @@ async def test_status_help_unknown_suggestions_and_future_milestone_commands(
     # Claim decisions arrived in M4, so they are commands, not placeholders.
     assert "/confirm is not implemented yet" not in out
     assert "/reject is not implemented yet" not in out
-    assert "/confirm <c-id>" in out
+    assert "/confirm <claim-id>" in out
     assert "/reject <ids> [reason]" in out
     # Billing belongs to gateways and providers, so /budget is gone, not postponed (ADR-0030).
     assert "Unknown command '/budget'" in out
@@ -767,9 +767,9 @@ async def test_find_searches_the_transcript_until_esc(tmp_path: Path) -> None:
         pipe.send_text("/quit\n")
         await asyncio.wait_for(task, 10)
     out = buf.getvalue()
-    assert "/find <text>" in out
+    assert "/find [text]" in out
     # The search leaves no entry of its own to match the next one.
-    assert "/find" not in out.replace("/find <text>", "")
+    assert "/find" not in out.replace("/find [text]", "")
 
 
 @pytest.mark.parametrize("confirm", ["y\n", "\x04"], ids=["yes", "ctrl-d"])
@@ -2555,7 +2555,7 @@ async def test_seed_adds_a_fact_once_per_investigation_under_the_session_policy(
     assert out.count("e1 (domain: example.com) is already a seed of beta; nothing added.") == 2
     assert "no claim c1" in out
     assert "v1 is not an entity ID" in out
-    assert "Usage: /seed <type:value> or /seed <entity-id>" in out
+    assert "Usage: /seed <type:value|entity-id>" in out
     assert "Seeded e2 (person: Jane Doe)." in out
     assert "Auto-approved l3 (infra-mapper)" in out
 
