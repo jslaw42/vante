@@ -2,7 +2,6 @@
 
 import errno
 import importlib
-import os
 import pkgutil
 from pathlib import Path
 
@@ -72,11 +71,7 @@ NOT_FOR_THE_ANALYST = {
 
 
 @pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+def environment(clean_environment: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VANTE_KEYS__COMPANIES_HOUSE", SECRET)
     monkeypatch.chdir(tmp_path)
 

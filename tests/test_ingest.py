@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx2
 import pytest
-from test_adapters_dns import RESOLVER, replay_fixtures
+from fake_dns import RESOLVER, replay_fixtures
 
 from vante.adapters.base import AdapterManifest, AdapterRunError, InputEntity, RunContext
 from vante.adapters.dns import DnsAdapter
@@ -74,16 +74,6 @@ MANIFEST = AdapterManifest(
     proxy=True,
     required_keys=frozenset(),
 )
-
-
-@pytest.fixture
-async def store(tmp_path: Path) -> AsyncIterator[Store]:
-    project = tmp_path / "project"
-    project.mkdir()
-    async with await Store.open(project) as store:
-        async with store.write() as tx:
-            await tx.add_investigation(INVESTIGATION)
-        yield store
 
 
 @pytest.fixture

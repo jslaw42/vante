@@ -5,9 +5,6 @@ from pathlib import Path
 
 import pytest
 from session_support import (
-    ACME_CORP,
-    JANE,
-    Proposed,
     proposed_claims,
     review,
     sections,
@@ -19,9 +16,6 @@ from vante.store import ClaimStatus, Store
 from vante.store.store import DATABASE_NAME
 
 pytestmark = pytest.mark.usefixtures("session_environment")
-
-# Old homes of these helpers: importable here until #280.
-__all__ = ["ACME_CORP", "JANE", "Proposed"]
 
 
 async def test_reject_with_a_reason_survives_reopening_without_checkpoints(

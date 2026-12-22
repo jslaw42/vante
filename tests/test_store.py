@@ -1,5 +1,5 @@
 import math
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -28,14 +28,6 @@ from vante.store import (
 )
 
 INVESTIGATION = "acme"
-
-
-@pytest.fixture
-async def store(tmp_path: Path) -> AsyncIterator[Store]:
-    async with await Store.open(tmp_path) as store:
-        async with store.write() as tx:
-            await tx.add_investigation(INVESTIGATION)
-        yield store
 
 
 async def analyst_input(store: Store, description: str = "the analyst typed it") -> VanteId:
@@ -176,7 +168,7 @@ async def test_an_artifact_is_stored_once_under_its_sha256(store: Store, tmp_pat
 
     assert from_bytes == again == from_file == RAW_SHA256
     path = store.artifact_path(from_bytes)
-    assert path == tmp_path / "artifacts" / from_bytes
+    assert path == tmp_path / "project" / "artifacts" / from_bytes
     assert path.read_bytes() == RAW
     assert sorted(p.name for p in path.parent.iterdir()) == [from_bytes]
 

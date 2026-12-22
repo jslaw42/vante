@@ -17,65 +17,21 @@ import asyncio
 import hashlib
 import io
 import json
-import os
 import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import pytest
+from cli_support import runner
 from fake_containers import FakeContainerCli, FakeRun
-from typer.testing import CliRunner
+from fake_registry import FORWARDER_IMAGE as FORWARDER
+from fake_registry import SUBFINDER_IMAGE as SUBFINDER
+from fake_subfinder import FOUND_UNDER_EXAMPLE_COM, UNDER_EXAMPLE_COM, registry, subfinder_image
 
 from adapters.subfinder import wrapper
 from vante import cli
-from vante.adapters.registry import Registry, bundled_adapters_dir, load_registry
 from vante.cli import app
 from vante.store import Store
-
-runner = CliRunner()
-
-LOCK = Path(__file__).parent / "fixtures" / "registry" / "images.lock"
-RECORDED = Path(__file__).parent / "fixtures" / "subfinder" / "example.jsonl"
-UNDER_EXAMPLE_COM = b"".join(
-    line
-    for line in RECORDED.read_bytes().splitlines(keepends=True)
-    if json.loads(line)["input"] == "example.com"
-)
-SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
-FORWARDER = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "1" * 64
-
-FOUND_UNDER_EXAMPLE_COM = [
-    # The hosts in the recorded output found under example.com, in the order subfinder found them.
-    "elgatovsky14.example.com",
-    "it-resource.example.com",
-    "india20.example.com",
-    "test-invalid-ssl.example.com",
-    "m.m.m.example.com",
-    "xn--90arkcabltj6b.example.com",
-    "www.example.com",
-    "hpanel.xn--80ajkfspp.xn--p1ai.example.com",
-    "mail.example.com",
-]
-
-
-def registry() -> Registry:
-    return load_registry(adapters_dir=bundled_adapters_dir(), lock=LOCK)
-
-
-def subfinder_image(tmp: Path) -> Callable[[FakeRun], bytes]:
-    """The subfinder image: its wrapper replaying recorded output, with `tmp` as its `/tmp`."""
-    replay = tmp / "replay.jsonl"
-    replay.write_bytes(UNDER_EXAMPLE_COM)
-    env = {"ADAPTER_VERSION": registry().images["subfinder"].version, "ADAPTER_REPLAY": str(replay)}
-
-    def run(run: FakeRun) -> bytes:
-        stdout = io.StringIO()
-        wrapper.run(
-            io.StringIO(run.stdin.decode()), stdout, env=env, artifacts=run.run_dir, tmp=tmp
-        )
-        return stdout.getvalue().encode()
-
-    return run
 
 
 class Subfinder:
@@ -111,21 +67,18 @@ def subfinder_image_running(tmp: Path, subfinder: Subfinder) -> Callable[[FakeRu
     return run
 
 
-@pytest.fixture
-def containers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeContainerCli:
-    """A clean environment, and a container CLI that has none of the pinned images yet."""
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    image = subfinder_image(tmp_path)
-    fake = FakeContainerCli(stdout=image, missing_images={SUBFINDER, FORWARDER})
+@pytest.fixture(autouse=True)
+def environment(
+    clean_environment: None,
+    cwd: Path,
+    containers: FakeContainerCli,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """vante's own adapters, and a container CLI that has none of the pinned images yet."""
+    containers.stdout = subfinder_image(tmp_path)
+    containers.missing_images = {SUBFINDER, FORWARDER}
     monkeypatch.setattr(cli, "adapter_registry", registry)
-    monkeypatch.setattr(cli, "container_cli", lambda: fake)
-    project = tmp_path / "case"
-    project.mkdir()
-    monkeypatch.chdir(project)
-    return fake
 
 
 def invoke(*args: str) -> str:

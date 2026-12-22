@@ -7,16 +7,13 @@ names `*.example.org` and `other.test`.
 
 import hashlib
 import ssl
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx2
 import pytest
-from cryptography import x509
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import ed25519
-from cryptography.x509.oid import NameOID
+from fake_certificates import certificate
 
 from vante.adapters import crtsh
 from vante.adapters.base import InputEntity, RunContext
@@ -308,25 +305,6 @@ async def test_a_certificate_naming_nothing_under_the_subject_is_left_to_its_art
     assert (tmp_path / "22.crt").read_bytes() == PEM
 
 
-def certificate(*names: str) -> bytes:
-    """A self-signed PEM certificate for `names`, the first also its common name."""
-    key = ed25519.Ed25519PrivateKey.generate()
-    issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Test CA")])
-    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])])
-    built = (
-        x509.CertificateBuilder()
-        .subject_name(subject)
-        .issuer_name(issuer)
-        .public_key(key.public_key())
-        .serial_number(1)
-        .not_valid_before(datetime(2025, 1, 1, tzinfo=UTC))
-        .not_valid_after(datetime(2026, 1, 1, tzinfo=UTC))
-        .add_extension(x509.SubjectAlternativeName([x509.DNSName(n) for n in names]), False)
-        .sign(key, None)
-    )
-    return built.public_bytes(serialization.Encoding.PEM)
-
-
 async def test_covers_is_wildcard_only_for_names_the_certificate_holds_only_as_wildcards(
     tmp_path: Path,
 ) -> None:
@@ -368,16 +346,6 @@ async def test_a_run_near_its_timeout_sends_nothing_more_and_keeps_what_it_found
     assert outcomes(records) == [("e2", "failed")]
     assert len(entities(records, EntityType.CERTIFICATE)) == 1
     assert timedelta(hours=1) < crtsh.TIMEOUT - crtsh.MARGIN
-
-
-@pytest.fixture
-async def store(tmp_path: Path) -> AsyncIterator[Store]:
-    project = tmp_path / "project"
-    project.mkdir()
-    async with await Store.open(project) as store:
-        async with store.write() as tx:
-            await tx.add_investigation("acme")
-        yield store
 
 
 async def test_the_records_pass_ingest_into_a_store(store: Store, tmp_path: Path) -> None:

@@ -19,8 +19,6 @@ from vante.schema import (
 )
 
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
-FIXTURES = REGISTRY_FIXTURES
-"""Old name, importable until #280."""
 DIGEST = "sha256:" + "ab" * 32
 SUBFINDER_IMAGE = f"ghcr.io/jslaw42/vante-adapter-subfinder@{DIGEST}"
 FORWARDER_IMAGE = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "1" * 64

@@ -4,7 +4,8 @@ from datetime import timedelta
 from pathlib import Path
 
 import pytest
-from fake_registry import KNOWN_ADAPTERS
+from fake_registry import KNOWN_ADAPTERS, fixture_registry
+from fake_registry import REGISTRY_FIXTURES as FIXTURES
 
 from vante.adapters.base import AdapterManifest, AdapterScope, Resources
 from vante.adapters.images import PinnedImage
@@ -18,16 +19,11 @@ from vante.adapters.registry import (
 )
 from vante.schema import EntityType
 
-FIXTURES = Path(__file__).parent / "fixtures" / "registry"
 SUBFINDER_IMAGE = PinnedImage(
     repository="ghcr.io/jslaw42/vante-adapter-subfinder",
     tag="2.6.7-0123456789ab",
     digest="sha256:" + "ab" * 32,
 )
-
-
-def fixture_registry() -> Registry:
-    return load_registry(adapters_dir=FIXTURES / "adapters", lock=FIXTURES / "images.lock")
 
 
 def test_a_pinned_container_adapter_has_a_full_manifest_with_the_version_from_its_tag() -> None:

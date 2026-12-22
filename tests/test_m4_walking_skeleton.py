@@ -10,31 +10,29 @@ import io
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, override
+from typing import Any
 
 import pytest
 from fake_containers import FakeContainerCli
-from fake_llm import FAKE_LEAD, ScriptedCall, ScriptedChatModel, ScriptedTurn
-from fake_registry import active_subfinder_registry
+from fake_dns import dns_transport
+from fake_llm import (
+    FAKE_LEAD,
+    GatedModel,
+    ScriptedCall,
+    ScriptedChatModel,
+    ScriptedTurn,
+    install_model,
+    models,
+)
+from fake_registry import FOUND_WWW, active_subfinder_registry, fixture_registry
 from fake_terminal import PanelOutput, Script
 from langchain_core.messages import ToolMessage
 from rich.console import Console
-from test_session import (
-    FOUND_WWW,
-    dns_transport,
-    environment,
-    fixture_registry,
-    install_model,
-    setup_project,
-)
-from test_session_claim_notices import notices
-from test_session_claims import sections
-from test_session_merges import dump
-from test_session_usage import row, table_rows
+from session_support import dump, notices, row, sections, setup_project, table_rows
 
 from vante.adapters.registry import Registry
 from vante.blackboard import Blackboard
-from vante.config import ModelRole, load_config
+from vante.config import load_config
 from vante.project import CHECKPOINTS_NAME, INVESTIGATIONS_DIR, new_investigation
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.session import run_session
@@ -49,9 +47,7 @@ from vante.store import (
     Store,
 )
 
-pytestmark = pytest.mark.usefixtures("registry_specialists")
-
-__all__ = ["environment"]
+pytestmark = pytest.mark.usefixtures("session_environment")
 
 MESSAGE = "Jane Doe works at Acme Corp"
 
@@ -500,26 +496,6 @@ async def test_a_confirmed_entity_seeds_each_investigation_once_even_through_a_r
     assert [(lead.specialist, lead.subjects) for lead in created.proposals] == [
         ("infra-mapper", (VanteId.parse("e1"),))
     ]
-
-
-class GatedModel(ScriptedChatModel):
-    """A specialist that never answers, so its lead stays running until the session quits."""
-
-    started: asyncio.Event
-
-    @override
-    async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
-        self.started.set()
-        await asyncio.Event().wait()
-        raise AssertionError("unreachable")
-
-
-def models(
-    monkeypatch: pytest.MonkeyPatch, specialist: ScriptedChatModel, lead: ScriptedChatModel
-) -> None:
-    install_model(
-        monkeypatch, lambda role, *_: specialist if role is ModelRole.SPECIALIST else lead
-    )
 
 
 def finishing(leads: int) -> ScriptedChatModel:

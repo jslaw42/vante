@@ -10,7 +10,7 @@ import io
 import json
 import subprocess
 import tomllib
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import override
@@ -315,16 +315,6 @@ def test_a_subject_left_rate_limited_is_reported_while_its_answers_still_count(
 
     # The recording has X rate limited for the second address, which no other module found.
     assert outcomes(records) == {"e2": "rate_limited"}
-
-
-@pytest.fixture
-async def store(tmp_path: Path) -> AsyncIterator[Store]:
-    project = tmp_path / "project"
-    project.mkdir()
-    async with await Store.open(project) as store:
-        async with store.write() as tx:
-            await tx.add_investigation("acme")
-        yield store
 
 
 async def seed(store: Store, value: str) -> InputEntity:

@@ -2,36 +2,27 @@
 
 import hashlib
 import json
-import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
-from test_adapters_dns import RESOLVER, replay_fixtures
+from fake_dns import RESOLVER, replay_fixtures
 
 import vante
 from vante.export import export_json
-from vante.project import init_project, new_investigation
+from vante.project import new_investigation
 from vante.runner import run_adapter
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.store import AdapterRun, AnalystInput, Relation, Store
 
-
-@pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """No real global config or developer `VANTE_*` variables; the resolver is the fake one."""
-    for name in os.environ:
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setenv("VANTE_DNS__RESOLVER", f"{RESOLVER}?key=s3cret")
+pytestmark = pytest.mark.usefixtures("keyed_resolver")
 
 
 @pytest.fixture
-async def project(tmp_path: Path) -> Path:
-    return await init_project(tmp_path / "case")
+def project(empty_project: Path) -> Path:
+    return empty_project
 
 
 async def exported(project: Path) -> dict[str, Any]:

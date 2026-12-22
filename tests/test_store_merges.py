@@ -4,11 +4,10 @@ The merge commits only against the preview the analyst saw. If the store moved o
 between, confirming fails without writing, so the analyst can review it again.
 """
 
-import sqlite3
-from collections.abc import AsyncIterator
 from pathlib import Path
 
 import pytest
+from session_support import dump
 
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.store import (
@@ -22,17 +21,8 @@ from vante.store import (
     StoredEntity,
     StoreError,
 )
-from vante.store.store import DATABASE_NAME
 
 ACME = "acme"
-
-
-@pytest.fixture
-async def store(tmp_path: Path) -> AsyncIterator[Store]:
-    async with await Store.open(tmp_path) as store:
-        async with store.write() as tx:
-            await tx.add_investigation(ACME)
-        yield store
 
 
 async def said(store: Store, text: str) -> VanteId:
@@ -56,25 +46,6 @@ async def same_as(store: Store, one: VanteId, other: VanteId, evidence: VanteId)
             evidence=[evidence],
         )
     return claim.id
-
-
-def dump(path: Path) -> list[tuple[object, ...]]:
-    """Every row of every table, to show a refused merge wrote nothing."""
-    conn = sqlite3.connect(path / DATABASE_NAME)
-    try:
-        tables = [
-            row[0]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
-            )
-        ]
-        return [
-            (table, *row)
-            for table in tables
-            for row in conn.execute(f"SELECT * FROM {table}")  # noqa: S608 - table names
-        ]
-    finally:
-        conn.close()
 
 
 async def test_the_preview_names_both_entities_the_survivor_redirect_evidence_and_relations(
@@ -130,13 +101,13 @@ async def test_a_same_as_claim_is_not_confirmed_without_its_preview(
     jane = await entity(store, EntityType.PERSON, "Jane Doe")
     jd = await entity(store, EntityType.PERSON, "J. Doe")
     claim = await same_as(store, jane.id, jd.id, await said(store, "page"))
-    before = dump(tmp_path)
+    before = dump(tmp_path / "project")
 
     with pytest.raises(StoreError, match="preview"):
         async with store.write() as tx:
             await tx.confirm_claim(claim, investigation=ACME)
 
-    assert dump(tmp_path) == before
+    assert dump(tmp_path / "project") == before
 
 
 async def test_a_preview_that_went_stale_refuses_the_merge_without_writing(
@@ -150,13 +121,13 @@ async def test_a_preview_that_went_stale_refuses_the_merge_without_writing(
     later = await said(store, "a lead found J. Doe's employer meanwhile")
     async with store.write() as tx:
         await tx.upsert_relation(Relation(RelationType.EMPLOYED_BY, jd.id, acme.id), evidence=later)
-    before = dump(tmp_path)
+    before = dump(tmp_path / "project")
 
     with pytest.raises(StoreError, match="changed since"):
         async with store.write() as tx:
             await tx.confirm_claim(claim, investigation=ACME, merge=preview)
 
-    assert dump(tmp_path) == before
+    assert dump(tmp_path / "project") == before
     fresh = await store.merge_preview(claim)
     assert fresh != preview
     async with store.write() as tx:

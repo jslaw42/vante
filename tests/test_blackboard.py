@@ -1,6 +1,5 @@
 """The blackboard's lead proposals and the auto-approve policy (ADR-0022, ADR-0023, ADR-0027)."""
 
-from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -8,6 +7,8 @@ from typing import override
 
 import pytest
 from fake_containers import DAEMON_DOWN, FakeContainerCli
+from fake_registry import REGISTRY_FIXTURES, fixture_registry
+from fake_registry import SUBFINDER_IMAGE as SUBFINDER
 from fake_scope import per_host_reader
 
 from vante.adapters.base import AdapterManifest, InputEntity
@@ -41,15 +42,6 @@ from vante.store import Actor, AnalystInput, Lead, LeadState, Store, StoredEntit
 pytestmark = pytest.mark.usefixtures("registry_specialists")
 
 INVESTIGATION = "acme"
-REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
-SUBFINDER = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
-
-
-def fixture_registry() -> Registry:
-    """Native adapters and a pinned subfinder."""
-    return load_registry(
-        adapters_dir=REGISTRY_FIXTURES / "adapters", lock=REGISTRY_FIXTURES / "images.lock"
-    )
 
 
 def specialist(name: str, *adapters: str) -> Specialist:
@@ -89,14 +81,6 @@ async def blackboard(
         env={},
         uid=1000,
     )
-
-
-@pytest.fixture
-async def store(tmp_path: Path) -> AsyncIterator[Store]:
-    async with await Store.open(tmp_path) as store:
-        async with store.write() as tx:
-            await tx.add_investigation(INVESTIGATION)
-        yield store
 
 
 async def add_seed(store: Store, value: str) -> VanteId:

@@ -1,8 +1,6 @@
 """Read-only graph and listing queries on the project store."""
 
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from pathlib import Path
 
 import pytest
 
@@ -18,14 +16,6 @@ from vante.store import (
 )
 
 INVESTIGATION = "acme"
-
-
-@pytest.fixture
-async def store(tmp_path: Path) -> AsyncIterator[Store]:
-    async with await Store.open(tmp_path) as store:
-        async with store.write() as tx:
-            await tx.add_investigation(INVESTIGATION)
-        yield store
 
 
 async def analyst_input(

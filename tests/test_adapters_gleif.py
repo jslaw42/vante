@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx2
 import pytest
+from fake_gleif import FIXTURES, fixture_name, recorded
 
 from vante.adapters import gleif, http
 from vante.adapters.base import InputEntity, RunContext
@@ -32,8 +33,6 @@ from vante.schema import (
 )
 from vante.store import Store
 
-FIXTURES = Path(__file__).parent / "fixtures" / "gleif"
-
 TESCO_PERSONAL_FINANCE = "213800J17G8WI3MJ5660"
 TESCO_PERSONAL_FINANCE_GROUP = "213800IZX26LIAH44T95"
 TESCO = "2138002P5RNKC5W2JZ46"
@@ -48,22 +47,6 @@ type Handler = Callable[[httpx2.Request], httpx2.Response]
 def fresh_pace(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each test starts with no requests to GLEIF in the last minute."""
     monkeypatch.setattr(gleif, "PACE", RequestPace(60, period=60))
-
-
-def fixture_name(request: httpx2.Request) -> str:
-    path = request.url.path.removeprefix("/api/v1/lei-records")
-    if not path:
-        name = request.url.params["filter[entity.legalName]"]
-        return "search-" + name.lower().replace(" ", "-")
-    lei, parent = path.strip("/").split("/")
-    return f"{lei}-{parent}"
-
-
-def recorded(request: httpx2.Request) -> httpx2.Response:
-    """GLEIF's recorded answer to `request`."""
-    assert request.method == "GET"
-    assert request.url.host == "api.gleif.org"
-    return httpx2.Response(200, content=(FIXTURES / f"{fixture_name(request)}.json").read_bytes())
 
 
 def except_for(name: str, response: httpx2.Response, sent: list[str] | None = None) -> Handler:

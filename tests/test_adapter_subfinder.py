@@ -9,7 +9,7 @@ import io
 import json
 import subprocess
 import unicodedata
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -222,16 +222,6 @@ def test_each_host_is_a_domain_that_is_a_subdomain_of_the_input_it_was_found_und
         ("www.example.net", "e2"),
     ]
     assert "left out 'xn--jos-1ea30a.example.net'" in capsys.readouterr().err
-
-
-@pytest.fixture
-async def store(tmp_path: Path) -> AsyncIterator[Store]:
-    project = tmp_path / "project"
-    project.mkdir()
-    async with await Store.open(project) as store:
-        async with store.write() as tx:
-            await tx.add_investigation("acme")
-        yield store
 
 
 async def seed(store: Store, value: str) -> InputEntity:

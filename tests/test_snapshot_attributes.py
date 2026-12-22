@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -64,16 +64,6 @@ def manifest(name: str, snapshot_attributes: frozenset[str] = frozenset()) -> Ad
 
 SCANNER = manifest("scanner", PORTS_AND_TAGS)
 OTHER = manifest("other")
-
-
-@pytest.fixture
-async def store(tmp_path: Path) -> AsyncIterator[Store]:
-    project = tmp_path / "project"
-    project.mkdir()
-    async with await Store.open(project) as store:
-        async with store.write() as tx:
-            await tx.add_investigation(INVESTIGATION)
-        yield store
 
 
 def ran(adapter: AdapterManifest, started_at: datetime) -> AdapterRunMetadata:

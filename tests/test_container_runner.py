@@ -22,6 +22,10 @@ from typing import override
 import httpx2
 import pytest
 from fake_containers import FakeContainerCli, FakeRun, jsonl
+from fake_registry import DIGEST, E1, FOUND_WWW, HEADER, REGISTRY_FIXTURES, WWW
+from fake_registry import FORWARDER_IMAGE as FORWARDER
+from fake_registry import SUBFINDER_IMAGE as IMAGE
+from fake_registry import fixture_registry as registry
 from pydantic import JsonValue
 
 from vante import container_runner
@@ -45,50 +49,19 @@ from vante.schema import (
     EntityRecord,
     EntityType,
     HeaderRecord,
-    IdEndpoint,
-    RefEndpoint,
-    RelationRecord,
-    RelationType,
     VanteId,
 )
 from vante.store import AdapterRun, ArtifactRef, Snapshot, Store
 
-E1 = VanteId.parse("e1")
 ROOT = Path(__file__).parents[1]
-REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"
-DIGEST = "sha256:" + "ab" * 32
-IMAGE = f"ghcr.io/jslaw42/vante-adapter-subfinder@{DIGEST}"
-
-HEADER = HeaderRecord(
-    contract_version="1.1", adapter=AdapterInfo(name="subfinder", version="2.6.7")
-)
-WWW = EntityRecord(ref="www", type=EntityType.DOMAIN, value="www.example.com")
-WWW_UNDER_INPUT = RelationRecord(
-    type=RelationType.SUBDOMAIN_OF, source=RefEndpoint(ref="www"), target=IdEndpoint(id=E1)
-)
-FOUND_WWW = jsonl(HEADER, WWW, WWW_UNDER_INPUT)
 
 
-@pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """No real global config or developer `VANTE_*` variables."""
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+pytestmark = pytest.mark.usefixtures("clean_environment")
 
 
 @pytest.fixture
-async def project(tmp_path: Path) -> Path:
-    directory = await init_project(tmp_path / "case")
-    await new_investigation(directory, "acme", ["domain:example.com"])
-    return directory
-
-
-def registry() -> Registry:
-    return load_registry(
-        adapters_dir=REGISTRY_FIXTURES / "adapters", lock=REGISTRY_FIXTURES / "images.lock"
-    )
+def project(acme_project: Path) -> Path:
+    return acme_project
 
 
 async def snapshot(project: Path) -> Snapshot:
@@ -808,7 +781,6 @@ async def test_cleanup_removes_a_0o000_run_directory_without_mutating_parent_per
 
 # Proxied runs: the egress network and the egress forwarder (ADR-0021).
 
-FORWARDER = "ghcr.io/jslaw42/vante-adapter-egress-forwarder@sha256:" + "11" * 32
 TOR = '[egress]\nprofile = "tor"\n[egress.profiles.tor]\nurl = "socks5h://127.0.0.1:9050"\n'
 
 
@@ -1220,7 +1192,7 @@ async def test_container_runs_are_capped_by_concurrency_containers_without_block
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import httpx2
-    from test_adapters_dns import RESOLVER, replay_fixtures
+    from fake_dns import RESOLVER, replay_fixtures
 
     monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
     (project / "vante.toml").write_text("[concurrency]\ncontainers = 2\n", encoding="utf-8")

@@ -2,7 +2,6 @@
 dispatcher and unattended commands share (ADR-0028)."""
 
 import asyncio
-import os
 from pathlib import Path
 
 import pytest
@@ -24,11 +23,7 @@ TRUSTED = frozenset({("home", HOME)})
 
 
 @pytest.fixture(autouse=True)
-def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in list(os.environ):
-        if name.startswith("VANTE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+def environment(clean_environment: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VANTE_PROVIDERS__HOME__BASE_URL", HOME)
     monkeypatch.setenv("VANTE_PROVIDERS__HOME__AUTH", "false")
     monkeypatch.setenv("VANTE_PROVIDERS__OTHER__BASE_URL", OTHER)
