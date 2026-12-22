@@ -13,9 +13,7 @@ from typing import Any
 
 import httpx2
 import pytest
-from fake_companies_house import both_registers
-from fake_llm import FAKE_LEAD, graph_result, models
-from skeleton_support import (
+from end_to_end_support import (
     LeadModel,
     SpecialistModel,
     World,
@@ -28,6 +26,8 @@ from skeleton_support import (
     tool_answers,
     turn,
 )
+from fake_companies_house import both_registers
+from fake_llm import FAKE_LEAD, graph_result, models
 
 from vante.project import init_project, new_investigation
 from vante.schema import Entity, EntityType, RelationType, VanteId

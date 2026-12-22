@@ -1,4 +1,4 @@
-"""Two investigations in one project: offline review, approvals, usage and a restart.
+"""Claims, merges, seeds, lead approval and usage in a project with two investigations.
 
 Each test goes through the session, the store and `new_investigation`, with scripted model
 replies and fake adapters. pytest-socket blocks the network, so a call that slips past a block

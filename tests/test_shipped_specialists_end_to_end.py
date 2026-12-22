@@ -1,9 +1,10 @@
-"""The specialists vante ships, followed from their seeds to the graph, offline.
+"""The specialists and adapters vante ships, working together from seed to graph, offline.
 
-Each test goes through the session, the store and the runner, with scripted model replies and
-fake adapters: an `httpx2.MockTransport` stands in for every source a native adapter asks, and a
-fake container CLI for every adapter image. pytest-socket blocks the network, so a call that
-slips past a fake fails loudly instead of leaving the machine.
+They also run with a setting, an image or the container runtime missing, and under a proxy
+profile. Model replies are scripted and the adapters are fake: an `httpx2.MockTransport` stands
+in for every source a native adapter asks, and a fake container CLI for every adapter image.
+pytest-socket blocks the network, so a call that slips past a fake fails loudly instead of
+leaving the machine.
 """
 
 import asyncio
@@ -26,22 +27,7 @@ import httpx2
 import pytest
 from adapter_runs import run_adapter
 from config_support import global_config
-from fake_certificates import certificate
-from fake_containers import FakeRun, jsonl
-from fake_dns import RESOLVER
-from fake_fetch_page import FakeNetwork, FakeResolver, FakeTrafilatura, redirect
-from fake_fetch_page import wrapper as fetch_page
-from fake_llm import (
-    FAKE_LEAD,
-    GatedModel,
-    RecordedCall,
-    ScriptedChatModel,
-    ScriptedTurn,
-    graph_result,
-    models,
-)
-from fake_proxy import FakeProxy
-from skeleton_support import (
+from end_to_end_support import (
     IMAGES,
     VERSION,
     LeadModel,
@@ -60,6 +46,21 @@ from skeleton_support import (
     tool_answers,
     turn,
 )
+from fake_certificates import certificate
+from fake_containers import FakeRun, jsonl
+from fake_dns import RESOLVER
+from fake_fetch_page import FakeNetwork, FakeResolver, FakeTrafilatura, redirect
+from fake_fetch_page import wrapper as fetch_page
+from fake_llm import (
+    FAKE_LEAD,
+    GatedModel,
+    RecordedCall,
+    ScriptedChatModel,
+    ScriptedTurn,
+    graph_result,
+    models,
+)
+from fake_proxy import FakeProxy
 
 from vante.adapters.base import RunnerError
 from vante.agent_tools import OPEN_LEAD_STATES
@@ -786,7 +787,7 @@ REACHED = {
 async def test_each_adapter_runs_under_a_proxy_profile_or_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every adapter vante ships, behind a SOCKS proxy."""
+    """Every adapter vante ships behind a SOCKS proxy, then two routes vante refuses."""
     monkeypatch.setattr(sys, "platform", "darwin")  # The forwarder's setup differs on Linux.
     global_config(
         tmp_path, f'[egress]\nprofile = "corp"\n[egress.profiles.corp]\nurl = "{PROXY}"\n'
