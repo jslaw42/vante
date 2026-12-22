@@ -1,4 +1,4 @@
-"""Modules import each other only as the package layout allows (ADR-0040).
+"""Modules import each other only as the package layout allows (ADR-0041).
 
 `LAYERS` is that layout as data. `import_exceptions.txt` lists the imports that break it today,
 one sorted `importer -> imported` line each. The list only shrinks: an entry that no longer
@@ -116,7 +116,7 @@ def test_modules_import_only_what_the_layout_allows() -> None:
     violations = _violations()
     new = [f"{entry}: {violations[entry]}" for entry in sorted(violations.keys() - _exceptions())]
 
-    assert new == [], "Imports that break the package layout (ADR-0040):\n" + "\n".join(new)
+    assert new == [], "Imports that break the package layout (ADR-0041):\n" + "\n".join(new)
 
 
 def test_every_exception_is_still_needed() -> None:
@@ -132,7 +132,7 @@ def test_exceptions_are_sorted_and_unique() -> None:
 def test_every_module_belongs_to_an_area() -> None:
     homeless = [name for name in source_files() if name != "vante" and _area(name) is None]
 
-    assert homeless == [], "Put these modules into an area's package (ADR-0040)"
+    assert homeless == [], "Put these modules into an area's package (ADR-0041)"
 
 
 def test_modules_listed_beside_their_area_exist() -> None:
