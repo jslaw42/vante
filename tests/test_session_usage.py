@@ -213,12 +213,16 @@ async def record_run(
     *,
     failed: tuple[str, ...] = (),
     rate_limited: tuple[str, ...] = (),
+    incomplete: tuple[str, ...] = (),
 ) -> None:
     started = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
     outcomes = tuple(
         SubjectOutcomeRecord(subject=VanteId.parse(subject), status=status)
         for status, ids in (("failed", failed), ("rate_limited", rate_limited))
         for subject in ids
+    ) + tuple(
+        SubjectOutcomeRecord(subject=VanteId.parse(subject), status="incomplete", total=137)
+        for subject in incomplete
     )
     async with await Store.open(project) as store, store.write() as tx:
         await tx.record_evidence(
@@ -248,7 +252,7 @@ async def test_usage_adapters_counts_runs_subjects_failures_and_rate_limits_per_
     await record_run(project, "acme", "gleif", ["e1", "e3"], rate_limited=("e3",))
     await record_run(project, "acme", "gleif", ["e3"], rate_limited=("e3",))
     await record_run(project, "acme", "gleif", ["e4"], failed=("e4",))
-    await record_run(project, "acme", "dns", ["e1"])
+    await record_run(project, "acme", "dns", ["e1"], incomplete=("e1",))
     await record_run(project, "beta", "dns", ["e2"], failed=("e2",))
 
     out = await scripted_session(project, "/usage adapters\n")

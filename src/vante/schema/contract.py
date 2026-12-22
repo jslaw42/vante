@@ -12,7 +12,8 @@ An adapter writes one JSON object per line, discriminated by `kind`:
   structured source, such as an entity extracted from page text, with a
   confidence and a rationale. It becomes a fact only when the analyst confirms
   it (ADR-0003). `same_as` is valid only here.
-- `outcome`: an input subject failed or remained rate limited.
+- `outcome`: an input subject failed, remained rate limited, or has more matches at the
+  source than the run returned.
 - `artifact`: a raw capture the adapter wrote to the run's artifact directory,
   such as the tool's raw output, by its SHA-256 and relative path.
 
@@ -169,16 +170,34 @@ EntityId = Annotated[
 ]
 
 
-SubjectStatus = Literal["failed", "rate_limited"]
-"""Why an input subject could not be completed: it failed, or its source stayed rate limited."""
+SubjectStatus = Literal["failed", "rate_limited", "incomplete"]
+"""Why an input subject's results aren't complete: it failed, its source stayed rate limited, or
+everything went well but the source has more matches than the adapter keeps."""
 
 
 class SubjectOutcomeRecord(_Model):
-    """One input subject that could not be completed. Other subjects may succeed."""
+    """One input subject whose results aren't complete. Other subjects may succeed.
+
+    `total` is how many matches the source reports for the subject when that is more than the
+    run read. It goes with any status, because a search can be cut short and fail as well.
+    `incomplete` requires it.
+    """
 
     kind: Literal["outcome"] = "outcome"
     subject: EntityId
     status: SubjectStatus
+    total: int | None = Field(
+        default=None,
+        ge=1,
+        exclude_if=lambda total: total is None,
+        description="How many matches the source has, when the run read fewer.",
+    )
+
+    @model_validator(mode="after")
+    def _incomplete_has_a_total(self) -> Self:
+        if self.status == "incomplete" and self.total is None:
+            raise ValueError("an incomplete outcome needs the source's total")
+        return self
 
 
 class RefEndpoint(_Model):

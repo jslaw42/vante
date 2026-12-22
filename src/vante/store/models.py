@@ -76,7 +76,8 @@ class AdapterRun:
     exit_status: int
     artifacts: tuple[ArtifactRef, ...] = ()
     outcomes: tuple[SubjectOutcomeRecord, ...] = ()
-    """The subjects the run reported as failed or rate limited; the others completed."""
+    """The subjects the run reported as failed, rate limited or incomplete, with the source's
+    total when it has more matches than the run read; the others completed."""
     subjects: tuple[VanteId, ...] = ()
     """The input entities the run was asked about; empty for a run recorded before vante
     kept them."""

@@ -9,6 +9,7 @@ import httpx
 import pytest
 from fake_containers import FakeContainerCli
 from fake_registry import KNOWN_ADAPTERS
+from test_adapters_companies_house import officer_register
 from test_adapters_dns import RESOLVER, replay_fixtures
 from test_container_runner import FOUND_WWW
 from typer.testing import CliRunner
@@ -276,6 +277,19 @@ def test_a_run_that_finds_nothing_says_so(project: Path) -> None:
         "Ran dns on e1 (domain missing.test) in investigation acme: evidence v2\n"
         "It found no entities.\n"
     )
+
+
+def test_a_run_whose_source_has_more_matches_says_the_list_is_incomplete(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VANTE_KEYS__COMPANIES_HOUSE", "test-api-key")
+    monkeypatch.setattr(cli, "dev_run_transport", lambda: httpx.MockTransport(officer_register))
+    new_investigation("acme", "person:Robin Sample")
+
+    result = runner.invoke(app, ["dev", "run", "companies-house", "e1"])
+
+    assert result.exit_code == 0, result.output
+    assert "The list for e1 is incomplete: the source has 137 matches.\n" in result.output
 
 
 REGISTRY_FIXTURES = Path(__file__).parent / "fixtures" / "registry"

@@ -1542,6 +1542,26 @@ def test_companies_house_max_matches_must_fit_one_search_page(
         load_config(env=env)
 
 
+def test_companies_house_keeps_the_top_10_people_unless_configured(
+    env: dict[str, str], tmp_path: Path
+) -> None:
+    assert load_config(env=env).companies_house.max_people == 10
+
+    project = write(tmp_path / "project" / "vante.toml", "[companies_house]\nmax_people = 2\n")
+
+    assert load_config(project_dir=project.parent, env=env).companies_house.max_people == 2
+
+
+@pytest.mark.parametrize("value", ["0", "101"])
+def test_companies_house_max_people_must_fit_one_search_page(
+    env: dict[str, str], value: str
+) -> None:
+    write(global_config(env), f"[companies_house]\nmax_people = {value}\n")
+
+    with pytest.raises(ConfigError, match="max_people"):
+        load_config(env=env)
+
+
 def test_the_companies_house_key_is_refused_in_a_project_config(
     env: dict[str, str], tmp_path: Path
 ) -> None:

@@ -32,6 +32,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.outputs import ChatResult
+from test_adapters_companies_house import officer_register
 from test_adapters_dns import RESOLVER, replay_fixtures
 from test_adapters_gleif import recorded as gleif_response
 
@@ -1364,6 +1365,54 @@ async def test_a_rate_limit_stops_a_one_subject_adapter_before_the_next_subject(
     assert summary["inputs"] == [str(a)]
     assert summary["rate_limited_subjects"] == [str(a)]
     assert summary["not_run"] == ["e1"]
+
+
+async def test_the_model_is_told_the_sources_total_when_a_list_is_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("VANTE_KEYS__COMPANIES_HOUSE", "test-api-key")
+    project = await init_project(tmp_path / "people")
+    await new_investigation(project, "acme", ["person:Robin Sample"])
+    config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    people = Specialist(
+        name="people",
+        description="Finds people",
+        accepts=frozenset({EntityType.PERSON}),
+        adapters=("companies-house",),
+        prompt="Find them.",
+    )
+    caps = await capabilities_for("people", config, reg, containers, {"people": people})
+    run = ScriptedCall("run_adapter", {"name": "companies-house", "entity_ids": ["e1"]})
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(tool_calls=(run,)),
+            ScriptedTurn(tool_calls=(run,)),
+            ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Incomplete."}),)),
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        outcome = await run_specialist(
+            project=project,
+            store=store,
+            lead=await create_running_lead(store, specialist="people"),
+            capabilities=caps,
+            config=config,
+            checkpointer=checkpointer,
+            registry=reg,
+            containers=containers,
+            transport=httpx.MockTransport(officer_register),
+        )
+
+    assert outcome.succeeded, outcome.error
+    first, again = [json.loads(str(r.content)) for r in tool_results(fake)[:2]]
+    assert first["incomplete_subjects"] == ["e1"]
+    assert first["source_totals"] == {"e1": 137}
+    assert "failed_subjects" not in first
+    assert again["ran"]  # unlike a rate limit, it doesn't cut the adapter off
 
 
 async def test_a_resumed_lead_remembers_which_adapters_were_rate_limited(

@@ -78,11 +78,13 @@ class _Section(BaseModel):
 
 
 class CompaniesHouseSettings(_Section):
-    """How many UK companies to look up per organization name."""
+    """How many UK companies to look up per organization name, and officers per person's."""
 
     max_matches: int = Field(default=5, ge=1, le=100)
     """How many of the search's top matches it reads profiles and officers for; the API
     returns at most 100 per search page."""
+    max_people: int = Field(default=10, ge=1, le=100)
+    """How many of the officer search's top matches it reads appointments for."""
 
 
 class CrtshSettings(_Section):
