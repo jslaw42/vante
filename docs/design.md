@@ -120,6 +120,7 @@ A **project** is a case workspace holding several **investigations** that share 
 - Seeds, the purpose, leads, the brief, agent sessions and reports belong to an **investigation**. An investigation can see the whole project graph but works its own lead backlog.
 - Only one command writes a project at a time; a second one fails at once, while read-only commands such as `vante export` still work. A project nobody has open is a consistent copy and can be zipped and handed over, with or without `checkpoints.db` (ADR-0004).
 - **Provider approvals** live in the analyst's user-local state (`$XDG_STATE_HOME/vante/approvals.json`), not in the project, so a project that is handed over carries none and can't approve an endpoint for its recipient (ADR-0028).
+- The **error log** lives there too (`$XDG_STATE_HOME/vante/vante.log`). An unexpected error that vante only shows as a message is written to it with its traceback, redacted (ADR-0014). An error meant for the analyst, such as an invalid config, isn't, and a command that ends with an unexpected error prints the traceback instead. The file is readable only by its owner and becomes a backup at 1 MB; two backups are kept. A broad `except` logs the error, raises it again or gives a reason for doing neither; lint rejects one without.
 
 ### Data model
 

@@ -26,6 +26,7 @@ from vante.agents.checkpoints import open_checkpointer
 from vante.agents.dispatcher import LeadDispatcher, LeadDispatchError, LeadHeldError
 from vante.agents.specialist import STEP_LIMIT_ERROR, thread_id
 from vante.config import AutoApprovePolicy, Config
+from vante.error_log import error_log_path, install_error_log
 from vante.progress import Job
 from vante.schema import (
     Entity,
@@ -1014,6 +1015,38 @@ async def test_cancel_returns_false_instead_of_reraising_task_exception(
     assert len(errors) == 1
     assert errors[0][0] == lead.id
     assert "cleanup exploded" in str(errors[0][1])
+
+
+async def test_a_failed_specialist_is_logged_with_its_traceback_and_without_secrets(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api_key = "sk-ant-lead-failure-key-44444"
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", api_key)
+    install_error_log()
+
+    async def broken_specialist(**_: Any) -> Any:
+        raise RuntimeError(f"the specialist broke on {api_key}")
+
+    monkeypatch.setattr("vante.agents.dispatcher.run_specialist", broken_specialist)
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_approved_lead(store)
+        dispatcher = LeadDispatcher(
+            project=project,
+            store=store,
+            checkpointer=checkpointer,
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            transport=dns_transport(),
+        )
+        finished = await dispatcher.run_lead(lead.id)
+
+    assert finished.lead.state is LeadState.FAILED
+    log = error_log_path().read_text()
+    assert f"specialist failed on lead {lead.id}\nTraceback" in log
+    assert "in broken_specialist" in log
+    assert "RuntimeError: the specialist broke on [REDACTED:" in log
+    assert api_key not in log
 
 
 async def test_on_error_retrieves_background_failure_outside_specialist(

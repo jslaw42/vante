@@ -30,6 +30,7 @@ checkpoint in which every tool call has its result (no dangling tool calls).
 """
 
 import json
+import logging
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -93,6 +94,8 @@ from vante.store import AdapterRun, Lead, Store, StoredEntity, StoreError, Unkno
 
 STEP_LIMIT_ERROR = "step limit"
 """Error recorded when a specialist exhausts its `max_steps` budget without calling `finish`."""
+
+_logger = logging.getLogger(__name__)
 
 _STOPPED_WITHOUT_FINISH = "specialist stopped without calling finish"
 
@@ -314,6 +317,7 @@ async def run_specialist(
     except Exception as error:
         if not is_context_limit_error(error):
             raise
+        _logger.exception("Lead %s exceeded the model's context limit", lead.id)
         return SpecialistOutcome(error=context_limit_advice(ModelRole.SPECIALIST, model_reference))
     return _outcome_from_state(final_state)
 

@@ -118,6 +118,15 @@ def clean_process_redactor() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def no_error_log_left_installed() -> Iterator[None]:
+    """A command run in one test must not leave its error log on the root logger."""
+    from vante.error_log import remove_error_log
+
+    yield
+    remove_error_log()
+
+
+@pytest.fixture(autouse=True)
 def no_container_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     """pytest never runs Docker (ADR-0020): tests that run containers pass a fake CLI."""
 

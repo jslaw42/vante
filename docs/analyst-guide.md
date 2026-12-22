@@ -451,6 +451,18 @@ Usage is per investigation. When a provider reports no counts, vante shows `unkn
 
 **Upgrading from an earlier `main`.** A config that still has a `[pricing]` table, or `VANTE_PRICING__*` variables, now fails to load with a message telling you to remove it. Your recorded usage is kept.
 
+## When something goes wrong
+
+In a session, vante shows an unexpected error as one short message and carries on. So does `vante init` when the setup it offers fails, and an adapter run that fails is reported the same way. The details, with the traceback, go to the **error log** at `~/.local/state/vante/vante.log`, or `$XDG_STATE_HOME/vante/vante.log` if you set that variable. The file appears with the first error. A command that stops on an unexpected error prints the traceback in the terminal instead. Look at the newest entries with:
+
+```sh
+tail -n 60 ~/.local/state/vante/vante.log
+```
+
+The log stays on your machine and outside your projects, and only your user can read it. At 1 MB it becomes `vante.log.1`, and vante keeps two such backups. You can delete them at any time.
+
+Configured secrets are redacted, but an error can quote case data, such as a domain or a file path. Read an entry before you paste it into a bug report.
+
 ## What's planned
 
 These work on `main` today: projects and investigations, sessions with the lead agent, claims and merges, leads and scope, every adapter and specialist in this guide, `/usage adapters`, `vante graph` and `vante export`.

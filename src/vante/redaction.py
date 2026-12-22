@@ -420,10 +420,10 @@ def _log_message(record: logging.LogRecord) -> str:
     """
     try:
         return record.getMessage()
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - logging it here would recurse
         try:
             return f"{record.msg} [log arguments {record.args!r} don't fit: {error}]"
-        except Exception:
+        except Exception:  # noqa: BLE001 - logging it here would recurse
             return f"[unprintable log message from {record.pathname}:{record.lineno}]"
 
 
@@ -555,7 +555,7 @@ def _redacted_unraisable(args: Any) -> Any:
     if culprit is not None:
         try:
             shown = repr(culprit)
-        except Exception:
+        except Exception:  # noqa: BLE001 - whatever a repr raises; the error itself is shown
             shown = f"<unprintable {type(culprit).__name__} object>"
         if redactor.redact_text(shown) != shown:
             message = f"{message or 'Exception ignored in'}: {redactor.redact_text(shown)}"
@@ -629,7 +629,7 @@ def _replace_unredactable(error: BaseException, redactor: Redactor) -> BaseExcep
         return error
     try:
         message = str(error)
-    except Exception:
+    except Exception:  # noqa: BLE001 - whatever `__str__` raises; `error` itself is shown
         message = repr(error.args)
     replacement = RedactedError(f"{type(error).__name__}: {redactor.redact_text(message).strip()}")
     for note in getattr(error, "__notes__", None) or ():
@@ -670,14 +670,14 @@ def _redact_in_place(error: BaseException, redactor: Redactor, seen: set[int]) -
 def _formatted(error: BaseException) -> str:
     try:
         return "".join(traceback.format_exception(error))
-    except Exception:
+    except Exception:  # noqa: BLE001 - as in `_shown`
         return _shown(error)
 
 
 def _shown(error: BaseException) -> str:
     try:
         return "".join(traceback.format_exception_only(error))
-    except Exception:
+    except Exception:  # noqa: BLE001 - whatever `__str__` raises; `error` itself is shown
         return repr(error.args)
 
 

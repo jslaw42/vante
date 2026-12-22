@@ -49,6 +49,13 @@ repos:
         types_or: [python, pyi]
         require_serial: true
 
+      # ruff accepts a bare noqa, and doesn't look at `suppress(Exception)`.
+      - id: broad-except-reason
+        name: a broad except that isn't logged says why
+        entry: 'noqa:.*\bBLE001\b(?!.* - \S)|\bsuppress\([^)]*\b(Base)?Exception\b[^)]*\)(?!.*# \S)'
+        language: pygrep
+        types_or: [python, pyi]
+
       - id: ty
         name: ty check
         entry: uv run ty check

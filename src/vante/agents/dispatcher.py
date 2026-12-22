@@ -56,7 +56,7 @@ from vante.specialists import (
 from vante.store import Actor, Lead, LeadState, Store, UnknownIdError
 from vante.tools import SettingSource, pull_image
 
-_log = logging.getLogger(__name__)
+_logger = logging.getLogger(__name__)
 
 type OnLeadFinished = Callable[[FinishedLead], Awaitable[None] | None]
 type OnLeadError = Callable[[VanteId, BaseException], None]
@@ -150,14 +150,18 @@ class LeadDispatcher:
         return task
 
     def _on_task_done(self, lead_id: VanteId, task: asyncio.Task[FinishedLead]) -> None:
-        """Untrack `task` and retrieve/report unexpected background failures via `on_error`."""
+        """Untrack `task`. Log its failure, if any and unexpected, and report it via `on_error`."""
         if self._tasks.get(lead_id) is task:
             del self._tasks[lead_id]
             self.progress.remove(lead_id)
-        if task.cancelled() or self._on_error is None:
+        if task.cancelled():
             return
         exc = task.exception()
-        if exc is not None:
+        if exc is None:
+            return
+        if not isinstance(exc, LeadDispatchError):  # an ordinary refusal, not a failure
+            _logger.error("Lead %s failed to finish", lead_id, exc_info=exc)
+        if self._on_error is not None:
             self._on_error(lead_id, exc)
 
     async def run_lead(self, lead_id: VanteId) -> FinishedLead:
@@ -192,7 +196,7 @@ class LeadDispatcher:
             await task
         except asyncio.CancelledError:
             return True
-        except Exception:
+        except Exception:  # noqa: BLE001 - `_on_task_done` handles it
             return False
         return False
 
@@ -261,7 +265,7 @@ class LeadDispatcher:
             lead = await self._store.get_lead(lead_id)
             self.progress.describe(lead, await resolve_lead_subjects(self._store, lead))
         except Exception:
-            _log.debug("Couldn't describe the queued job of %s", lead_id, exc_info=True)
+            _logger.exception("Couldn't describe the queued job of %s", lead_id)
 
     async def _run_one(self, lead_id: VanteId) -> FinishedLead:
         # Separately, so reading the store never costs the job its place in the queue.
@@ -466,6 +470,7 @@ class LeadDispatcher:
         except NodeCancelledError:
             raise
         except Exception as error:
+            _logger.exception("The %s specialist failed on lead %s", specialist.name, lead.id)
             message = str(error) or type(error).__name__
             return SpecialistOutcome(error=process_redactor().redact_text(message))
 

@@ -32,6 +32,7 @@ from vante.config import (
     ModelRole,
     parse_model_reference,
     resolve_model,
+    user_state_dir,
 )
 from vante.errors import VanteError
 
@@ -68,13 +69,7 @@ class ProviderNotApproved(VanteError):
 def approvals_path(env: Mapping[str, str] | None = None) -> Path:
     """Where provider approvals live: ``$XDG_STATE_HOME/vante/approvals.json``, else
     ``~/.local/state/vante/approvals.json``. `env` defaults to the process environment."""
-    if env is None:
-        env = os.environ
-    xdg = Path(env.get("XDG_STATE_HOME", ""))
-    if not xdg.is_absolute():  # the XDG spec says to ignore an unset, empty or relative value
-        home = env.get("HOME", "")
-        xdg = (Path(home) if home else Path.home()) / ".local" / "state"
-    return xdg / "vante" / APPROVALS_NAME
+    return user_state_dir(env) / APPROVALS_NAME
 
 
 @dataclass(frozen=True)

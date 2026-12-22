@@ -10,6 +10,7 @@ the machine ready.
 
 import asyncio
 import errno
+import logging
 import sys
 from collections.abc import Callable, Coroutine, Generator, Sequence
 from contextlib import contextmanager
@@ -50,6 +51,7 @@ from vante.config import (
 )
 from vante.container_runner import ContainerCli, DockerCli, PullError
 from vante.doctor import Check, Status, diagnose
+from vante.error_log import install_error_log
 from vante.errors import VanteError
 from vante.export import export_graphml, export_json
 from vante.inspect import (
@@ -117,6 +119,8 @@ from vante.tools import (
     pull_plan,
     tool_info,
 )
+
+_logger = logging.getLogger(__name__)
 
 
 @contextmanager
@@ -230,6 +234,7 @@ def main(
     """Agent harness for OSINT investigations."""
     apply_process_tracing()
     register_process_secrets(registry=adapter_registry)
+    install_error_log()  # after the secrets, so that nothing reaches it unredacted
 
 
 @app.command()
@@ -291,6 +296,7 @@ def _offer_setup() -> None:
     except typer.Exit:
         raise  # a deliberate exit, not a surprise to report
     except Exception as error:  # a keychain backend's or the provider client's own surprise
+        _logger.exception("vante setup, offered by vante init, failed")
         _error(f"{type(error).__name__}: {error}")
     typer.echo("Setup stopped; creating the project anyway. Run `vante setup` to finish it.")
 

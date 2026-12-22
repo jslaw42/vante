@@ -208,20 +208,19 @@ def register_process_secrets(
             register_secret(path, value)
     else:
         configure_redactor(config)
-    # A broken keychain reports its error where the command actually reads it.
     for alias, base_url in (
         unvalidated_provider_endpoints(env)
         if config is None
         else [(alias, p.base_url) for alias, p in config.providers.items()]
     ):
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(Exception):  # reported where the command reads the key
             if config is None:
                 if (key := _from_keychain(provider_account(alias, base_url))) is not None:
                     register_secret(provider_key_path(alias), key)
             else:
                 provider_key(alias, config)
     for name in key_names:
-        with contextlib.suppress(Exception):
+        with contextlib.suppress(Exception):  # reported where the command reads the key
             if config is None:
                 _registered(keyring_account(name), None)
             else:
@@ -233,7 +232,7 @@ def _required_keys(registry: Callable[[], Registry] | None) -> Iterator[str]:
     load lists none here and reports its error where it is used."""
     try:
         adapters = (registry or adapter_registry.bundled_registry)()
-    except Exception:  # any load failure is reported by the command that uses the registry
+    except Exception:  # noqa: BLE001 - the command that uses the registry reports it
         return
     for adapter in adapters:
         if isinstance(adapter, ContainerAdapter):
@@ -257,7 +256,7 @@ def keychain_usable() -> bool:
         backend = keyring.get_keyring()
         chained = backend.backends if isinstance(backend, ChainerBackend) else [backend]
         return bool(chained) and all(float(each.priority) >= 1 for each in chained)
-    except Exception:  # whatever a backend raises, as `keyring`'s own `viable` does
+    except Exception:  # noqa: BLE001 - the backend isn't usable, as `keyring`'s `viable` says
         return False
 
 
@@ -269,7 +268,7 @@ def keychain_chains_a_file_keyring() -> bool:
         if not isinstance(backend, ChainerBackend):
             return False
         priorities = [float(each.priority) for each in backend.backends]
-    except Exception:  # whatever a backend raises, as in `keychain_usable`
+    except Exception:  # noqa: BLE001 - the backend isn't usable, as in `keychain_usable`
         return False
     return any(p >= 1 for p in priorities) and any(p < 1 for p in priorities)
 

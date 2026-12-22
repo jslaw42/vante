@@ -218,7 +218,7 @@ async def _numbered(
         async for record in stream:
             line += 1
             yield line, record
-    except Exception as error:
+    except Exception as error:  # chained, not logged: vante's own runs pass finished records
         raise IngestError(line + 1, f"the adapter run failed: {error}") from error
     finally:
         if isinstance(stream, AsyncGenerator):

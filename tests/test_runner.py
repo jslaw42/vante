@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from typing import Any, cast, override
 
 import httpx2
 import pytest
@@ -13,14 +14,17 @@ from config_support import global_config
 from fake_dns import RESOLVER, replay_fixtures
 from fake_proxy import FakeProxy, Tunnel
 from fake_registry import E1, KNOWN_ADAPTERS, REGISTRY_FIXTURES
+from pydantic import AnyUrl
 
 import vante
 from vante.adapters.base import AdapterManifest, AdapterRunError, AdapterScope, RunContext
 from vante.adapters.registry import NATIVE_ADAPTERS, NativeAdapter, load_registry
 from vante.adapters.web_search import NO_SEARCH_INSTANCE
+from vante.egress import Egress
+from vante.error_log import error_log_path, install_error_log
 from vante.export import export_json
 from vante.project import init_project, new_investigation
-from vante.runner import RunnerError, run_adapter
+from vante.runner import RunnerError, _collect, run_adapter
 from vante.schema import ContractRecord, EntityType, RelationType, VanteId
 from vante.store import AdapterRun, Snapshot, Store
 
@@ -249,6 +253,25 @@ async def test_an_adapter_that_raises_unexpectedly_is_reported_as_a_failed_run(
     with pytest.raises(AdapterRunError, match=r"^the stalls adapter run failed: bad answer$"):
         await run_adapter(project, "stalls", E1, "acme", transport=replay())
     assert await snapshot(project) == before
+
+
+async def test_an_adapter_bug_is_logged_with_its_traceback_but_not_the_proxys_credentials() -> None:
+    class Leaks(_Breaks):
+        @override
+        async def run(self, context: RunContext[None]) -> AsyncIterator[ContractRecord]:
+            yield self.manifest.header()
+            raise ValueError("no route via socks5h://dns:pa55@127.0.0.1:9050")
+
+    install_error_log()
+    egress = Egress(profile="tor", proxy=AnyUrl("socks5h://dns:pa55@127.0.0.1:9050"))
+
+    with pytest.raises(AdapterRunError):
+        await _collect(Leaks(), cast(Any, None), Leaks.manifest, egress)
+
+    log = error_log_path().read_text()
+    assert "The stalls adapter run failed\nTraceback" in log
+    assert "ValueError: no route via socks5h://***@127.0.0.1:9050" in log
+    assert "pa55" not in log
 
 
 @pytest.mark.parametrize("name", ["HTTPS_PROXY", "http_proxy", "ALL_PROXY"])
