@@ -44,6 +44,8 @@ from vante.agents import (
     LeadDispatcher,
     LeadHeldError,
     ReportTurnResult,
+    TurnCallbacks,
+    TurnSetup,
     chat_turn,
     finish_shielded,
     has_pending_reports,
@@ -765,23 +767,25 @@ class Session:
             and not self._delivering_reports
         )
 
+    def _turn_setup(self) -> TurnSetup:
+        """The setup for one lead agent turn, with the capabilities as they are now."""
+        return TurnSetup(
+            store=self.store,
+            investigation=self.investigation,
+            capabilities=self.capabilities,
+            config=self.config,
+            checkpointer=self.checkpointer,
+            llm_network=self._llm_network,
+        )
+
     async def _deliver_reports(self) -> None:
         async with self._guard_turn():
             if not await has_pending_reports(self.store, self.investigation):
                 return
             # Before any history is sent; denying leaves the reports pending.
             await self.provider_gate.clear(self.lead_use)
-            report = await report_turn(
-                store=self.store,
-                investigation=self.investigation,
-                config=self.config,
-                capabilities=self.capabilities,
-                checkpointer=self.checkpointer,
-                policy=lambda: self.policy,
-                llm_network=self._llm_network,
-                on_report=self._show_report,
-                on_reporting=self._reporting,
-            )
+            callbacks = TurnCallbacks(on_report=self._show_report, on_reporting=self._reporting)
+            report = await report_turn(self._turn_setup(), callbacks)
             if report is not None:
                 await self._refresh_panel()
 
@@ -893,21 +897,14 @@ class Session:
         async with self._guard_turn():
             await self.provider_gate.clear(self.lead_use)
             try:
-                result = await chat_turn(
-                    store=self.store,
-                    investigation=self.investigation,
-                    config=self.config,
-                    capabilities=self.capabilities,
-                    checkpointer=self.checkpointer,
-                    policy=lambda: self.policy,
-                    llm_network=self._llm_network,
-                    text=text,
+                callbacks = TurnCallbacks(
                     on_text=stream,
                     on_response_end=reply.flush,
                     on_report=self._show_report,
                     on_reporting=self._reporting,
                     on_claim=self._announce_claim,
                 )
+                result = await chat_turn(self._turn_setup(), text, callbacks)
             finally:
                 self._stream_done.set()
                 reply.flush()

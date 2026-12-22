@@ -1253,6 +1253,8 @@ def dev_chat(
         ChatTurnResult,
         LeadAgentError,
         ReportTurnResult,
+        TurnCallbacks,
+        TurnSetup,
         chat_turn,
         open_checkpointer,
     )
@@ -1298,17 +1300,16 @@ def dev_chat(
                         ),
                     )
                 )
+                setup = TurnSetup(
+                    store=store,
+                    investigation=investigation,
+                    capabilities=capabilities,
+                    config=config,
+                    checkpointer=checkpointer,
+                )
+                callbacks = TurnCallbacks(on_text=on_text, on_report=on_report)
                 try:
-                    return await chat_turn(
-                        store=store,
-                        investigation=investigation,
-                        text=text,
-                        capabilities=capabilities,
-                        config=config,
-                        checkpointer=checkpointer,
-                        on_text=on_text,
-                        on_report=on_report,
-                    )
+                    return await chat_turn(setup, text, callbacks)
                 except ValueError as error:  # how the LLM client reports a provider's error reply
                     raise LeadAgentError(str(error)) from error
 
