@@ -8,7 +8,8 @@ name differently, as in "Berlin-Charlottenburg" and "Charlottenburg", the court 
 hand and checked against its state.
 
 Add a court only when its match is certain. One that isn't listed gets no `de-register`
-identifier, because a wrong code would merge two companies.
+identifier, because a wrong code would merge two companies. `vante.schema.entities` holds the rules
+for the suffixes some courts add to their numbers.
 """
 
 COURT_CODES: dict[str, str] = {

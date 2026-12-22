@@ -75,7 +75,7 @@ A domain whose addresses belong to unrelated people, such as `gmail.com` or the 
 _Avoid_: Free-mail domain, webmail
 
 **Registry identifier**:
-An authority's identifier for a Person or Organization, written `<scheme>:<value>` from a closed set of schemes, for example an LEI or a UK company number. It makes the soft entity merge automatically like a hard identifier (ADR-0035). `fr-officer` is the one scheme vante builds itself, because the French register gives officers no identifier.
+An authority's identifier for a Person or Organization, written `<scheme>:<value>` from a closed set of schemes, for example an LEI or a UK company number. It makes the soft entity merge automatically like a hard identifier (ADR-0035). `fr-officer` is the one scheme that isn't an authority's own identifier, because the French register gives officers none.
 _Avoid_: External ID, registration number (as a general term)
 
 **Relation**:

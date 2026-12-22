@@ -53,7 +53,7 @@ _FRENCH_REGISTERS = frozenset({"RA000189", "RA000192", "RA001129"})
 def _register_identifier(authority: str | None, number: str | None) -> str | None:
     """The registry identifier behind a registration, if vante has a scheme for its authority.
 
-    Raises `InvalidIdentifierError` for a number its scheme can't read.
+    Raises `InvalidIdentifierError` for a number its scheme refuses.
     """
     if authority is None or number is None:
         return None
