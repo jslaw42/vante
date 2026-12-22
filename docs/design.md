@@ -139,7 +139,7 @@ A **project** is a case workspace holding several **investigations** that share 
   - `email-recon`: user-scanner, email-domain, web search (XposedOrNot and Gravatar in M6). Accepts Email.
   - `username-hunter`: maigret, web search. Accepts Username.
   - `infra-mapper`: subfinder, DNS, crt.sh, RDAP (Shodan in M6). Accepts Domain, IP.
-  - `org-profiler`: GLEIF, Companies House, web search. Accepts Organization.
+  - `org-profiler`: GLEIF, Companies House, web search (the French register in M6). Accepts Organization.
   - `page-reader`: archived and live page capture. Accepts URL.
   - `person-profiler` (M6): company registers by person name. Accepts Person, and starts only from people someone chose (ADR-0038).
   - [M5](m5.md#specialists) lists their allowlists. Every specialist can propose claims, which the analyst decides.

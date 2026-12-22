@@ -287,6 +287,9 @@ def sources(request: httpx.Request) -> httpx.Response:
             assert url.path == "/api/v1/lei-records", url
             name = url.params["filter[entity.legalName]"]
             return httpx.Response(200, json={"data": [ACME_RECORD] if "Acme" in name else []})
+        case "recherche-entreprises.api.gouv.fr":
+            assert url.path == "/search", url
+            return httpx.Response(200, json={"results": []})
         case "api.xposedornot.com":
             return httpx.Response(200, json={"ExposedBreaches": None})
         case "api.gravatar.com":
@@ -928,7 +931,7 @@ class Removal:
 ALL_ADAPTERS = {
     "email-recon": "user-scanner, email-domain, web-search, xposedornot, gravatar",
     "infra-mapper": "dns, subfinder, crtsh, rdap, shodan",
-    "org-profiler": "gleif, companies-house, web-search",
+    "org-profiler": "gleif, companies-house, recherche-entreprises, web-search",
     "page-reader": "archive-page, fetch-page",
     "username-hunter": "maigret, web-search",
 }
@@ -937,7 +940,7 @@ REMOVALS = [
     Removal(
         "key",
         without_key,
-        ALL_ADAPTERS | {"org-profiler": "gleif, web-search"},
+        ALL_ADAPTERS | {"org-profiler": "gleif, recherche-entreprises, web-search"},
         ("companies-house", "it needs the companies_house key"),
     ),
     Removal(
@@ -946,7 +949,7 @@ REMOVALS = [
         ALL_ADAPTERS
         | {
             "email-recon": "user-scanner, email-domain, xposedornot, gravatar",
-            "org-profiler": "gleif, companies-house",
+            "org-profiler": "gleif, companies-house, recherche-entreprises",
             "username-hunter": "maigret",
         },
         ("web-search", "web-search needs a search instance"),
@@ -968,7 +971,7 @@ REMOVALS = [
         {
             "email-recon": "email-domain, web-search, xposedornot, gravatar",
             "infra-mapper": "dns, crtsh, rdap, shodan",
-            "org-profiler": "gleif, companies-house, web-search",
+            "org-profiler": "gleif, companies-house, recherche-entreprises, web-search",
             "username-hunter": "web-search",
         },
         ("user-scanner", "the container CLI docker isn't usable"),
@@ -1039,6 +1042,7 @@ REACHED = {
     "gravatar": {"api.gravatar.com"},
     "xposedornot": {"api.xposedornot.com"},
     "companies-house": {"api.company-information.service.gov.uk"},
+    "recherche-entreprises": {"recherche-entreprises.api.gouv.fr"},
     "email-domain": set(),  # It needs no network, so it has no egress either.
 }
 

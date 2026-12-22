@@ -39,7 +39,7 @@ FOUND_WWW = jsonl(HEADER, WWW, WWW_UNDER_E1)
 
 KNOWN_ADAPTERS = (
     "companies-house, crtsh, dns, email-domain, gleif, gravatar, holehe, maigret, rdap, "
-    "shodan, subfinder, web-search, xposedornot"
+    "recherche-entreprises, shodan, subfinder, web-search, xposedornot"
 )
 
 

@@ -62,6 +62,7 @@ def test_the_registry_lists_native_and_container_adapters_each_with_its_kind() -
         ("holehe", AdapterKind.CONTAINER),
         ("maigret", AdapterKind.CONTAINER),
         ("rdap", AdapterKind.NATIVE),
+        ("recherche-entreprises", AdapterKind.NATIVE),
         ("shodan", AdapterKind.NATIVE),
         ("subfinder", AdapterKind.CONTAINER),
         ("web-search", AdapterKind.NATIVE),

@@ -1,0 +1,125 @@
+{
+  "results": [
+    {
+      "siren": "123456782",
+      "siren_conserve": null,
+      "nom_complet": "EXEMPLE SAS (EX)",
+      "nom_raison_sociale": "EXEMPLE SAS",
+      "sigle": null,
+      "nombre_etablissements": 2,
+      "nombre_etablissements_ouverts": 1,
+      "siege": {
+        "activite_principale": "62.01Z",
+        "adresse": "1 RUE DE L'EXEMPLE 75001 PARIS",
+        "code_postal": "75001",
+        "commune": "75101",
+        "date_creation": "2001-02-03",
+        "est_siege": true,
+        "etat_administratif": "A",
+        "libelle_commune": "PARIS",
+        "siret": "12345678200010",
+        "statut_diffusion_etablissement": "O"
+      },
+      "activite_principale": "62.01Z",
+      "categorie_entreprise": "PME",
+      "date_creation": "2001-02-03",
+      "date_fermeture": null,
+      "etat_administratif": "A",
+      "nature_juridique": "5710",
+      "statut_diffusion": "O",
+      "dirigeants": [
+        {
+          "nom": "MARTIN-EXEMPLE",
+          "prenoms": "ZOÉ ANNE",
+          "annee_de_naissance": "1970",
+          "date_de_naissance": "1970-03",
+          "qualite": "Président de SAS",
+          "nationalite": null,
+          "type_dirigeant": "personne physique"
+        },
+        {
+          "nom": "Martin-Exemple",
+          "prenoms": "Zoe  Anne",
+          "annee_de_naissance": "1970",
+          "date_de_naissance": "1970-03",
+          "qualite": "Administrateur",
+          "nationalite": null,
+          "type_dirigeant": "personne physique"
+        },
+        {
+          "nom": "FICTIF",
+          "prenoms": "PAUL",
+          "annee_de_naissance": null,
+          "date_de_naissance": null,
+          "qualite": "Directeur Général",
+          "nationalite": null,
+          "type_dirigeant": "personne physique"
+        },
+        {
+          "nom": "[PROTÉGÉ]",
+          "prenoms": "[PROTÉGÉ]",
+          "annee_de_naissance": "[PROTÉGÉ]",
+          "date_de_naissance": "[PROTÉGÉ]",
+          "nationalite": "[PROTÉGÉ]",
+          "qualite": "Administrateur",
+          "type_dirigeant": "personne physique"
+        },
+        {
+          "siren": "222222226",
+          "denomination": "AUDIT FICTIF",
+          "qualite": "Commissaire aux comptes titulaire",
+          "type_dirigeant": "personne morale"
+        },
+        {
+          "siren": null,
+          "denomination": "FOREIGN HOLDING LTD",
+          "qualite": null,
+          "type_dirigeant": "personne morale"
+        }
+      ]
+    },
+    {
+      "siren": "111111118",
+      "siren_conserve": null,
+      "nom_complet": "EXEMPLE CONSEIL",
+      "nom_raison_sociale": "EXEMPLE CONSEIL",
+      "sigle": null,
+      "nombre_etablissements": 2,
+      "nombre_etablissements_ouverts": 1,
+      "siege": {
+        "activite_principale": "62.01Z",
+        "adresse": "[NON-DIFFUSIBLE]",
+        "code_postal": "75001",
+        "commune": "75101",
+        "date_creation": "2001-02-03",
+        "est_siege": true,
+        "etat_administratif": "A",
+        "libelle_commune": "PARIS",
+        "siret": "11111111800010",
+        "statut_diffusion_etablissement": "O"
+      },
+      "activite_principale": "62.01Z",
+      "categorie_entreprise": "PME",
+      "date_creation": "2001-02-03",
+      "date_fermeture": "2020-01-31",
+      "etat_administratif": "C",
+      "nature_juridique": "5710",
+      "statut_diffusion": "O",
+      "dirigeants": [
+        {
+          "nom": "MARTIN-EXEMPLE",
+          "prenoms": "ZOÉ ANNE",
+          "annee_de_naissance": "1970",
+          "date_de_naissance": "1970-03",
+          "qualite": "Gérant",
+          "nationalite": null,
+          "type_dirigeant": "personne physique"
+        }
+      ]
+    }
+  ],
+  "total_results": 2,
+  "page": 1,
+  "per_page": 5,
+  "total_pages": 1
+}
