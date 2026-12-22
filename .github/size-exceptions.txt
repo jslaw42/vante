@@ -6,25 +6,21 @@
 .github/scripts/check_adapter_output.py::problems branches 13
 .github/scripts/check_adapter_output.py::problems complexity 13
 
-adapters/archive-page/wrapper.py lines 878
+adapters/archive-page/wrapper.py lines 506
 adapters/archive-page/wrapper.py::run arguments 8
-adapters/archive-page/wrapper.py::run branches 13
-adapters/archive-page/wrapper.py::run complexity 13
-adapters/archive-page/wrapper.py::socks5_connect branches 13
-adapters/archive-page/wrapper.py::socks5_connect complexity 13
 
-adapters/fetch-page/wrapper.py lines 1332
+adapters/fetch-page/wrapper.py lines 942
 adapters/fetch-page/wrapper.py::_Guard.check complexity 12
 adapters/fetch-page/wrapper.py::_Reader.__init__ arguments 7
 adapters/fetch-page/wrapper.py::_connection arguments 6
 adapters/fetch-page/wrapper.py::run arguments 9
-adapters/fetch-page/wrapper.py::run complexity 12
-adapters/fetch-page/wrapper.py::socks5_connect branches 13
-adapters/fetch-page/wrapper.py::socks5_connect complexity 13
 
 adapters/maigret/wrapper.py lines 553
 adapters/maigret/wrapper.py::_search arguments 7
 adapters/maigret/wrapper.py::run arguments 6
+
+adapters/shared/proxy.py::socks5_connect branches 13
+adapters/shared/proxy.py::socks5_connect complexity 13
 
 adapters/subfinder/wrapper.py lines 593
 adapters/subfinder/wrapper.py::_run_subfinder complexity 11
@@ -40,7 +36,7 @@ evals/north_star/drive.py::drive arguments 6
 
 evals/north_star/run.py::run_eval arguments 8
 
-src/vante/adapters/companies_house.py::_CompaniesHouseApi.company complexity 13
+src/vante/adapters/companies_house.py::_CompaniesHouseApi.person complexity 11
 
 src/vante/adapters/crtsh.py::CrtshAdapter.run complexity 11
 
@@ -52,7 +48,7 @@ src/vante/adapters/images.py::read_images_lock complexity 16
 src/vante/adapters/rdap.py lines 828
 src/vante/adapters/rdap.py::_Batch._registrant complexity 11
 
-src/vante/agent_tools.py lines 522
+src/vante/agent_tools.py lines 524
 src/vante/agent_tools.py::_page arguments 9
 
 src/vante/agents/_runtime.py::record_llm_usage arguments 7
@@ -66,13 +62,13 @@ src/vante/agents/dispatcher.py lines 522
 src/vante/agents/dispatcher.py::LeadDispatcher.__init__ arguments 18
 src/vante/agents/dispatcher.py::LeadDispatcher._run_in_turn complexity 11
 
-src/vante/agents/lead.py lines 972
+src/vante/agents/lead.py lines 963
 src/vante/agents/lead.py::_compile_graph arguments 15
 src/vante/agents/lead.py::_compile_graph complexity 15
 src/vante/agents/lead.py::chat_turn arguments 14
 src/vante/agents/lead.py::report_turn arguments 10
 
-src/vante/agents/specialist.py lines 737
+src/vante/agents/specialist.py lines 776
 src/vante/agents/specialist.py::_build_run_adapter_tool arguments 12
 src/vante/agents/specialist.py::_build_run_adapter_tool complexity 17
 src/vante/agents/specialist.py::_build_run_adapter_tool statements 53
@@ -89,12 +85,12 @@ src/vante/blackboard.py::Blackboard._propose arguments 6
 src/vante/blackboard.py::load_blackboard arguments 7
 src/vante/blackboard.py::propose_lead arguments 10
 
-src/vante/cli.py lines 1524
+src/vante/cli.py lines 1530
 src/vante/cli.py::_offer_setup complexity 11
 src/vante/cli.py::dev_chat complexity 12
 src/vante/cli.py::ls_main arguments 6
 
-src/vante/config.py lines 1290
+src/vante/config.py lines 1292
 
 src/vante/container_runner.py lines 1479
 src/vante/container_runner.py::_kill branches 13
@@ -107,7 +103,7 @@ src/vante/doctor.py::_mount_check arguments 6
 src/vante/doctor.py::_profile arguments 10
 src/vante/doctor.py::diagnose arguments 9
 
-src/vante/ingest.py lines 554
+src/vante/ingest.py lines 586
 src/vante/ingest.py::_Batch.add complexity 13
 src/vante/ingest.py::_Batch.check_relations complexity 11
 
@@ -126,8 +122,8 @@ src/vante/project.py lines 623
 src/vante/redaction.py lines 717
 src/vante/redaction.py::_redact_in_place complexity 13
 
-src/vante/runner.py lines 502
-src/vante/runner.py::_run arguments 9
+src/vante/runner.py lines 506
+src/vante/runner.py::_run arguments 10
 src/vante/runner.py::_run_adapter arguments 12
 src/vante/runner.py::_run_adapter branches 16
 src/vante/runner.py::_run_adapter complexity 19
@@ -135,13 +131,15 @@ src/vante/runner.py::_run_adapter statements 62
 src/vante/runner.py::_run_container arguments 11
 src/vante/runner.py::run_adapter arguments 12
 
-src/vante/session.py lines 2375
+src/vante/schema/entities.py lines 549
+
+src/vante/session.py lines 2380
 src/vante/session.py::Session.__init__ arguments 16
 src/vante/session.py::Session._cmd_approve complexity 12
 src/vante/session.py::Session._cmd_claims complexity 11
 src/vante/session.py::Session._cmd_dismiss complexity 11
-src/vante/session.py::Session._cmd_entity branches 15
-src/vante/session.py::Session._cmd_entity complexity 14
+src/vante/session.py::Session._cmd_entity branches 16
+src/vante/session.py::Session._cmd_entity complexity 15
 src/vante/session.py::Session._cmd_jobs complexity 11
 src/vante/session.py::Session._cmd_reject complexity 12
 src/vante/session.py::Session._cmd_run complexity 12
@@ -161,9 +159,9 @@ src/vante/setup.py::run_setup arguments 8
 src/vante/specialists/capabilities.py::_AdapterChecker.__init__ arguments 6
 src/vante/specialists/capabilities.py::specialist_capabilities arguments 8
 
-src/vante/store/_rows.py lines 861
+src/vante/store/_rows.py lines 897
 
-src/vante/store/_writes.py lines 1349
+src/vante/store/_writes.py lines 1443
 src/vante/store/_writes.py::_insert_adapter_run arguments 6
 src/vante/store/_writes.py::_insert_audit arguments 7
 src/vante/store/_writes.py::_move_links arguments 6
@@ -179,9 +177,9 @@ src/vante/store/_writes.py::transition_lead arguments 7
 src/vante/store/_writes.py::transition_lead branches 15
 src/vante/store/_writes.py::transition_lead complexity 16
 src/vante/store/_writes.py::transition_lead statements 54
-src/vante/store/_writes.py::upsert_entity arguments 6
+src/vante/store/_writes.py::upsert_entity arguments 7
 
-src/vante/store/store.py lines 803
+src/vante/store/store.py lines 830
 src/vante/store/store.py::Transaction.create_lead arguments 7
 src/vante/store/store.py::Transaction.propose_claim arguments 6
 src/vante/store/store.py::Transaction.propose_claim_with_outcome arguments 7
@@ -196,9 +194,9 @@ tests/fake_provider.py::FakeEndpoint.handle complexity 11
 tests/fake_terminal.py::Script.drive complexity 13
 tests/fake_terminal.py::Script.drive.run complexity 12
 
-tests/test_adapter_archive_page.py lines 905
+tests/test_adapter_archive_page.py lines 779
 
-tests/test_adapter_fetch_page.py lines 1533
+tests/test_adapter_fetch_page.py lines 1463
 tests/test_adapter_fetch_page.py::records_of arguments 6
 tests/test_adapter_fetch_page.py::run_wrapper arguments 6
 
@@ -208,6 +206,8 @@ tests/test_adapter_maigret.py::report_line arguments 9
 tests/test_adapter_subfinder.py lines 750
 
 tests/test_adapter_user_scanner.py lines 922
+
+tests/test_adapters_companies_house.py lines 649
 
 tests/test_adapters_dns.py lines 529
 
@@ -221,7 +221,7 @@ tests/test_agents_lead.py lines 2106
 tests/test_agents_lead.py::_think_against arguments 7
 tests/test_agents_lead.py::test_report_turn_delivers_finished_leads_once_updates_brief_and_audits statements 57
 
-tests/test_agents_specialist.py lines 1535
+tests/test_agents_specialist.py lines 1696
 tests/test_agents_specialist.py::test_usage_records_what_the_provider_reported_and_nothing_else arguments 7
 
 tests/test_blackboard.py lines 756
@@ -242,17 +242,17 @@ tests/test_cli_setup.py::test_init_creates_the_project_when_setup_fails_with_an_
 
 tests/test_cli_tools.py lines 509
 
-tests/test_config.py lines 1705
+tests/test_config.py lines 1725
 
 tests/test_container_cli.py lines 650
 
-tests/test_container_runner.py lines 1796
+tests/test_container_runner.py lines 1884
 
-tests/test_doctor.py lines 1382
+tests/test_doctor.py lines 1388
 
 tests/test_egress.py::egress_for arguments 8
 
-tests/test_ingest.py lines 1103
+tests/test_ingest.py lines 1138
 
 tests/test_llm.py lines 903
 tests/test_llm.py::_config arguments 6
@@ -264,9 +264,10 @@ tests/test_m4_walking_skeleton.py::session arguments 6
 tests/test_m4_walking_skeleton.py::test_auto_approval_follows_policy_and_scope_and_blocked_work_calls_nothing statements 55
 tests/test_m4_walking_skeleton.py::test_claims_from_one_message_are_reviewed_elsewhere_and_survive_checkpoint_loss statements 57
 
-tests/test_m5_walking_skeleton.py lines 1321
+tests/test_m5_walking_skeleton.py lines 1333
 tests/test_m5_walking_skeleton.py::session arguments 6
-tests/test_m5_walking_skeleton.py::sources complexity 12
+tests/test_m5_walking_skeleton.py::sources branches 13
+tests/test_m5_walking_skeleton.py::sources complexity 13
 tests/test_m5_walking_skeleton.py::test_an_email_seed_leads_to_a_confirmed_employer_infrastructure_officers_and_a_merge statements 109
 
 tests/test_panel.py lines 1247
@@ -279,13 +280,13 @@ tests/test_redaction.py lines 2021
 
 tests/test_runner.py lines 641
 
-tests/test_session.py lines 2728
+tests/test_session.py lines 2752
 tests/test_session.py::test_auto_keeps_previous_policy_when_audit_write_fails.failing_audit arguments 6
 
 tests/test_session_merges.py::answered arguments 6
 
 tests/test_session_usage.py::record arguments 9
-tests/test_session_usage.py::record_run arguments 6
+tests/test_session_usage.py::record_run arguments 7
 
 tests/test_specialists_capabilities.py lines 884
 
