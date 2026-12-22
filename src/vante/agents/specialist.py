@@ -11,7 +11,8 @@ entity outside the lead's subjects, an adapter cut off by a rate limit, or an ad
 are returned to the model as tool messages rather than raised, with secrets redacted
 (ADR-0014). Subjects whose type an adapter doesn't accept, subjects the investigation scope
 leaves the adapter off for (ADR-0033), and subjects an adapter reported failed or rate limited
-are skipped and named with the reason in the run summary.
+are skipped and named with the reason in the run summary. The summary also names the subjects
+whose source has more matches than the adapter read, with the source's total.
 
 An adapter that reports a subject rate limited is cut off for the rest of the lead: the run
 summary says so, later calls to it are refused with the reason, and a one-subject adapter
@@ -626,7 +627,8 @@ def _build_run_adapter_tool(
             "Subjects of an unsupported entity type, or that the investigation scope leaves "
             "the adapter off for, are skipped and named, as are subjects the adapter reported "
             "failed or rate limited. An adapter that reports a rate limit can't be called "
-            "again in this lead. source_totals gives the source's number of matches for each "
+            "again in this lead. incomplete_subjects have more matches than the adapter keeps, and "
+            "source_totals gives the source's number of matches for each "
             "subject it has more of than the adapter read: say in your report that the list is "
             "incomplete."
         ),

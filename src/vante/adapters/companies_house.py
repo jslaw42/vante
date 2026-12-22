@@ -64,9 +64,12 @@ class CompaniesHouseAdapter:
 
     A Person's top matches each become a Person of their own, with their `gb-coh-officer` ID
     and month of birth, `officer_of` each company in their appointments, current and resigned.
-    The other officers of those companies aren't read. The search also returns corporate
-    officers, which are left out. When it has more matches than were read, the subject's
-    outcome carries the source's total, as `incomplete` if nothing else went wrong.
+    Only a match whose officer ID the subject already holds is the subject. The store keeps
+    one relation per pair and would mix the dates of two roles, so several appointments at
+    one company go into the relation's `appointments`. The other officers of those companies
+    aren't read. The search also returns corporate officers, which are left out. When it has
+    more matches than were read, the subject's outcome carries the source's total, as
+    `incomplete` if nothing else went wrong.
 
     Requests go one at a time through a `SourceClient`, which retries a rate limit; nothing
     else paces them (ADR-0030). A match, officer or appointment that can't be read is skipped
@@ -100,7 +103,7 @@ class CompaniesHouseAdapter:
             if subject.type is EntityType.PERSON:
                 records = api.people(subject, context.settings.max_people)
             else:
-                records = api.lookup(subject.value, context.settings.max_matches)
+                records = api.companies(subject.value, context.settings.max_matches)
             try:
                 async for record in records:
                     yield record
@@ -150,16 +153,22 @@ class _Role(BaseModel):
     appointed_before: str | None = None
     resigned_on: str | None = None
 
-    def officer_of(self, officer: str, company: str) -> RelationRecord:
-        dates = self.model_dump(
-            include={"appointed_on", "appointed_before", "resigned_on"}, exclude_none=True
-        )
-        return RelationRecord(
-            type=RelationType.OFFICER_OF,
-            source=RefEndpoint(ref=officer),
-            target=RefEndpoint(ref=company),
-            attributes={"role": self.officer_role, **dates},
-        )
+    def attributes(self) -> dict[str, JsonValue]:
+        dates = {
+            "appointed_on": self.appointed_on,
+            "appointed_before": self.appointed_before,
+            "resigned_on": self.resigned_on,
+        }
+        return {"role": self.officer_role} | {k: v for k, v in dates.items() if v is not None}
+
+
+def _officer_of(officer: str, company: str, attributes: dict[str, JsonValue]) -> RelationRecord:
+    return RelationRecord(
+        type=RelationType.OFFICER_OF,
+        source=RefEndpoint(ref=officer),
+        target=RefEndpoint(ref=company),
+        attributes=attributes,
+    )
 
 
 class _Officer(_Role):
@@ -175,7 +184,7 @@ class _Officer(_Role):
             value=self.name,
             identifiers=(f"gb-coh-officer:{officer_id}",),
         )
-        return officer, self.officer_of(ref, company)
+        return officer, _officer_of(ref, company, self.attributes())
 
 
 class _OfficerMatch(BaseModel):
@@ -259,7 +268,7 @@ class _CompaniesHouseApi:
         except ValidationError:
             raise SourceError(f"GET {path} answered something unexpected") from None
 
-    async def lookup(self, name: str, limit: int) -> AsyncIterator[ContractRecord]:
+    async def companies(self, name: str, limit: int) -> AsyncIterator[ContractRecord]:
         search = await self.get(_Page, "/search/companies", q=name, items_per_page=limit)
         failed = False
         for item in [] if search is None else search.items[:limit]:
@@ -328,47 +337,57 @@ class _CompaniesHouseApi:
         search = await self.get(_Page, "/search/officers", q=subject.value, items_per_page=limit)
         if search is None:
             return
-        matches = search.items[:limit]
-        total = search.total_results
-        if total is not None and total <= len(matches):
-            total = None  # every match is read
-        status: SubjectStatus | None = None if total is None else "incomplete"
-        for item in matches:
+        read = 0
+        status: SubjectStatus | None = None
+        for item in search.items[:limit]:
             try:
                 officer_id = _officer_id(_OfficerMatch.model_validate(item).appointments)
                 async for record in self.person(officer_id):
                     yield record
+                read += 1
             except RateLimitedError as error:
                 status = error.status
                 break
             except (SourceError, ValidationError):
                 status = "failed"
+        total = search.total_results
+        if total is not None and total <= read:
+            total = None
+        if total is not None and status is None:
+            status = "incomplete"
         if status is not None:
             yield SubjectOutcomeRecord(subject=subject.id, status=status, total=total)
 
     async def person(self, officer_id: str) -> AsyncIterator[ContractRecord]:
         """One officer as a Person, their companies and roles; nothing for a corporate one."""
-        person: str | None = None
+        ref: str | None = None
         companies: dict[str, str] = {}
-        failed = False
-        async for page in self.pages(_Appointments, f"/officers/{officer_id}/appointments", 50):
-            if page.is_corporate_officer:
-                return
-            if person is None:
-                person = f"person-{next(self.refs)}"
-                yield page.person(person, officer_id)
-            for row in page.items:
-                try:
-                    appointment = _Appointment.model_validate(row)
-                except ValidationError:
-                    failed = True
-                    continue
-                number = appointment.appointed_to.company_number
-                if number not in companies:
-                    companies[number] = f"company-{next(self.refs)}"
-                    yield appointment.appointed_to.organization(companies[number])
-                yield appointment.officer_of(person, companies[number])
-        if person is None:
-            raise SourceError(f"no appointments for the match {officer_id}")
-        if failed:
-            raise SourceError("incomplete appointments")
+        roles: dict[str, list[dict[str, JsonValue]]] = {}
+        incomplete: SourceError | None = None
+        try:
+            async for page in self.pages(_Appointments, f"/officers/{officer_id}/appointments", 50):
+                if page.is_corporate_officer:
+                    return
+                if ref is None:
+                    ref = f"person-{next(self.refs)}"
+                    yield page.person(ref, officer_id)
+                for row in page.items:
+                    try:
+                        appointment = _Appointment.model_validate(row)
+                    except ValidationError:
+                        incomplete = SourceError("incomplete appointments")
+                        continue
+                    number = appointment.appointed_to.company_number
+                    if number not in companies:
+                        companies[number] = f"company-{next(self.refs)}"
+                        yield appointment.appointed_to.organization(companies[number])
+                    roles.setdefault(number, []).append(appointment.attributes())
+        except SourceError as error:
+            incomplete = error  # the pages that did arrive still count
+        if ref is None:
+            raise incomplete or SourceError(f"no appointments for the match {officer_id}")
+        for number, held in roles.items():
+            attributes = held[0] if len(held) == 1 else {"appointments": list[JsonValue](held)}
+            yield _officer_of(ref, companies[number], attributes)
+        if incomplete is not None:
+            raise incomplete

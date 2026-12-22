@@ -408,13 +408,16 @@ async def test_each_person_match_is_its_own_person_with_its_companies(tmp_path: 
             "officer_of",
             "Robin Example SAMPLE",
             "FIRST SAMPLE LTD",
-            {"role": "director", "appointed_on": "2011-01-01"},
-        ),
-        (
-            "officer_of",
-            "Robin Example SAMPLE",
-            "FIRST SAMPLE LTD",
-            {"role": "secretary", "appointed_on": "2009-01-01", "resigned_on": "2011-01-01"},
+            {
+                "appointments": [
+                    {"role": "director", "appointed_on": "2011-01-01"},
+                    {
+                        "role": "secretary",
+                        "appointed_on": "2009-01-01",
+                        "resigned_on": "2011-01-01",
+                    },
+                ]
+            },
         ),
         (
             "officer_of",
@@ -458,6 +461,33 @@ async def test_a_person_nobody_matches_is_an_answer(tmp_path: Path) -> None:
     assert [r.kind for r in records] == ["header", "artifact"]
 
 
+async def test_two_roles_at_one_company_are_stored_without_mixing_their_dates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("VANTE_KEYS__COMPANIES_HOUSE", KEY)
+    project = await init_project(tmp_path / "case")
+    await new_investigation(project, "uk", ["person:Robin Sample"])
+
+    await run_adapter(
+        project,
+        "companies-house",
+        VanteId.parse("e1"),
+        "uk",
+        transport=httpx.MockTransport(officer_register),
+    )
+
+    async with await Store.open(project) as store:
+        relations = (await store.graph_snapshot()).relations
+    (both,) = [r for r in relations if "appointments" in r.attributes]
+    assert both.attributes == {
+        "appointments": [
+            {"role": "director", "appointed_on": "2011-01-01"},
+            {"role": "secretary", "appointed_on": "2009-01-01", "resigned_on": "2011-01-01"},
+        ]
+    }
+
+
 async def test_a_match_that_fails_keeps_the_others_and_the_total(tmp_path: Path) -> None:
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/officers/Rob-1_a/appointments":
@@ -474,6 +504,7 @@ async def test_a_match_that_fails_keeps_the_others_and_the_total(tmp_path: Path)
         "Robin SAMPLE",
         "THIRD SAMPLE LTD",
     ]
+    assert len([r for r in records if r.kind == "relation"]) == 2
     assert outcomes(records) == [("e1", "failed", 137)]
 
 
@@ -493,7 +524,7 @@ async def test_unreadable_matches_and_appointments_are_skipped_and_reported(
     records = await search_people(tmp_path, respond, "Robin Sample")
 
     assert [r.value for r in records if r.kind == "entity"] == ["Robin SAMPLE", "THIRD SAMPLE LTD"]
-    assert outcomes(records) == [("e1", "failed", None)]
+    assert outcomes(records) == [("e1", "failed", 2)]  # neither was read in full
 
 
 async def test_a_rate_limit_during_a_person_search_keeps_what_arrived_and_the_total(

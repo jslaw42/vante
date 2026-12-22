@@ -344,10 +344,6 @@ _Avoid_: Module list, enabled modules
 The versioned record format every adapter returns: entities, relations, claims, subject outcomes and artifacts in vante's schema, preceded by a header naming the contract version and the adapter.
 _Avoid_: Output format, protocol, API
 
-**Subject outcome**:
-An adapter's report that one input entity's results aren't complete: it failed, its source stayed rate limited, or the source has more matches than the adapter keeps (`incomplete`). It carries the source's total whenever that is more than the run read.
-_Avoid_: Error, truncation
-
 **Adapter run**:
 One execution of an adapter against a batch of input entities. It is the evidence every entity and relation it returned points to.
 _Avoid_: Job, scan, execution
@@ -469,7 +465,7 @@ One line of an adapter's JSONL output: a header, entity, relation, claim, outcom
 _Avoid_: Message, event, row
 
 **Subject outcome**:
-An adapter's report that one input entity failed or remained rate limited. Other subjects in the run can still yield facts.
+An adapter's report that one input entity's results aren't complete: it failed, remained rate limited, or the source has more matches than the adapter keeps (`incomplete`). It carries the source's total when that is more than the run read. The run can still yield facts, for this subject and the others.
 
 **Rate limited**:
 The **subject outcome** of a source that kept answering 429 after the adapter backed off and retried. It is not a failure. A specialist doesn't call that adapter again for the rest of its lead.
