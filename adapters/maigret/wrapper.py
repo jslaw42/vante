@@ -16,13 +16,12 @@ the wrapper writes contract records on stdout: the header, the artifact, and per
 
 A handle on a platform says nothing about who uses it, so nothing here names a person.
 
-Stdlib-only, so it runs on the shared Python base as is, and importing it has no side
-effects: host pytest imports it as `adapters.maigret.wrapper` for the golden tests.
+Stdlib-only, with the shared wrapper code from `adapters.shared` (ADR-0040), so it runs on the
+shared Python base as is. Importing it has no side effects: host pytest imports it as
+`adapters.maigret.wrapper` for the golden tests.
 """
 
-import hashlib
 import json
-import math
 import os
 import re
 import subprocess
@@ -34,7 +33,24 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
-from urllib.parse import urlsplit
+
+from adapters.shared.contract import (
+    ARTIFACTS,
+    TMP,
+    Artifact,
+    Record,
+    WrapperError,
+    adapter_version,
+    note,
+    outcome,
+    parse_timeout,
+    read_input,
+    read_replay,
+    run_main,
+    write_artifacts,
+    write_records,
+)
+from adapters.shared.proxy import proxy_for_tool
 
 CONTRACT_VERSION = "1.2"
 """The adapter contract version this wrapper writes. vante takes any 1.x minor up to its own."""
@@ -81,8 +97,6 @@ _PLATFORM_IDS = {
     "mal_uid": "myanimelist",
 }
 
-type Record = dict[str, object]
-
 
 @dataclass(frozen=True)
 class MaigretExit:
@@ -117,10 +131,6 @@ class _Profile:
     account: str | None
 
 
-class WrapperError(Exception):
-    """The adapter run failed. `main()` reports it on stderr and exits non-zero."""
-
-
 def run(
     stdin: TextIO,
     stdout: TextIO,
@@ -140,101 +150,42 @@ def run(
 
     Raises `WrapperError`, having written no records, when the run can't be done.
     """
-    version = env.get("ADAPTER_VERSION", "")
-    if not version:
-        raise WrapperError("ADAPTER_VERSION isn't set")
+    version = adapter_version(env)
     inputs, settings = _read_input(stdin)
-    replay = env.get("ADAPTER_REPLAY")
+    raw = read_replay(env)
     failed: list[str] = []
-    if replay is not None:
-        try:
-            raw = Path(replay).read_bytes()
-        except OSError as error:
-            raise WrapperError(f"could not read ADAPTER_REPLAY {replay!r}: {error}") from None
-    else:
-        proxy = env.get("ADAPTER_PROXY", "")
-        if proxy:
-            _validate_proxy(proxy)
+    if raw is None:
+        proxy = proxy_for_tool(env, _PROXY_SCHEMES)
         raw, failed = _run_maigret(inputs, proxy, settings, tmp, maigret or _exec_maigret)
     records = list(_records(raw, inputs))
-    try:
-        (artifacts / RAW_OUTPUT).write_bytes(raw)
-    except OSError as error:
-        raise WrapperError(f"could not write {RAW_OUTPUT} to /artifacts: {error}") from None
-    header: Record = {
-        "kind": "header",
-        "contract_version": CONTRACT_VERSION,
-        "adapter": {"name": NAME, "version": version},
-    }
-    artifact: Record = {
-        "kind": "artifact",
-        "sha256": hashlib.sha256(raw).hexdigest(),
-        "path": RAW_OUTPUT,
-        "media_type": "application/x-ndjson",
-    }
-    outcomes: list[Record] = [
-        {"kind": "outcome", "subject": subject, "status": "failed"} for subject in failed
-    ]
-    for record in [header, artifact, *records, *outcomes]:
-        stdout.write(json.dumps(record, separators=(",", ":")) + "\n")
+    output = Artifact(RAW_OUTPUT, "application/x-ndjson", raw)
+    write_artifacts(artifacts, [output])
+    write_records(
+        stdout,
+        [output.record(), *records, *(outcome(subject, "failed") for subject in failed)],
+        name=NAME,
+        version=version,
+        contract_version=CONTRACT_VERSION,
+    )
 
 
 def _read_input(stdin: TextIO) -> tuple[dict[str, str], _Settings]:
     """The input handles as maigret gets them, each with its vante ID, and the run's settings."""
-    try:
-        data = json.load(stdin)
-    except ValueError as error:
-        raise WrapperError(f"stdin is not an AdapterInput: {error}") from None
-    version = data.get("contract_version") if isinstance(data, dict) else None
-    entities = data.get("inputs") if isinstance(data, dict) else None
-    settings = data.get("settings", {}) if isinstance(data, dict) else None
-    if (
-        not isinstance(version, str)
-        or not isinstance(entities, list)
-        or not isinstance(settings, dict)
-        or not all(_is_input_entity(entity) for entity in entities)
-    ):
-        raise WrapperError("stdin is not an AdapterInput")
-    if version.partition(".")[0] != CONTRACT_VERSION.partition(".")[0]:
-        raise WrapperError(
-            f"contract version {version} isn't supported; this wrapper speaks {CONTRACT_VERSION}"
-        )
+    given = read_input(stdin, CONTRACT_VERSION)
     parsed = _Settings(
-        timeout_seconds=_positive_number(settings, "timeout_seconds", DEFAULT_TIMEOUT_SECONDS),
-        top_sites=_positive_integer(settings, "top_sites", DEFAULT_TOP_SITES),
+        timeout_seconds=parse_timeout(given.settings, DEFAULT_TIMEOUT_SECONDS),
+        top_sites=_positive_integer(given.settings, "top_sites", DEFAULT_TOP_SITES),
     )
     inputs: dict[str, str] = {}
-    for entity in entities:
-        if entity["type"] != "username":
-            raise WrapperError(f"maigret takes usernames, not {entity['type']}")
-        handle = entity["value"].strip().removeprefix("@")
+    given.require_type("username", f"{NAME} takes usernames")
+    for entity in given.entities:
+        handle = entity.value.strip().removeprefix("@")
         if not handle or any(
             char.isspace() or not char.isprintable() or char in _NOT_IN_HANDLE for char in handle
         ):
-            raise WrapperError(f"invalid input username {entity['value']!r}")
-        inputs[handle] = entity["id"]
+            raise WrapperError(f"invalid input username {entity.value!r}")
+        inputs[handle] = entity.id
     return inputs, parsed
-
-
-def _is_input_entity(entity: object) -> bool:
-    return isinstance(entity, dict) and all(
-        isinstance(entity.get(key), str) for key in ("id", "type", "value")
-    )
-
-
-def _positive_number(settings: Mapping[str, object], key: str, default: float) -> float:
-    if key not in settings:
-        return default
-    raw = settings[key]
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        raise WrapperError(f"settings.{key} must be a positive number")
-    try:
-        value = float(raw)
-    except OverflowError:
-        raise WrapperError(f"settings.{key} must be a positive number") from None
-    if not math.isfinite(value) or value <= 0:
-        raise WrapperError(f"settings.{key} must be a positive number")
-    return value
 
 
 def _positive_integer(settings: Mapping[str, object], key: str, default: int) -> int:
@@ -244,19 +195,6 @@ def _positive_integer(settings: Mapping[str, object], key: str, default: int) ->
     if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
         raise WrapperError(f"settings.{key} must be a positive integer")
     return raw
-
-
-def _validate_proxy(proxy: str) -> None:
-    """Refuse an `ADAPTER_PROXY` maigret couldn't use, without echoing its credentials."""
-    if any(ch.isspace() or not ch.isprintable() for ch in proxy):
-        raise WrapperError("ADAPTER_PROXY is not a valid proxy URL")
-    try:
-        parts = urlsplit(proxy)
-        _ = parts.port
-    except ValueError:
-        raise WrapperError("ADAPTER_PROXY is not a valid proxy URL") from None
-    if parts.scheme not in _PROXY_SCHEMES or parts.hostname is None or parts.hostname == "":
-        raise WrapperError("ADAPTER_PROXY is not a valid proxy URL")
 
 
 def _run_maigret(
@@ -530,23 +468,14 @@ def _account(platform: str, ids: Mapping[str, object]) -> str | None:
 
 
 def _note(message: str) -> None:
-    print(f"maigret adapter: {message}", file=sys.stderr)
+    note(NAME, message)
 
 
 def main() -> int:
     """The image's entrypoint: one run on the container's stdio, `/artifacts` and `/tmp`."""
-    try:
-        run(
-            sys.stdin,
-            sys.stdout,
-            env=os.environ,
-            artifacts=Path("/artifacts"),
-            tmp=Path("/tmp"),  # noqa: S108 - the container's own tmpfs
-        )
-    except WrapperError as error:
-        _note(str(error))
-        return 1
-    return 0
+    return run_main(
+        NAME, lambda: run(sys.stdin, sys.stdout, env=os.environ, artifacts=ARTIFACTS, tmp=TMP)
+    )
 
 
 if __name__ == "__main__":

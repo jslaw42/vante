@@ -15,12 +15,13 @@ from adapters.shared.contract import (
     WrapperError,
     outcome,
     read_input,
+    read_replay,
     run_main,
     write_artifacts,
     write_records,
 )
 from adapters.shared.extraction import ExtractedText, ExtractionError, Trafilatura, extract_text
-from adapters.shared.proxy import ProxyError, socks5_connect
+from adapters.shared.proxy import Proxy, ProxyError, parse_proxy, proxy_for_tool, socks5_connect
 from adapters.shared.responses import retry_after
 from vante.schema import HeaderRecord, SubjectOutcomeRecord, parse_record
 
@@ -66,6 +67,16 @@ def test_a_failed_run_exits_1_and_says_why_on_stderr(capsys: pytest.CaptureFixtu
     assert run_main("tool", failing) == 1
     assert capsys.readouterr() == ("", "tool adapter: it broke\n")
     assert run_main("tool", lambda: None) == 0
+
+
+def test_a_replay_is_read_only_when_the_environment_names_one(tmp_path: Path) -> None:
+    recorded = tmp_path / "raw.jsonl"
+    recorded.write_bytes(b"{}\n")
+
+    assert read_replay({}) is None
+    assert read_replay({"ADAPTER_REPLAY": str(recorded)}) == b"{}\n"
+    with pytest.raises(WrapperError, match="could not read ADAPTER_REPLAY"):
+        read_replay({"ADAPTER_REPLAY": str(tmp_path / "none")})
 
 
 # --- Responses -------------------------------------------------------------------------------
@@ -133,6 +144,28 @@ def test_extract_text_reports_a_timeout() -> None:
 
     with pytest.raises(ExtractionError, match="longer than 5s"):
         extract_text(HTML, timeout=5, trafilatura=slow)
+
+
+# --- ADAPTER_PROXY ---------------------------------------------------------------------------
+
+
+def test_a_tool_gets_the_proxy_unchanged_when_it_supports_the_scheme() -> None:
+    env = {"ADAPTER_PROXY": "HTTPS://user:p%40ss@proxy.example"}
+
+    assert proxy_for_tool(env, {"https"}) == env["ADAPTER_PROXY"]
+    assert proxy_for_tool({}, {"https"}) == ""
+    with pytest.raises(WrapperError, match="scheme 'https' isn't supported"):
+        proxy_for_tool(env, {"http"})
+
+
+def test_a_wrappers_own_requests_take_only_http_and_socks5h_proxies() -> None:
+    assert parse_proxy("http://user:p%40ss@proxy.example") == Proxy(
+        "http", "proxy.example", 8080, "user", "p@ss"
+    )
+    assert parse_proxy("socks5h://proxy.example").port == 1080
+    for scheme in ("https", "socks5"):
+        with pytest.raises(WrapperError, match="isn't supported"):
+            parse_proxy(f"{scheme}://proxy.example:1080")
 
 
 # --- The SOCKS proxy -------------------------------------------------------------------------

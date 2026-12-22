@@ -6,11 +6,11 @@ every input domain with its default sources (those that need no API key), keeps 
 artifact, a Domain entity per host and `subdomain_of` from each host to the input it was
 found under. Which source found a host stays in the raw output.
 
-Stdlib-only, so it runs on the shared Python base as is, and importing it has no side
-effects: host pytest imports it as `adapters.subfinder.wrapper` for the golden tests.
+Stdlib-only, with the shared wrapper code from `adapters.shared` (ADR-0040), so it runs on the
+shared Python base as is. Importing it has no side effects: host pytest imports it as
+`adapters.subfinder.wrapper` for the golden tests.
 """
 
-import hashlib
 import ipaddress
 import json
 import math
@@ -23,7 +23,23 @@ import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TextIO
-from urllib.parse import urlsplit
+
+from adapters.shared.contract import (
+    ARTIFACTS,
+    TMP,
+    Artifact,
+    Record,
+    WrapperError,
+    adapter_version,
+    note,
+    parse_timeout,
+    read_input,
+    read_replay,
+    run_main,
+    write_artifacts,
+    write_records,
+)
+from adapters.shared.proxy import proxy_for_tool
 
 CONTRACT_VERSION = "1.1"
 """The adapter contract version this wrapper writes. vante takes any 1.x minor up to its own."""
@@ -38,8 +54,6 @@ DEFAULT_TIMEOUT_SECONDS = 540.0
 
 _DEFAULT_CONCURRENCY = 10
 _PROXY_SCHEMES = frozenset({"http", "https", "socks5", "socks5h"})
-
-type Record = dict[str, object]
 
 type Subfinder = Callable[[Sequence[str], float], subprocess.CompletedProcess[bytes]]
 """Runs subfinder with an argv and timeout (seconds), returning its exit status and stderr."""
@@ -99,10 +113,6 @@ _FINISHED_DOMAIN = re.compile(
 )
 
 
-class WrapperError(Exception):
-    """The adapter run failed. `main()` reports it on stderr and exits non-zero."""
-
-
 def run(
     stdin: TextIO,
     stdout: TextIO,
@@ -123,20 +133,12 @@ def run(
 
     Raises `WrapperError`, having written no records, when the run can't be done.
     """
-    version = env.get("ADAPTER_VERSION", "")
-    if not version:
-        raise WrapperError("ADAPTER_VERSION isn't set")
+    version = adapter_version(env)
     inputs, timeout_seconds = _read_input(stdin)
-    replay = env.get("ADAPTER_REPLAY")
-    if replay is not None:
-        try:
-            raw = Path(replay).read_bytes()
-        except OSError as error:
-            raise WrapperError(f"could not read ADAPTER_REPLAY {replay!r}: {error}") from None
-    else:
-        proxy = env.get("ADAPTER_PROXY", "")
-        if proxy:
-            _validate_proxy(proxy)
+    raw = read_replay(env)
+    if raw is None:
+        # subfinder silently ignores a proxy URL it can't parse, so an invalid one fails here.
+        proxy = proxy_for_tool(env, _PROXY_SCHEMES)
         raw = _run_subfinder(
             list(inputs),
             proxy,
@@ -145,96 +147,32 @@ def run(
             subfinder or _exec_subfinder,
         )
     records = list(_records(raw, inputs))
-    try:
-        (artifacts / RAW_OUTPUT).write_bytes(raw)
-    except OSError as error:
-        raise WrapperError(f"could not write {RAW_OUTPUT} to /artifacts: {error}") from None
-    header: Record = {
-        "kind": "header",
-        "contract_version": CONTRACT_VERSION,
-        "adapter": {"name": NAME, "version": version},
-    }
-    artifact: Record = {
-        "kind": "artifact",
-        "sha256": hashlib.sha256(raw).hexdigest(),
-        "path": RAW_OUTPUT,
-        "media_type": "application/jsonl",
-    }
-    for record in [header, artifact, *records]:
-        stdout.write(json.dumps(record, separators=(",", ":")) + "\n")
+    output = Artifact(RAW_OUTPUT, "application/jsonl", raw)
+    write_artifacts(artifacts, [output])
+    write_records(
+        stdout,
+        [output.record(), *records],
+        name=NAME,
+        version=version,
+        contract_version=CONTRACT_VERSION,
+    )
 
 
 def _read_input(stdin: TextIO) -> tuple[dict[str, str], float]:
     """The input domains as subfinder gets them (with vante IDs) and the run timeout."""
-    try:
-        data = json.load(stdin)
-    except ValueError as error:
-        raise WrapperError(f"stdin is not an AdapterInput: {error}") from None
-    version = data.get("contract_version") if isinstance(data, dict) else None
-    entities = data.get("inputs") if isinstance(data, dict) else None
-    settings = data.get("settings", {}) if isinstance(data, dict) else None
-    if (
-        not isinstance(version, str)
-        or not isinstance(entities, list)
-        or not isinstance(settings, dict)
-        or not all(_is_input_entity(entity) for entity in entities)
-    ):
-        raise WrapperError("stdin is not an AdapterInput")
-    if version.partition(".")[0] != CONTRACT_VERSION.partition(".")[0]:
-        raise WrapperError(
-            f"contract version {version} isn't supported; this wrapper speaks {CONTRACT_VERSION}"
-        )
-    timeout_seconds = _parse_timeout(settings)
+    given = read_input(stdin, CONTRACT_VERSION)
+    timeout_seconds = parse_timeout(given.settings, DEFAULT_TIMEOUT_SECONDS)
     inputs: dict[str, str] = {}
-    for entity in entities:
-        if entity["type"] != "domain":
-            raise WrapperError(f"subfinder takes domains, not {entity['type']}")
+    given.require_type("domain", f"{NAME} takes domains")
+    for entity in given.entities:
         # Vante sends stored normalized ASCII domain values (A-labels for IDNs); refuse
         # anything that isn't a valid ASCII domain without re-running hand-rolled Unicode
         # checks on IDNs vante already accepted.
-        name = entity["value"].lower().removesuffix(".")
+        name = entity.value.lower().removesuffix(".")
         if not _is_valid_ascii_name(name):
-            raise WrapperError(f"invalid input domain {entity['value']!r}")
-        inputs[name] = entity["id"]
+            raise WrapperError(f"invalid input domain {entity.value!r}")
+        inputs[name] = entity.id
     return inputs, timeout_seconds
-
-
-def _parse_timeout(settings: Mapping[str, object]) -> float:
-    if "timeout_seconds" not in settings:
-        return DEFAULT_TIMEOUT_SECONDS
-    raw = settings["timeout_seconds"]
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        raise WrapperError("settings.timeout_seconds must be a positive number")
-    try:
-        value = float(raw)
-    except OverflowError:
-        raise WrapperError("settings.timeout_seconds must be a positive number") from None
-    if not math.isfinite(value) or value <= 0:
-        raise WrapperError("settings.timeout_seconds must be a positive number")
-    return value
-
-
-def _is_input_entity(entity: object) -> bool:
-    return isinstance(entity, dict) and all(
-        isinstance(entity.get(key), str) for key in ("id", "type", "value")
-    )
-
-
-def _validate_proxy(proxy: str) -> None:
-    """Validate `ADAPTER_PROXY` before writing it to subfinder's YAML config.
-
-    Subfinder silently ignores a proxy URL that Go's `url.Parse` rejects, so invalid
-    values must fail fast here without echoing credentials in the error message.
-    """
-    if any(ch.isspace() or not ch.isprintable() for ch in proxy):
-        raise WrapperError("ADAPTER_PROXY is not a valid proxy URL")
-    try:
-        parts = urlsplit(proxy)
-        _ = parts.port
-    except ValueError:
-        raise WrapperError("ADAPTER_PROXY is not a valid proxy URL") from None
-    if parts.scheme not in _PROXY_SCHEMES or parts.hostname is None or parts.hostname == "":
-        raise WrapperError("ADAPTER_PROXY is not a valid proxy URL")
 
 
 def _run_subfinder(
@@ -570,23 +508,14 @@ def _check_bidi(label: str) -> bool:
 
 
 def _note(message: str) -> None:
-    print(f"subfinder adapter: {message}", file=sys.stderr)
+    note(NAME, message)
 
 
 def main() -> int:
     """The image's entrypoint: one run on the container's stdio, `/artifacts` and `/tmp`."""
-    try:
-        run(
-            sys.stdin,
-            sys.stdout,
-            env=os.environ,
-            artifacts=Path("/artifacts"),
-            tmp=Path("/tmp"),  # noqa: S108 - the container's own tmpfs
-        )
-    except WrapperError as error:
-        _note(str(error))
-        return 1
-    return 0
+    return run_main(
+        NAME, lambda: run(sys.stdin, sys.stdout, env=os.environ, artifacts=ARTIFACTS, tmp=TMP)
+    )
 
 
 if __name__ == "__main__":

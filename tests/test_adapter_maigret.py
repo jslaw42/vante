@@ -429,9 +429,7 @@ def test_invalid_settings_are_refused_before_maigret_runs(
     assert maigret.calls == []
 
 
-def test_each_username_gets_an_equal_share_of_the_time_left(
-    tmp_path: Path,
-) -> None:
+def test_each_username_gets_an_equal_share_of_the_time_left(tmp_path: Path) -> None:
     maigret = FakeMaigret()
 
     output(
@@ -446,10 +444,11 @@ def test_each_username_gets_an_equal_share_of_the_time_left(
     assert budgets[1] == pytest.approx(215, abs=1)
 
 
+@pytest.mark.parametrize("scheme", ["http", "https", "socks5", "socks5h"])
 def test_the_proxy_reaches_maigret_through_its_settings_file_never_its_argv(
-    tmp_path: Path,
+    tmp_path: Path, scheme: str
 ) -> None:
-    proxy = "socks5h://user:secret@10.0.0.1:1080"
+    proxy = f"{scheme}://user:secret@10.0.0.1:1080"
     maigret = FakeMaigret()
 
     output(adapter_input(("e1", "blue")), tmp_path, maigret, ADAPTER_PROXY=proxy)

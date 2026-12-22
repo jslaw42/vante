@@ -14,6 +14,8 @@ from typing import Literal, TextIO
 
 ARTIFACTS = Path("/artifacts")
 """The run directory as the container sees it."""
+TMP = Path("/tmp")  # noqa: S108 - the container's own tmpfs
+"""The only other directory a wrapper can write to."""
 
 type Record = dict[str, object]
 
@@ -110,6 +112,17 @@ def adapter_version(env: Mapping[str, str]) -> str:
     if not version:
         raise WrapperError("ADAPTER_VERSION isn't set")
     return version
+
+
+def read_replay(env: Mapping[str, str]) -> bytes | None:
+    """The recorded tool output `ADAPTER_REPLAY` names, or `None` when the tool must run."""
+    path = env.get("ADAPTER_REPLAY")
+    if path is None:
+        return None
+    try:
+        return Path(path).read_bytes()
+    except OSError as error:
+        raise WrapperError(f"could not read ADAPTER_REPLAY {path!r}: {error}") from None
 
 
 @dataclass(frozen=True)

@@ -1,12 +1,14 @@
-"""Reaching a server through `ADAPTER_PROXY`: an HTTP proxy, or a SOCKS5 one that resolves names."""
+"""`ADAPTER_PROXY`: its check for a wrapper that hands it to a tool, and a client for one that sends
+its own requests, through an HTTP proxy or a SOCKS5 one that resolves names."""
 
 import base64
 import http.client
 import ipaddress
 import socket
 import ssl
+from collections.abc import Collection, Mapping
 from typing import NamedTuple
-from urllib.parse import unquote, urlsplit
+from urllib.parse import SplitResult, unquote, urlsplit
 
 from adapters.shared.contract import WrapperError
 
@@ -27,31 +29,50 @@ class ProxyError(OSError):
     """The proxy refused or broke the connection. The message never names the proxy."""
 
 
+def proxy_for_tool(env: Mapping[str, str], schemes: Collection[str]) -> str:
+    """`ADAPTER_PROXY` unchanged, for a tool that supports `schemes`, or `""` without a proxy.
+
+    It has no whitespace or line breaks, so it stays one value in the tool's config file.
+    """
+    value = env.get("ADAPTER_PROXY", "")
+    if value:
+        _split_proxy(value, schemes)
+    return value
+
+
 def parse_proxy(value: str) -> Proxy:
     """`ADAPTER_PROXY` as the wrapper uses it: an `http` or `socks5h` proxy.
 
     vante refuses `https` proxies for container adapters (ADR-0021), and `socks5` would resolve
-    names locally. Errors never repeat the value, which may carry credentials.
+    names locally.
+    """
+    parts, host = _split_proxy(value, _PROXY_SCHEMES)
+    return Proxy(
+        scheme=parts.scheme,
+        host=host,
+        port=parts.port if parts.port is not None else (8080 if parts.scheme == "http" else 1080),
+        username=None if parts.username is None else unquote(parts.username),
+        password=None if parts.password is None else unquote(parts.password),
+    )
+
+
+def _split_proxy(value: str, schemes: Collection[str]) -> tuple[SplitResult, str]:
+    """The proxy URL's parts and its host, its port checked and its scheme one of `schemes`.
+
+    Errors never repeat the value, which may carry credentials.
     """
     if any(char.isspace() or not char.isprintable() for char in value):
         raise WrapperError("ADAPTER_PROXY is not a valid proxy URL")
     try:
         parts = urlsplit(value)
-        port = parts.port
+        _ = parts.port
     except ValueError:
         raise WrapperError("ADAPTER_PROXY is not a valid proxy URL") from None
-    scheme = parts.scheme.lower()
     if parts.hostname is None or parts.hostname == "":
         raise WrapperError("ADAPTER_PROXY is not a valid proxy URL")
-    if scheme not in _PROXY_SCHEMES:
-        raise WrapperError(f"ADAPTER_PROXY's scheme {scheme or '(none)'!r} isn't supported")
-    return Proxy(
-        scheme=scheme,
-        host=parts.hostname,
-        port=port if port is not None else (8080 if scheme == "http" else 1080),
-        username=None if parts.username is None else unquote(parts.username),
-        password=None if parts.password is None else unquote(parts.password),
-    )
+    if parts.scheme not in schemes:
+        raise WrapperError(f"ADAPTER_PROXY's scheme {parts.scheme or '(none)'!r} isn't supported")
+    return parts, parts.hostname
 
 
 def proxy_authorization(proxy: Proxy) -> dict[str, str]:
