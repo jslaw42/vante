@@ -31,8 +31,10 @@ from vante.schema import (
     Entity,
     EntityType,
     IdKind,
+    InvalidVanteIdError,
     RelationType,
     VanteId,
+    parse_id,
 )
 from vante.store import Claim, ProposalOutcome, Relation, Store, StoreError
 
@@ -194,7 +196,7 @@ class ClaimProposals:
         evidence: list[str] | None,
         cites_message: bool,
     ) -> str:
-        cited = [_evidence_id(raw) for raw in evidence or ()]
+        cited = [_parse_id(raw, IdKind.EVIDENCE) for raw in evidence or ()]
         if self._lead is not None and (not cited or cites_message):
             raise _tool_error("cite existing evidence IDs for a specialist claim")
         if not cited and not cites_message:
@@ -281,23 +283,14 @@ class ClaimProposals:
 
 
 def _endpoint(raw: str) -> VanteId:
-    try:
-        parsed = VanteId.parse(raw.strip())
-    except ValueError:
-        parsed = None
-    if parsed is None or parsed.kind not in (IdKind.ENTITY, IdKind.CLAIM):
-        raise _tool_error(f"{raw!r} is not an entity ID (e5) or an entity claim's ID (c3)")
-    return parsed
+    return _parse_id(raw, IdKind.ENTITY, IdKind.CLAIM, hint=" (the claim must assert an entity)")
 
 
-def _evidence_id(raw: str) -> VanteId:
+def _parse_id(raw: str, *kinds: IdKind, hint: str = "") -> VanteId:
     try:
-        parsed = VanteId.parse(raw.strip())
-    except ValueError:
-        parsed = None
-    if parsed is None or parsed.kind is not IdKind.EVIDENCE:
-        raise _tool_error(f"{raw!r} is not an evidence ID; evidence IDs look like v3")
-    return parsed
+        return parse_id(raw, *kinds)
+    except InvalidVanteIdError as error:
+        raise _tool_error(f"{error}{hint}") from None
 
 
 def _payload(data: dict[str, object]) -> str:

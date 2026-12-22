@@ -579,6 +579,58 @@ async def test_run_creates_approved_lead_proposed_by_analyst_and_validates_input
         assert ("lead_approved", Actor.ANALYST) in actions
 
 
+async def test_run_takes_the_same_lists_and_ranges_as_the_other_commands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = await setup_project(tmp_path)
+    async with await Store.open(project) as store, store.write() as tx:
+        from vante.schema import Entity
+        from vante.store import AnalystInput
+
+        ev = await tx.record_evidence(AnalystInput("acme", "observed domains"))
+        added = [
+            await tx.upsert_entity(Entity(type=EntityType.DOMAIN, value=value), evidence=ev)
+            for value in ("a.example", "b.example", "c.example")
+        ]
+        first = added[0].id.number
+    fake = ScriptedChatModel(
+        script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    finished = asyncio.Event()
+    console, buf = capture_console()
+
+    pipe = Script()
+    session_task = asyncio.create_task(
+        run_session(
+            project,
+            "acme",
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            transport=dns_transport(),
+            driver=pipe.drive(PanelOutput(), console),
+            on_lead_finished=lambda _s, _f: _set_event(finished),
+        )
+    )
+    pipe.send_text("/run infra-mapper e1-l3\n/run infra-mapper e3-e1\n/run infra-mapper ,\n")
+    pipe.send_text(f"/run infra-mapper e{first + 1}-e{first + 2} e1,e{first} e1\n")
+    await asyncio.wait_for(finished.wait(), timeout=5.0)
+    pipe.send_text("/quit\n")
+    await asyncio.wait_for(session_task, timeout=5.0)
+
+    out = buf.getvalue()
+    assert "'l3' is not an entity ID; entity IDs look like e42" in out
+    assert "invalid entity range 'e3-e1': e3 is greater than e1" in out
+    assert "expected at least one entity ID, e.g. e1 or e3-e7" in out
+    async with await Store.open(project) as store:
+        manual = [
+            lead for lead in await store.list_leads("acme") if lead.proposed_by is Actor.ANALYST
+        ]
+    assert [[s.number for s in lead.subjects] for lead in manual] == [
+        [first + 1, first + 2, 1, first]
+    ]
+
+
 async def test_jobs_and_cancel_kill_container_return_lead_to_approved_and_audit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1396,26 +1448,6 @@ async def test_dismiss_does_not_kill_lead_that_is_running(
 
     out = buf.getvalue()
     assert "l1: cannot dismiss (currently running) (use /cancel first)" in out
-
-
-def test_parse_lead_ids_rejects_mixed_kinds_reversed_and_oversized_ranges() -> None:
-    from vante.session import parse_lead_ids
-
-    assert [str(i) for i in parse_lead_ids(["l1", "l3-l5", "l4,l6"])] == [
-        "l1",
-        "l3",
-        "l4",
-        "l5",
-        "l6",
-    ]
-    with pytest.raises(ValueError, match="not a lead ID"):
-        parse_lead_ids(["l1-e3"])
-    with pytest.raises(ValueError, match="not a lead ID"):
-        parse_lead_ids(["e1-l3"])
-    with pytest.raises(ValueError, match="greater than"):
-        parse_lead_ids(["l7-l3"])
-    with pytest.raises(ValueError, match="too large"):
-        parse_lead_ids(["l1-l20000"])
 
 
 async def test_report_holds_proposal_when_policy_changes_and_updates_brief(

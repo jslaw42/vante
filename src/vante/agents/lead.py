@@ -64,7 +64,7 @@ from vante.config import AutoApprovePolicy, Config, ModelRole, model_endpoint
 from vante.lead_scope import classify_lead
 from vante.llm import chat_model
 from vante.redaction import process_redactor, sync_redactor
-from vante.schema import IdKind, VanteId
+from vante.schema import IdKind, InvalidVanteIdError, VanteId, parse_id
 from vante.specialists import SpecialistCapabilities
 from vante.store import (
     Actor,
@@ -834,13 +834,9 @@ async def _resolve_propose_subjects(
 
     for raw in raw_ids:
         try:
-            parsed = VanteId.parse(raw)
-        except ValueError:
-            raise _tool_error(
-                f"{raw!r} is not a valid entity ID; entity IDs look like e42"
-            ) from None
-        if parsed.kind is not IdKind.ENTITY:
-            raise _tool_error(f"{raw!r} is not an entity ID; entity IDs look like e42")
+            parsed = parse_id(raw, IdKind.ENTITY)
+        except InvalidVanteIdError as error:
+            raise _tool_error(str(error)) from None
         try:
             entity = await store.get_entity(parsed)
         except UnknownIdError:

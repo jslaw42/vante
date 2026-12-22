@@ -154,7 +154,7 @@ Type plain text to talk to the lead agent. You can keep typing while jobs run. D
 |---|---|
 | `/leads [state]`, `/approve <ids>`, `/dismiss <ids>` | Work the lead backlog, for example `/approve l1 l3-l5` |
 | `/auto [off\|passive\|on]` | Show or change the auto-approve policy for this session |
-| `/run <specialist> <entity…>` | Create and approve a lead yourself |
+| `/run <specialist> <ids>` | Create and approve a lead yourself, for example `/run infra-mapper e1 e3-e5` |
 | `/jobs [<lead-id>]`, `/cancel <lead-id>` | Show running work or cancel a job |
 | `/entity <e-id>` | Show an entity, its relations and evidence |
 | `/claims [all\|confirmed\|rejected\|<c-id>\|<l-id>]` | List project claims, inspect one, or list one lead's claims |

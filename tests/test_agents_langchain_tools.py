@@ -205,4 +205,4 @@ async def test_a_tool_explains_a_malformed_id(store: Store) -> None:
 
     answer = await tools["get_lead"].ainvoke({"lead_id": "L1"})
 
-    assert answer == "not a vante ID: 'L1'; give a lead ID such as l12"
+    assert answer == "'L1' is not a lead ID; lead IDs look like l12"

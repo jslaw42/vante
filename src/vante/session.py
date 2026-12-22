@@ -108,7 +108,15 @@ from vante.project import (
 )
 from vante.providers import ModelInUse, model_route, models_in_use, remote_when_mixed
 from vante.redaction import process_redactor, sync_redactor
-from vante.schema import IdKind, RelationType, Scope, VanteId
+from vante.schema import (
+    IdKind,
+    RelationType,
+    Scope,
+    VanteId,
+    is_id_argument,
+    parse_id,
+    parse_ids,
+)
 from vante.specialists import (
     AdapterCapability,
     AdapterState,
@@ -178,7 +186,6 @@ _LEAD_STATE_ORDER = (
 _OPEN_LEAD_STATES = frozenset(
     {LeadState.PROPOSED, LeadState.APPROVED, LeadState.RUNNING, LeadState.FAILED}
 )
-_MAX_ID_RANGE = 10_000
 _SUBJECT_PREVIEW_LIMIT = 3
 
 _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
@@ -194,7 +201,11 @@ _COMMAND_HELP: tuple[tuple[str, str, str], ...] = (
         "/auto [off|passive|on]",
         "Show or change the auto-approve policy for this session only",
     ),
-    ("/run", "/run <specialist> <entity…>", "Create and approve a lead manually as analyst"),
+    (
+        "/run",
+        "/run <specialist> <ids>",
+        "Create and approve a lead as analyst for one or more entities or ranges (e.g. e1 e3-e7)",
+    ),
     ("/jobs", "/jobs [<lead-id>]", "List jobs or show progress and evidence for one lead"),
     ("/cancel", "/cancel <l-id>", "Cancel a running job and return its lead to approved"),
     ("/entity", "/entity <e-id>", "Show an entity's details, relations and evidence"),
@@ -369,7 +380,7 @@ class VanteCompleter(Completer):
             yield from self._complete_ids(word, include_entities=False, include_leads=True)
 
         if (command in ("/claims", "/confirm") and arg_index == 0) or (
-            command == "/reject" and all(_is_id_token(t) for t in parts[1 : 1 + arg_index])
+            command == "/reject" and all(is_id_argument(t) for t in parts[1 : 1 + arg_index])
         ):
             for cid, status in self.snapshot.claim_ids:
                 if command != "/claims" and status != ClaimStatus.PROPOSED.value:
@@ -410,84 +421,6 @@ class VanteCompleter(Completer):
             for lid, meta in self.snapshot.lead_ids:
                 if lid.startswith(prefix):
                     yield Completion(lid, start_position=start, display_meta=meta)
-
-
-def parse_lead_ids(tokens: Sequence[str]) -> list[VanteId]:
-    """Parse lead IDs and inclusive ranges such as ``l1``, ``l3-l7``, ``l1,l3-l5``.
-
-    Returns unique lead `VanteId`s in input order. Raises `ValueError` on malformed tokens,
-    non-lead IDs, descending ranges or overly large ranges.
-    """
-    return _parse_ids(tokens, IdKind.LEAD)
-
-
-def _parse_ids(tokens: Sequence[str], kind: IdKind) -> list[VanteId]:
-    name, prefix = kind.name.lower(), kind.value
-    pieces: list[str] = []
-    for token in tokens:
-        for part in token.split(","):
-            part = part.strip()
-            if part:
-                pieces.append(part)
-    if not pieces:
-        raise ValueError(f"expected at least one {name} ID, e.g. {prefix}1 or {prefix}3-{prefix}7")
-
-    result: list[VanteId] = []
-    seen: set[VanteId] = set()
-    for piece in pieces:
-        if "-" in piece:
-            parts = piece.split("-")
-            if len(parts) != 2 or not parts[0] or not parts[1]:
-                raise ValueError(
-                    f"invalid {name} range {piece!r}; write ranges like {prefix}3-{prefix}7"
-                )
-            start = _parse_id(parts[0], kind)
-            end = _parse_id(parts[1], kind)
-            if end.number < start.number:
-                raise ValueError(f"invalid {name} range {piece!r}: {start} is greater than {end}")
-            if end.number - start.number > _MAX_ID_RANGE:
-                raise ValueError(
-                    f"{name} range {piece!r} is too large (at most {_MAX_ID_RANGE + 1} IDs at once)"
-                )
-            ids = [VanteId(kind, n) for n in range(start.number, end.number + 1)]
-        else:
-            ids = [_parse_id(piece, kind)]
-        for item in ids:
-            if item not in seen:
-                seen.add(item)
-                result.append(item)
-    return result
-
-
-def _parse_id(text: str, kind: IdKind) -> VanteId:
-    name, prefix = kind.name.lower(), kind.value
-    try:
-        parsed = VanteId.parse(text)
-    except ValueError:
-        parsed = None
-    if parsed is None or parsed.kind is not kind:
-        raise ValueError(f"{text!r} is not a {name} ID; {name} IDs look like {prefix}1")
-    return parsed
-
-
-def _is_id_token(token: str) -> bool:
-    """An ID or range candidate, including malformed ranges for the parser to reject."""
-    return re.match(r"-?[cevl]\d+($|[-,])|,", token) is not None
-
-
-def _looks_like_id(text: str) -> bool:
-    """Whether a command argument is meant as a vante ID (`c7`, `e2`) rather than a keyword."""
-    return len(text) > 1 and text[0].isalpha() and text[1:].isdigit()
-
-
-def _parse_single_entity_id(text: str) -> VanteId:
-    try:
-        parsed = VanteId.parse(text)
-    except ValueError:
-        parsed = None
-    if parsed is None or parsed.kind is not IdKind.ENTITY:
-        raise ValueError(f"{text!r} is not an entity ID; entity IDs look like e1")
-    return parsed
 
 
 def _usage_line(sums: UsageTotals) -> str:
@@ -1166,7 +1099,7 @@ class Session:
             )
             return True
         try:
-            lead_ids = parse_lead_ids(args)
+            lead_ids = parse_ids(args, IdKind.LEAD)
         except ValueError as error:
             self.echo(str(error), style="red")
             return True
@@ -1234,7 +1167,7 @@ class Session:
             )
             return True
         try:
-            lead_ids = parse_lead_ids(args)
+            lead_ids = parse_ids(args, IdKind.LEAD)
         except ValueError as error:
             self.echo(str(error), style="red")
             return True
@@ -1309,7 +1242,11 @@ class Session:
 
     async def _cmd_run(self, args: list[str]) -> bool:
         if len(args) < 2:
-            self.echo("Usage: /run <specialist> <entity-id…>", style="red")
+            self.echo(
+                "Usage: /run <specialist> <entity-id…> (e.g. /run infra-mapper e1 or "
+                "/run infra-mapper e3-e7)",
+                style="red",
+            )
             return True
         specialist_name = args[0]
         self.capabilities = await self.dispatcher.current_capabilities(self.investigation)
@@ -1329,21 +1266,15 @@ class Session:
                 style="red",
             )
             return True
-        entity_tokens = [
-            part.strip() for token in args[1:] for part in token.split(",") if part.strip()
-        ]
-        if not entity_tokens:
-            self.echo("Usage: /run <specialist> <entity-id…>", style="red")
+        try:
+            entity_ids = parse_ids(args[1:], IdKind.ENTITY)
+        except ValueError as error:
+            self.echo(str(error), style="red")
             return True
 
         resolved_entities: list[StoredEntity] = []
         seen_ids: set[VanteId] = set()
-        for token in entity_tokens:
-            try:
-                entity_id = _parse_single_entity_id(token)
-            except ValueError as error:
-                self.echo(str(error), style="red")
-                return True
+        for entity_id in entity_ids:
             try:
                 entity = await self.store.get_entity(entity_id)
             except UnknownIdError:
@@ -1396,7 +1327,7 @@ class Session:
     async def _lead_in_investigation(self, text: str) -> Lead | None:
         """The lead `text` names in this investigation, or `None` after echoing why not."""
         try:
-            lead_id = _parse_id(text, IdKind.LEAD)
+            lead_id = parse_id(text, IdKind.LEAD)
         except ValueError as error:
             self.echo(str(error), style="red")
             return None
@@ -1490,7 +1421,7 @@ class Session:
             self.echo("Usage: /entity <entity-id>", style="red")
             return True
         try:
-            entity_id = _parse_single_entity_id(args[0])
+            entity_id = parse_id(args[0], IdKind.ENTITY)
         except ValueError as error:
             self.echo(str(error), style="red")
             return True
@@ -1601,14 +1532,15 @@ class Session:
             return True
         raw = args[0].lower() if args else ClaimStatus.PROPOSED.value
         lead = None
-        if _looks_like_id(raw):
-            if not raw.startswith("l"):
-                return await self._show_claim(raw)
+        if is_id_argument(raw):
             try:
-                lead = _parse_id(raw, IdKind.LEAD)
+                parsed = parse_id(raw, IdKind.CLAIM, IdKind.LEAD)
             except ValueError as error:
                 self.echo(str(error), style="red")
                 return True
+            if parsed.kind is IdKind.CLAIM:
+                return await self._show_claim(parsed)
+            lead = parsed
             raw = "all"
         if raw != "all" and raw not in ClaimStatus:
             self.echo(
@@ -1657,8 +1589,10 @@ class Session:
         if len(args) != 1:
             self.echo("Usage: /confirm <claim-id> (one claim at a time)", style="red")
             return True
-        parsed = self._claim_id(args[0])
-        if parsed is None:
+        try:
+            parsed = parse_id(args[0], IdKind.CLAIM)
+        except ValueError as error:
+            self.echo(str(error), style="red")
             return True
         every_claim = {claim.id: claim for claim in await self.store.claims()}
         claim = self._proposed_claim(parsed, every_claim)
@@ -1728,12 +1662,12 @@ class Session:
             if tokens and word == "--":
                 reason = args[0][match.end() :].lstrip() or None
                 break
-            if tokens and not _is_id_token(word):
+            if tokens and not is_id_argument(word):
                 reason = args[0][match.start() :]
                 break
             tokens.append(word)
         try:
-            ids = _parse_ids(tokens, IdKind.CLAIM)
+            ids = parse_ids(tokens, IdKind.CLAIM)
         except ValueError as error:
             self.echo(str(error), style="red")
             return True
@@ -1783,22 +1717,12 @@ class Session:
         )
         return assertion(claim, every_claim, entities)
 
-    def _claim_id(self, text: str) -> VanteId | None:
-        try:
-            return _parse_id(text, IdKind.CLAIM)
-        except ValueError as error:
-            self.echo(str(error), style="red")
-            return None
-
-    async def _show_claim(self, text: str) -> bool:
-        parsed = self._claim_id(text)
-        if parsed is None:
-            return True
+    async def _show_claim(self, claim_id: VanteId) -> bool:
         # Load every piece of store data before printing so background output can't interleave.
         every_claim = {claim.id: claim for claim in await self.store.claims()}
-        claim = every_claim.get(parsed)
+        claim = every_claim.get(claim_id)
         if claim is None:
-            self.echo(f"No claim {parsed}. Use /claims all to list claims.", style="red")
+            self.echo(f"No claim {claim_id}. Use /claims all to list claims.", style="red")
             return True
         audit = await self.store.claim_decision(claim.id)
         evidence_list = [await self.store.get_evidence(ev) for ev in claim.evidence]

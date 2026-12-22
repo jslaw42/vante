@@ -71,7 +71,7 @@ The analyst chats with the lead agent in plain text and uses slash commands:
 | Command | Purpose |
 |---|---|
 | `/leads`, `/approve <ids>`, `/dismiss <ids>`, `/auto <policy>` | Work the lead backlog and set the auto-approve policy |
-| `/run <specialist> <entities>` | Manual dispatch that skips the lead agent: an approved lead proposed by the analyst |
+| `/run <specialist> <ids>` | Manual dispatch that skips the lead agent: an approved lead proposed by the analyst |
 | `/jobs`, `/cancel <id>` | Show a snapshot of jobs or cancel a job |
 | `/jobs <lead-id>` | Print steps so far, adapter runs with exit status and egress, evidence count and any failure in the transcript |
 | `/entity <id>`, `/graph [query]` | Inspect the knowledge base |

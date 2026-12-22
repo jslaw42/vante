@@ -138,7 +138,7 @@ async def test_confirm_requires_one_id_and_reject_requires_at_least_one(tmp_path
     )
 
     assert "Usage: /confirm <claim-id> (one claim at a time)" in out
-    assert "'e1' is not a claim ID; claim IDs look like c1" in out
+    assert "'e1' is not a claim ID; claim IDs look like c7" in out
     assert "Usage: /reject <ids> [reason]" in out
     assert "No claim c99. Use /claims to list proposed claims." in out
     assert "'l1' is not a claim ID" in out
