@@ -56,6 +56,14 @@ repos:
         language: pygrep
         types_or: [python, pyi]
 
+      # After ruff, which may change line counts.
+      - id: size-limits
+        name: size limits
+        entry: uv run python .github/scripts/size_limits.py
+        language: system
+        files: (\.pyi?|^pyproject\.toml|^\.github/size-exceptions\.txt)$
+        pass_filenames: false
+
       - id: ty
         name: ty check
         entry: uv run ty check
