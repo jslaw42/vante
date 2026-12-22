@@ -262,7 +262,71 @@ def test_registry_identifiers_are_normalized_by_scheme() -> None:
 
 
 @pytest.mark.parametrize(
-    "identifier", ["unknown:1", "lei:abc", "gb-coh:!", "rir-org:abc", "gb-coh-officer: "]
+    ("identifier", "normalized"),
+    [
+        ("fr-siren:732829320", "fr-siren:732829320"),
+        ("fr-siren:732 829 320", "fr-siren:732829320"),
+        (
+            "fr-officer:732829320:HÉLÈNE  Lefèvre :1961-04",
+            "fr-officer:732829320:helene lefevre:1961-04",
+        ),
+        (
+            "fr-officer:732 829 320:He\u0301le\u0300ne Lefe\u0300vre:1961-04",
+            "fr-officer:732829320:helene lefevre:1961-04",
+        ),
+        (
+            "fr-officer:732829320:Jean-Noël D'Arc:1961-12",
+            "fr-officer:732829320:jean-noel d'arc:1961-12",
+        ),
+        ("de-register:HRB-F1103-267645", "de-register:HRB-F1103-267645"),
+        ("de-register:hrb-f1103r-0267645 b", "de-register:HRB-F1103-267645"),
+        ("de-register:gnr-D2601V-12", "de-register:GnR-D2601-12"),
+        ("de-register:HRB-B8534-721630", "de-register:HRB-B2609-721630"),
+        ("de-register:HRB-X1112-18394 fl", "de-register:HRB-X1112-18394FL"),
+        ("de-register:HRB-X1112-18394HU", "de-register:HRB-X1112-18394HU"),
+        ("de-register:VR-F1103-123 Nz", "de-register:VR-F1103-123NZ"),
+        ("de-register:VR-F1103-123B", "de-register:VR-F1103-123B"),
+        ("fr-officer:732829320:\u2122X:1961-04", "fr-officer:732829320:tmx:1961-04"),
+        ("de-register:VR-V1123-12", "de-register:VR-V1111-12"),  # St. Ingbert's associations
+    ],
+)
+def test_french_and_german_identifiers_are_normalized(identifier: str, normalized: str) -> None:
+    entity = EntityRecord(ref="a", type=EntityType.PERSON, value="A", identifiers=(identifier,))
+    assert entity.normalized_identifiers == (normalized,)
+
+
+@pytest.mark.parametrize(
+    "identifier",
+    [
+        "unknown:1",
+        "lei:abc",
+        "gb-coh:!",
+        "rir-org:abc",
+        "gb-coh-officer: ",
+        "fr-siren:73282932",
+        "fr-siren:732829321",  # wrong check digit
+        "fr-siren:73282932000074",  # a SIRET names an establishment
+        "fr-officer:732829320:Hélène Lefèvre",
+        "fr-officer:732829320:Hélène Lefèvre:",
+        "fr-officer:732829320:Hélène Lefèvre:1961",
+        "fr-officer:732829320:Hélène Lefèvre:1961-13",
+        "fr-officer:732829320:Hélène Lefèvre:1961-04-02",
+        "fr-officer:732829320: :1961-04",
+        "fr-officer:732829320:\u0301:1961-04",
+        "fr-officer:732829321:Hélène Lefèvre:1961-04",
+        "de-register:HRB-267645",
+        "de-register:HRB-Berlin-267645",
+        "de-register:XYZ-F1103-267645",
+        "de-register:HRB-F1103-0",
+        "de-register:HRB-F1103-B",
+        "fr-siren:000000000",
+        "fr-officer:732829320:A\uff1aB:1961-04",  # a fullwidth colon
+        "de-register:G\u017fR-R3306-1",  # a long s
+        "de-register:VR-F1103-123",  # Berlin's associations are unique only with a suffix
+        "de-register:HRB-X1112-11984",  # Flensburg's numbers are unique only with a suffix
+        "de-register:HRB-M1202-20687FF",  # Bad Homburg with Frankfurt (Oder)'s suffix
+        "de-register:HRB-G1309-77P",  # Neuruppin with Potsdam's suffix
+    ],
 )
 def test_bad_registry_identifier_is_refused(identifier: str) -> None:
     with pytest.raises(ValidationError):

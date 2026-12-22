@@ -930,6 +930,41 @@ async def test_registry_matches_conflicts_and_confirmation(
     assert (await report("gb-coh-officer:ab")).merged_entities == (first,)
 
 
+async def test_a_rerun_reuses_a_french_officer_but_not_a_namesake_at_another_company(
+    store: Store, artifact_dir: Path
+) -> None:
+    async def report(siren: str, name: str) -> AdapterRunSummary:
+        records: list[ContractRecord] = [
+            header(),
+            EntityRecord(
+                ref="company",
+                type=EntityType.ORGANIZATION,
+                value="Exemple SAS",
+                identifiers=(f"fr-siren:{siren}",),
+            ),
+            EntityRecord(
+                ref="officer",
+                type=EntityType.PERSON,
+                value=name,
+                identifiers=(f"fr-officer:{siren}:{name}:1961-04",),
+            ),
+            RelationRecord(
+                type=RelationType.OFFICER_OF, source=ref("officer"), target=ref("company")
+            ),
+        ]
+        return await ingest(store, metadata(), records, artifact_dir=artifact_dir)
+
+    first = await report("732829320", "Hélène Lefèvre")
+    rerun = await report("732 829 320", "HELENE  LEFEVRE")
+    elsewhere = await report("552100554", "Hélène Lefèvre")
+
+    assert len(first.new_entities) == 2
+    assert rerun.new_entities == ()
+    assert rerun.merged_entities == first.new_entities
+    assert len(elsewhere.new_entities) == 2
+    assert elsewhere.merged_entities == elsewhere.claims == ()
+
+
 async def test_partial_run_keeps_distinct_subject_outcomes(
     store: Store, artifact_dir: Path
 ) -> None:
