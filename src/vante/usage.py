@@ -180,7 +180,7 @@ class AdapterUsage:
             self.subjects.add(outcome.subject)
             if outcome.status == "failed":
                 self.failed.add(outcome.subject)
-            else:
+            elif outcome.status == "rate_limited":
                 self.rate_limited.add(outcome.subject)
 
 

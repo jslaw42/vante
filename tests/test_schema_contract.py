@@ -267,3 +267,16 @@ def test_registry_identifiers_are_normalized_by_scheme() -> None:
 def test_bad_registry_identifier_is_refused(identifier: str) -> None:
     with pytest.raises(ValidationError):
         EntityRecord(ref="a", type=EntityType.PERSON, value="Jane", identifiers=(identifier,))
+
+
+def test_an_outcome_carries_the_sources_total_only_when_there_is_one() -> None:
+    more = '{"kind":"outcome","subject":"e1","status":"incomplete","total":137}'
+    failed = '{"kind":"outcome","subject":"e1","status":"failed"}'
+
+    assert serialize_record(parse_record(more)) == more
+    assert serialize_record(parse_record(failed)) == failed
+
+
+def test_an_incomplete_outcome_needs_the_sources_total() -> None:
+    with pytest.raises(ValidationError, match="total"):
+        parse_record('{"kind":"outcome","subject":"e1","status":"incomplete"}')

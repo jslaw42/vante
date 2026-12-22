@@ -626,7 +626,9 @@ def _build_run_adapter_tool(
             "Subjects of an unsupported entity type, or that the investigation scope leaves "
             "the adapter off for, are skipped and named, as are subjects the adapter reported "
             "failed or rate limited. An adapter that reports a rate limit can't be called "
-            "again in this lead."
+            "again in this lead. source_totals gives the source's number of matches for each "
+            "subject it has more of than the adapter read: say in your report that the list is "
+            "incomplete."
         ),
         args_schema=_RunAdapterArgs,
         handle_tool_error=True,
@@ -727,11 +729,14 @@ def _run_summary(
         "claims_count": claims_count,
     }
     outcomes = [o for result in results for o in result.summary.outcomes]
-    statuses: tuple[SubjectStatus, ...] = ("failed", "rate_limited")
+    statuses: tuple[SubjectStatus, ...] = ("failed", "rate_limited", "incomplete")
     for status in statuses:
         reported = _reported(outcomes, status)
         if reported:
             payload[f"{status}_subjects"] = [str(subject) for subject in reported]
+    totals = {str(o.subject): o.total for o in outcomes if o.total is not None}
+    if totals:
+        payload["source_totals"] = totals
     if len(new_ids) > MAX_CITED_IDS:
         payload["new_entities_truncated"] = len(new_ids) - MAX_CITED_IDS
     return payload

@@ -1,0 +1,135 @@
+{
+  "search": {
+    "kind": "search#officers",
+    "start_index": 0,
+    "items_per_page": 3,
+    "total_results": 137,
+    "items": [
+      {
+        "kind": "searchresults#officer",
+        "title": "Robin Example SAMPLE",
+        "appointment_count": 2,
+        "date_of_birth": {"month": 3, "year": 1970},
+        "links": {"self": "/officers/Rob-1_a/appointments"}
+      },
+      {
+        "kind": "searchresults#officer",
+        "title": "Robin SAMPLE",
+        "appointment_count": 1,
+        "links": {"self": "/officers/Rob2/appointments"}
+      },
+      {
+        "kind": "searchresults#officer",
+        "title": "ROBIN SAMPLE SERVICES LTD",
+        "appointment_count": 1,
+        "links": {"self": "/officers/Corp3/appointments"}
+      }
+    ]
+  },
+  "Rob-1_a": [
+    {
+      "kind": "personal-appointment",
+      "name": "Robin Example SAMPLE",
+      "is_corporate_officer": false,
+      "date_of_birth": {"month": 3, "year": 1970},
+      "links": {"self": "/officers/Rob-1_a/appointments"},
+      "start_index": 0,
+      "items_per_page": 2,
+      "total_results": 3,
+      "items": [
+        {
+          "name": "Robin Example SAMPLE",
+          "officer_role": "director",
+          "appointed_on": "2011-01-01",
+          "appointed_to": {
+            "company_name": "FIRST SAMPLE LTD",
+            "company_number": "01234567",
+            "company_status": "active"
+          },
+          "links": {"company": "/company/01234567"}
+        },
+        {
+          "name": "Robin Example SAMPLE",
+          "officer_role": "secretary",
+          "appointed_on": "2009-01-01",
+          "resigned_on": "2011-01-01",
+          "appointed_to": {
+            "company_name": "FIRST SAMPLE LTD",
+            "company_number": "01234567",
+            "company_status": "active"
+          },
+          "links": {"company": "/company/01234567"}
+        }
+      ]
+    },
+    {
+      "kind": "personal-appointment",
+      "name": "Robin Example SAMPLE",
+      "is_corporate_officer": false,
+      "date_of_birth": {"month": 3, "year": 1970},
+      "links": {"self": "/officers/Rob-1_a/appointments"},
+      "start_index": 2,
+      "items_per_page": 2,
+      "total_results": 3,
+      "items": [
+        {
+          "name": "Robin Example SAMPLE",
+          "officer_role": "director",
+          "appointed_before": "1992-01-01",
+          "appointed_to": {
+            "company_name": "SECOND SAMPLE LTD",
+            "company_number": "SC123456",
+            "company_status": "dissolved"
+          },
+          "links": {"company": "/company/SC123456"}
+        }
+      ]
+    }
+  ],
+  "Rob2": [
+    {
+      "kind": "personal-appointment",
+      "name": "Robin SAMPLE",
+      "is_corporate_officer": false,
+      "links": {"self": "/officers/Rob2/appointments"},
+      "start_index": 0,
+      "items_per_page": 50,
+      "total_results": 1,
+      "items": [
+        {
+          "name": "Robin SAMPLE",
+          "officer_role": "director",
+          "appointed_on": "2020-05-05",
+          "appointed_to": {
+            "company_name": "THIRD SAMPLE LTD",
+            "company_number": "07654321"
+          },
+          "links": {"company": "/company/07654321"}
+        }
+      ]
+    }
+  ],
+  "Corp3": [
+    {
+      "kind": "personal-appointment",
+      "name": "ROBIN SAMPLE SERVICES LTD",
+      "is_corporate_officer": true,
+      "links": {"self": "/officers/Corp3/appointments"},
+      "start_index": 0,
+      "items_per_page": 50,
+      "total_results": 1,
+      "items": [
+        {
+          "name": "ROBIN SAMPLE SERVICES LTD",
+          "officer_role": "corporate-secretary",
+          "appointed_on": "2020-05-05",
+          "appointed_to": {
+            "company_name": "THIRD SAMPLE LTD",
+            "company_number": "07654321"
+          },
+          "links": {"company": "/company/07654321"}
+        }
+      ]
+    }
+  ]
+}

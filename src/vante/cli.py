@@ -1224,6 +1224,12 @@ def dev_run(
         _echo_entities(result.merged_entities)
     if not result.new_entities and not result.merged_entities:
         typer.echo("It found no entities.")
+    for outcome in result.summary.outcomes:
+        if outcome.total is not None:
+            typer.echo(
+                f"The list for {outcome.subject} is incomplete: the source has "
+                f"{outcome.total:,} matches."
+            )
     _echo_proposals(result.proposals)
 
 

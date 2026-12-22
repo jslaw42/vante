@@ -137,7 +137,9 @@ def _companies_house_settings(config: Config) -> CompaniesHouseRunSettings:
     from vante.keys import adapter_key
 
     return CompaniesHouseRunSettings(
-        config.companies_house.max_matches, adapter_key(KEY_NAME, config)
+        max_matches=config.companies_house.max_matches,
+        max_people=config.companies_house.max_people,
+        key=adapter_key(KEY_NAME, config),
     )
 
 

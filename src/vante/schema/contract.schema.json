@@ -503,7 +503,7 @@
     },
     "SubjectOutcomeRecord": {
       "additionalProperties": false,
-      "description": "One input subject that could not be completed. Other subjects may succeed.",
+      "description": "One input subject whose results aren't complete. Other subjects may succeed.\n\n`total` is how many matches the source reports for the subject when that is more than the\nrun read. It goes with any status, because a search can be cut short and fail as well.\n`incomplete` requires it.",
       "properties": {
         "kind": {
           "const": "outcome",
@@ -520,10 +520,25 @@
         "status": {
           "enum": [
             "failed",
-            "rate_limited"
+            "rate_limited",
+            "incomplete"
           ],
           "title": "Status",
           "type": "string"
+        },
+        "total": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How many matches the source has, when the run read fewer.",
+          "title": "Total"
         }
       },
       "required": [

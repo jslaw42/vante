@@ -344,6 +344,10 @@ _Avoid_: Module list, enabled modules
 The versioned record format every adapter returns: entities, relations, claims, subject outcomes and artifacts in vante's schema, preceded by a header naming the contract version and the adapter.
 _Avoid_: Output format, protocol, API
 
+**Subject outcome**:
+An adapter's report that one input entity's results aren't complete: it failed, its source stayed rate limited, or the source has more matches than the adapter keeps (`incomplete`). It carries the source's total whenever that is more than the run read.
+_Avoid_: Error, truncation
+
 **Adapter run**:
 One execution of an adapter against a batch of input entities. It is the evidence every entity and relation it returned points to.
 _Avoid_: Job, scan, execution
