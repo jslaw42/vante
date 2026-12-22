@@ -66,10 +66,10 @@ class CompaniesHouseAdapter:
     and month of birth, `officer_of` each company in their appointments, current and resigned.
     Only a match whose officer ID the subject already holds is the subject. The store keeps
     one relation per pair and would mix the dates of two roles, so several appointments at
-    one company go into the relation's `appointments`. The other officers of those companies
-    aren't read. The search also returns corporate officers, which are left out. When it has
-    more matches than were read, the subject's outcome carries the source's total, as
-    `incomplete` if nothing else went wrong.
+    one company go into the relation's `appointments`, which a rerun doesn't update. The
+    other officers of those companies aren't read. The search also returns corporate
+    officers, which are left out. When it has more matches than were read, the subject's
+    outcome carries the source's total, as `incomplete` if nothing else went wrong.
 
     Requests go one at a time through a `SourceClient`, which retries a rate limit; nothing
     else paces them (ADR-0030). A match, officer or appointment that can't be read is skipped
@@ -374,13 +374,15 @@ class _CompaniesHouseApi:
                 for row in page.items:
                     try:
                         appointment = _Appointment.model_validate(row)
+                        number = appointment.appointed_to.company_number
+                        if number not in companies:
+                            company = f"company-{next(self.refs)}"
+                            organization = appointment.appointed_to.organization(company)
+                            companies[number] = company
+                            yield organization
                     except ValidationError:
                         incomplete = SourceError("incomplete appointments")
                         continue
-                    number = appointment.appointed_to.company_number
-                    if number not in companies:
-                        companies[number] = f"company-{next(self.refs)}"
-                        yield appointment.appointed_to.organization(companies[number])
                     roles.setdefault(number, []).append(appointment.attributes())
         except SourceError as error:
             incomplete = error  # the pages that did arrive still count

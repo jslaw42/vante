@@ -512,18 +512,23 @@ async def test_unreadable_matches_and_appointments_are_skipped_and_reported(
     tmp_path: Path,
 ) -> None:
     page = PEOPLE["Rob2"][0]
+    nameless = page["items"][0] | {
+        "appointed_to": {"company_name": " ", "company_number": "11111111"}
+    }
 
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/search/officers":
             items = [{"title": "No link"}, PEOPLE["search"]["items"][1]]
             return httpx.Response(200, json={"items": items, "total_results": 2})
         return httpx.Response(
-            200, json=page | {"items": [{"name": "x"}, *page["items"]], "total_results": 2}
+            200,
+            json=page | {"items": [{"name": "x"}, *page["items"], nameless], "total_results": 3},
         )
 
     records = await search_people(tmp_path, respond, "Robin Sample")
 
     assert [r.value for r in records if r.kind == "entity"] == ["Robin SAMPLE", "THIRD SAMPLE LTD"]
+    assert len([r for r in records if r.kind == "relation"]) == 1
     assert outcomes(records) == [("e1", "failed", 2)]  # neither was read in full
 
 
