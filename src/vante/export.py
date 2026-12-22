@@ -69,7 +69,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from vante import __version__
-from vante.adapters.base import redact_url
+from vante.redaction import redact_url
 from vante.schema import Entity, VanteId
 from vante.store import AnalystInput, Claim, Evidence, Snapshot, Store, StoredEntity, StoredRelation
 

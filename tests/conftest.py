@@ -107,13 +107,10 @@ def fake_keyring() -> Iterator[MemoryKeyring]:
 @pytest.fixture(autouse=True)
 def clean_process_redactor() -> Iterator[None]:
     """Secrets configured in one test must not leak into another test's redactor."""
-    from vante.redaction import reset_redactor
+    from vante.redaction import Redactor, using_redactor
 
-    reset_redactor()
-    try:
+    with using_redactor(Redactor()):
         yield
-    finally:
-        reset_redactor()
 
 
 @pytest.fixture(autouse=True)
