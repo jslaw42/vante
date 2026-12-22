@@ -67,11 +67,17 @@ class NameSplit:
 
 
 def name_splits(name: str) -> list[NameSplit]:
-    """Every split of `name`, first names first, from the longest family name to the shortest.
+    """Every split of `name`, from the longest family name to the shortest.
+
+    First names come first, unless a comma marks the family name: "FAMILY, First names", as
+    Companies House writes an officer, has one split. A title after another comma is left out.
 
     A split right after a particle is left out: the source drops particles, so it would answer
     the same as the split before them.
     """
+    family, *others = (" ".join(part.split()) for part in name.split(","))
+    if family and others and others[0]:
+        return [NameSplit(others[0], family)]
     words = [word for word in name.split() if word.strip("-")]
     splits = [
         NameSplit(" ".join(words[:i]), " ".join(words[i:]))

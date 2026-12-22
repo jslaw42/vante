@@ -541,6 +541,21 @@ async def test_a_rate_limit_during_a_person_search_keeps_what_arrived_and_the_to
     assert asked[-1] == "/officers/Rob2/appointments"
 
 
+async def test_a_name_with_the_family_name_first_is_searched_as_it_is(tmp_path: Path) -> None:
+    """Officers are recorded this way, and no match is dropped for its name."""
+    asked: list[httpx2.QueryParams] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/search/officers":
+            asked.append(request.url.params)
+        return officer_register(request)
+
+    records = await search_people(tmp_path, respond, "SAMPLE, Robin", max_people=1)
+
+    assert [params["q"] for params in asked] == ["SAMPLE, Robin"]
+    assert "Robin Example SAMPLE" in [r.value for r in records if r.kind == "entity"]
+
+
 async def test_people_with_one_name_stay_apart_from_each_other_and_the_subject(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
