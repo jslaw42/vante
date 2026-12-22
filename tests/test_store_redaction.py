@@ -457,3 +457,14 @@ async def test_an_identifier_that_becomes_a_secret_when_normalized_is_refused(
             async with store.write() as tx:
                 await write(tx, evidence)
     assert secret not in dump(tmp_path)
+
+
+async def test_an_identifier_a_placeholder_would_make_invalid_is_refused(
+    store: Store, stored: Stored, tmp_path: Path
+) -> None:
+    entity = Entity(type=EntityType.DOMAIN, value=f"{SECRET}.example")
+    with pytest.raises(StoreError, match="cannot redact a configured secret") as refused:
+        async with store.write() as tx:
+            await tx.upsert_entity(entity, evidence=stored.run)
+    assert SECRET not in str(refused.value)
+    assert SECRET.casefold() not in dump(tmp_path).casefold()
