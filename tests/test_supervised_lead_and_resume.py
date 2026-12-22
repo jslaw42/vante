@@ -56,7 +56,7 @@ def session(monkeypatch: pytest.MonkeyPatch, commands: str) -> str:
     console = Console(file=transcript, width=140, no_color=True, highlight=False)
     output = PullAnswer(pipe.send_text, "yes")
     replace_dependencies(monkeypatch, can_run_session=lambda: True)
-    monkeypatch.setattr("vante.session.run_app", pipe.drive(output, console))
+    monkeypatch.setattr("vante.session._opening.run_app", pipe.drive(output, console))
     pipe.send_text(commands)
     # A missing prompt or report must fail the test instead of hanging CI.
     timeout = Timer(20, pipe.send_text, args=("\x04\x04",))

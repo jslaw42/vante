@@ -7,7 +7,8 @@ from textual.widgets import Static
 
 from vante.panel import SessionApp
 from vante.progress import JobProgress
-from vante.session import CompletionSnapshot, VanteCompleter
+from vante.session._command_definition import CompletionSnapshot
+from vante.session._commands import VanteCompleter
 
 
 def panel(

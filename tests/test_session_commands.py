@@ -1,21 +1,33 @@
 """Every session command's help, usage error, completion and dispatch agree (issue #283)."""
 
+import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
+from fake_containers import FakeContainerCli
+from fake_dns import dns_transport
+from fake_registry import (
+    fixture_registry,
+)
+from fake_terminal import PanelOutput, Script, capture_console
 from prompt_toolkit.completion import CompleteEvent, Completion
 from prompt_toolkit.document import Document
-from session_support import review, setup_project, table_rows
-
-from vante import session
-from vante.completions import CommandCompletion
-from vante.session import (
-    SESSION_COMMANDS,
-    CompletionSnapshot,
-    Session,
-    SessionCommand,
-    VanteCompleter,
+from session_support import (
+    review,
+    setup_project,
+    table_rows,
 )
+
+from vante.completions import CommandCompletion
+from vante.error_log import error_log_path, install_error_log
+from vante.schema import (
+    VanteId,
+)
+from vante.session import Session, _commands, run_session
+from vante.session._command_definition import CompletionSnapshot, SessionCommand
+from vante.session._commands import SESSION_COMMANDS, VanteCompleter
+from vante.store import Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
 
@@ -124,7 +136,7 @@ async def test_a_command_needs_only_its_definition(
         greet,
         candidates=lambda _snapshot, _before: [("Jane", "a person")],
     )
-    monkeypatch.setattr(session, "SESSION_COMMANDS", (*SESSION_COMMANDS, command))
+    monkeypatch.setattr(_commands, "SESSION_COMMANDS", (*SESSION_COMMANDS, command))
     project = await setup_project(tmp_path)
 
     assert (await help_rows(project))["/greet"] == ("/greet <name>", "Greet someone")
@@ -139,3 +151,119 @@ async def test_a_command_needs_only_its_definition(
 
 def test_whitespace_other_than_a_space_starts_the_next_argument() -> None:
     assert "open" in [c.text for c in complete("/leads \t")]
+
+
+async def test_status_help_unknown_suggestions_and_planned_commands(
+    tmp_path: Path,
+) -> None:
+    project = await setup_project(tmp_path, purpose="Check status and help")
+    console, buf = capture_console()
+
+    pipe = Script()
+    pipe.send_text("/status\n/help\n/aprove\n/zzz\n/budget\n/graph\n/report\n/quit\n")
+    await run_session(
+        project,
+        "acme",
+        registry=fixture_registry(),
+        containers=FakeContainerCli(),
+        transport=dns_transport(),
+        driver=pipe.drive(PanelOutput(), console),
+    )
+
+    out = buf.getvalue()
+    assert "Check status and help" in out
+    assert "/leads" in out
+    assert "/approve" in out
+    assert "Did you mean '/approve'" in out
+    assert "Unknown command '/zzz'" in out
+    # Planned commands say so; implemented ones don't.
+    assert "/seed <type:value|entity-id>" in out
+    assert "/seed is not implemented yet" not in out
+    assert "M7" in out
+    for cmd, milestone in [
+        ("/graph", "M7"),
+        ("/report", "M7"),
+    ]:
+        assert any(cmd in line and milestone in line for line in out.splitlines()), (
+            f"expected {cmd} to mention {milestone} in:\n{out}"
+        )
+    # Claim decisions are commands, not placeholders.
+    assert "/confirm is not implemented yet" not in out
+    assert "/reject is not implemented yet" not in out
+    assert "/confirm <claim-id>" in out
+    assert "/reject <ids> [reason]" in out
+    # Billing belongs to gateways and providers, so /budget is gone, not postponed (ADR-0030).
+    assert "Unknown command '/budget'" in out
+    assert "/budget is not implemented yet" not in out
+
+
+async def test_find_searches_the_transcript_until_esc(tmp_path: Path) -> None:
+    project = await setup_project(tmp_path)
+    console, buf = capture_console()
+    output = PanelOutput()
+    pipe = Script()
+    task = asyncio.create_task(
+        run_session(
+            project,
+            "acme",
+            registry=fixture_registry(),
+            containers=FakeContainerCli(),
+            transport=dns_transport(),
+            driver=pipe.drive(output, console),
+        )
+    )
+    try:
+        async with asyncio.timeout(10):
+            pipe.send_text("/help\n/find SHOW AVAILABLE\n")
+            await output.showing("match 1 of 1")
+            assert "find: SHOW AVAILABLE" in output.current
+            # Esc returns to the input, and the next line is a command again.
+            pipe.send_text("\x1b/find don't\n")
+            await output.showing("no matches")
+            assert "Invalid command syntax" not in buf.getvalue()
+            pipe.send_text("\x1b")
+            await output.showing("? for shortcuts")
+    finally:
+        pipe.send_text("/quit\n")
+        await asyncio.wait_for(task, 10)
+    out = buf.getvalue()
+    assert "/find [text]" in out
+    # The search leaves no entry of its own to match the next one.
+    assert "/find" not in out.replace("/find [text]", "")
+
+
+async def test_failing_command_prints_redacted_error_and_keeps_session_alive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api_key = "sk-ant-command-failure-key-55555"
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__API_KEY", api_key)
+    install_error_log()
+    project = await setup_project(tmp_path)
+    console, buf = capture_console()
+
+    async def broken_get_entity(self: Store, entity_id: VanteId) -> Any:
+        raise RuntimeError(f"store exploded with {api_key}")
+
+    monkeypatch.setattr(Store, "get_entity", broken_get_entity)
+
+    pipe = Script()
+    pipe.send_text("/entity e1\n/status\n/quit\n")
+    await run_session(
+        project,
+        "acme",
+        registry=fixture_registry(),
+        containers=FakeContainerCli(),
+        transport=dns_transport(),
+        driver=pipe.drive(PanelOutput(), console),
+    )
+
+    out = buf.getvalue()
+    assert "error: store exploded with [REDACTED:" in out
+    assert api_key not in out
+    assert "Traceback" not in out
+    log = error_log_path().read_text()
+    assert "in broken_get_entity" in log
+    assert "RuntimeError: store exploded with [REDACTED:" in log
+    assert api_key not in log
+    assert "Active jobs: none" in out

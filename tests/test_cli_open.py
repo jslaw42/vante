@@ -57,7 +57,7 @@ def test_vante_open_runs_scripted_session_and_defaults_to_only_investigation(
     buf = io.StringIO()
     console = Console(file=buf, width=120, no_color=True, highlight=False)
     pipe = Script()
-    monkeypatch.setattr("vante.session.run_app", pipe.drive(PanelOutput(), console))
+    monkeypatch.setattr("vante.session._opening.run_app", pipe.drive(PanelOutput(), console))
     pipe.send_text("/leads\n/status\n/quit\n")
     # Omit investigation name: defaults to the project's only investigation.
     result = runner.invoke(app, ["open"])
@@ -73,7 +73,7 @@ def test_vante_open_runs_scripted_session_and_defaults_to_only_investigation(
     buf2 = io.StringIO()
     console2 = Console(file=buf2, width=120, no_color=True, highlight=False)
     pipe2 = Script()
-    monkeypatch.setattr("vante.session.run_app", pipe2.drive(PanelOutput(), console2))
+    monkeypatch.setattr("vante.session._opening.run_app", pipe2.drive(PanelOutput(), console2))
     pipe2.send_text("/run infra-mapper e1\n/quit\ny\n")
     result2 = runner.invoke(app, ["open", "acme"])
 

@@ -20,7 +20,8 @@ from textual.widgets import Static
 from vante.panel import SessionApp, format_tokens, run_app
 from vante.progress import JobProgress
 from vante.schema import VanteId
-from vante.session import CompletionSnapshot, VanteCompleter
+from vante.session._command_definition import CompletionSnapshot
+from vante.session._commands import VanteCompleter
 from vante.transcript import BusyIndicator, Reply, reply_markdown
 
 
