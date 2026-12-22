@@ -13,13 +13,12 @@ account ID, the Account with `registered` from the email. An email it couldn't s
 stayed rate limited, gets a subject outcome; the other emails still count. Everything else a
 module reports, such as profile names and bios, stays in the artifact.
 
-Stdlib-only, so it runs on the shared Python base as is, and importing it has no side
-effects: host pytest imports it as `adapters.user-scanner.wrapper` for the golden tests.
+Stdlib-only, with the shared wrapper code from `adapters.shared` (ADR-0040), so it runs on the
+shared Python base as is. Importing it has no side effects: host pytest imports it as
+`adapters.user-scanner.wrapper` for the golden tests.
 """
 
-import hashlib
 import json
-import math
 import os
 import re
 import subprocess
@@ -31,7 +30,25 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
-from urllib.parse import urlsplit
+
+from adapters.shared.contract import (
+    ARTIFACTS,
+    TMP,
+    Artifact,
+    Record,
+    SubjectFailed,
+    WrapperError,
+    adapter_version,
+    note,
+    outcome,
+    parse_timeout,
+    read_input,
+    read_replay,
+    run_main,
+    write_artifacts,
+    write_records,
+)
+from adapters.shared.proxy import proxy_for_tool
 
 CONTRACT_VERSION = "1.2"
 """The adapter contract version this wrapper writes. vante takes any 1.x minor up to its own."""
@@ -86,7 +103,6 @@ _EMAIL = re.compile(rf"{_EMAIL_LOCAL}@(?:{_EMAIL_LABEL}\.)+[A-Za-z]{{2,63}}")
 # user-scanner expands a target with these into other targets (core/patterns.py).
 _PATTERN_SYNTAX = frozenset("[]\\")
 
-type Record = dict[str, object]
 type RawResult = dict[str, object]
 
 type Scanner = Callable[
@@ -94,14 +110,6 @@ type Scanner = Callable[
 ]
 """Runs user-scanner with an argv, environment and timeout (seconds), returning its exit
 status and output."""
-
-
-class WrapperError(Exception):
-    """The adapter run failed. `main()` reports it on stderr and exits non-zero."""
-
-
-class _SubjectFailed(Exception):
-    """One email's scan failed; the other emails go on."""
 
 
 @dataclass(frozen=True)
@@ -167,22 +175,16 @@ def run(
 
     Raises `WrapperError`, having written no records, when the run can't be done.
     """
-    version = env.get("ADAPTER_VERSION", "")
-    if not version:
-        raise WrapperError("ADAPTER_VERSION isn't set")
+    version = adapter_version(env)
     subjects, timeout_seconds = _read_input(stdin)
     allowlist = read_allowlist(ALLOWLIST)
-    replay = env.get("ADAPTER_REPLAY")
-    if replay is not None:
-        try:
-            raw = Path(replay).read_bytes()
-        except OSError as error:
-            raise WrapperError(f"could not read ADAPTER_REPLAY {replay!r}: {error}") from None
+    raw = read_replay(env)
+    if raw is not None:
         scans = _replayed(raw, subjects, allowlist)
     else:
-        proxy = env.get("ADAPTER_PROXY", "")
-        if proxy:
-            _validate_proxy(proxy)
+        # user-scanner's proxy list has one proxy per line and skips lines starting with `#`, so a
+        # value it would split or skip fails here.
+        proxy = proxy_for_tool(env, _PROXY_SCHEMES)
         results, scans = _scan_all(
             subjects,
             allowlist,
@@ -195,23 +197,15 @@ def run(
         )
         raw = (json.dumps(results, indent=2, ensure_ascii=False) + "\n").encode()
     records = list(_records(subjects, scans, allowlist))
-    try:
-        (artifacts / RAW_OUTPUT).write_bytes(raw)
-    except OSError as error:
-        raise WrapperError(f"could not write {RAW_OUTPUT} to /artifacts: {error}") from None
-    header: Record = {
-        "kind": "header",
-        "contract_version": CONTRACT_VERSION,
-        "adapter": {"name": NAME, "version": version},
-    }
-    artifact: Record = {
-        "kind": "artifact",
-        "sha256": hashlib.sha256(raw).hexdigest(),
-        "path": RAW_OUTPUT,
-        "media_type": "application/json",
-    }
-    for record in [header, artifact, *records]:
-        stdout.write(json.dumps(record, separators=(",", ":")) + "\n")
+    output = Artifact(RAW_OUTPUT, "application/json", raw)
+    write_artifacts(artifacts, [output])
+    write_records(
+        stdout,
+        [output.record(), *records],
+        name=NAME,
+        version=version,
+        contract_version=CONTRACT_VERSION,
+    )
 
 
 def read_allowlist(path: Path) -> dict[str, Module]:
@@ -261,73 +255,17 @@ def site_name(module: str) -> str:
 
 def _read_input(stdin: TextIO) -> tuple[list[_Subject], float]:
     """The input emails with their vante IDs, and the run's time budget."""
-    try:
-        data = json.load(stdin)
-    except ValueError as error:
-        raise WrapperError(f"stdin is not an AdapterInput: {error}") from None
-    version = data.get("contract_version") if isinstance(data, dict) else None
-    entities = data.get("inputs") if isinstance(data, dict) else None
-    settings = data.get("settings", {}) if isinstance(data, dict) else None
-    if (
-        not isinstance(version, str)
-        or not isinstance(entities, list)
-        or not isinstance(settings, dict)
-        or not all(_is_input_entity(entity) for entity in entities)
-    ):
-        raise WrapperError("stdin is not an AdapterInput")
-    if version.partition(".")[0] != CONTRACT_VERSION.partition(".")[0]:
-        raise WrapperError(
-            f"contract version {version} isn't supported; this wrapper speaks {CONTRACT_VERSION}"
-        )
-    timeout_seconds = _parse_timeout(settings)
+    given = read_input(stdin, CONTRACT_VERSION)
+    timeout_seconds = parse_timeout(given.settings, DEFAULT_TIMEOUT_SECONDS)
     subjects: list[_Subject] = []
     seen: set[str] = set()
-    for entity in entities:
-        if entity["type"] != "email":
-            raise WrapperError(f"user-scanner takes emails, not {entity['type']}")
-        if entity["value"].lower() in seen:
-            raise WrapperError(f"{entity['value']!r} is an input twice")
-        seen.add(entity["value"].lower())
-        subjects.append(_Subject(entity["id"], entity["value"]))
+    given.require_type("email", f"{NAME} takes emails")
+    for entity in given.entities:
+        if entity.value.lower() in seen:
+            raise WrapperError(f"{entity.value!r} is an input twice")
+        seen.add(entity.value.lower())
+        subjects.append(_Subject(entity.id, entity.value))
     return subjects, timeout_seconds
-
-
-def _is_input_entity(entity: object) -> bool:
-    return isinstance(entity, dict) and all(
-        isinstance(entity.get(key), str) for key in ("id", "type", "value")
-    )
-
-
-def _parse_timeout(settings: Mapping[str, object]) -> float:
-    if "timeout_seconds" not in settings:
-        return DEFAULT_TIMEOUT_SECONDS
-    raw = settings["timeout_seconds"]
-    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-        raise WrapperError("settings.timeout_seconds must be a positive number")
-    try:
-        value = float(raw)
-    except OverflowError:
-        raise WrapperError("settings.timeout_seconds must be a positive number") from None
-    if not math.isfinite(value) or value <= 0:
-        raise WrapperError("settings.timeout_seconds must be a positive number")
-    return value
-
-
-def _validate_proxy(proxy: str) -> None:
-    """Validate `ADAPTER_PROXY` before writing it to user-scanner's proxy list.
-
-    The list is one proxy per line, and user-scanner skips lines starting with `#`, so a
-    value it would split or skip must fail here, without echoing credentials.
-    """
-    if any(ch.isspace() or not ch.isprintable() for ch in proxy):
-        raise WrapperError("ADAPTER_PROXY is not a valid proxy URL")
-    try:
-        parts = urlsplit(proxy)
-        _ = parts.port
-    except ValueError:
-        raise WrapperError("ADAPTER_PROXY is not a valid proxy URL") from None
-    if parts.scheme not in _PROXY_SCHEMES or parts.hostname in (None, ""):
-        raise WrapperError("ADAPTER_PROXY is not a valid proxy URL")
 
 
 def _replayed(
@@ -342,7 +280,7 @@ def _replayed(
             if email.lower() not in by_email:
                 raise WrapperError(f"recorded output for {email!r}, which isn't an input")
             scans.setdefault(by_email[email.lower()], {})[answer.module] = answer
-    except _SubjectFailed as error:
+    except SubjectFailed as error:
         raise WrapperError(f"unexpected recorded output: {error}") from None
     return scans
 
@@ -391,7 +329,7 @@ def _scan_all(
                     scans[subject.id] = _scan(
                         subject, allowlist, call, results, deadline, clock, sleep
                     )
-                except _SubjectFailed as error:
+                except SubjectFailed as error:
                     _note(f"{subject.id}: {error}")
     except OSError as error:
         raise WrapperError(f"user-scanner execution failed: {error}") from None
@@ -409,12 +347,12 @@ def _scan(
 ) -> dict[str, _Answer]:
     """One email's answers, running again the modules that hit a rate limit or server error.
 
-    Raises `_SubjectFailed` when the first call can't be made or fails.
+    Raises `SubjectFailed` when the first call can't be made or fails.
     """
     if any(ch in _PATTERN_SYNTAX for ch in subject.email) or not _is_scannable(subject.email):
-        raise _SubjectFailed("user-scanner can't take this address as one email target")
+        raise SubjectFailed("user-scanner can't take this address as one email target")
     if deadline - clock() <= 0:
-        raise _SubjectFailed("no time left in the run's budget")
+        raise SubjectFailed("no time left in the run's budget")
     answers: dict[str, _Answer] = {}
     modules = list(allowlist)
     for attempt in range(len(RETRY_DELAYS) + 1):
@@ -427,13 +365,13 @@ def _scan(
         try:
             got = call(subject, modules, deadline - clock())
             parsed = [_answer(result, allowlist) for result in got]
-        except _SubjectFailed as error:
+        except SubjectFailed as error:
             if not attempt:
                 raise
             _note(f"{subject.id}: retry of {', '.join(modules)} failed: {error}")
             break
         if any(email.lower() != subject.email.lower() for email, _ in parsed):
-            raise _SubjectFailed("user-scanner reported on another address")
+            raise SubjectFailed("user-scanner reported on another address")
         results.extend(got)
         answers.update((answer.module, answer) for _, answer in parsed)
         modules = [
@@ -484,15 +422,15 @@ def _call(
         completed = scanner(argv, env, timeout)
     except subprocess.TimeoutExpired as error:
         _relay(error.stderr)
-        raise _SubjectFailed(f"user-scanner timed out after {timeout:g}s") from None
+        raise SubjectFailed(f"user-scanner timed out after {timeout:g}s") from None
     _relay(completed.stderr)
     if completed.returncode != 0:
         _relay(completed.stdout)
-        raise _SubjectFailed(f"user-scanner exited with status {completed.returncode}")
+        raise SubjectFailed(f"user-scanner exited with status {completed.returncode}")
     try:
         return _results(output.read_bytes())
     except OSError as error:
-        raise _SubjectFailed(f"user-scanner wrote no results: {error}") from None
+        raise SubjectFailed(f"user-scanner wrote no results: {error}") from None
 
 
 def _exec_user_scanner(
@@ -521,13 +459,13 @@ def _results(raw: bytes) -> list[RawResult]:
     try:
         results = json.loads(raw)
     except ValueError as error:
-        raise _SubjectFailed(f"output isn't JSON: {error}") from None
+        raise SubjectFailed(f"output isn't JSON: {error}") from None
     if not isinstance(results, list):
-        raise _SubjectFailed("output isn't a list of results")
+        raise SubjectFailed("output isn't a list of results")
     checked: list[RawResult] = []
     for result in results:
         if not isinstance(result, dict):
-            raise _SubjectFailed("output isn't a list of results")
+            raise SubjectFailed("output isn't a list of results")
         checked.append(result)
     return checked
 
@@ -543,10 +481,10 @@ def _answer(result: RawResult, allowlist: Mapping[str, Module]) -> tuple[str, _A
         or not isinstance(reason, str)
         or not isinstance(extra, dict)
     ):
-        raise _SubjectFailed(f"not a result: {json.dumps(result)[:200]}")
+        raise SubjectFailed(f"not a result: {json.dumps(result)[:200]}")
     modules = {site_name(module): module for module in allowlist}
     if site not in modules:
-        raise _SubjectFailed(f"a result from {site!r}, which isn't on the module allowlist")
+        raise SubjectFailed(f"a result from {site!r}, which isn't on the module allowlist")
     return email, _Answer(modules[site], str(status), reason, extra)
 
 
@@ -561,7 +499,7 @@ def _records(
         answers = scans.get(subject.id)
         # A subject that wasn't scanned, or whose scan reported nothing, has no answers.
         if answers is None or len(answers) == 0:
-            yield {"kind": "outcome", "subject": subject.id, "status": "failed"}
+            yield outcome(subject.id, "failed")
             continue
         for name, module in allowlist.items():
             answer = answers.get(name)
@@ -600,9 +538,9 @@ def _records(
                 "target": {"ref": accounts[account]},
             }
         if any(answer.rate_limited for answer in answers.values()):
-            yield {"kind": "outcome", "subject": subject.id, "status": "rate_limited"}
+            yield outcome(subject.id, "rate_limited")
         elif not any(answer.definitive for answer in answers.values()):
-            yield {"kind": "outcome", "subject": subject.id, "status": "failed"}
+            yield outcome(subject.id, "failed")
 
 
 def _hints(answer: _Answer, module: Module) -> dict[str, object]:
@@ -657,23 +595,14 @@ def _account(answer: _Answer, module: Module) -> str | None:
 
 
 def _note(message: str) -> None:
-    print(f"user-scanner adapter: {message}", file=sys.stderr)
+    note(NAME, message)
 
 
 def main() -> int:
     """The image's entrypoint: one run on the container's stdio, `/artifacts` and `/tmp`."""
-    try:
-        run(
-            sys.stdin,
-            sys.stdout,
-            env=os.environ,
-            artifacts=Path("/artifacts"),
-            tmp=Path("/tmp"),  # noqa: S108 - the container's own tmpfs
-        )
-    except WrapperError as error:
-        _note(str(error))
-        return 1
-    return 0
+    return run_main(
+        NAME, lambda: run(sys.stdin, sys.stdout, env=os.environ, artifacts=ARTIFACTS, tmp=TMP)
+    )
 
 
 if __name__ == "__main__":

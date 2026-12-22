@@ -280,9 +280,7 @@ def test_the_manifest_takes_domains_to_domains_passively_in_batches_behind_a_pro
     assert manifest.required_keys == []
 
 
-def test_subfinder_gets_every_input_domain_at_once_with_its_default_sources(
-    tmp_path: Path,
-) -> None:
+def test_subfinder_gets_every_input_domain_at_once_with_its_default_sources(tmp_path: Path) -> None:
     subfinder = FakeSubfinder(RECORDED.read_bytes())
 
     records = run_wrapper(
@@ -297,10 +295,11 @@ def test_subfinder_gets_every_input_domain_at_once_with_its_default_sources(
     assert len(found(records)) == 12
 
 
+@pytest.mark.parametrize("scheme", ["http", "https", "socks5", "socks5h"])
 def test_the_proxy_reaches_subfinder_through_its_config_file_never_its_argv(
-    tmp_path: Path,
+    tmp_path: Path, scheme: str
 ) -> None:
-    proxy = "socks5h://proxyuser:p%40ss@172.30.0.2:1080"
+    proxy = f"{scheme}://proxyuser:p%40ss@172.30.0.2:1080"
     subfinder = FakeSubfinder()
 
     run_wrapper(adapter_input(("e1", "example.com")), tmp_path, subfinder, ADAPTER_PROXY=proxy)

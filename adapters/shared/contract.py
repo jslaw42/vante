@@ -14,6 +14,8 @@ from typing import Literal, TextIO
 
 ARTIFACTS = Path("/artifacts")
 """The run directory as the container sees it."""
+TMP = Path("/tmp")  # noqa: S108 - the container's own tmpfs
+"""The only other directory a wrapper can write to."""
 
 type Record = dict[str, object]
 
@@ -112,6 +114,17 @@ def adapter_version(env: Mapping[str, str]) -> str:
     return version
 
 
+def read_replay(env: Mapping[str, str]) -> bytes | None:
+    """The recorded tool output `ADAPTER_REPLAY` names, or `None` when the tool must run."""
+    path = env.get("ADAPTER_REPLAY")
+    if path is None:
+        return None
+    try:
+        return Path(path).read_bytes()
+    except OSError as error:
+        raise WrapperError(f"could not read ADAPTER_REPLAY {path!r}: {error}") from None
+
+
 @dataclass(frozen=True)
 class Artifact:
     """A file for `/artifacts`, and the record that declares it."""
@@ -135,11 +148,11 @@ def outcome(subject: str, status: Literal["failed", "rate_limited"]) -> Record:
 
 
 def write_artifacts(directory: Path, files: Iterable[Artifact]) -> None:
-    try:
-        for file in files:
+    for file in files:
+        try:
             (directory / file.path).write_bytes(file.content)
-    except OSError as error:
-        raise WrapperError(f"could not write to /artifacts: {error}") from None
+        except OSError as error:
+            raise WrapperError(f"could not write {file.path} to /artifacts: {error}") from None
 
 
 def write_records(

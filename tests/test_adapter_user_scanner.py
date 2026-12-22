@@ -276,9 +276,7 @@ def test_the_raw_output_is_kept_as_an_artifact(tmp_path: Path) -> None:
     assert (tmp_path / "artifacts" / "user-scanner.json").read_bytes() == raw
 
 
-def test_each_registered_platform_is_a_platform_the_email_has_an_account_on(
-    tmp_path: Path,
-) -> None:
+def test_each_registered_platform_is_a_platform_the_email_has_an_account_on(tmp_path: Path) -> None:
     records = replay(recorded_input(), tmp_path)
 
     assert accounts_on(records) == [
@@ -520,11 +518,12 @@ def test_the_tool_runs_without_update_checks_prompts_or_the_wrappers_environment
     assert not any("pass" in value for value in env.values())
 
 
+@pytest.mark.parametrize("scheme", ["http", "https", "socks5h"])
 def test_the_proxy_reaches_the_tool_through_a_file_in_tmp_never_its_argv(
-    tmp_path: Path,
+    tmp_path: Path, scheme: str
 ) -> None:
     scanner = FakeScanner()
-    proxy = "http://user:s3cret@10.0.0.2:3128"
+    proxy = f"{scheme}://user:s3cret@10.0.0.2:3128"
 
     run_wrapper(adapter_input(("e1", JANE)), tmp_path, scanner, ADAPTER_PROXY=proxy)
 
@@ -540,6 +539,7 @@ def test_the_proxy_reaches_the_tool_through_a_file_in_tmp_never_its_argv(
     "proxy",
     [
         "ftp://user:s3cret@proxy.example:21",
+        "socks5://user:s3cret@proxy.example:1080",
         "http://user:s3cret@proxy.example:3128/#\nhttp://evil",
         "http://user:s3cret@:3128",
         "# http://user:s3cret@proxy.example:3128",
