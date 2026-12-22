@@ -32,15 +32,10 @@ from vante.store import Actor, LeadState, Store
 pytestmark = pytest.mark.usefixtures("session_environment")
 
 
-@pytest.fixture
-def project(acme_project: Path) -> Path:
-    return acme_project
-
-
 async def test_dispatcher_runs_approved_lead_finishes_atomically_and_proposes_followup(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (project / "vante.toml").write_text('auto_approve = "passive"\n', encoding="utf-8")
+    (acme_project / "vante.toml").write_text('auto_approve = "passive"\n', encoding="utf-8")
     fake = ScriptedChatModel(
         script=[
             ScriptedTurn(
@@ -58,10 +53,13 @@ async def test_dispatcher_runs_approved_lead_finishes_atomically_and_proposes_fo
     reg = fixture_registry()
     containers = FakeContainerCli(stdout=FOUND_WWW)
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=reg,
@@ -103,7 +101,7 @@ async def test_dispatcher_runs_approved_lead_finishes_atomically_and_proposes_fo
 
 
 async def test_dispatcher_reports_each_step_of_a_job_to_subscribers(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = ScriptedChatModel(
         script=[
@@ -120,10 +118,13 @@ async def test_dispatcher_reports_each_step_of_a_job_to_subscribers(
     )
     install_model(monkeypatch, lambda *_: fake)
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -163,8 +164,11 @@ async def test_dispatcher_reports_each_step_of_a_job_to_subscribers(
     ]
 
 
-async def test_dispatcher_refuses_non_approved_lead(project: Path) -> None:
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+async def test_dispatcher_refuses_non_approved_lead(acme_project: Path) -> None:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         async with store.write() as tx:
             proposed = await tx.create_lead(
                 "acme",
@@ -174,7 +178,7 @@ async def test_dispatcher_refuses_non_approved_lead(project: Path) -> None:
                 proposed_by=Actor.ANALYST,
             )
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -186,7 +190,7 @@ async def test_dispatcher_refuses_non_approved_lead(project: Path) -> None:
 
 
 async def test_dispatcher_fails_lead_on_step_limit_and_still_proposes_discovered_entities(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = ScriptedChatModel(
         script=[
@@ -209,10 +213,13 @@ async def test_dispatcher_fails_lead_on_step_limit_and_still_proposes_discovered
         prompt="One step only.",
     )
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=reg,
@@ -236,7 +243,7 @@ async def test_dispatcher_fails_lead_on_step_limit_and_still_proposes_discovered
 
 
 async def test_dispatcher_fails_lead_when_model_gives_up_on_adapter_failure(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = ScriptedChatModel(
         script=[
@@ -251,10 +258,13 @@ async def test_dispatcher_fails_lead_when_model_gives_up_on_adapter_failure(
     install_model(monkeypatch, lambda *_: fake)
     containers = FakeContainerCli(stderr=b"boom\n", exit_status=2)
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -270,7 +280,7 @@ async def test_dispatcher_fails_lead_when_model_gives_up_on_adapter_failure(
 
 
 async def test_dispatcher_reads_session_auto_approve_policy_without_changing_config(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = ScriptedChatModel(
         script=[
@@ -285,10 +295,13 @@ async def test_dispatcher_reads_session_auto_approve_policy_without_changing_con
     install_model(monkeypatch, lambda *_: fake)
     policy = AutoApprovePolicy.OFF
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -301,13 +314,13 @@ async def test_dispatcher_reads_session_auto_approve_policy_without_changing_con
 
         assert len(finished.proposals) == 1
         assert finished.proposals[0].state is LeadState.APPROVED
-        assert 'auto_approve = "passive"' not in (project / "vante.toml").read_text(
+        assert 'auto_approve = "passive"' not in (acme_project / "vante.toml").read_text(
             encoding="utf-8"
         )
 
 
 async def test_a_failed_specialist_is_logged_with_its_traceback_and_without_secrets(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     api_key = "sk-ant-lead-failure-key-44444"
     monkeypatch.setenv("VANTE_PROVIDERS__GATEWAY__BASE_URL", "https://gateway.example/v1")
@@ -318,10 +331,13 @@ async def test_a_failed_specialist_is_logged_with_its_traceback_and_without_secr
         raise RuntimeError(f"the specialist broke on {api_key}")
 
     monkeypatch.setattr(_lead_run, "run_specialist", broken_specialist)
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -339,7 +355,7 @@ async def test_a_failed_specialist_is_logged_with_its_traceback_and_without_secr
 
 
 async def test_on_error_retrieves_background_failure_outside_specialist(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = ScriptedChatModel(
         script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
@@ -355,10 +371,13 @@ async def test_on_error_retrieves_background_failure_outside_specialist(
         errors.append((lead_id, exc))
         error_seen.set()
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),

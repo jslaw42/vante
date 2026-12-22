@@ -32,7 +32,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from vante.adapters.registry import Registry, bundled_registry
 from vante.agents._holds import LeadDispatchError, LeadHeldError, ScopeCheck, refuse_unapproved
-from vante.agents._lead_run import LeadRuns, audit_analyst_cancel
+from vante.agents._lead_run import LeadJobs, audit_analyst_cancel
 from vante.agents._pulls import ImagePulls, JobSettings
 from vante.agents.specialist import resolve_lead_subjects, thread_id
 from vante.approvals import ProviderGate, trusted_providers
@@ -100,7 +100,7 @@ class LeadDispatcher:
         self._pulls = ImagePulls(
             registry=registry,
             specialists=specialists,
-            session=session_pulls,
+            session_pulls=session_pulls,
             confirm=confirm_pull,
         )
 
@@ -111,7 +111,7 @@ class LeadDispatcher:
         self._specialist_semaphore = asyncio.Semaphore(project_config.concurrency.specialists)
         # The jobs with their steps, for the session's agent tabs and /jobs.
         self.progress = JobProgress()
-        self._runs = LeadRuns(
+        self._jobs = LeadJobs(
             store=store,
             checkpointer=checkpointer,
             runner=self._runner,
@@ -199,11 +199,10 @@ class LeadDispatcher:
         queued never left `approved` and gets only the entry. Returns `False`, without an
         entry, if there was nothing to cancel or the lead ended first.
         """
-        self._runs.unaudited_cancels.add(lead_id)
-        try:
+        with self._jobs.cancelled_by_analyst(lead_id) as audited:
             if not await self.cancel(lead_id):
                 return False
-            if lead_id not in self._runs.unaudited_cancels:
+            if audited():
                 return True  # Written with the reset to `approved`.
             async with self._store.write() as tx:
                 lead = await tx.get_lead(lead_id)
@@ -211,8 +210,6 @@ class LeadDispatcher:
                     return False
                 await audit_analyst_cancel(tx, lead)
             return True
-        finally:
-            self._runs.unaudited_cancels.discard(lead_id)
 
     async def cancel_all(self) -> None:
         """Cancel every active lead task and wait for all containers and state rollbacks."""
@@ -278,7 +275,7 @@ class LeadDispatcher:
                 lead, allow_active=settings.config.allow_active
             )
             prepared = await self._pulls.prepare(lead, settings, permitted)
-            finished = await self._runs.run(lead, settings, prepared)
+            finished = await self._jobs.run(lead, settings, prepared)
             # Before the finish callback, so the job no longer shows as running.
             self.progress.finish(
                 finished.lead, proposals=len(finished.proposals), claims=len(finished.claims)

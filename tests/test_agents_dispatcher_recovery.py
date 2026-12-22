@@ -30,13 +30,8 @@ from vante.store import store as store_module
 pytestmark = pytest.mark.usefixtures("session_environment")
 
 
-@pytest.fixture
-def project(acme_project: Path) -> Path:
-    return acme_project
-
-
 async def test_dispatcher_cancellation_kills_container_and_returns_lead_to_approved_with_audit(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = ScriptedChatModel(
         script=[
@@ -50,10 +45,13 @@ async def test_dispatcher_cancellation_kills_container_and_returns_lead_to_appro
     install_model(monkeypatch, lambda *_: fake)
     containers = FakeContainerCli(stdout=FOUND_WWW, hangs=True)
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -88,11 +86,14 @@ async def test_dispatcher_cancellation_kills_container_and_returns_lead_to_appro
 
 
 async def test_interrupted_lead_resumes_thread_while_retried_failed_lead_starts_fresh(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     reg = fixture_registry()
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         # --- Part A: Interrupted lead resumes its thread with no dangling tool calls ---
         lead_a = await create_approved_lead(store, rationale="interrupt me")
         model_a1 = ScriptedChatModel(
@@ -108,7 +109,7 @@ async def test_interrupted_lead_resumes_thread_while_retried_failed_lead_starts_
         install_model(monkeypatch, lambda *_: model_a1)
         hanging = FakeContainerCli(stdout=FOUND_WWW, hangs=True)
         dispatcher_a1 = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=reg,
@@ -126,7 +127,7 @@ async def test_interrupted_lead_resumes_thread_while_retried_failed_lead_starts_
         )
         install_model(monkeypatch, lambda *_: model_a2)
         dispatcher_a2 = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=reg,
@@ -153,7 +154,7 @@ async def test_interrupted_lead_resumes_thread_while_retried_failed_lead_starts_
         )
         install_model(monkeypatch, lambda *_: model_b1)
         dispatcher_b = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=reg,
@@ -185,7 +186,7 @@ async def test_interrupted_lead_resumes_thread_while_retried_failed_lead_starts_
 
 
 async def test_cancelling_a_lead_while_it_finishes_returns_it_to_approved(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     install_model(
         monkeypatch,
@@ -201,10 +202,13 @@ async def test_cancelling_a_lead_while_it_finishes_returns_it_to_approved(
 
     monkeypatch.setattr(_lead_run, "finish_lead", finish_lead_waiting_for_the_write_lock)
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -224,7 +228,7 @@ async def test_cancelling_a_lead_while_it_finishes_returns_it_to_approved(
     [(LeadState.RUNNING, LeadState.APPROVED), (LeadState.DONE, LeadState.DONE)],
 )
 async def test_cancellation_respects_the_in_flight_commit(
-    project: Path, monkeypatch: pytest.MonkeyPatch, committing: LeadState, expected: LeadState
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch, committing: LeadState, expected: LeadState
 ) -> None:
     # Only the writer thread can pause exactly between the state update and its commit.
     # This reproduces the race in #161 without relying on scheduling or sleeps.
@@ -243,10 +247,13 @@ async def test_cancellation_respects_the_in_flight_commit(
 
     monkeypatch.setattr(store_module, "_commit", hold_commit)
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -290,7 +297,7 @@ async def test_cancellation_respects_the_in_flight_commit(
 
 
 async def test_a_failing_finish_returns_the_lead_to_approved_and_propagates(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     install_model(
         monkeypatch,
@@ -304,10 +311,13 @@ async def test_a_failing_finish_returns_the_lead_to_approved_and_propagates(
 
     monkeypatch.setattr(_lead_run, "finish_lead", failing_finish_lead)
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -322,13 +332,16 @@ async def test_a_failing_finish_returns_the_lead_to_approved_and_propagates(
 
 
 async def test_cancelling_while_the_usage_row_waits_for_the_write_lock_still_records_it(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     model_answered = asyncio.Event()
     lock_held = asyncio.Event()
     release_lock = asyncio.Event()
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
 
         async def hold_write_lock() -> None:
             async with store.write():
@@ -359,7 +372,7 @@ async def test_cancelling_while_the_usage_row_waits_for_the_write_lock_still_rec
         )
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -383,15 +396,18 @@ async def test_cancelling_while_the_usage_row_waits_for_the_write_lock_still_rec
 
 
 async def test_cancel_returns_false_instead_of_reraising_task_exception(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started = asyncio.Event()
     errors: list[tuple[VanteId, BaseException]] = []
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),

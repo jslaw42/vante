@@ -28,13 +28,8 @@ from vante.store import LeadState, Store
 pytestmark = pytest.mark.usefixtures("session_environment")
 
 
-@pytest.fixture
-def project(acme_project: Path) -> Path:
-    return acme_project
-
-
 async def test_dispatcher_fails_lead_with_pull_hint_when_no_adapters_are_startable(
-    project: Path,
+    acme_project: Path,
 ) -> None:
     reg = fixture_registry()
     containers = FakeContainerCli(stdout=FOUND_WWW, missing_images={SUBFINDER_IMAGE})
@@ -46,10 +41,13 @@ async def test_dispatcher_fails_lead_with_pull_hint_when_no_adapters_are_startab
         prompt="Run subfinder.",
     )
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store, specialist="subfinder-only")
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=reg,
@@ -64,7 +62,9 @@ async def test_dispatcher_fails_lead_with_pull_hint_when_no_adapters_are_startab
         assert "vante tools pull subfinder" in finished.lead.error
 
 
-async def test_concurrent_leads_share_one_decline_and_fail_with_pull_hint(project: Path) -> None:
+async def test_concurrent_leads_share_one_decline_and_fail_with_pull_hint(
+    acme_project: Path,
+) -> None:
     containers = FakeContainerCli(missing_images={SUBFINDER_IMAGE})
     specialist = Specialist(
         name="subfinder-only",
@@ -80,10 +80,13 @@ async def test_concurrent_leads_share_one_decline_and_fail_with_pull_hint(projec
         await asyncio.sleep(0)
         return False
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         leads = [await create_approved_lead(store, specialist=specialist.name) for _ in range(2)]
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -99,7 +102,7 @@ async def test_concurrent_leads_share_one_decline_and_fail_with_pull_hint(projec
             assert "vante tools pull subfinder" in (result.lead.error or "")
 
 
-async def test_failed_pull_finishes_lead_with_retry_hint(project: Path) -> None:
+async def test_failed_pull_finishes_lead_with_retry_hint(acme_project: Path) -> None:
     containers = FakeContainerCli(
         missing_images={SUBFINDER_IMAGE}, pull_errors={SUBFINDER_IMAGE: "registry offline"}
     )
@@ -107,10 +110,13 @@ async def test_failed_pull_finishes_lead_with_retry_hint(project: Path) -> None:
     async def accept(name: str) -> bool:
         return True
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -124,7 +130,7 @@ async def test_failed_pull_finishes_lead_with_retry_hint(project: Path) -> None:
 
 
 async def test_finishing_lead_cannot_propose_a_specialist_declined_while_it_ran(
-    project: Path,
+    acme_project: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     dns_started = asyncio.Event()
@@ -158,11 +164,14 @@ async def test_finishing_lead_cannot_propose_a_specialist_declined_while_it_ran(
         ]
     )
     install_model(monkeypatch, lambda *_: model)
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         first = await create_approved_lead(store, specialist="dns-only")
         second = await create_approved_lead(store, specialist="subfinder-only")
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -187,7 +196,7 @@ async def test_finishing_lead_cannot_propose_a_specialist_declined_while_it_ran(
 
 
 async def test_a_passive_lead_never_requests_a_pull_for_an_excluded_active_adapter(
-    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = ScriptedChatModel(
         script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
@@ -199,10 +208,13 @@ async def test_a_passive_lead_never_requests_a_pull_for_an_excluded_active_adapt
         asked.append(name)
         return False
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=active_subfinder_registry(tmp_path),

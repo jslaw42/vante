@@ -47,7 +47,7 @@ class ImagePulls:
     registry: Registry
     specialists: Mapping[str, Specialist] | None
     """The specialists by name; `None` is the bundled ones."""
-    session: SessionPulls | None
+    session_pulls: SessionPulls | None
     """The analyst's pull decisions so far; `None` until there is one."""
     confirm: Callable[[str], Awaitable[bool]] | None
     """Asks the analyst to pull an adapter's image; `None` when nobody can answer."""
@@ -57,16 +57,16 @@ class ImagePulls:
         """Check local availability with session declines, without prompting or pulling."""
         # A concurrent lead can decline an image while the runtime checks are in flight.
         while True:
-            session = self.session
+            session_pulls = self.session_pulls
             current = await specialist_capabilities(
                 settings.config,
                 self.registry,
                 settings.containers,
                 specialists=self.specialists,
                 source=settings.source,
-                session=session,
+                session=session_pulls,
             )
-            if session is self.session:
+            if session_pulls is self.session_pulls:
                 return current
 
     async def prepare(
@@ -113,7 +113,7 @@ class ImagePulls:
         return None
 
     def _decline(self, name: str) -> None:
-        pulls = self.session or SessionPulls()
-        self.session = SessionPulls(
+        pulls = self.session_pulls or SessionPulls()
+        self.session_pulls = SessionPulls(
             approved=pulls.approved - {name}, declined=pulls.declined | {name}
         )

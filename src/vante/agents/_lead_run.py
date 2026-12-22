@@ -7,7 +7,8 @@ owns it. Whatever ends the job early returns the lead to `approved`.
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -39,7 +40,7 @@ _logger = logging.getLogger(__name__)
 
 
 @dataclass(kw_only=True)
-class LeadRuns:
+class LeadJobs:
     """Takes approved leads from `running` to done or failed, or back to `approved`."""
 
     store: Store
@@ -53,7 +54,7 @@ class LeadRuns:
     on_capabilities: Callable[[tuple[SpecialistCapabilities, ...]], None] | None
     """Told what specialists can run whenever a job has checked."""
     llm_network: httpcore2.NetworkBackend | None
-    unaudited_cancels: set[VanteId] = field(default_factory=set, init=False)
+    _unaudited_cancels: set[VanteId] = field(default_factory=set, init=False, repr=False)
     """Leads the analyst is cancelling, until the entry for it is written."""
 
     async def run(
@@ -72,12 +73,22 @@ class LeadRuns:
             return await self._finish(lead, settings, outcome)
         except (asyncio.CancelledError, NodeCancelledError):
             await self._reset_to_approved(
-                lead.id, reason="cancelled", by_analyst=lead.id in self.unaudited_cancels
+                lead.id, reason="cancelled", by_analyst=lead.id in self._unaudited_cancels
             )
             raise asyncio.CancelledError from None
         except BaseException:
             await self._reset_to_approved(lead.id, reason="dispatcher error")
             raise
+
+    @contextmanager
+    def cancelled_by_analyst(self, lead_id: VanteId) -> Generator[Callable[[], bool]]:
+        """Treat a cancellation of `lead_id`'s job inside this block as the analyst's, so their
+        audit entry joins the lead's reset. Yields whether that entry was written."""
+        self._unaudited_cancels.add(lead_id)
+        try:
+            yield lambda: lead_id not in self._unaudited_cancels
+        finally:
+            self._unaudited_cancels.discard(lead_id)
 
     def _report_capabilities(self, capabilities: tuple[SpecialistCapabilities, ...]) -> None:
         if self.on_capabilities is not None:
@@ -149,7 +160,7 @@ class LeadRuns:
 
         async def write_reset() -> None:
             if await return_to_approved(self.store, lead_id, reason=reason, by_analyst=by_analyst):
-                self.unaudited_cancels.discard(lead_id)
+                self._unaudited_cancels.discard(lead_id)
 
         await finish_shielded(write_reset())
 

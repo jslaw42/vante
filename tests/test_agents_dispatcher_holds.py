@@ -28,13 +28,8 @@ from vante.store import Actor, AnalystInput, LeadState, Store
 pytestmark = pytest.mark.usefixtures("session_environment")
 
 
-@pytest.fixture
-def project(acme_project: Path) -> Path:
-    return acme_project
-
-
-def allow_active(project: Path, allowed: bool) -> None:
-    (project / "investigations" / "acme" / "vante.toml").write_text(
+def allow_active(acme_project: Path, allowed: bool) -> None:
+    (acme_project / "investigations" / "acme" / "vante.toml").write_text(
         f"allow_active = {str(allowed).lower()}\n"
     )
 
@@ -57,7 +52,7 @@ def refusing_transport(requests: list[httpx2.Request]) -> httpx2.MockTransport:
     ],
 )
 async def test_a_lead_outside_its_scope_is_held_for_review_before_any_call(
-    project: Path,
+    acme_project: Path,
     monkeypatch: pytest.MonkeyPatch,
     lead_scope: Scope,
     allowed: bool,
@@ -65,7 +60,7 @@ async def test_a_lead_outside_its_scope_is_held_for_review_before_any_call(
 ) -> None:
     fake = ScriptedChatModel(script=[])
     install_model(monkeypatch, lambda *_: fake)
-    allow_active(project, allowed)
+    allow_active(acme_project, allowed)
     containers = FakeContainerCli(stdout=FOUND_WWW, missing_images={SUBFINDER_IMAGE})
     asked: list[str] = []
     requests: list[httpx2.Request] = []
@@ -74,15 +69,18 @@ async def test_a_lead_outside_its_scope_is_held_for_review_before_any_call(
         asked.append(name)
         return True
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store, scope=lead_scope)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             # Simulate a session opened before permission was revoked on disk.
             config=Config(allow_active=True) if not allowed else None,
-            registry=active_subfinder_registry(project),
+            registry=active_subfinder_registry(acme_project),
             containers=containers,
             transport=refusing_transport(requests),
             confirm_pull=confirm_pull,
@@ -106,7 +104,7 @@ async def test_a_lead_outside_its_scope_is_held_for_review_before_any_call(
 
 
 async def test_an_active_lead_runs_when_permitted_and_on_approves_its_active_follow_ups(
-    project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fake = ScriptedChatModel(
         script=[
@@ -119,12 +117,15 @@ async def test_an_active_lead_runs_when_permitted_and_on_approves_its_active_fol
         ]
     )
     install_model(monkeypatch, lambda *_: fake)
-    allow_active(project, True)
+    allow_active(acme_project, True)
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store, scope=Scope.ACTIVE)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=active_subfinder_registry(tmp_path),
@@ -141,11 +142,14 @@ async def test_an_active_lead_runs_when_permitted_and_on_approves_its_active_fol
 
 
 async def test_dispatch_holds_a_passive_url_lead_when_its_host_becomes_a_subject_host(
-    project: Path, tmp_path: Path
+    acme_project: Path, tmp_path: Path
 ) -> None:
     registry, reader = per_host_reader(tmp_path)
-    allow_active(project, True)
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    allow_active(acme_project, True)
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         async with store.write() as tx:
             evidence = await tx.record_evidence(AnalystInput("acme", "pages"))
             url = await tx.upsert_entity(
@@ -158,7 +162,7 @@ async def test_dispatch_holds_a_passive_url_lead_when_its_host_becomes_a_subject
             )
         containers = FakeContainerCli()
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             specialists={"reader": reader},

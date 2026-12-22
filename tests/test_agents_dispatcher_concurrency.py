@@ -26,15 +26,10 @@ from vante.store import AnalystInput, LeadState, Store
 pytestmark = pytest.mark.usefixtures("session_environment")
 
 
-@pytest.fixture
-def project(acme_project: Path) -> Path:
-    return acme_project
-
-
 async def test_dispatcher_describes_a_job_waiting_for_a_free_slot(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (project / "vante.toml").write_text("[concurrency]\nspecialists = 1\n", encoding="utf-8")
+    (acme_project / "vante.toml").write_text("[concurrency]\nspecialists = 1\n", encoding="utf-8")
     release = asyncio.Event()
 
     class BlockingModel(ScriptedChatModel):
@@ -49,11 +44,14 @@ async def test_dispatcher_describes_a_job_waiting_for_a_free_slot(
             script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
         ),
     )
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         first = await create_approved_lead(store)
         second = await create_approved_lead(store, rationale="look again")
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -73,16 +71,19 @@ async def test_dispatcher_describes_a_job_waiting_for_a_free_slot(
 
 
 async def test_dispatcher_starts_jobs_in_order_however_long_describing_them_takes(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (project / "vante.toml").write_text("[concurrency]\nspecialists = 1\n", encoding="utf-8")
+    (acme_project / "vante.toml").write_text("[concurrency]\nspecialists = 1\n", encoding="utf-8")
     install_model(
         monkeypatch,
         lambda *_: ScriptedChatModel(
             script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Done."}),))]
         ),
     )
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         async with store.write() as tx:
             evidence = await tx.record_evidence(AnalystInput("acme", "hosts"))
             hosts = [
@@ -94,7 +95,7 @@ async def test_dispatcher_starts_jobs_in_order_however_long_describing_them_take
         first = await create_approved_lead(store, subjects=[host.id for host in hosts])
         second = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -112,9 +113,9 @@ async def test_dispatcher_starts_jobs_in_order_however_long_describing_them_take
 
 
 async def test_dispatcher_caps_concurrent_specialists_at_concurrency_specialists(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (project / "vante.toml").write_text("[concurrency]\nspecialists = 2\n", encoding="utf-8")
+    (acme_project / "vante.toml").write_text("[concurrency]\nspecialists = 2\n", encoding="utf-8")
 
     active = 0
     peak = 0
@@ -148,10 +149,13 @@ async def test_dispatcher_caps_concurrent_specialists_at_concurrency_specialists
         ),
     )
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         leads = [await create_approved_lead(store, rationale=f"lead {i}") for i in range(5)]
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -178,9 +182,9 @@ async def test_dispatcher_caps_concurrent_specialists_at_concurrency_specialists
 
 
 async def test_dispatcher_caps_concurrent_containers_across_concurrent_specialists(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    (project / "vante.toml").write_text(
+    (acme_project / "vante.toml").write_text(
         "[concurrency]\nspecialists = 4\ncontainers = 2\n", encoding="utf-8"
     )
 
@@ -218,7 +222,10 @@ async def test_dispatcher_caps_concurrent_containers_across_concurrent_specialis
     )
     containers = TrackingCli(stdout=FOUND_WWW)
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         async with store.write() as tx:
             ev = await tx.record_evidence(AnalystInput(investigation="acme", description="extra"))
             await tx.upsert_entity(Entity(type=EntityType.DOMAIN, value="a.test"), evidence=ev)
@@ -226,7 +233,7 @@ async def test_dispatcher_caps_concurrent_containers_across_concurrent_specialis
             await create_approved_lead(store, rationale=f"container lead {i}")
 
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),
@@ -252,7 +259,7 @@ async def test_dispatcher_caps_concurrent_containers_across_concurrent_specialis
 
 
 async def test_a_lead_restarted_before_the_old_task_is_reaped_stays_tracked(
-    project: Path, monkeypatch: pytest.MonkeyPatch
+    acme_project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     release = asyncio.Event()
 
@@ -275,10 +282,13 @@ async def test_a_lead_restarted_before_the_old_task_is_reaped_stays_tracked(
         ),
     )
 
-    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+    async with (
+        await Store.open(acme_project) as store,
+        open_checkpointer(acme_project) as checkpointer,
+    ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=project,
+            project=acme_project,
             store=store,
             checkpointer=checkpointer,
             registry=fixture_registry(),

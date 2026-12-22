@@ -12,8 +12,8 @@ from fake_containers import FakeContainerCli
 from fake_registry import fixture_registry
 from session_support import setup_project
 
-from vante.agents import LeadDispatcher, open_checkpointer
-from vante.agents._lead_run import LeadRuns
+from vante.agents import LeadDispatcher, _lead_run, open_checkpointer
+from vante.agents._lead_run import LeadJobs
 from vante.agents.specialist import SpecialistOutcome
 from vante.schema import VanteId
 from vante.store import Actor, LeadState, Store, Transaction
@@ -61,7 +61,7 @@ async def running_l1(
             raise AssertionError("never set")
         return outcome()
 
-    monkeypatch.setattr(LeadRuns, "_run_specialist", run_specialist)
+    monkeypatch.setattr(LeadJobs, "_run_specialist", run_specialist)
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         dispatcher = LeadDispatcher(
             project=project,
@@ -132,6 +132,30 @@ async def test_cancelling_a_queued_lead_writes_only_the_analysts_entry(
         assert await store.get_lead(L2) == before
         assert await audited_actions(store, L2) == [*entries, ("lead_cancelled", Actor.ANALYST)]
         assert dispatcher.active_leads() == (L1,)
+
+
+async def test_cancelling_while_the_lead_finishes_writes_the_analysts_entry(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    finishing = asyncio.Event()
+
+    async def finish_waiting_for_the_write_lock(*_args: Any, **_kwargs: Any) -> Any:
+        finishing.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(_lead_run, "finish_lead", finish_waiting_for_the_write_lock)
+    async with running_l1(
+        project, monkeypatch, outcome=lambda: SpecialistOutcome(report="Done.")
+    ) as (store, dispatcher):
+        await finishing.wait()
+
+        assert await dispatcher.cancel_as_analyst(L1) is True
+
+        assert (await store.get_lead(L1)).state is LeadState.APPROVED
+        assert (await audited_actions(store, L1))[-2:] == [
+            ("lead_approved", Actor.SYSTEM),
+            ("lead_cancelled", Actor.ANALYST),
+        ]
 
 
 async def test_a_lead_that_finished_first_isnt_recorded_as_cancelled(
