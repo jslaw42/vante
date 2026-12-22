@@ -1,5 +1,7 @@
 """Specialist capabilities and effective allowlists (ADR-0020, ADR-0023, ADR-0024)."""
 
+import shutil
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType
 from typing import override
@@ -12,6 +14,7 @@ from pydantic import SecretStr
 
 from vante import container_runner
 from vante.adapters.base import RunnerError
+from vante.adapters.dns import DnsAdapter
 from vante.adapters.registry import Registry, load_registry
 from vante.config import Config, ContainerSettings, EgressProfile, EgressSettings
 from vante.container_runner import Completed
@@ -121,6 +124,24 @@ async def test_all_adapters_runnable_when_images_are_pulled() -> None:
         Config(), registry, cli, specialists=specialists, session=SessionPulls()
     )
     assert [a.name for a in in_session.starting_allowlist] == ["dns", "subfinder", "crtsh", "rdap"]
+
+
+async def test_adapters_whose_sources_state_terms_are_on_by_default(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    terms = "No commercial use without a paid licence."
+    adapters_dir = shutil.copytree(REGISTRY_FIXTURES / "adapters", tmp_path / "adapters")
+    manifest = adapters_dir / "subfinder" / "manifest.toml"
+    manifest.write_text(f'terms = "{terms}"\n' + manifest.read_text())
+    monkeypatch.setattr(DnsAdapter, "manifest", replace(DnsAdapter.manifest, terms=terms))
+    registry = load_registry(adapters_dir=adapters_dir, lock=REGISTRY_FIXTURES / "images.lock")
+
+    [mapper] = await specialist_capabilities(
+        Config(), registry, FakeContainerCli(), specialists=mapper_catalog(registry)
+    )
+
+    assert [a.name for a in mapper.proposing_allowlist] == ["dns", "subfinder", "crtsh", "rdap"]
+    assert [a.name for a in mapper.starting_allowlist] == ["dns", "subfinder", "crtsh", "rdap"]
 
 
 async def test_missing_pinned_image_is_pullable_on_proposing_and_off_outside_session() -> None:

@@ -73,6 +73,10 @@ class AdapterManifest:
     """Whether a run sends any network traffic. A native adapter that sends none, such as
     email-domain, takes the egress ``none``: no egress profile, proxy or proxy variable
     concerns it, and its HTTP client refuses every request."""
+    terms: str | None = None
+    """The source's terms of use on one line, where it restricts commercial use or requires
+    credit. They are shown to the analyst, who is responsible for following them, and gate
+    nothing."""
 
     def header(self) -> HeaderRecord:
         """The header record that starts every adapter run's output."""

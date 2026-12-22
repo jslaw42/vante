@@ -860,6 +860,8 @@ def _echo_tool_info(info: ToolInfo) -> None:
         "proxy": "yes" if info.proxy else "no",
         "required keys": names(info.required_keys),
     }
+    if info.terms is not None:
+        fields["terms"] = info.terms
     if info.container:
         if info.image is not None:
             fields["image"] = str(info.image)

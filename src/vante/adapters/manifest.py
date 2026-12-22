@@ -8,6 +8,7 @@
     proxy = true                  # whether it can run behind a proxy egress profile
     required_keys = []            # API keys it needs, by their name in the global config
     hardening_exceptions = []     # optional; none are supported yet
+    terms = "No commercial use."  # optional; the source's terms of use, on one line
 
     [resources]                   # default limits; config can override them
     memory = "512m"
@@ -17,7 +18,7 @@
 
 The adapter's name is its directory's name. The manifest has no `version`: that comes from the
 image tag in `images.lock`, so the manifest alone isn't a full `AdapterManifest`. Every key is
-required except `hardening_exceptions`, and unknown keys are errors.
+required except `hardening_exceptions` and `terms`, and unknown keys are errors.
 """
 
 import tomllib
@@ -72,6 +73,7 @@ class ManifestFile(_Model):
     proxy: bool
     required_keys: list[KeyName]
     hardening_exceptions: list[str] = []
+    terms: Annotated[str, Field(pattern=r"^\S.*$")] | None = None
     resources: _Resources
 
     @field_validator("hardening_exceptions")
@@ -97,6 +99,7 @@ class ManifestFile(_Model):
             required_keys=frozenset(self.required_keys),
             image=image,
             resources=Resources(**self.resources.model_dump()),
+            terms=self.terms,
         )
 
 
