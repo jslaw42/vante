@@ -133,7 +133,7 @@ async def test_a_proxied_call_says_why_a_certificate_was_refused_and_isnt_retrie
     assert proxy.requests == []
 
 
-def test_the_provider_check_says_why_a_certificate_was_refused(tmp_path: Path, cas: CAs) -> None:
+def test_the_connection_check_says_why_a_certificate_was_refused(tmp_path: Path, cas: CAs) -> None:
     config = _config(tmp_path, proxied=True)
     network = _network(cas.system.server_tls(HOST), proxied=True).sync_backend()
 
@@ -163,6 +163,26 @@ def test_a_certificate_wrong_in_itself_doesnt_suggest_going_direct(
     assert reason in result.detail
     assert "base_url" in result.detail
     assert "llm.egress" not in result.detail
+
+
+def test_a_missing_intermediate_certificate_is_refused_not_fetched(
+    tmp_path: Path, cas: CAs
+) -> None:
+    config = _config(tmp_path, proxied=True)
+    intermediate = FakeCA(tmp_path / "intermediate", "Intermediate CA", issuer=cas.certifi)
+
+    def probe(*, sends_ca: bool) -> tuple[ProbeStatus, str, FakeProxy]:
+        proxy = _network(intermediate.server_tls(HOST, sends_ca=sends_ca), proxied=True)
+        result = probe_provider("gateway", config, network=proxy.sync_backend())
+        return result.status, result.detail, proxy
+
+    complete, _, _ = probe(sends_ca=True)
+    incomplete, detail, proxy = probe(sends_ca=False)
+
+    assert complete is ProbeStatus.CONNECTED
+    assert incomplete is ProbeStatus.UNREACHABLE
+    assert "full certificate chain" in detail
+    assert set(proxy.tcp_connects) == {("127.0.0.1", 9050)}
 
 
 def test_another_connection_failure_keeps_its_own_message(tmp_path: Path, cas: CAs) -> None:

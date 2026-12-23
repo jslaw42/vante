@@ -30,9 +30,10 @@ def certificate(*names: str) -> bytes:
 
 
 class FakeCA:
-    """A certificate authority nobody trusts until a test says so."""
+    """A certificate authority nobody trusts until a test says so: a root, or an intermediate
+    with a certificate from `issuer`."""
 
-    def __init__(self, directory: Path, name: str) -> None:
+    def __init__(self, directory: Path, name: str, issuer: "FakeCA | None" = None) -> None:
         directory.mkdir(parents=True, exist_ok=True)
         self._directory = directory
         self._name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
@@ -48,18 +49,22 @@ class FakeCA:
             encipher_only=False,
             decipher_only=False,
         )
+        signer = issuer or self
         built = (
-            self._builder(self._name, self._key.public_key())
+            signer._builder(self._name, self._key.public_key())
             .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
             .add_extension(usage, critical=True)
-            .sign(self._key, None)
+            .sign(signer._key, None)
         )
         self.bundle = directory / "ca.pem"
         """A PEM file holding the CA's certificate."""
         self.bundle.write_bytes(built.public_bytes(serialization.Encoding.PEM))
 
-    def server_tls(self, host: str, *, expired: bool = False) -> ssl.SSLContext:
-        """The TLS context of a server with a certificate for `host` from this CA."""
+    def server_tls(
+        self, host: str, *, expired: bool = False, sends_ca: bool = False
+    ) -> ssl.SSLContext:
+        """The TLS context of a server with a certificate for `host` from this CA, which it sends
+        along with the CA's own only if `sends_ca`."""
         key = ed25519.Ed25519PrivateKey.generate()
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)])
         built = (
@@ -76,6 +81,7 @@ class FakeCA:
                 serialization.NoEncryption(),
             )
             + built.public_bytes(serialization.Encoding.PEM)
+            + (self.bundle.read_bytes() if sends_ca else b"")
         )
         context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         context.load_cert_chain(chain)

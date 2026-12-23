@@ -76,7 +76,7 @@ When a session starts, vante shows each model, the roles and specialist definiti
 
 When `llm.egress` is a proxy profile, vante checks the endpoint's certificate itself, against the public CAs in certifi's bundle. If the operating system did the check, macOS could download a missing intermediate certificate directly, past the proxy, and expose your address.
 
-The cost is that vante refuses a gateway whose CA is installed only in your operating system, such as a company's internal CA. You can:
+The cost is that vante refuses an endpoint whose CA is installed only in your operating system, such as a company's internal CA, and one that leaves out an intermediate certificate. You can:
 
 - have the endpoint send its full certificate chain, from a public CA, or
 - set `llm.egress = "direct"` in the global config, if the endpoint may see your address. Without a proxy, the operating system does the check and a CA installed there works.

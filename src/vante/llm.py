@@ -249,7 +249,7 @@ class _ProviderChatModel(ChatOpenAI):
     _route: Route = PrivateAttr()
     """Private, because it holds the key and pydantic shows a model's fields in its repr."""
 
-    def _wait_or_refuse(self, error: Exception, retries: int) -> float | None:
+    def _retry_wait_or_raise(self, error: Exception, retries: int) -> float | None:
         """`_retry_wait`, except that a certificate refused through a proxy is an `LlmError`:
         the SDK would only say "Connection error.", and a retry gets the same certificate."""
         if (refusal := self._route.certificate_refusal(error)) is not None:
@@ -309,7 +309,7 @@ class _ProviderChatModel(ChatOpenAI):
             try:
                 return super()._generate(messages, stop, run_manager, **kwargs)
             except Exception as error:  # raised again unless a retry follows
-                wait = self._wait_or_refuse(error, retries)
+                wait = self._retry_wait_or_raise(error, retries)
                 if wait is None:
                     raise
             retries += 1
@@ -328,7 +328,7 @@ class _ProviderChatModel(ChatOpenAI):
             try:
                 return await super()._agenerate(messages, stop, run_manager, **kwargs)
             except Exception as error:  # raised again unless a retry follows
-                wait = self._wait_or_refuse(error, retries)
+                wait = self._retry_wait_or_raise(error, retries)
                 if wait is None:
                     raise
             retries += 1
@@ -351,7 +351,7 @@ class _ProviderChatModel(ChatOpenAI):
                     yield chunk
                 return
             except Exception as error:  # raised again unless a retry follows
-                wait = None if began else self._wait_or_refuse(error, retries)
+                wait = None if began else self._retry_wait_or_raise(error, retries)
                 if wait is None:
                     raise
             retries += 1
@@ -374,7 +374,7 @@ class _ProviderChatModel(ChatOpenAI):
                     yield chunk
                 return
             except Exception as error:  # raised again unless a retry follows
-                wait = None if began else self._wait_or_refuse(error, retries)
+                wait = None if began else self._retry_wait_or_raise(error, retries)
                 if wait is None:
                     raise
             retries += 1
