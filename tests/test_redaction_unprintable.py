@@ -243,7 +243,9 @@ def test_redacting_errors_lets_an_interrupt_through(kind: type[BaseException]) -
 
 
 def test_log_records_holding_objects_without_text_are_redacted() -> None:
-    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": SECRET}))
+    marker = "fixture-unprintable-7"
+    configure_redactor(load_config(env={"VANTE_KEYS__DEMO": marker}))
+    no_text = _NoText(RuntimeError(f"no text for {marker}"))
     seen: list[logging.LogRecord] = []
 
     class _Seen(logging.Handler):
@@ -254,20 +256,20 @@ def test_log_records_holding_objects_without_text_are_redacted() -> None:
     logger = logging.getLogger("vante.test.unprintable")
     logger.addHandler(handler := _Seen())
     unformattable = SyntaxError("bad syntax")
-    unformattable.lineno, unformattable.text = _NoText(), SECRET  # ty: ignore[invalid-assignment]
+    unformattable.lineno, unformattable.text = no_text, marker  # ty: ignore[invalid-assignment]
     try:
-        logger.error("saw %s %s", _NoText(), SECRET)
-        logger.error(_NoText())
-        logger.error("extra", extra={"held": [_NoText(), SECRET]})
-        logger.error("error", exc_info=ValueError(_NoText(), SECRET))
+        logger.error("saw %s %s", no_text, marker)
+        logger.error(no_text)
+        logger.error("extra", extra={"held": [no_text, marker]})
+        logger.error("error", exc_info=ValueError(no_text, marker))
         logger.error("error", exc_info=unformattable)
     finally:
         logger.removeHandler(handler)
 
     assert len(seen) == 5
     for record in seen:
-        assert SECRET not in logging.Formatter().format(record)
-        assert SECRET not in repr(vars(record))
+        assert marker not in logging.Formatter().format(record)
+        assert marker not in repr(vars(record))
     assert vars(seen[2])["held"] == ["<unprintable _NoText object>", PLACEHOLDER]
     assert "SyntaxError" in str(seen[4].exc_text)
 
