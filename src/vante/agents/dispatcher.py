@@ -23,7 +23,6 @@ import asyncio
 import inspect
 import logging
 
-from vante.adapters.registry import bundled_registry
 from vante.agents._dispatch_setup import (
     DispatchCallbacks,
     DispatchSettings,
@@ -69,7 +68,7 @@ class LeadDispatcher:
         self.progress = JobProgress() if progress is None else progress
         self._project = opened.project.resolve()
         self._store = opened.store
-        registry = bundled_registry() if surroundings.registry is None else surroundings.registry
+        registry = surroundings.adapters()
         self._runner = AdapterRunner(
             project=self._project,
             store=self._store,

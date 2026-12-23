@@ -8,7 +8,7 @@ from typing import override
 from prompt_toolkit.history import FileHistory
 from rich.console import Console
 
-from vante.adapters.registry import Registry, bundled_registry
+from vante.adapters.registry import Registry
 from vante.agents import (
     OpenProject,
     Surroundings,
@@ -18,7 +18,6 @@ from vante.agents import (
 )
 from vante.approvals import LEAD_AGENT, ProviderGate, provider_use, trusted_providers
 from vante.config import Config, ModelRole, load_config, setting_source
-from vante.container_runner import DockerCli
 from vante.panel import SessionApp, SessionDriver, run_app
 from vante.progress import JobProgress
 from vante.project import INVESTIGATIONS_DIR, ProjectLock, choose_investigation, project_lock
@@ -111,10 +110,8 @@ async def _build_session(
     inv_dir = project / INVESTIGATIONS_DIR / investigation
     config = load_config(project_dir=project, investigation_dir=inv_dir)
     sync_redactor(config)
-    registry = bundled_registry() if surroundings.registry is None else surroundings.registry
-    containers = surroundings.containers
-    if containers is None:
-        containers = DockerCli(config.container.cli)
+    registry = surroundings.adapters()
+    containers = surroundings.containers_for(config)
 
     def source(key: str) -> str | None:
         return setting_source(key, project_dir=project, investigation_dir=inv_dir)
@@ -141,7 +138,6 @@ async def _build_session(
     context = SessionContext(
         opened=opened,
         investigation=investigation,
-        config=config,
         source=source,
         models=models,
         surroundings=replace(surroundings, registry=registry, containers=containers),

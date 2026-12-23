@@ -163,7 +163,7 @@ async def test_auto_approved_lead_asks_before_pulling_and_runs_without_recording
     states: list[tuple[str, ...]] = []
 
     async def done(session: Any, result: Any) -> None:
-        caps = next(c for c in session.capabilities if c.specialist.name == "infra-mapper")
+        caps = next(c for c in session.state.capabilities if c.specialist.name == "infra-mapper")
         states.append(tuple(a.name for a in caps.proposing_allowlist))
         if answer == "no" and len(states) == 1:
             cli.missing_images.clear()  # vante tools pull in another terminal

@@ -9,11 +9,11 @@ import httpcore2
 import httpx2
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
-from vante.adapters.registry import Registry
+from vante.adapters.registry import Registry, bundled_registry
 from vante.approvals import ProviderGate
 from vante.blackboard import FinishedLead
 from vante.config import AutoApprovePolicy, Config
-from vante.container_runner import ContainerCli
+from vante.container_runner import ContainerCli, DockerCli
 from vante.schema import VanteId
 from vante.specialists import Specialist, SpecialistCapabilities
 from vante.store import Store
@@ -46,6 +46,14 @@ class Surroundings:
     llm_network: httpcore2.NetworkBackend | None = None
     """The network providers are reached over."""
 
+    def adapters(self) -> Registry:
+        """The adapters to use."""
+        return bundled_registry() if self.registry is None else self.registry
+
+    def containers_for(self, config: Config) -> ContainerCli:
+        """The container CLI to use under `config`."""
+        return DockerCli(config.container.cli) if self.containers is None else self.containers
+
 
 @dataclass(frozen=True, kw_only=True)
 class DispatchSettings:
@@ -70,5 +78,6 @@ class DispatchCallbacks:
     on_capabilities: Callable[[tuple[SpecialistCapabilities, ...]], None] | None = None
     """Told what specialists can run whenever a job has checked."""
     on_finish: Callable[[FinishedLead], Awaitable[None] | None] | None = None
+    """Told of each finished lead. The job ends once what it returns is awaited."""
     on_error: Callable[[VanteId, BaseException], None] | None = None
     """Told why a job ended without finishing its lead, unless it was cancelled."""

@@ -138,7 +138,7 @@ async def test_completions_refresh_after_background_lead_and_redact_metadata(
     finished_event = asyncio.Event()
 
     async def on_finish(session: Any, _finished: Any) -> None:
-        completer = session._completer
+        completer = session.view.completer
         assert completer is not None
         event = CompleteEvent()
         for line in ("/approve l", "/entity e"):

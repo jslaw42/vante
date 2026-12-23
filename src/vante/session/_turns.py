@@ -30,10 +30,8 @@ class Activity:
         self._started = 0.0
         self._name = ""
         self._interruptible = False
-        self.messages: deque[str] = deque()
-        """The chat messages waiting for their turn."""
-        self.chat: asyncio.Task[None] | None = None
-        """The chat turn under way."""
+        self._messages: deque[str] = deque()
+        self._chat: asyncio.Task[None] | None = None
 
     def __bool__(self) -> bool:
         """Whether a turn is under way."""
@@ -43,6 +41,26 @@ class Activity:
         """Call `changed` whenever the activity begins or ends."""
         self._changed = changed
 
+    @property
+    def waiting(self) -> bool:
+        """Whether chat messages wait for their turn."""
+        return bool(self._messages)
+
+    def enqueue(self, text: str) -> None:
+        self._messages.append(text)
+
+    def next_message(self) -> str:
+        """Take the message that has waited longest."""
+        return self._messages.popleft()
+
+    async def run_chat(self, turn: Coroutine[Any, Any, None]) -> None:
+        """Run a chat turn that `interrupt` can discard."""
+        self._chat = asyncio.create_task(turn)
+        try:
+            await self._chat
+        finally:
+            self._chat = None
+
     def status(self) -> str:
         if not self._name:
             return ""
@@ -50,17 +68,17 @@ class Activity:
         return f"✻ {self._name}… {self.elapsed()}s{hint}"
 
     def queued(self) -> str:
-        if not self.messages:
+        if not self._messages:
             return ""
-        more = f" (+{len(self.messages) - 1} more)" if len(self.messages) > 1 else ""
-        return "queued: " + redact(self.messages[0]) + more
+        more = f" (+{len(self._messages) - 1} more)" if len(self._messages) > 1 else ""
+        return "queued: " + redact(self._messages[0]) + more
 
     def interrupt(self) -> bool:
         """Discard the chat turn under way. Returns `False` when there is none to discard."""
-        if self.chat is None or self.chat.done() or not self._interruptible:
+        if self._chat is None or self._chat.done() or not self._interruptible:
             return False
-        if not self.chat.cancelling():
-            self.chat.cancel()
+        if not self._chat.cancelling():
+            self._chat.cancel()
         return True
 
     def begin_chat(self) -> None:
@@ -114,11 +132,11 @@ class TurnLoop:
     @property
     def pending(self) -> bool:
         """Whether messages wait, or reports wait or are being delivered."""
-        return bool(self._activity.messages) or self._reports_ready or self._delivering_reports
+        return self._activity.waiting or self._reports_ready or self._delivering_reports
 
     def send(self, text: str) -> None:
         """Queue a chat message."""
-        self._activity.messages.append(text)
+        self._activity.enqueue(text)
         self._ready.set()
 
     def reports_ready(self) -> None:
@@ -131,7 +149,7 @@ class TurnLoop:
         while True:
             await self._ready.wait()
             self._ready.clear()
-            while self._reports_ready or self._activity.messages:
+            while self._reports_ready or self._activity.waiting:
                 try:
                     if self._reports_ready:
                         self._reports_ready = False
@@ -141,7 +159,7 @@ class TurnLoop:
                         finally:
                             self._delivering_reports = False
                     else:
-                        await self._run_chat(self._activity.messages.popleft())
+                        await self._run_chat(self._activity.next_message())
                         await self._refresh_panel()
                 except Exception as error:
                     # A failed dispatch or panel refresh must not strand later messages.
@@ -151,14 +169,12 @@ class TurnLoop:
     async def _run_chat(self, text: str) -> None:
         self._display.transcript.analyst_message(Text(redact(text)))
         self._activity.begin_chat()
-        self._activity.chat = asyncio.create_task(self._chat_turn(text))
         try:
-            await self._activity.chat
+            await self._activity.run_chat(self._chat_turn(text))
         except asyncio.CancelledError:
             parent = asyncio.current_task()
             if parent is None or parent.cancelling():
                 raise
             self._display.notice_now("Chat turn discarded.", style="yellow")
         finally:
-            self._activity.chat = None
             self._activity.clear()

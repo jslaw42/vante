@@ -22,6 +22,10 @@ class SessionModels:
     gate: ProviderGate
     """Clears providers for chat, report turns and every lead's specialist."""
 
+    async def clear_lead(self) -> None:
+        """Clear the lead model's provider, asking if needed; raise unless it is approved."""
+        await self.gate.clear(self.lead_use)
+
     def clearance(self, model: ModelInUse) -> Clearance | str | None:
         """Whether `model`'s provider is trusted, approved or needs approval; `None` without a
         provider."""

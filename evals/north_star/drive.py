@@ -27,11 +27,9 @@ from textual.widgets import Static
 from evals.north_star.ground_truth import GroundTruth
 from evals.north_star.observation import Observation
 from evals.north_star.oracle import Action, Decision, Oracle
-from vante.adapters.registry import bundled_registry
 from vante.agents import Surroundings, has_pending_reports
 from vante.blackboard import Blackboard, load_blackboard
 from vante.config import AutoApprovePolicy, Config, lead_model_advice, load_config
-from vante.container_runner import DockerCli
 from vante.panel import SessionApp, SessionDriver
 from vante.project import CONFIG_NAME, init_project, new_investigation
 from vante.schema import VanteId
@@ -93,9 +91,9 @@ async def create_project(
     world = Surroundings() if world is None else world
 
     async def blackboard() -> Blackboard:
-        registry = bundled_registry() if world.registry is None else world.registry
-        cli = DockerCli(config.container.cli) if world.containers is None else world.containers
-        return await load_blackboard(config, registry, cli, specialists=world.specialists)
+        return await load_blackboard(
+            config, world.adapters(), world.containers_for(config), specialists=world.specialists
+        )
 
     purpose = truth.purpose or "Who is behind " + ", ".join(s.value for s in truth.seeds) + "?"
     await new_investigation(

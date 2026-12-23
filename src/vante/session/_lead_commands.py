@@ -206,9 +206,8 @@ async def run_command(session: "Session", args: list[str]) -> bool:
     entity_ids = parse_id_arguments(session, args[1:], IdKind.ENTITY)
     if entity_ids is None:
         return True
-    session.state.capabilities = await session.dispatcher.current_capabilities(
-        session.investigation
-    )
+    current = await session.dispatcher.current_capabilities(session.investigation)
+    session.state.update_capabilities(current)
     try:
         run = await create_manual_run(
             session.store,

@@ -19,7 +19,7 @@ from vante.agents import (
     finish_shielded,
 )
 from vante.blackboard import FinishedLead
-from vante.config import AutoApprovePolicy, Config
+from vante.config import AutoApprovePolicy
 from vante.panel import SessionApp, SessionDriver
 from vante.progress import JobProgress
 from vante.project import ProjectLock
@@ -65,7 +65,6 @@ class SessionContext:
 
     opened: OpenProject
     investigation: str
-    config: Config
     source: SettingSource
     """Names the config layer that sets a key."""
     models: SessionModels
@@ -113,7 +112,7 @@ class Session:
         self.opened = context.opened
         self.store = context.opened.store
         self.investigation = context.investigation
-        self.config = context.config
+        self.config = context.models.config
         self.models = context.models
         self.state = state
         self.view = view
@@ -128,7 +127,7 @@ class Session:
         self._running = False
         self._agent = AgentTurns(
             setup=self._turn_setup,
-            clear_provider=lambda: self.models.gate.clear(self.models.lead_use),
+            clear_provider=context.models.clear_lead,
             progress=view.progress,
             display=self.display,
             activity=self._activity,
@@ -147,7 +146,9 @@ class Session:
             context.opened,
             context.surroundings,
             settings=DispatchSettings(
-                config=context.config, source=context.source, provider_gate=context.models.gate
+                config=context.models.config,
+                source=context.source,
+                provider_gate=context.models.gate,
             ),
             callbacks=DispatchCallbacks(
                 confirm_pull=self.questions.confirm_pull,

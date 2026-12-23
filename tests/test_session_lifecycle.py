@@ -14,7 +14,7 @@ from fake_terminal import Answer, PanelOutput, Script, capture_console
 from session_support import setup_project
 
 from vante.agents import DispatchCallbacks, LeadDispatcher, Surroundings
-from vante.approvals import ProviderGate
+from vante.approvals import ProviderGate, ProviderNotApproved, ProviderUse
 from vante.blackboard import FinishedLead
 from vante.config import AutoApprovePolicy
 from vante.panel import SessionApp
@@ -34,6 +34,7 @@ OPENING = [
     "capabilities",
     "panel",
     "gate",
+    "session",
     "dispatcher",
     "on_open",
     "start summary",
@@ -60,6 +61,7 @@ class Stages:
         self._call(ProviderGate, "__init__", "gate")
         self._call(LeadDispatcher, "__init__", "dispatcher")
         self._call(SessionApp, "__init__", "panel")
+        self._call(Session, "__init__", "session")
         self._call(Session, "show_start_summary", "start summary")
         self._call(LeadDispatcher, "dispatch_approved", "dispatch")
         self._call(LeadDispatcher, "cancel_all", "cancel jobs")
@@ -247,25 +249,42 @@ async def test_dispatcher_callbacks_work_before_the_session_shows_its_start_summ
 
 
 @pytest.mark.parametrize("unattended", [True, False])
-async def test_only_an_attended_session_can_ask_for_a_provider_approval(
+async def test_only_an_attended_session_can_approve_a_provider_even_before_its_start_summary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unattended: bool
 ) -> None:
     project = await setup_project(tmp_path)
-    asked: list[object] = []
-    build = ProviderGate.__init__
+    use = ProviderUse(
+        alias="gateway",
+        endpoint="https://gateway.example/v1",
+        model="gateway:test",
+        purpose="the lead agent",
+        source="test",
+    )
+    cleared: list[bool] = []
+    summarize = Session.show_start_summary
 
-    def record(self: ProviderGate, *args: Any, ask: object, **kwargs: Any) -> None:
-        asked.append(ask)
-        build(self, *args, ask=None, **kwargs)
+    async def clear_then_summarize(session: Session, lock: ProjectLock) -> None:
+        try:
+            await session.models.gate.clear(use)
+        except ProviderNotApproved:
+            cleared.append(False)
+        else:
+            cleared.append(True)
+        await summarize(session, lock)
 
-    monkeypatch.setattr(ProviderGate, "__init__", record)
+    monkeypatch.setattr(Session, "show_start_summary", clear_then_summarize)
     console, _ = capture_console()
     pipe = Script()
-    pipe.send_text("/quit\n")
-    await run_session(
-        project,
-        "acme",
-        surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
-        host=SessionHost(driver=pipe.drive(PanelOutput(), console), unattended=unattended),
-    )
-    assert [ask is None for ask in asked] == [unattended]
+    if unattended:
+        pipe.send_text("/quit\n")
+    async with asyncio.timeout(5):
+        await run_session(
+            project,
+            "acme",
+            surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            host=SessionHost(
+                driver=pipe.drive(Answer(pipe.send_text, "y\n/quit\n", "[y/N]"), console),
+                unattended=unattended,
+            ),
+        )
+    assert cleared == [not unattended]
