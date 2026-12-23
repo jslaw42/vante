@@ -15,12 +15,10 @@ and the merges it confirmed.
 import asyncio
 import sys
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import httpcore2
-import httpx2
 import tomlkit
 from rich.text import Text
 from textual import events
@@ -29,16 +27,15 @@ from textual.widgets import Static
 from evals.north_star.ground_truth import GroundTruth
 from evals.north_star.observation import Observation
 from evals.north_star.oracle import Action, Decision, Oracle
-from vante.adapters.registry import Registry, bundled_registry
-from vante.agents import has_pending_reports
+from vante.adapters.registry import bundled_registry
+from vante.agents import Surroundings, has_pending_reports
 from vante.blackboard import Blackboard, load_blackboard
 from vante.config import AutoApprovePolicy, Config, lead_model_advice, load_config
-from vante.container_runner import ContainerCli, DockerCli
+from vante.container_runner import DockerCli
 from vante.panel import SessionApp, SessionDriver
 from vante.project import CONFIG_NAME, init_project, new_investigation
 from vante.schema import VanteId
-from vante.session import Session, run_session
-from vante.specialists import Specialist
+from vante.session import Session, SessionHost, run_session
 from vante.store import LeadState
 
 INVESTIGATION = "north-star"
@@ -73,19 +70,9 @@ class EvalRun:
     models: tuple[str, ...] = ()
 
 
-@dataclass(frozen=True, kw_only=True)
-class World:
-    """What the session runs against; each `None` is vante's own, as `vante open` uses."""
-
-    registry: Registry | None = None
-    containers: ContainerCli | None = None
-    specialists: Mapping[str, Specialist] | None = None
-    transport: httpx2.AsyncBaseTransport | None = None
-    network: httpcore2.AsyncNetworkBackend | None = None
-    llm_network: httpcore2.NetworkBackend | None = None
-
-
-async def create_project(project: Path, truth: GroundTruth, world: World | None = None) -> Config:
+async def create_project(
+    project: Path, truth: GroundTruth, world: Surroundings | None = None
+) -> Config:
     """Create the eval project with the passive policy and depth cap, and the investigation
     with the ground truth's seeds. Refuses a directory that already holds a project."""
     await init_project(project)
@@ -103,7 +90,7 @@ async def create_project(project: Path, truth: GroundTruth, world: World | None 
     if config.models.lead is None:
         raise EvalError(f"the eval needs a lead model: {lead_model_advice()}")
 
-    world = World() if world is None else world
+    world = Surroundings() if world is None else world
 
     async def blackboard() -> Blackboard:
         registry = bundled_registry() if world.registry is None else world.registry
@@ -125,26 +112,19 @@ async def drive(
     project: Path,
     truth: GroundTruth,
     *,
-    world: World | None = None,
+    world: Surroundings | None = None,
     max_rounds: int = 50,
     time_limit: float | None = None,
     log: Callable[[str], None] = lambda line: print(line, file=sys.stderr),
 ) -> EvalRun:
     """Open the eval investigation and let the oracle analyst drive it to the end."""
-    world = World() if world is None else world
+    world = Surroundings() if world is None else world
     analyst = _Analyst(Oracle(truth), max_rounds=max_rounds, time_limit=time_limit, log=log)
     await run_session(
         project,
         INVESTIGATION,
-        registry=world.registry,
-        containers=world.containers,
-        specialists=world.specialists,
-        transport=world.transport,
-        network=world.network,
-        llm_network=world.llm_network,
-        driver=analyst.driver(),
-        on_open=analyst.opened,
-        unattended=True,
+        surroundings=world,
+        host=SessionHost(driver=analyst.driver(), on_open=analyst.opened, unattended=True),
     )
     return analyst.run
 
@@ -170,7 +150,9 @@ class _Analyst:
 
     def opened(self, session: Session) -> None:
         self._session = session
-        self.run.models = tuple(f"{m.reference} for {', '.join(m.users)}" for m in session.models)
+        self.run.models = tuple(
+            f"{m.reference} for {', '.join(m.users)}" for m in session.models.in_use
+        )
 
     def driver(self) -> SessionDriver:
         async def run(panel: SessionApp, start: Callable[[], Awaitable[None]]) -> None:

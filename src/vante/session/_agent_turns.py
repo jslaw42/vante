@@ -18,7 +18,7 @@ from vante.approvals import ApprovalError, ProviderNotApproved
 from vante.progress import Job, JobProgress
 from vante.schema import VanteId
 from vante.session._rendering import Display, redact
-from vante.session._turns import Activity
+from vante.session._turns import Activity, complete_turn
 from vante.transcript import Reply, reply_markdown
 
 _logger = logging.getLogger(__name__)
@@ -64,7 +64,7 @@ class AgentTurns:
             finally:
                 self.display.end_stream(reply)
             self.display.show_proposals(result.proposed_leads)
-            self.activity.complete()
+            complete_turn(self.activity, self.display)
 
     async def deliver_reports(self) -> None:
         """Run a report turn if finished leads have reports the lead agent hasn't read."""
@@ -87,7 +87,7 @@ class AgentTurns:
         self.display.transcript.reply_block(reply_markdown(redact(report.summary)), first=True)
         self.display.show_proposals(report.proposed_leads)
         self.progress.reported(self._reporting_jobs)
-        self.activity.complete()
+        complete_turn(self.activity, self.display)
 
     @asynccontextmanager
     async def _guard(self) -> AsyncGenerator[None]:

@@ -102,7 +102,9 @@ async def _scope_label(session: "Session", lead: Lead) -> str:
     """A lead's scope now, marked when the investigation scope doesn't permit it or it
     widened since it was proposed or approved (ADR-0031, ADR-0033)."""
     waiting = lead.state in (LeadState.PROPOSED, LeadState.APPROVED, LeadState.FAILED)
-    caps = next((c for c in session.capabilities if c.specialist.name == lead.specialist), None)
+    caps = next(
+        (c for c in session.state.capabilities if c.specialist.name == lead.specialist), None
+    )
     if not waiting or caps is None:
         return lead.scope.value
     allow_active = session.config.allow_active
@@ -147,7 +149,9 @@ async def dismiss_command(session: "Session", args: list[str]) -> bool:
 
 
 def _run_conditions(session: "Session") -> RunConditions:
-    return RunConditions(specialists=session.capabilities, allow_active=session.config.allow_active)
+    return RunConditions(
+        specialists=session.state.capabilities, allow_active=session.config.allow_active
+    )
 
 
 def _show_lead_decisions(
@@ -169,7 +173,7 @@ def _show_lead_decisions(
 
 async def auto_command(session: "Session", args: list[str]) -> bool:
     if not args:
-        session.echo(f"Auto-approve policy: {session.policy.value} (this session)")
+        session.echo(f"Auto-approve policy: {session.state.policy.value} (this session)")
         return True
     raw = args[0].lower()
     try:
@@ -180,7 +184,7 @@ async def auto_command(session: "Session", args: list[str]) -> bool:
             style="red",
         )
         return True
-    previous = session.policy
+    previous = session.state.policy
     async with session.store.write() as tx:
         await tx.append_audit(
             session.investigation,
@@ -188,7 +192,7 @@ async def auto_command(session: "Session", args: list[str]) -> bool:
             action="auto_approve_changed",
             details={"from": previous.value, "to": new_policy.value, "scope": "session"},
         )
-    session.policy = new_policy
+    session.state.policy = new_policy
     session.echo(f"Auto-approve policy set to {new_policy.value} (this session only).")
     session.echo(
         "It applies to new proposals within the investigation scope "
@@ -202,7 +206,9 @@ async def run_command(session: "Session", args: list[str]) -> bool:
     entity_ids = parse_id_arguments(session, args[1:], IdKind.ENTITY)
     if entity_ids is None:
         return True
-    session.capabilities = await session.dispatcher.current_capabilities(session.investigation)
+    session.state.capabilities = await session.dispatcher.current_capabilities(
+        session.investigation
+    )
     try:
         run = await create_manual_run(
             session.store,

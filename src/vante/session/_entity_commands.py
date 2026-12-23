@@ -119,7 +119,7 @@ async def seed_command(session: "Session", args: list[str]) -> bool:
             Blackboard.from_config(
                 session.config, await session.dispatcher.current_capabilities(session.investigation)
             ),
-            policy=session.policy,
+            policy=session.state.policy,
         )
         async with session.store.write() as tx:
             result = await add_seeds(tx, session.investigation, [(text, target)], board)

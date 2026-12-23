@@ -4,6 +4,8 @@ import asyncio
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 
+from vante.adapters.images import download_size
+from vante.adapters.registry import Registry
 from vante.approvals import ProviderUse, describe_use
 from vante.panel import SessionApp
 from vante.schema import VanteId
@@ -14,9 +16,10 @@ from vante.tools import format_size
 class Questions:
     """Asks the analyst one question at a time, ahead of the input."""
 
-    def __init__(self, panel: SessionApp, display: Display) -> None:
+    def __init__(self, panel: SessionApp, display: Display, registry: Registry) -> None:
         self._panel = panel
         self._display = display
+        self._registry = registry
         self._terminal = asyncio.Lock()
         self._waiting = 0
 
@@ -31,7 +34,9 @@ class Questions:
             except EOFError:
                 return False
 
-    async def confirm_pull(self, name: str, size: int | None) -> bool:
+    async def confirm_pull(self, name: str) -> bool:
+        """Ask to pull the image of the adapter `name`."""
+        size = download_size(self._registry.images[name])
         detail = "size unknown" if size is None else f"≈{format_size(size)}"
         return await self.ask(
             f"{name}'s image isn't pulled ({detail}). Pull it now? [Y/n] ", default=True

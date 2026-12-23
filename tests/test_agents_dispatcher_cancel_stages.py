@@ -13,7 +13,14 @@ from fake_containers import FakeContainerCli
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn, install_model
 from fake_registry import SUBFINDER_IMAGE, active_subfinder_registry, fixture_registry
 
-from vante.agents import LeadDispatcher, LeadHeldError, open_checkpointer
+from vante.agents import (
+    DispatchCallbacks,
+    LeadDispatcher,
+    LeadHeldError,
+    OpenProject,
+    Surroundings,
+    open_checkpointer,
+)
 from vante.schema import Scope, VanteId
 from vante.store import Actor, LeadState, Store
 from vante.store import store as store_module
@@ -78,12 +85,9 @@ async def test_cancelling_before_the_image_is_pulled_leaves_the_lead_approved(
         first, second = await create_approved_lead(store), await create_approved_lead(store)
         before = await audited_actions(store, first.id)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=containers,
-            confirm_pull=confirm,
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(registry=fixture_registry(), containers=containers),
+            callbacks=DispatchCallbacks(confirm_pull=confirm),
         )
         dispatcher.start(first.id)
         await containers.stalled.wait()
@@ -121,11 +125,10 @@ async def test_cancelling_while_the_lead_is_being_held_keeps_the_hold(
         lead = await create_approved_lead(store, scope=Scope.ACTIVE)
         monkeypatch.setattr(store_module, "_commit", stop_at_the_hold)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=active_subfinder_registry(tmp_path),
-            containers=FakeContainerCli(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=active_subfinder_registry(tmp_path), containers=FakeContainerCli()
+            ),
         )
         dispatcher.start(lead.id)
         await holding.wait()
@@ -146,11 +149,10 @@ async def test_cancelling_a_held_lead_does_nothing(acme_project: Path, tmp_path:
     ):
         lead = await create_approved_lead(store, scope=Scope.ACTIVE)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=active_subfinder_registry(tmp_path),
-            containers=FakeContainerCli(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=active_subfinder_registry(tmp_path), containers=FakeContainerCli()
+            ),
         )
         with pytest.raises(LeadHeldError):
             await dispatcher.run_lead(lead.id)

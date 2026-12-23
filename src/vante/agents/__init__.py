@@ -1,6 +1,12 @@
 """Agents on LangGraph and LangChain: the one package besides `vante.llm` and `vante.telemetry`
 that may import them (ADR-0005)."""
 
+from vante.agents._dispatch_setup import (
+    DispatchCallbacks,
+    DispatchSettings,
+    OpenProject,
+    Surroundings,
+)
 from vante.agents._runtime import is_rejected_request, observe_tokens
 from vante.agents.checkpoints import RedactingSerializer, open_checkpointer
 from vante.agents.dispatcher import LeadDispatcher, LeadDispatchError, LeadHeldError
@@ -34,16 +40,20 @@ __all__ = [
     "DEFAULT_MAX_MESSAGES",
     "STEP_LIMIT_ERROR",
     "ChatTurnResult",
+    "DispatchCallbacks",
+    "DispatchSettings",
     "LeadAgentError",
     "LeadDispatchError",
     "LeadDispatcher",
     "LeadHeldError",
     "OnReport",
     "OnText",
+    "OpenProject",
     "RedactingSerializer",
     "ReportTurnResult",
     "SpecialistOutcome",
     "SpecialistRequest",
+    "Surroundings",
     "TurnCallbacks",
     "TurnSetup",
     "chat_turn",

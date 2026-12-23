@@ -17,6 +17,7 @@ from fake_registry import (
 from fake_terminal import PanelOutput, Script, capture_console
 from session_support import HUGE, setup_project
 
+from vante.agents import Surroundings
 from vante.config import ModelRole
 from vante.project import (
     new_investigation,
@@ -26,7 +27,7 @@ from vante.schema import (
     RelationType,
     VanteId,
 )
-from vante.session import run_session
+from vante.session import SessionHost, run_session
 from vante.store import Actor, AdapterRun, LeadState, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
@@ -73,10 +74,10 @@ async def test_entity_shows_details_relations_and_evidence(tmp_path: Path) -> No
     await run_session(
         project,
         "acme",
-        registry=fixture_registry(),
-        containers=FakeContainerCli(),
-        transport=dns_transport(),
-        driver=pipe.drive(PanelOutput(), console),
+        surroundings=Surroundings(
+            registry=fixture_registry(), containers=FakeContainerCli(), transport=dns_transport()
+        ),
+        host=SessionHost(driver=pipe.drive(PanelOutput(), console)),
     )
 
     out = buf.getvalue()
@@ -114,10 +115,10 @@ async def test_entity_loads_all_data_before_printing_so_background_output_never_
     await run_session(
         project,
         "acme",
-        registry=fixture_registry(),
-        containers=FakeContainerCli(),
-        transport=dns_transport(),
-        driver=pipe.drive(PanelOutput(), console),
+        surroundings=Surroundings(
+            registry=fixture_registry(), containers=FakeContainerCli(), transport=dns_transport()
+        ),
+        host=SessionHost(driver=pipe.drive(PanelOutput(), console)),
     )
 
     out = buf.getvalue()
@@ -148,11 +149,12 @@ async def test_seed_adds_a_fact_once_per_investigation_under_the_session_policy(
         run_session(
             project,
             "beta",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
-            driver=pipe.drive(PanelOutput(), console),
-            on_lead_finished=on_finish,
+            surroundings=Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
+            host=SessionHost(driver=pipe.drive(PanelOutput(), console), on_lead_finished=on_finish),
         )
     )
     pipe.send_text(

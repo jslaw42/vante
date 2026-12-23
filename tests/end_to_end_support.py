@@ -23,10 +23,11 @@ from pydantic import Field, PrivateAttr, SkipValidation
 from rich.console import Console
 
 from vante.adapters.registry import Registry, bundled_adapters_dir, load_registry
+from vante.agents import Surroundings
 from vante.blackboard import Blackboard
 from vante.config import load_config
 from vante.schema import EntityType, VanteId
-from vante.session import run_session
+from vante.session import SessionHost, run_session
 from vante.specialists import Specialist, definition, specialist_capabilities
 from vante.specialists.definition import load_specialists
 from vante.store import Lead, LeadState, Store
@@ -258,12 +259,13 @@ async def session(
         run_session(
             project,
             investigation,
-            registry=world.registry,
-            containers=world.containers,
-            specialists=world.specialists,
-            transport=world.transport,
-            driver=pipe.drive(panel, console),
-            on_lead_finished=on_finish,
+            surroundings=Surroundings(
+                registry=world.registry,
+                specialists=world.specialists,
+                containers=world.containers,
+                transport=world.transport,
+            ),
+            host=SessionHost(driver=pipe.drive(panel, console), on_lead_finished=on_finish),
         )
     )
     try:

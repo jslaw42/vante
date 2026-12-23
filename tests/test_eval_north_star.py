@@ -14,8 +14,9 @@ from fake_containers import FakeContainerCli
 from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn, install_model
 from fake_registry import FOUND_WWW, fixture_registry
 
-from evals.north_star.drive import INVESTIGATION, LEAD_REQUEST, EvalError, World
+from evals.north_star.drive import INVESTIGATION, LEAD_REQUEST, EvalError
 from evals.north_star.run import run_eval
+from vante.agents import Surroundings
 from vante.config import ModelRole
 from vante.store import ClaimStatus, LeadState, Store
 
@@ -78,7 +79,7 @@ async def test_a_dry_run_scores_what_the_oracle_analyst_let_the_session_find(
     )
     project = tmp_path / "run"
     lines: list[str] = []
-    world = World(registry=fixture_registry(), containers=FakeContainerCli(stdout=FOUND_WWW))
+    world = Surroundings(registry=fixture_registry(), containers=FakeContainerCli(stdout=FOUND_WWW))
 
     async with asyncio.timeout(60):
         result = await run_eval(truth, project, world=world, log=lines.append)
@@ -162,7 +163,7 @@ async def test_failed_adapter_and_report_still_produce_a_score(
     install_model(
         monkeypatch, lambda role, *_: specialist if role is ModelRole.SPECIALIST else lead
     )
-    world = World(registry=fixture_registry(), containers=FakeContainerCli(exit_status=1))
+    world = Surroundings(registry=fixture_registry(), containers=FakeContainerCli(exit_status=1))
     async with asyncio.timeout(12):
         result = await run_eval(truth, tmp_path / "run", world=world)
     data = json.loads(result.json.read_text())
@@ -180,7 +181,7 @@ async def test_startup_is_busy_and_cannot_grant_provider_approval(
 
     truth = tmp_path / "persona.toml"
     truth.write_text(GROUND_TRUTH)
-    world = World(registry=fixture_registry(), containers=FakeContainerCli())
+    world = Surroundings(registry=fixture_registry(), containers=FakeContainerCli())
     install_model(monkeypatch, lambda *_: ScriptedChatModel(script=["Noted."]))
     checked = asyncio.Event()
     summary = Session.show_start_summary
@@ -189,7 +190,7 @@ async def test_startup_is_busy_and_cannot_grant_provider_approval(
         assert not session.idle
         use = ProviderUse("other", "https://other.example/v1", "other:model", "report", None)
         with pytest.raises(ProviderNotApproved, match="no one is here"):
-            await session.provider_gate.clear(use)
+            await session.models.gate.clear(use)
         checked.set()
         await summary(session, lock)
 

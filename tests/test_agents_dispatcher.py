@@ -15,7 +15,7 @@ from fake_registry import (
     fixture_registry,
 )
 
-from vante.agents import _lead_run
+from vante.agents import DispatchCallbacks, OpenProject, Surroundings, _lead_run
 from vante.agents.checkpoints import open_checkpointer
 from vante.agents.dispatcher import LeadDispatcher, LeadDispatchError
 from vante.agents.specialist import STEP_LIMIT_ERROR
@@ -59,12 +59,8 @@ async def test_dispatcher_runs_approved_lead_finishes_atomically_and_proposes_fo
     ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(registry=reg, containers=containers, transport=dns_transport()),
         )
         finished = await dispatcher.run_lead(lead.id)
 
@@ -124,12 +120,12 @@ async def test_dispatcher_reports_each_step_of_a_job_to_subscribers(
     ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW, exit_status=2),
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW, exit_status=2),
+                transport=dns_transport(),
+            ),
         )
         snapshots: list[tuple[Job, ...]] = []
         unsubscribe = dispatcher.progress.subscribe(
@@ -178,12 +174,12 @@ async def test_dispatcher_refuses_non_approved_lead(acme_project: Path) -> None:
                 proposed_by=Actor.ANALYST,
             )
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
         )
         with pytest.raises(LeadDispatchError, match="proposed"):
             await dispatcher.run_lead(proposed.id)
@@ -219,13 +215,13 @@ async def test_dispatcher_fails_lead_on_step_limit_and_still_proposes_discovered
     ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
-            transport=dns_transport(),
-            specialists={"infra-mapper": capped},
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=reg,
+                specialists={"infra-mapper": capped},
+                containers=containers,
+                transport=dns_transport(),
+            ),
         )
         finished = await dispatcher.run_lead(lead.id)
 
@@ -264,12 +260,10 @@ async def test_dispatcher_fails_lead_when_model_gives_up_on_adapter_failure(
     ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=containers,
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(), containers=containers, transport=dns_transport()
+            ),
         )
         finished = await dispatcher.run_lead(lead.id)
 
@@ -301,13 +295,13 @@ async def test_dispatcher_reads_session_auto_approve_policy_without_changing_con
     ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
-            auto_approve=lambda: policy,
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
+            callbacks=DispatchCallbacks(auto_approve=lambda: policy),
         )
         policy = AutoApprovePolicy.PASSIVE
         finished = await dispatcher.run_lead(lead.id)
@@ -337,12 +331,12 @@ async def test_a_failed_specialist_is_logged_with_its_traceback_and_without_secr
     ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(),
+                transport=dns_transport(),
+            ),
         )
         finished = await dispatcher.run_lead(lead.id)
 
@@ -377,14 +371,13 @@ async def test_on_error_retrieves_background_failure_outside_specialist(
     ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            transport=dns_transport(),
-            on_finish=_failing_on_finish,
-            on_error=_on_error,
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(),
+                transport=dns_transport(),
+            ),
+            callbacks=DispatchCallbacks(on_finish=_failing_on_finish, on_error=_on_error),
         )
         task = dispatcher.start(lead.id)
         await asyncio.wait_for(error_seen.wait(), timeout=5.0)

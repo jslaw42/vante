@@ -21,6 +21,7 @@ from langchain_core.outputs import ChatGenerationChunk
 from session_support import saved_transcript, setup_project
 
 from vante.adapters.registry import load_registry
+from vante.agents import Surroundings
 from vante.config import ModelRole
 from vante.project import (
     INVESTIGATIONS_DIR,
@@ -29,7 +30,7 @@ from vante.project import (
 from vante.schema import (
     VanteId,
 )
-from vante.session import run_session
+from vante.session import SessionHost, run_session
 from vante.store import Actor, LeadState, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
@@ -73,10 +74,10 @@ async def test_quit_and_ctrl_d_with_running_job_ask_first_and_cancel_on_confirm(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=containers,
-            transport=dns_transport(),
-            driver=pipe.drive(output, console),
+            surroundings=Surroundings(
+                registry=fixture_registry(), containers=containers, transport=dns_transport()
+            ),
+            host=SessionHost(driver=pipe.drive(output, console)),
         )
     )
     pipe.send_text("/approve l1\n")
@@ -174,10 +175,8 @@ async def test_auto_approved_lead_asks_before_pulling_and_runs_without_recording
         run_session(
             project,
             "acme",
-            registry=registry,
-            containers=cli,
-            driver=pipe.drive(output, console),
-            on_lead_finished=done,
+            surroundings=Surroundings(registry=registry, containers=cli),
+            host=SessionHost(driver=pipe.drive(output, console), on_lead_finished=done),
         ),
         timeout=5,
     )
@@ -219,10 +218,8 @@ async def test_questions_that_arrive_together_each_wait_for_their_own_answer(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            driver=pipe.drive(output, capture_console()[0]),
-            on_chat=start,
+            surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            host=SessionHost(driver=pipe.drive(output, capture_console()[0]), on_chat=start),
         )
     )
     pipe.send_text("start\n")
@@ -277,10 +274,8 @@ async def test_extra_enter_after_quit_confirmation_cannot_consent_to_pull(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=cli,
-            driver=pipe.drive(output, console),
-            on_chat=start,
+            surroundings=Surroundings(registry=fixture_registry(), containers=cli),
+            host=SessionHost(driver=pipe.drive(output, console), on_chat=start),
         ),
         timeout=5,
     )
@@ -339,10 +334,10 @@ async def test_pull_question_waits_for_streamed_chat_to_finish(
         await run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=cli,
-            driver=pipe.drive(PullAnswer(decline, "n"), console),
-            on_lead_finished=done,
+            surroundings=Surroundings(registry=fixture_registry(), containers=cli),
+            host=SessionHost(
+                driver=pipe.drive(PullAnswer(decline, "n"), console), on_lead_finished=done
+            ),
         )
     assert len(at_question) == 1
     assert "• First second." in at_question[0].splitlines()

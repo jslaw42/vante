@@ -26,14 +26,14 @@ from langchain_core.messages import SystemMessage, ToolMessage
 
 from vante.adapters.registry import bundled_registry
 from vante.adapters.run import AdapterRunRequest
-from vante.agents import TurnSetup, chat_turn, open_checkpointer
+from vante.agents import Surroundings, TurnSetup, chat_turn, open_checkpointer
 from vante.agents.specialist import SpecialistRequest, run_specialist
 from vante.blackboard import Blackboard, FinishedLead, finish_lead, load_blackboard
 from vante.config import AutoApprovePolicy, Config, load_config
 from vante.project import add_seeds, init_project, new_investigation, parse_seed
 from vante.runner import AdapterRunner, AdapterRunResult
 from vante.schema import EntityType, RelationType, VanteId
-from vante.session import Session, run_session
+from vante.session import Session, SessionHost, run_session
 from vante.specialists import SpecialistCapabilities
 from vante.store import Actor, AnalystInput, Lead, LeadState, Relation, Store, StoredEntity
 
@@ -393,11 +393,12 @@ async def test_the_analyst_can_run_it_on_a_found_person_in_a_session(
         run_session(
             case.project,
             "acme",
-            registry=bundled_registry(),
-            containers=FakeContainerCli(),
-            transport=httpx2.MockTransport(registers),
-            driver=pipe.drive(PanelOutput(), console),
-            on_lead_finished=report,
+            surroundings=Surroundings(
+                registry=bundled_registry(),
+                containers=FakeContainerCli(),
+                transport=httpx2.MockTransport(registers),
+            ),
+            host=SessionHost(driver=pipe.drive(PanelOutput(), console), on_lead_finished=report),
         )
     )
     try:

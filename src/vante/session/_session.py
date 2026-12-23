@@ -2,33 +2,44 @@
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Sequence
-from pathlib import Path
-from typing import Any
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 
-import httpcore2
 from rich.console import RenderableType
 from rich.text import Text
 
 from vante import __version__
-from vante.agents import LeadDispatcher, TurnSetup, finish_shielded
-from vante.approvals import ProviderGate, ProviderUse
+from vante.agents import (
+    DispatchCallbacks,
+    DispatchSettings,
+    LeadDispatcher,
+    OpenProject,
+    Surroundings,
+    TurnSetup,
+    finish_shielded,
+)
 from vante.blackboard import FinishedLead
 from vante.config import AutoApprovePolicy, Config
-from vante.panel import SessionApp
+from vante.panel import SessionApp, SessionDriver
+from vante.progress import JobProgress
 from vante.project import ProjectLock
-from vante.providers import ModelInUse
-from vante.schema import VanteId
 from vante.session._agent_turns import AgentTurns
 from vante.session._command_definition import CompletionSnapshot
 from vante.session._commands import VanteCompleter, dispatch_command
-from vante.session._model_notices import disclose_model_change, model_lines, warn_mixed_providers
+from vante.session._model_notices import (
+    SessionModels,
+    disclose_model_change,
+    last_lead_call,
+    model_lines,
+    warn_mixed_providers,
+)
 from vante.session._questions import Questions
 from vante.session._rendering import Display, redact
-from vante.session._turns import Activity, TurnLoop
+from vante.session._turns import Activity, TurnLoop, complete_turn
 from vante.specialists import SpecialistCapabilities
-from vante.store import ClaimStatus, LeadState, Store
-from vante.transcript import Transcript, session_header
+from vante.store import ClaimStatus, LeadState
+from vante.tools import SettingSource
+from vante.transcript import SavedTranscript, session_header
 
 _logger = logging.getLogger(__name__)
 
@@ -37,57 +48,88 @@ type LeadFinishedHandler = Callable[["Session", FinishedLead], Awaitable[None]]
 type SessionOpenedHandler = Callable[["Session"], None]
 
 
+@dataclass(kw_only=True)
+class SessionState:
+    """What changes while a session runs and its parts read as it is now."""
+
+    policy: AutoApprovePolicy
+    capabilities: tuple[SpecialistCapabilities, ...]
+
+    def update_capabilities(self, current: tuple[SpecialistCapabilities, ...]) -> None:
+        self.capabilities = current
+
+
+@dataclass(frozen=True, kw_only=True)
+class SessionContext:
+    """What a session works on and with, settled when it opens."""
+
+    opened: OpenProject
+    investigation: str
+    config: Config
+    source: SettingSource
+    """Names the config layer that sets a key."""
+    models: SessionModels
+    surroundings: Surroundings
+
+
+@dataclass(frozen=True, kw_only=True)
+class SessionView:
+    """What the analyst sees of a session and answers in."""
+
+    panel: SessionApp
+    completer: VanteCompleter
+    display: Display
+    questions: Questions
+    saved: SavedTranscript
+    activity: Activity
+    progress: JobProgress
+
+
+@dataclass(frozen=True, kw_only=True)
+class SessionHost:
+    """How a session is driven. The defaults are an analyst at the terminal."""
+
+    driver: SessionDriver | None = None
+    """Runs the bottom panel: `None`, on the terminal."""
+    unattended: bool = False
+    """Whether nobody can answer, so the session can't grant new provider approvals."""
+    on_open: SessionOpenedHandler | None = None
+    """Gets the session once it is built, before it starts."""
+    on_chat: ChatHandler | None = None
+    """Takes chat messages instead of the lead agent."""
+    on_lead_finished: LeadFinishedHandler | None = None
+
+
 class Session:
     """An open investigation session driving a `LeadDispatcher` and a REPL command loop."""
 
     def __init__(
         self,
-        *,
-        project: Path,
-        investigation: str,
-        config: Config,
-        store: Store,
-        checkpointer: Any,
-        llm_network: httpcore2.NetworkBackend | None = None,
-        dispatcher: LeadDispatcher,
-        provider_gate: ProviderGate,
-        lead_use: ProviderUse | None,
-        models: Sequence[ModelInUse] = (),
-        capabilities: tuple[SpecialistCapabilities, ...],
-        transcript: Transcript,
-        panel: SessionApp,
-        completer: VanteCompleter | None = None,
-        on_chat: ChatHandler | None = None,
-        on_lead_finished: LeadFinishedHandler | None = None,
+        context: SessionContext,
+        view: SessionView,
+        state: SessionState,
+        host: SessionHost,
     ) -> None:
-        self.project = project
-        self.investigation = investigation
-        self.config = config
-        self.store = store
-        self.checkpointer = checkpointer
-        self._llm_network = llm_network
-        self.dispatcher = dispatcher
-        self.provider_gate = provider_gate
-        self.lead_use = lead_use
-        """The lead model's provider, which chat and report turns must clear first."""
-        self.models = tuple(models)
-        """The models this session may call, as resolved when it opened (ADR-0028)."""
-        self.capabilities = capabilities
-        self.policy: AutoApprovePolicy = config.auto_approve
-        self.transcript = transcript
-        self._panel = panel
-        self._completer = completer
-        self._on_chat = on_chat
-        self._on_lead_finished = on_lead_finished
+        self.opened = context.opened
+        self.store = context.opened.store
+        self.investigation = context.investigation
+        self.config = context.config
+        self.models = context.models
+        self.state = state
+        self.view = view
+        self.display = view.display
+        self.questions = view.questions
+        self.transcript = view.display.transcript
+        self._llm_network = context.surroundings.llm_network
+        self._panel = view.panel
+        self._activity = view.activity
+        self._host = host
         self._dispatched = False
         self._running = False
-        self.display = Display(transcript, allow_active=config.allow_active)
-        self.questions = Questions(panel, self.display)
-        self._activity = Activity(self.display, panel.redraw)
         self._agent = AgentTurns(
             setup=self._turn_setup,
-            clear_provider=lambda: self.provider_gate.clear(self.lead_use),
-            progress=dispatcher.progress,
+            clear_provider=lambda: self.models.gate.clear(self.models.lead_use),
+            progress=view.progress,
             display=self.display,
             activity=self._activity,
             after_turn=self._dispatch_approved,
@@ -99,6 +141,22 @@ class Session:
             chat=self._chat,
             deliver_reports=self._agent.deliver_reports,
             refresh_panel=self._refresh_panel,
+        )
+        # Last, so everything its callbacks reach is there.
+        self.dispatcher = LeadDispatcher(
+            context.opened,
+            context.surroundings,
+            settings=DispatchSettings(
+                config=context.config, source=context.source, provider_gate=context.models.gate
+            ),
+            callbacks=DispatchCallbacks(
+                confirm_pull=self.questions.confirm_pull,
+                auto_approve=lambda: state.policy,
+                on_capabilities=state.update_capabilities,
+                on_finish=self._lead_finished,
+                on_error=self.display.show_lead_error,
+            ),
+            progress=view.progress,
         )
 
     def echo(self, text: str, *, style: str | None = None) -> None:
@@ -112,19 +170,20 @@ class Session:
     async def show_start_summary(self, lock: ProjectLock) -> None:
         """Open the transcript with the investigation and any recovery notices."""
         inv = await self.store.get_investigation(self.investigation)
-        disabled = sum(not cap.enabled for cap in self.capabilities)
+        disabled = sum(not cap.enabled for cap in self.state.capabilities)
         banner = session_header(
             version=__version__,
-            project=redact(self.project.name),
+            project=redact(self.opened.project.name),
             investigation=redact(inv.name),
             model=redact(self.config.models.lead or "no lead model"),
             purpose=redact(inv.purpose),
-            models=model_lines(self),
+            models=model_lines(self.models),
             disabled_specialists=disabled,
         )
         self.transcript.header(banner)
-        warn_mixed_providers(self)
-        self._agent.earlier_model = await disclose_model_change(self)
+        warn_mixed_providers(self.models, self.display)
+        last = await last_lead_call(self.opened, self.investigation)
+        self._agent.earlier_model = disclose_model_change(self.models, last, self.display)
         if lock.recovered_leads:
             inv_recovered = [
                 lead for lead in lock.recovered_leads if lead.investigation == self.investigation
@@ -139,7 +198,7 @@ class Session:
 
         await self._agent.deliver_reports()
 
-    async def handle_lead_finished(self, finished: FinishedLead) -> None:
+    async def _lead_finished(self, finished: FinishedLead) -> None:
         """Report a finished background lead in the transcript and dispatch auto-approved leads."""
         self.display.show_lead_finished(finished)
         if self._running:
@@ -148,12 +207,8 @@ class Session:
                     self.dispatcher.start(proposal.id)
         self._turns.reports_ready()
         await self._refresh_panel()
-        if self._on_lead_finished is not None:
-            await self._on_lead_finished(self, finished)
-
-    def handle_lead_error(self, lead_id: VanteId, error: BaseException) -> None:
-        """Report an unexpected background task failure in the transcript, redacted."""
-        self.display.show_lead_error(lead_id, error)
+        if self._host.on_lead_finished is not None:
+            await self._host.on_lead_finished(self, finished)
 
     def thinking(self, source: str, delta: str | None, seconds: int) -> None:
         self._panel.thinking(source, delta)
@@ -171,15 +226,6 @@ class Session:
             and not self._activity
             and not self._turns.pending
         )
-
-    def interrupt(self) -> bool:
-        return self._turns.interrupt()
-
-    def status(self) -> str:
-        return self._activity.status()
-
-    def queued(self) -> str:
-        return self._turns.queued()
 
     async def handle_line(self, line: str) -> bool:
         """Process one line of analyst input. Returns `False` when the session should exit."""
@@ -201,20 +247,20 @@ class Session:
         return await self.questions.confirm_quit(self.dispatcher.active_leads())
 
     async def _chat(self, text: str) -> None:
-        if self._on_chat is None:
+        if self._host.on_chat is None:
             await self._agent.chat(text)
             return
-        await self._on_chat(self, text)
-        self._activity.complete()
+        await self._host.on_chat(self, text)
+        complete_turn(self._activity, self.display)
 
     def _turn_setup(self) -> TurnSetup:
         """The setup for one lead agent turn, with the capabilities as they are now."""
         return TurnSetup(
             store=self.store,
             investigation=self.investigation,
-            capabilities=self.capabilities,
+            capabilities=self.state.capabilities,
             config=self.config,
-            checkpointer=self.checkpointer,
+            checkpointer=self.opened.checkpointer,
             llm_network=self._llm_network,
         )
 
@@ -246,11 +292,9 @@ class Session:
         """Refresh the footer counts and the completion snapshot."""
         items = await self.store.completion_items(self.investigation)
         self._panel.update_proposed(sum(lead.state is LeadState.PROPOSED for lead in items.leads))
-        if self._completer is None:
-            return
         active = tuple(str(lid) for lid in self.dispatcher.active_leads())
-        specialists = tuple(c.specialist.name for c in self.capabilities if c.enabled)
-        self._completer.snapshot = CompletionSnapshot(
+        specialists = tuple(c.specialist.name for c in self.state.capabilities if c.enabled)
+        self.view.completer.snapshot = CompletionSnapshot(
             entity_ids=tuple((str(e.id), redact(f"{e.type}: {e.value}")) for e in items.entities),
             lead_ids=tuple((str(i.id), redact(f"{i.state} · {i.specialist}")) for i in items.leads),
             claim_ids=tuple((str(c.id), c.status.value) for c in items.claims),

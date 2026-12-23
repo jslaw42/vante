@@ -15,6 +15,7 @@ from fake_registry import (
 )
 from langchain_core.messages import BaseMessage
 
+from vante.agents import OpenProject, Surroundings
 from vante.agents.checkpoints import open_checkpointer
 from vante.agents.dispatcher import LeadDispatcher
 from vante.schema import (
@@ -51,12 +52,12 @@ async def test_dispatcher_describes_a_job_waiting_for_a_free_slot(
         first = await create_approved_lead(store)
         second = await create_approved_lead(store, rationale="look again")
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
         )
         dispatcher.start(first.id)
         dispatcher.start(second.id)
@@ -95,12 +96,12 @@ async def test_dispatcher_starts_jobs_in_order_however_long_describing_them_take
         first = await create_approved_lead(store, subjects=[host.id for host in hosts])
         second = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
         )
         dispatcher.start(first.id)
         dispatcher.start(second.id)
@@ -155,12 +156,12 @@ async def test_dispatcher_caps_concurrent_specialists_at_concurrency_specialists
     ):
         leads = [await create_approved_lead(store, rationale=f"lead {i}") for i in range(5)]
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
         )
         tasks = await dispatcher.dispatch_approved("acme")
         assert len(tasks) == 5
@@ -233,12 +234,10 @@ async def test_dispatcher_caps_concurrent_containers_across_concurrent_specialis
             await create_approved_lead(store, rationale=f"container lead {i}")
 
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=containers,
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(), containers=containers, transport=dns_transport()
+            ),
         )
         await dispatcher.dispatch_approved("acme")
 
@@ -288,12 +287,12 @@ async def test_a_lead_restarted_before_the_old_task_is_reaped_stays_tracked(
     ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
         )
         old = dispatcher.start(lead.id)
         await asyncio.sleep(0.03)

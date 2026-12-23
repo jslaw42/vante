@@ -12,7 +12,14 @@ from fake_containers import FakeContainerCli
 from fake_registry import fixture_registry
 from session_support import setup_project
 
-from vante.agents import LeadDispatcher, _lead_run, open_checkpointer
+from vante.agents import (
+    DispatchCallbacks,
+    LeadDispatcher,
+    OpenProject,
+    Surroundings,
+    _lead_run,
+    open_checkpointer,
+)
 from vante.agents._lead_run import LeadJobs
 from vante.agents.specialist import SpecialistOutcome
 from vante.schema import VanteId
@@ -49,7 +56,7 @@ async def running_l1(
     monkeypatch: pytest.MonkeyPatch,
     *,
     outcome: Callable[[], SpecialistOutcome] | None = None,
-    **options: Any,
+    callbacks: DispatchCallbacks | None = None,
 ) -> AsyncGenerator[tuple[Store, LeadDispatcher]]:
     """A dispatcher whose l1 is running, until cancelled unless `outcome` ends it."""
     started = asyncio.Event()
@@ -64,12 +71,9 @@ async def running_l1(
     monkeypatch.setattr(LeadJobs, "_run_specialist", run_specialist)
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         dispatcher = LeadDispatcher(
-            project=project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            **options,
+            OpenProject(project=project, store=store, checkpointer=checkpointer),
+            Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            callbacks=callbacks,
         )
         dispatcher.start(L1)
         async with asyncio.timeout(5):
@@ -171,7 +175,7 @@ async def test_a_lead_that_finished_first_isnt_recorded_as_cancelled(
         project,
         monkeypatch,
         outcome=lambda: SpecialistOutcome(report="Done."),
-        on_finish=on_finish,
+        callbacks=DispatchCallbacks(on_finish=on_finish),
     ) as (store, dispatcher):
         await finishing.wait()
 

@@ -16,6 +16,7 @@ from fake_registry import (
     fixture_registry,
 )
 
+from vante.agents import DispatchCallbacks, OpenProject, Surroundings
 from vante.agents.checkpoints import open_checkpointer
 from vante.agents.dispatcher import LeadDispatcher
 from vante.config import AutoApprovePolicy
@@ -47,13 +48,13 @@ async def test_dispatcher_fails_lead_with_pull_hint_when_no_adapters_are_startab
     ):
         lead = await create_approved_lead(store, specialist="subfinder-only")
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=reg,
-            containers=containers,
-            transport=dns_transport(),
-            specialists={"subfinder-only": subfinder_only},
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=reg,
+                specialists={"subfinder-only": subfinder_only},
+                containers=containers,
+                transport=dns_transport(),
+            ),
         )
         finished = await dispatcher.run_lead(lead.id)
 
@@ -86,13 +87,13 @@ async def test_concurrent_leads_share_one_decline_and_fail_with_pull_hint(
     ):
         leads = [await create_approved_lead(store, specialist=specialist.name) for _ in range(2)]
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=containers,
-            specialists={specialist.name: specialist},
-            confirm_pull=decline,
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(),
+                specialists={specialist.name: specialist},
+                containers=containers,
+            ),
+            callbacks=DispatchCallbacks(confirm_pull=decline),
         )
         results = await asyncio.gather(*(dispatcher.run_lead(lead.id) for lead in leads))
         assert questions == ["subfinder"]
@@ -116,12 +117,9 @@ async def test_failed_pull_finishes_lead_with_retry_hint(acme_project: Path) -> 
     ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=containers,
-            confirm_pull=accept,
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(registry=fixture_registry(), containers=containers),
+            callbacks=DispatchCallbacks(confirm_pull=accept),
         )
         result = await dispatcher.run_lead(lead.id)
         assert result.lead.state is LeadState.FAILED
@@ -171,15 +169,16 @@ async def test_finishing_lead_cannot_propose_a_specialist_declined_while_it_ran(
         first = await create_approved_lead(store, specialist="dns-only")
         second = await create_approved_lead(store, specialist="subfinder-only")
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(missing_images={SUBFINDER_IMAGE}),
-            specialists=specialists,
-            confirm_pull=decline,
-            transport=httpx2.MockTransport(delayed_dns),
-            auto_approve=lambda: AutoApprovePolicy.PASSIVE,
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(),
+                specialists=specialists,
+                containers=FakeContainerCli(missing_images={SUBFINDER_IMAGE}),
+                transport=httpx2.MockTransport(delayed_dns),
+            ),
+            callbacks=DispatchCallbacks(
+                confirm_pull=decline, auto_approve=lambda: AutoApprovePolicy.PASSIVE
+            ),
         )
         running = dispatcher.start(first.id)
         try:
@@ -214,12 +213,12 @@ async def test_a_passive_lead_never_requests_a_pull_for_an_excluded_active_adapt
     ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=active_subfinder_registry(tmp_path),
-            containers=FakeContainerCli(missing_images={SUBFINDER_IMAGE}),
-            confirm_pull=confirm,
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=active_subfinder_registry(tmp_path),
+                containers=FakeContainerCli(missing_images={SUBFINDER_IMAGE}),
+            ),
+            callbacks=DispatchCallbacks(confirm_pull=confirm),
         )
         finished = await dispatcher.run_lead(lead.id)
     assert finished.lead.state is LeadState.DONE

@@ -20,8 +20,9 @@ from rich.console import Console
 from session_support import scripted_session, setup_project
 
 from vante import llm
+from vante.agents import Surroundings
 from vante.error_log import error_log_path, install_error_log
-from vante.session import run_session
+from vante.session import SessionHost, run_session
 
 pytestmark = pytest.mark.usefixtures("session_environment")
 
@@ -50,11 +51,14 @@ async def test_failed_background_task_is_reported_redacted_in_session(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            transport=dns_transport(),
-            driver=pipe.drive(PanelOutput(), console),
-            on_lead_finished=exploding_on_finish,
+            surroundings=Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(),
+                transport=dns_transport(),
+            ),
+            host=SessionHost(
+                driver=pipe.drive(PanelOutput(), console), on_lead_finished=exploding_on_finish
+            ),
         )
     )
     pipe.send_text("/approve l1\n")
@@ -87,10 +91,8 @@ async def test_question_mark_on_empty_input_shows_shortcuts_until_the_next_key(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            driver=pipe.drive(output, capture_console()[0]),
-            on_chat=record,
+            surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            host=SessionHost(driver=pipe.drive(output, capture_console()[0]), on_chat=record),
         )
     )
     try:
@@ -208,9 +210,8 @@ async def test_thinking_disappears_from_the_transcript_after_the_call(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            driver=pipe.drive(output, console),
+            surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            host=SessionHost(driver=pipe.drive(output, console)),
         )
     )
     try:

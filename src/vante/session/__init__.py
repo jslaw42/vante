@@ -10,6 +10,6 @@ transcript and `_commands` lists the slash commands.
 """
 
 from vante.session._opening import run_session
-from vante.session._session import Session
+from vante.session._session import Session, SessionHost
 
-__all__ = ["Session", "run_session"]
+__all__ = ["Session", "SessionHost", "run_session"]

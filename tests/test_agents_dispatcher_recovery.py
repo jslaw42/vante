@@ -17,7 +17,7 @@ from fake_registry import (
 )
 from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 
-from vante.agents import _lead_run
+from vante.agents import DispatchCallbacks, OpenProject, Surroundings, _lead_run
 from vante.agents.checkpoints import open_checkpointer
 from vante.agents.dispatcher import LeadDispatcher
 from vante.agents.specialist import thread_id
@@ -51,12 +51,10 @@ async def test_dispatcher_cancellation_kills_container_and_returns_lead_to_appro
     ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=containers,
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(), containers=containers, transport=dns_transport()
+            ),
         )
         task = dispatcher.start(lead.id)
         while not containers.runs and not task.done():
@@ -109,12 +107,8 @@ async def test_interrupted_lead_resumes_thread_while_retried_failed_lead_starts_
         install_model(monkeypatch, lambda *_: model_a1)
         hanging = FakeContainerCli(stdout=FOUND_WWW, hangs=True)
         dispatcher_a1 = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=reg,
-            containers=hanging,
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(registry=reg, containers=hanging, transport=dns_transport()),
         )
         task = dispatcher_a1.start(lead_a.id)
         while not hanging.runs and not task.done():
@@ -127,12 +121,12 @@ async def test_interrupted_lead_resumes_thread_while_retried_failed_lead_starts_
         )
         install_model(monkeypatch, lambda *_: model_a2)
         dispatcher_a2 = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=reg,
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=reg,
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
         )
         finished_a = await dispatcher_a2.run_lead(lead_a.id)
         assert finished_a.lead.state is LeadState.DONE
@@ -154,12 +148,12 @@ async def test_interrupted_lead_resumes_thread_while_retried_failed_lead_starts_
         )
         install_model(monkeypatch, lambda *_: model_b1)
         dispatcher_b = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=reg,
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=reg,
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
         )
         failed_b = await dispatcher_b.run_lead(lead_b.id)
         assert failed_b.lead.state is LeadState.FAILED
@@ -208,12 +202,12 @@ async def test_cancelling_a_lead_while_it_finishes_returns_it_to_approved(
     ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
         )
         dispatcher.start(lead.id)
         await asyncio.wait_for(finishing.wait(), timeout=2.0)
@@ -253,12 +247,12 @@ async def test_cancellation_respects_the_in_flight_commit(
     ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
         )
         dispatcher.start(lead.id)
         await asyncio.wait_for(commit_started.wait(), timeout=2.0)
@@ -317,12 +311,12 @@ async def test_a_failing_finish_returns_the_lead_to_approved_and_propagates(
     ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
         )
 
         with pytest.raises(RuntimeError, match="disk full"):
@@ -372,12 +366,12 @@ async def test_cancelling_while_the_usage_row_waits_for_the_write_lock_still_rec
         )
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
         )
         task = dispatcher.start(lead.id)
         await asyncio.wait_for(model_answered.wait(), timeout=2.0)
@@ -407,13 +401,13 @@ async def test_cancel_returns_false_instead_of_reraising_task_exception(
     ):
         lead = await create_approved_lead(store)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            transport=dns_transport(),
-            on_error=lambda lid, exc: errors.append((lid, exc)),
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(),
+                transport=dns_transport(),
+            ),
+            callbacks=DispatchCallbacks(on_error=lambda lid, exc: errors.append((lid, exc))),
         )
 
         async def _failing_run(_lead_id: VanteId) -> Any:

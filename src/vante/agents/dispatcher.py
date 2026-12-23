@@ -22,38 +22,32 @@ specialist's run).
 import asyncio
 import inspect
 import logging
-from collections.abc import Awaitable, Callable, Mapping
-from pathlib import Path
-from typing import Any
 
-import httpcore2
-import httpx2
-from langgraph.checkpoint.base import BaseCheckpointSaver
-
-from vante.adapters.registry import Registry, bundled_registry
+from vante.adapters.registry import bundled_registry
+from vante.agents._dispatch_setup import (
+    DispatchCallbacks,
+    DispatchSettings,
+    OpenProject,
+    Surroundings,
+)
 from vante.agents._holds import LeadDispatchError, LeadHeldError, ScopeCheck, refuse_unapproved
 from vante.agents._lead_run import LeadJobs, audit_analyst_cancel
 from vante.agents._pulls import ImagePulls, JobSettings
 from vante.agents.specialist import resolve_lead_subjects, thread_id
 from vante.approvals import ProviderGate, trusted_providers
 from vante.blackboard import FinishedLead
-from vante.config import AutoApprovePolicy, Config, load_config, setting_source
-from vante.container_runner import ContainerCli
+from vante.config import load_config, setting_source
 from vante.progress import JobProgress
 from vante.project import INVESTIGATIONS_DIR
 from vante.redaction import sync_redactor
 from vante.runner import AdapterRunner
 from vante.schema import VanteId
-from vante.specialists import SessionPulls, Specialist, SpecialistCapabilities
-from vante.store import Lead, LeadState, Store, UnknownIdError
-from vante.tools import SettingSource
+from vante.specialists import SpecialistCapabilities
+from vante.store import Lead, LeadState, UnknownIdError
 
 __all__ = ["LeadDispatchError", "LeadDispatcher", "LeadHeldError"]
 
 _logger = logging.getLogger(__name__)
-
-type OnLeadFinished = Callable[[FinishedLead], Awaitable[None] | None]
-type OnLeadError = Callable[[VanteId, BaseException], None]
 
 
 class LeadDispatcher:
@@ -61,66 +55,56 @@ class LeadDispatcher:
 
     def __init__(
         self,
+        opened: OpenProject,
+        surroundings: Surroundings | None = None,
         *,
-        project: Path,
-        store: Store,
-        checkpointer: BaseCheckpointSaver[Any],
-        config: Config | None = None,
-        registry: Registry | None = None,
-        containers: ContainerCli | None = None,
-        specialists: Mapping[str, Specialist] | None = None,
-        session_pulls: SessionPulls | None = None,
-        on_capabilities: Callable[[tuple[SpecialistCapabilities, ...]], None] | None = None,
-        confirm_pull: Callable[[str], Awaitable[bool]] | None = None,
-        auto_approve: Callable[[], AutoApprovePolicy] | None = None,
-        setting_source: SettingSource | None = None,
-        transport: httpx2.AsyncBaseTransport | None = None,
-        network: httpcore2.AsyncNetworkBackend | None = None,
-        llm_network: httpcore2.NetworkBackend | None = None,
-        provider_gate: ProviderGate | None = None,
-        on_finish: OnLeadFinished | None = None,
-        on_error: OnLeadError | None = None,
+        settings: DispatchSettings | None = None,
+        callbacks: DispatchCallbacks | None = None,
+        progress: JobProgress | None = None,
     ) -> None:
-        self._project = project.resolve()
-        self._store = store
-        self._config = config
-        self._setting_source = setting_source
-        self._on_finish = on_finish
-        self._on_error = on_error
-        registry = bundled_registry() if registry is None else registry
+        surroundings = Surroundings() if surroundings is None else surroundings
+        self._settled = DispatchSettings() if settings is None else settings
+        self._callbacks = DispatchCallbacks() if callbacks is None else callbacks
+        # The jobs with their steps, for the session's agent tabs and /jobs.
+        self.progress = JobProgress() if progress is None else progress
+        self._project = opened.project.resolve()
+        self._store = opened.store
+        registry = bundled_registry() if surroundings.registry is None else surroundings.registry
         self._runner = AdapterRunner(
             project=self._project,
-            store=store,
+            store=self._store,
             registry=registry,
-            containers=containers,
-            network=network,
-            transport=transport,
+            containers=surroundings.containers,
+            network=surroundings.network,
+            transport=surroundings.transport,
         )
-        self._scope = ScopeCheck(store=store, registry=registry, specialists=specialists)
+        self._scope = ScopeCheck(
+            store=self._store, registry=registry, specialists=surroundings.specialists
+        )
         self._pulls = ImagePulls(
             registry=registry,
-            specialists=specialists,
-            session_pulls=session_pulls,
-            confirm=confirm_pull,
+            specialists=surroundings.specialists,
+            confirm=self._callbacks.confirm_pull,
         )
 
-        project_config = config if config is not None else load_config(project_dir=self._project)
+        config = self._settled.config
+        if config is None:
+            config = load_config(project_dir=self._project)
         # Without a gate that can ask, no one can approve a provider: fail closed (ADR-0028).
-        if provider_gate is None:
-            provider_gate = ProviderGate(self._project, trusted=trusted_providers(project_config))
-        self._specialist_semaphore = asyncio.Semaphore(project_config.concurrency.specialists)
-        # The jobs with their steps, for the session's agent tabs and /jobs.
-        self.progress = JobProgress()
+        gate = self._settled.provider_gate
+        if gate is None:
+            gate = ProviderGate(self._project, trusted=trusted_providers(config))
+        self._specialist_semaphore = asyncio.Semaphore(config.concurrency.specialists)
         self._jobs = LeadJobs(
-            store=store,
-            checkpointer=checkpointer,
+            store=self._store,
+            checkpointer=opened.checkpointer,
             runner=self._runner,
             pulls=self._pulls,
-            provider_gate=provider_gate,
+            provider_gate=gate,
             progress=self.progress,
-            auto_approve=auto_approve,
-            on_capabilities=on_capabilities,
-            llm_network=llm_network,
+            auto_approve=self._callbacks.auto_approve,
+            on_capabilities=self._callbacks.on_capabilities,
+            llm_network=surroundings.llm_network,
         )
         self._tasks: dict[VanteId, asyncio.Task[FinishedLead]] = {}
 
@@ -153,8 +137,8 @@ class LeadDispatcher:
             return
         if not isinstance(exc, LeadDispatchError):  # an ordinary refusal, not a failure
             _logger.error("Lead %s failed to finish", lead_id, exc_info=exc)
-        if self._on_error is not None:
-            self._on_error(lead_id, exc)
+        if self._callbacks.on_error is not None:
+            self._callbacks.on_error(lead_id, exc)
 
     async def run_lead(self, lead_id: VanteId) -> FinishedLead:
         """Run one approved lead to completion and return its `FinishedLead`."""
@@ -232,8 +216,8 @@ class LeadDispatcher:
         # Recheck investigation scope at dispatch while retaining session provider choices.
         config = (
             current
-            if self._config is None
-            else self._config.model_copy(update={"allow_active": current.allow_active})
+            if self._settled.config is None
+            else self._settled.config.model_copy(update={"allow_active": current.allow_active})
         )
 
         def source(key: str) -> str | None:
@@ -242,7 +226,7 @@ class LeadDispatcher:
         return JobSettings(
             config=config,
             containers=self._runner.container_cli(config),
-            source=source if self._setting_source is None else self._setting_source,
+            source=source if self._settled.source is None else self._settled.source,
         )
 
     async def current_capabilities(self, investigation: str) -> tuple[SpecialistCapabilities, ...]:
@@ -280,8 +264,8 @@ class LeadDispatcher:
             self.progress.finish(
                 finished.lead, proposals=len(finished.proposals), claims=len(finished.claims)
             )
-            if self._on_finish is not None:
-                callback_result = self._on_finish(finished)
+            if self._callbacks.on_finish is not None:
+                callback_result = self._callbacks.on_finish(finished)
                 if inspect.isawaitable(callback_result):
                     await callback_result
             return finished

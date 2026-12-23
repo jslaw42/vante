@@ -27,6 +27,7 @@ def open_session(
     if not dependencies.can_run_session():
         fail("vante open requires an interactive terminal. stdin and stdout must both be terminals")
     # Lazy imports keep non-session CLI commands free of LangChain and LangGraph (ADR-0005).
+    from vante.agents import Surroundings
     from vante.session import run_session
 
     try:
@@ -38,11 +39,13 @@ def open_session(
                 project,
                 investigation,
                 cwd=Path.cwd(),
-                registry=registry,
-                containers=dependencies.containers,
-                specialists=specialists,
-                transport=dependencies.transport,
-                network=dependencies.network,
+                surroundings=Surroundings(
+                    registry=registry,
+                    specialists=specialists,
+                    containers=dependencies.containers,
+                    transport=dependencies.transport,
+                    network=dependencies.network,
+                ),
             )
         )
     except KeyboardInterrupt:

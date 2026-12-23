@@ -13,7 +13,6 @@ from evals.north_star.drive import (
     INVESTIGATION,
     EvalError,
     EvalRun,
-    World,
     create_project,
     drive,
 )
@@ -21,7 +20,7 @@ from evals.north_star.ground_truth import load_ground_truth
 from evals.north_star.observation import Observation
 from evals.north_star.report import RunInfo, write_reports
 from evals.north_star.score import ReportEntry, Scorecard, score
-from vante.agents import open_checkpointer, thread_id
+from vante.agents import Surroundings, open_checkpointer, thread_id
 from vante.config import load_config
 from vante.project import find_project
 from vante.store import Store
@@ -45,7 +44,7 @@ async def run_eval(
     score_only: bool = False,
     max_rounds: int = 50,
     time_limit: float | None = None,
-    world: World | None = None,
+    world: Surroundings | None = None,
     repository: Path = REPOSITORY,
     log: Callable[[str], None] = lambda line: print(line, file=sys.stderr),
 ) -> EvalResult:

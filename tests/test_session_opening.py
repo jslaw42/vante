@@ -16,7 +16,7 @@ from fake_terminal import PanelOutput, Script, capture_console
 from session_support import set_event, setup_project
 
 from vante import __version__
-from vante.agents import LeadDispatcher
+from vante.agents import LeadDispatcher, Surroundings
 from vante.container_runner import Completed
 from vante.project import (
     INVESTIGATIONS_DIR,
@@ -26,7 +26,7 @@ from vante.project import (
 from vante.schema import (
     VanteId,
 )
-from vante.session import run_session
+from vante.session import SessionHost, run_session
 from vante.store import Actor, LeadState, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
@@ -63,10 +63,12 @@ async def test_session_opens_with_compact_header_and_keeps_detail_in_status(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
-            driver=pipe.drive(output, console),
+            surroundings=Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
+            host=SessionHost(driver=pipe.drive(output, console)),
         )
     )
     try:
@@ -137,11 +139,13 @@ async def test_recovery_notice_at_start_and_stored_brief_in_status(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=stopped,
-            transport=dns_transport(),
-            driver=pipe.drive(PanelOutput(), console),
-            on_lead_finished=lambda _s, _f: set_event(finished_event),
+            surroundings=Surroundings(
+                registry=fixture_registry(), containers=stopped, transport=dns_transport()
+            ),
+            host=SessionHost(
+                driver=pipe.drive(PanelOutput(), console),
+                on_lead_finished=lambda _s, _f: set_event(finished_event),
+            ),
         )
     )
     # Recovered lead l1 was auto-dispatched and fails immediately (specialist disabled).
@@ -170,10 +174,12 @@ async def test_second_session_on_same_project_fails_with_lock_message(tmp_path: 
             await run_session(
                 project,
                 "acme",
-                registry=fixture_registry(),
-                containers=FakeContainerCli(),
-                transport=dns_transport(),
-                driver=pipe.drive(PanelOutput(), console),
+                surroundings=Surroundings(
+                    registry=fixture_registry(),
+                    containers=FakeContainerCli(),
+                    transport=dns_transport(),
+                ),
+                host=SessionHost(driver=pipe.drive(PanelOutput(), console)),
             )
 
 
@@ -192,10 +198,10 @@ async def test_history_redacts_configured_secrets(
     await run_session(
         project,
         "acme",
-        registry=fixture_registry(),
-        containers=FakeContainerCli(),
-        transport=dns_transport(),
-        driver=pipe.drive(PanelOutput(), console),
+        surroundings=Surroundings(
+            registry=fixture_registry(), containers=FakeContainerCli(), transport=dns_transport()
+        ),
+        host=SessionHost(driver=pipe.drive(PanelOutput(), console)),
     )
 
     history_text = (project / "investigations" / "acme" / ".history").read_text(encoding="utf-8")
@@ -243,10 +249,10 @@ async def test_shutdown_shields_cancel_all_from_second_cancellation(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=containers,
-            transport=dns_transport(),
-            driver=pipe.drive(PanelOutput(), console),
+            surroundings=Surroundings(
+                registry=fixture_registry(), containers=containers, transport=dns_transport()
+            ),
+            host=SessionHost(driver=pipe.drive(PanelOutput(), console)),
         )
     )
     pipe.send_text("/approve l1\n")
@@ -286,9 +292,8 @@ async def test_an_error_after_startup_still_prints_the_redacted_session_summary(
         await run_session(
             project,
             api_key,
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            driver=Script().drive(PanelOutput(), console),
+            surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            host=SessionHost(driver=Script().drive(PanelOutput(), console)),
         )
 
     summary, saved = capsys.readouterr().out.splitlines()
@@ -314,9 +319,8 @@ async def test_no_session_summary_when_the_session_never_started(
         await run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            driver=fail_to_start,
+            surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            host=SessionHost(driver=fail_to_start),
         )
     assert capsys.readouterr().out == ""
 
@@ -339,8 +343,7 @@ async def test_a_failing_session_summary_never_hides_the_session_error(
         await run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            driver=Script().drive(PanelOutput(), console),
+            surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            host=SessionHost(driver=Script().drive(PanelOutput(), console)),
         )
     assert capsys.readouterr().out == ""

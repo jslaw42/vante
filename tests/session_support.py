@@ -14,11 +14,12 @@ from fake_registry import FOUND_WWW, fixture_registry
 from fake_terminal import PanelOutput, Script, capture_console
 from rich.console import Console
 
+from vante.agents import Surroundings
 from vante.blackboard import Blackboard
 from vante.config import load_config
 from vante.project import INVESTIGATIONS_DIR, init_project, new_investigation
 from vante.schema import Entity, EntityType, RelationType, VanteId
-from vante.session import run_session
+from vante.session import SessionHost, run_session
 from vante.session._opening import SAVED_TRANSCRIPT_NAME
 from vante.specialists import specialist_capabilities
 from vante.store import AnalystInput, Relation, Store
@@ -76,9 +77,8 @@ async def scripted_session(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            driver=pipe.drive(output or PanelOutput(), console),
+            surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            host=SessionHost(driver=pipe.drive(output or PanelOutput(), console)),
         )
     )
     try:
