@@ -3,7 +3,7 @@
 #
 #   egress_leak_test.sh <forwarder image>
 #
-# Sets up what vante sets up for a proxied container adapter run (src/vante/container_runner.py):
+# Sets up what vante sets up for a proxied container adapter run (src/vante/container_runner/):
 # an --internal network whose only other member is the egress forwarder, which relays to a
 # throwaway HTTP CONNECT proxy on the default bridge. A probe on the internal network, run the
 # way vante runs a tool, must neither resolve a name nor connect out by itself, nor reach a

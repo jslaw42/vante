@@ -25,7 +25,7 @@ on:
       - ".github/scripts/egress_leak_probe.py"
       - ".github/scripts/egress_leak_test.sh"
       - ".github/scripts/update_images_lock.py"
-      - "src/vante/container_runner.py"
+      - "src/vante/container_runner/**"
       - "tests/fixtures/**"
   push:
     branches: [main]
@@ -38,7 +38,7 @@ on:
       - ".github/scripts/egress_leak_probe.py"
       - ".github/scripts/egress_leak_test.sh"
       - ".github/scripts/update_images_lock.py"
-      - "src/vante/container_runner.py"
+      - "src/vante/container_runner/**"
       - "tests/fixtures/**"
   workflow_dispatch:
 
@@ -223,7 +223,7 @@ jobs:
   # probe on the --internal network that ignores the proxy must neither resolve a name nor
   # connect out, nor reach the host, and must get out through ADAPTER_PROXY. Needs the
   # network, so it can't be a pytest test. Runs on every trigger, not only when an image is
-  # built: a change to the runner's network setup (src/vante/container_runner.py) must re-run it.
+  # built: a change to the runner's network setup (src/vante/container_runner/) must re-run it.
   leak:
     needs: plan
     runs-on: ubuntu-latest

@@ -21,7 +21,8 @@ from typing import Any
 import pytest
 
 from vante.adapters.base import RunnerError
-from vante.container_runner import Completed, DockerCli, PullError, _Subprocess
+from vante.container_runner import Completed, ContainerProcess, DockerCli, PullError
+from vante.container_runner._process import Subprocess
 
 REAL_START = DockerCli._start
 KNOWN_IMAGE = "ghcr.io/jslaw42/vante-adapter-subfinder@sha256:" + "ab" * 32
@@ -254,13 +255,13 @@ async def test_timeout_during_wait_does_not_poison_reaping_subprocess(
     cli: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     gate = asyncio.Event()
-    original_write = _Subprocess._write
+    original_write = Subprocess._write
 
     async def slow_write(writer: asyncio.StreamWriter, data: bytes) -> None:
         await gate.wait()
         await original_write(writer, data)
 
-    monkeypatch.setattr(_Subprocess, "_write", staticmethod(slow_write))
+    monkeypatch.setattr(Subprocess, "_write", staticmethod(slow_write))
 
     # A script that exits immediately without waiting on stdin so `_process.wait()` returns
     # while `_stdin` is still blocked on `gate`.
@@ -269,7 +270,7 @@ async def test_timeout_during_wait_does_not_poison_reaping_subprocess(
     quick.chmod(0o755)
 
     process = await DockerCli(str(quick)).run(["run", "image"], stdin=b"payload")
-    assert isinstance(process, _Subprocess)
+    assert isinstance(process, Subprocess)
     # Wait for the child to exit so `process.wait()` reaches `await self._stdin`.
     assert await process._process.wait() == 7
 
@@ -627,11 +628,9 @@ async def test_subprocess_kill_local_kills_process_group_and_close_closes_pipes(
     stub = cli.with_name("forking-run-docker")
     _write_forking_stub(stub, ready)
 
-    process: _Subprocess | None = None
+    process: ContainerProcess | None = None
     try:
-        started = await DockerCli(str(stub)).run(["run", "image"], stdin=b"payload")
-        assert isinstance(started, _Subprocess)
-        process = started
+        process = await DockerCli(str(stub)).run(["run", "image"], stdin=b"payload")
         await _wait_for_file(ready)
         child_pid = int(ready.read_text(encoding="utf-8"))
 
@@ -639,7 +638,6 @@ async def test_subprocess_kill_local_kills_process_group_and_close_closes_pipes(
         await process.wait()
         await process.close()
         process = None
-        del started
 
         await _wait_until_gone(child_pid)
         gc.collect()
