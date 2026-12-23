@@ -235,9 +235,7 @@ def _tool(
         description=description,
         args_schema=args_schema,
         handle_tool_error=True,
-        handle_validation_error=lambda error: process_redactor().redact_text(
-            invalid_arguments(error, args_schema)
-        ),
+        handle_validation_error=lambda error: invalid_arguments(error, args_schema),
     )
 
 
@@ -254,7 +252,7 @@ def tool_payload(data: Mapping[str, object]) -> str:
 
 
 def invalid_arguments(error: ValidationError, args_schema: type[BaseModel]) -> str:
-    """Say which arguments were invalid and, for a choice, which values are valid."""
+    """Which arguments were invalid and, for a choice, which values are valid, secrets redacted."""
     problems = []
     for problem in error.errors():
         name = ".".join(str(part) for part in problem["loc"])
@@ -269,7 +267,7 @@ def invalid_arguments(error: ValidationError, args_schema: type[BaseModel]) -> s
             problems.append(f"missing {name}")
         else:
             problems.append(f"invalid {name} {given!r}: {problem['msg']}")
-    return "; ".join(problems)
+    return process_redactor().redact_text("; ".join(problems))
 
 
 def _choices(args_schema: type[BaseModel], name: str) -> list[str]:
