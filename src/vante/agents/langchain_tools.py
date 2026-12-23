@@ -226,7 +226,7 @@ def _tool(
         try:
             result = await method(**kwargs)
         except AgentToolError as error:
-            raise ToolException(str(error)) from error
+            raise tool_error(str(error)) from None
         return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
 
     return StructuredTool.from_function(
@@ -235,7 +235,9 @@ def _tool(
         description=description,
         args_schema=args_schema,
         handle_tool_error=True,
-        handle_validation_error=lambda error: invalid_arguments(error, args_schema),
+        handle_validation_error=lambda error: process_redactor().redact_text(
+            invalid_arguments(error, args_schema)
+        ),
     )
 
 

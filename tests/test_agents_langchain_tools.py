@@ -9,6 +9,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from vante.agent_tools import AgentTools
 from vante.agents import langchain_tools
+from vante.redaction import Redactor, using_redactor
 from vante.schema import Entity, EntityType, RelationType
 from vante.store import AnalystInput, Relation, Store
 
@@ -196,3 +197,29 @@ async def test_a_tool_explains_a_malformed_id(store: Store) -> None:
     answer = await tools["get_lead"].ainvoke({"lead_id": "L1"})
 
     assert answer == "'L1' is not a lead ID; lead IDs look like l12"
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("neighbors", {"entity_id": "SECRET"}),
+        ("find_entities", {"type": "SECRET"}),
+        ("find_entities", {"offset": "SECRET"}),
+        ("find_entities", {"SECRET": "x"}),
+    ],
+)
+async def test_a_tool_redacts_secrets_in_the_input_its_error_repeats(
+    store: Store, tool: str, arguments: dict[str, str]
+) -> None:
+    secret = "super-secret-api-key-987654"  # noqa: S105
+    sent = {
+        key.replace("SECRET", secret): value.replace("SECRET", secret)
+        for key, value in arguments.items()
+    }
+    tools = by_name(langchain_tools(AgentTools(store, INVESTIGATION)))
+
+    with using_redactor(Redactor({"keys.dummy": secret})):
+        answer = await tools[tool].ainvoke(sent)
+
+    assert secret not in answer
+    assert "[REDACTED:keys.dummy]" in answer

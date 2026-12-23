@@ -6,7 +6,7 @@ What it refuses, skips or cuts off is described in `vante.agents.specialist`.
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from typing import Any
 
-from langchain_core.tools import BaseTool, StructuredTool, ToolException
+from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict, Field
 
 from vante.adapters.base import AdapterManifest, AdapterRunError, RunnerError
@@ -92,12 +92,12 @@ class AdapterTool:
         if name in self._cut_off:
             raise tool_error(self._cut_off[name])
         if not entity_ids:
-            raise ToolException("entity_ids must contain at least one subject entity ID")
+            raise tool_error("entity_ids must contain at least one subject entity ID")
 
         requested = await self._requested_subjects(entity_ids)
         manifest = self._registry.get(name).manifest
         if manifest is None:
-            raise ToolException(f"adapter {name!r} has no runnable manifest")
+            raise tool_error(f"adapter {name!r} has no runnable manifest")
 
         eligible, skipped = self._split_eligible(name, manifest, requested)
         payload = await self._run(name, eligible, batch=manifest.batch)
@@ -132,7 +132,7 @@ class AdapterTool:
         if refused:
             allowed_list = ", ".join(str(eid) for eid in self._subjects)
             bad_list = ", ".join(refused)
-            raise ToolException(
+            raise tool_error(
                 f"entity ID(s) outside this lead's subjects: {bad_list}. "
                 f"Only this lead's subjects ({allowed_list}) may be passed to run_adapter; "
                 "leave newly discovered entities to other leads."
