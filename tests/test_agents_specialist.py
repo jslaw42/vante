@@ -552,6 +552,46 @@ async def test_run_adapter_reports_completed_failed_and_unattempted_subjects(
     assert result["not_run"] == [ids[2]]
 
 
+async def test_run_adapter_refusals_redact_secrets_the_model_sent(
+    project: Path, monkeypatch: pytest.MonkeyPatch, config_with_key: tuple[Config, str]
+) -> None:
+    config, sentinel_value = config_with_key
+    fake = ScriptedChatModel(
+        script=[
+            ScriptedTurn(
+                tool_calls=(
+                    ScriptedCall(
+                        "run_adapter",
+                        {"name": "dns", "entity_ids": ["e1", f"e-{sentinel_value}", "e99"]},
+                    ),
+                    ScriptedCall("run_adapter", {"name": sentinel_value, "entity_ids": ["e1"]}),
+                )
+            ),
+            ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Refused."}),)),
+        ]
+    )
+    install_model(monkeypatch, lambda *_: fake)
+    reg = fixture_registry()
+    containers = FakeContainerCli()
+    caps = await capabilities_for("infra-mapper", config, reg, containers)
+
+    async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
+        lead = await create_running_lead(store)
+        await run_specialist(
+            SpecialistRequest(lead=lead, capabilities=caps, config=config),
+            runner=AdapterRunner(project=project, store=store, registry=reg, containers=containers),
+            checkpointer=checkpointer,
+        )
+
+    entities, adapter = [m for m in fake.calls[1].messages if isinstance(m, ToolMessage)]
+    assert (
+        "entity ID(s) outside this lead's subjects: e-[REDACTED:keys.dummy], e99. "
+        "Only this lead's subjects (e1) may be passed to run_adapter; "
+        "leave newly discovered entities to other leads."
+    ) in str(entities.content)
+    assert "adapter '[REDACTED:keys.dummy]' is outside" in str(adapter.content)
+
+
 async def test_adapter_failure_redacts_secrets_and_giving_up_fails_lead(
     project: Path, monkeypatch: pytest.MonkeyPatch, config_with_key: tuple[Config, str]
 ) -> None:

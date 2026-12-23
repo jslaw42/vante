@@ -226,7 +226,7 @@ def _tool(
         try:
             result = await method(**kwargs)
         except AgentToolError as error:
-            raise ToolException(str(error)) from error
+            raise tool_error(str(error)) from None
         return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
 
     return StructuredTool.from_function(
@@ -252,7 +252,7 @@ def tool_payload(data: Mapping[str, object]) -> str:
 
 
 def invalid_arguments(error: ValidationError, args_schema: type[BaseModel]) -> str:
-    """Say which arguments were invalid and, for a choice, which values are valid."""
+    """Which arguments were invalid and, for a choice, which values are valid, secrets redacted."""
     problems = []
     for problem in error.errors():
         name = ".".join(str(part) for part in problem["loc"])
@@ -267,7 +267,7 @@ def invalid_arguments(error: ValidationError, args_schema: type[BaseModel]) -> s
             problems.append(f"missing {name}")
         else:
             problems.append(f"invalid {name} {given!r}: {problem['msg']}")
-    return "; ".join(problems)
+    return process_redactor().redact_text("; ".join(problems))
 
 
 def _choices(args_schema: type[BaseModel], name: str) -> list[str]:
