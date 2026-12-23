@@ -26,7 +26,8 @@ from langsmith import tracing_context
 
 from vante.agents.thinking import Thoughts, without_reasoning
 from vante.config import Config, ModelRole, model_endpoint
-from vante.llm import UNREPORTED_TOKENS, error_chain
+from vante.llm import UNREPORTED_TOKENS
+from vante.llm_transport import error_chain
 from vante.redaction import process_redactor
 from vante.schema import VanteId
 from vante.store import Store, is_token_count

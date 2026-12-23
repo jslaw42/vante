@@ -34,7 +34,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import BaseMessage
 from langchain_core.outputs import ChatGenerationChunk, ChatResult
 from langchain_openai import ChatOpenAI
-from pydantic import SecretStr
+from pydantic import PrivateAttr, SecretStr
 
 from vante import llm_transport
 from vante.config import Config, ConfigError, ModelRole, ThinkingLevel, resolve_model
@@ -44,6 +44,7 @@ from vante.llm_transport import (
     ProbeStatus,
     Route,
     TransportError,
+    error_chain,
     probe_provider,
 )
 from vante.store import is_token_count
@@ -89,8 +90,8 @@ _RETRIED_STATUSES = frozenset({429, 503})
 
 
 class LlmError(VanteError):
-    """A chat model couldn't be built: no model or key, an unknown role or provider, or a
-    refused route."""
+    """A chat model couldn't be built (no model or key, an unknown role or provider, or a
+    refused route), or the endpoint's certificate was refused through a proxy."""
 
 
 def test_chat_model(role: ModelRole, config: Config, model: str) -> BaseChatModel | None:
@@ -175,7 +176,7 @@ def _build(model_name: str, route: Route, thinking: ThinkingLevel) -> ChatOpenAI
         _pin(client)
     # With its clients given, ChatOpenAI builds none, so OPENAI_API_BASE, OPENAI_PROXY, the
     # LangSmith gateway variables and the TCP keepalive variables never reach a request.
-    return _ProviderChatModel(
+    chat = _ProviderChatModel(
         model=model_name,
         api_key=SecretStr(route.key or "unused"),
         base_url=route.base_url,
@@ -199,6 +200,8 @@ def _build(model_name: str, route: Route, thinking: ThinkingLevel) -> ChatOpenAI
         request_timeout=llm_transport.REQUEST_TIMEOUT,
         default_headers=None,
     )
+    chat._route = route
+    return chat
 
 
 def _pin(client: openai.OpenAI | openai.AsyncOpenAI) -> None:
@@ -243,6 +246,15 @@ class _ProviderChatModel(ChatOpenAI):
     """
 
     show_reasoning: bool = False
+    _route: Route = PrivateAttr()
+    """Private, because it holds the key and pydantic shows a model's fields in its repr."""
+
+    def _wait_or_refuse(self, error: Exception, retries: int) -> float | None:
+        """`_retry_wait`, except that a certificate refused through a proxy is an `LlmError`:
+        the SDK would only say "Connection error.", and a retry gets the same certificate."""
+        if (refusal := self._route.certificate_refusal(error)) is not None:
+            raise LlmError(f"{refusal}.") from error
+        return _retry_wait(error, retries)
 
     @override
     def _create_chat_result(
@@ -297,7 +309,7 @@ class _ProviderChatModel(ChatOpenAI):
             try:
                 return super()._generate(messages, stop, run_manager, **kwargs)
             except Exception as error:  # raised again unless a retry follows
-                wait = _retry_wait(error, retries)
+                wait = self._wait_or_refuse(error, retries)
                 if wait is None:
                     raise
             retries += 1
@@ -316,7 +328,7 @@ class _ProviderChatModel(ChatOpenAI):
             try:
                 return await super()._agenerate(messages, stop, run_manager, **kwargs)
             except Exception as error:  # raised again unless a retry follows
-                wait = _retry_wait(error, retries)
+                wait = self._wait_or_refuse(error, retries)
                 if wait is None:
                     raise
             retries += 1
@@ -339,7 +351,7 @@ class _ProviderChatModel(ChatOpenAI):
                     yield chunk
                 return
             except Exception as error:  # raised again unless a retry follows
-                wait = None if began else _retry_wait(error, retries)
+                wait = None if began else self._wait_or_refuse(error, retries)
                 if wait is None:
                     raise
             retries += 1
@@ -362,7 +374,7 @@ class _ProviderChatModel(ChatOpenAI):
                     yield chunk
                 return
             except Exception as error:  # raised again unless a retry follows
-                wait = None if began else _retry_wait(error, retries)
+                wait = None if began else self._wait_or_refuse(error, retries)
                 if wait is None:
                     raise
             retries += 1
@@ -417,16 +429,6 @@ def _retry_wait(error: BaseException, retries: int) -> float | None:
         if isinstance(cause, (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.ProxyError)):
             return wait
     return None
-
-
-def error_chain(error: BaseException) -> Iterator[BaseException]:
-    """`error` and the exceptions it was raised from, outermost first."""
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        yield current
-        current = current.__cause__ or current.__context__
 
 
 def _retry_after(response: httpx2.Response) -> float | None:

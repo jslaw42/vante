@@ -2,8 +2,9 @@
 
 `FakeProxy` is an `httpcore2.AsyncNetworkBackend`: every TCP connection vante opens is a
 connection to the proxy. It answers the SOCKS5 handshake or the HTTP CONNECT request, records
-the target the client asks for, skips TLS, and hands each HTTP/1.1 request it then receives to
-an httpx2-style handler. Nothing touches the network.
+the target the client asks for, and hands each HTTP/1.1 request it then receives to an
+httpx2-style handler. It skips TLS, or with `server_tls` runs the handshake in memory, so that the
+client really checks a certificate. Nothing touches the network.
 """
 
 import ipaddress
@@ -42,6 +43,8 @@ class FakeProxy(httpcore2.AsyncNetworkBackend):
     reachable: bool = True
     refusal: str = "[Errno 61] Connection refused"
     """The error a connection to an unreachable proxy fails with."""
+    server_tls: ssl.SSLContext | None = None
+    """The server side of every TLS handshake; `None` skips the handshake."""
     refusals: int = 0
     """How many of the next connections are refused, as if the proxy were unreachable."""
     tcp_connects: list[tuple[str, int]] = field(default_factory=list)
@@ -134,8 +137,8 @@ class _SyncProxyStream(httpcore2.NetworkStream):
         server_hostname: str | None = None,
         timeout: float | None = None,
     ) -> httpcore2.NetworkStream:
-        self._session.tls = True
-        return self  # The fake has no TLS; without an ssl_object the client speaks HTTP/1.1.
+        self._session.start_tls(ssl_context, server_hostname)
+        return self  # Sent in the clear; without an ssl_object the client speaks HTTP/1.1.
 
     @override
     def get_extra_info(self, info: str) -> Any:
@@ -167,8 +170,8 @@ class _ProxyStream(httpcore2.AsyncNetworkStream):
         server_hostname: str | None = None,
         timeout: float | None = None,
     ) -> httpcore2.AsyncNetworkStream:
-        self._session.tls = True
-        return self  # The fake has no TLS; without an ssl_object the client speaks HTTP/1.1.
+        self._session.start_tls(ssl_context, server_hostname)
+        return self  # Sent in the clear; without an ssl_object the client speaks HTTP/1.1.
 
     @override
     def get_extra_info(self, info: str) -> Any:
@@ -192,6 +195,14 @@ class _ProxySession:
         else:
             self._state = "greeting" if proxy.protocol == "socks5" else "http-connect"
             self._target = None
+
+    def start_tls(self, client: ssl.SSLContext, hostname: str | None) -> None:
+        if self._proxy.server_tls is not None:
+            try:
+                _handshake(client, self._proxy.server_tls, hostname)
+            except ssl.SSLError as error:
+                raise httpcore2.ConnectError(error) from error  # as httpcore2's backends do
+        self.tls = True
 
     def write(self, buffer: bytes) -> None:
         self._incoming += buffer
@@ -294,6 +305,20 @@ class _ProxySession:
         lines += [f"{k}: {v}" for k, v in response.headers.items() if k != "content-length"]
         lines.append(f"content-length: {length}")
         return ("\r\n".join(lines) + "\r\n\r\n").encode() + content
+
+
+def _handshake(client: ssl.SSLContext, server: ssl.SSLContext, hostname: str | None) -> None:
+    """A TLS handshake in memory; raises the client's `ssl.SSLError` if it refuses the server."""
+    to_client, to_server = ssl.MemoryBIO(), ssl.MemoryBIO()
+    client_side = client.wrap_bio(to_client, to_server, server_hostname=hostname)
+    server_side = server.wrap_bio(to_server, to_client, server_side=True)
+    pending = [client_side, server_side]
+    while pending:
+        side = pending.pop(0)
+        try:
+            side.do_handshake()
+        except ssl.SSLWantReadError:
+            pending.append(side)
 
 
 def _is_address(host: str) -> bool:

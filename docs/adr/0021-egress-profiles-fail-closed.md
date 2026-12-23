@@ -26,6 +26,14 @@ Native adapters check certificates against certifi's CA bundle, inside vante's p
 
 LLM calls still use `httpx2`'s default, as they did before, so that a gateway whose CA is installed in the operating system keeps working. On macOS, a proxied LLM call to an endpoint that leaves out an intermediate certificate can therefore still cause that direct download.
 
+## Amendment (2026-12-23): proxied LLM calls check certificates in vante's process
+
+LLM calls and the connection check (`vante doctor --test-llm`, `vante setup`) that go through a proxy profile now check certificates as adapter runs do: against certifi's CA bundle, inside vante's process. This closes the gap the previous amendment left, where macOS could download a missing intermediate certificate past the proxy.
+
+The cost: through a proxy profile, vante refuses an endpoint whose CA is installed only in the operating system, and one that leaves out an intermediate certificate. The error gives the reason and what the analyst can do. vante doesn't retry such a call.
+
+LLM calls without a proxy, a local provider's included, keep `httpx2`'s default. There the operating system may still download a certificate, but there is no proxy to bypass.
+
 ## Considered Options
 
 - Trusting each tool to honour proxy variables: a tool that ignores them leaks silently.

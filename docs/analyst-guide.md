@@ -30,6 +30,8 @@ vante open acme
 
 `vante setup` stores the provider key in your OS keychain. Keys never go in a project's or investigation's `vante.toml`. The [provider guide](providers.md) covers configuration, keys, where your data goes, and how to approve a provider that a project or investigation selects.
 
+If your LLM calls go through a proxy (`llm.egress`), vante accepts only certificates from public CAs. It refuses a gateway whose CA is installed only in your operating system, or one that leaves out an intermediate certificate, and the error says why. Without a proxy, such a CA works as usual. See [Certificates through a proxy](providers.md#certificates-through-a-proxy).
+
 `vante inv new` prints the seeds and the leads the blackboard proposes for them. By default, each proposed lead waits for your approval.
 
 Most sources work without further setup. Web search and the UK company register each need one more step; see [Sources and keys](#sources-and-keys).

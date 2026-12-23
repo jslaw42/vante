@@ -307,14 +307,21 @@ def egress_transport(
 ) -> httpx2.AsyncBaseTransport:
     """The transport of a native adapter run: its connections take `egress` over `network`.
 
-    `NO_EGRESS` gets a transport that refuses every request. Any other is `async_transport`,
-    checking certificates against certifi's CA bundle. httpx2's own default leaves that to
-    the operating system on macOS and Windows, and macOS downloads a missing intermediate
-    certificate itself: a direct connection that no proxy sees.
+    `NO_EGRESS` gets a transport that refuses every request. Any other is `async_transport`
+    with `in_process_ssl_context`.
     """
     if not egress.network:
         return _NoNetworkTransport()
-    return async_transport(egress, ssl.create_default_context(cafile=certifi.where()), network)
+    return async_transport(egress, in_process_ssl_context(), network)
+
+
+def in_process_ssl_context() -> ssl.SSLContext:
+    """Certificate checks in vante's process, against certifi's CA bundle.
+
+    httpx2's own default leaves them to the operating system on macOS and Windows, and macOS
+    downloads a missing intermediate certificate itself: a direct connection that no proxy sees.
+    """
+    return ssl.create_default_context(cafile=certifi.where())
 
 
 def async_transport(
@@ -375,7 +382,7 @@ def _proxy(url: AnyUrl) -> httpx2.Proxy:
     ssl_context = None
     if url.scheme == "https":
         # For the proxy's own certificate: the system's CA files and certifi's. httpcore2's
-        # default would have the operating system check it (see `egress_transport`).
+        # default would have the operating system check it (see `in_process_ssl_context`).
         ssl_context = ssl.create_default_context()
         ssl_context.load_verify_locations(certifi.where())
     return httpx2.Proxy(httpx2.URL(str(url)).copy_with(port=_port(url)), ssl_context=ssl_context)

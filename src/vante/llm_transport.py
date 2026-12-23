@@ -11,6 +11,9 @@ clients alike, and the verification `probe_provider`.
   reachability check before a proxy is used, ``socks5h`` only) and needs HTTPS unless it sets
   ``allow_insecure``.
 
+Through a proxy, certificates are checked in vante's process, so that the operating system never
+downloads a missing one past the proxy (ADR-0021). Otherwise the operating system's check stays.
+
 Clients never read proxy or TLS settings from the environment and never follow redirects.
 A provider with ``auth`` sends ``Authorization: Bearer <key>``; one without sends no
 Authorization header at all. Nothing here imports LangChain or the OpenAI SDK (ADR-0005), so
@@ -19,11 +22,12 @@ Authorization header at all. Nothing here imports LangChain or the OpenAI SDK (A
 
 import os
 import ssl
-from collections.abc import Generator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, override
+from urllib.parse import urlsplit
 
 import httpcore2
 import httpx2
@@ -40,6 +44,7 @@ from vante.egress import (
     EgressError,
     async_transport,
     check_reachable_sync,
+    in_process_ssl_context,
     install_log_scrubbing,
     refuse_environment_proxy,
     resolve_llm_egress,
@@ -77,6 +82,10 @@ def test_network() -> httpcore2.NetworkBackend | None:
 
 _DIRECT = Egress(profile=DIRECT)
 
+_UNTRUSTED_ISSUER = frozenset({2, 18, 19, 20, 21})
+"""OpenSSL's verify codes (``X509_V_ERR_*``) for a certificate that leads to no trusted CA: an
+issuer that is missing or unknown, or a self-signed certificate."""
+
 
 @dataclass(frozen=True)
 class Route:
@@ -108,7 +117,7 @@ class Route:
     def sync_client(self) -> httpx2.Client:
         """An HTTP client over this route; it never follows redirects."""
         with _egress_refusals():
-            transport = sync_transport(self.egress, _ssl_context(), self.network)
+            transport = sync_transport(self.egress, self._ssl_context(), self.network)
         return httpx2.Client(
             transport=transport,
             trust_env=False,
@@ -120,13 +129,46 @@ class Route:
         """An async HTTP client over this route; it never follows redirects."""
         network = None if self.network is None else _AsyncNetworkAdapter(self.network)
         with _egress_refusals():
-            transport = async_transport(self.egress, _ssl_context(), network)
+            transport = async_transport(self.egress, self._ssl_context(), network)
         return httpx2.AsyncClient(
             transport=transport,
             trust_env=False,
             follow_redirects=False,
             timeout=REQUEST_TIMEOUT,
         )
+
+    def _ssl_context(self) -> ssl.SSLContext:
+        """vante's own certificate checks through a proxy, else httpx2's default ones.
+
+        By default the operating system does the check on macOS and Windows, so a CA the
+        analyst installed there works for a gateway. That can cause a direct connection, which
+        a proxy profile must not (ADR-0021).
+        """
+        if self.egress.proxy is not None:
+            return in_process_ssl_context()
+        return httpx2.create_ssl_context(trust_env=False)
+
+    def certificate_refusal(self, error: BaseException) -> str | None:
+        """Why the endpoint's certificate was refused through the proxy and what the analyst
+        can do; `None` if `error` is something else or the route has no proxy."""
+        if self.egress.proxy is None:
+            return None
+        causes = error_chain(error)
+        refusal = next((c for c in causes if isinstance(c, ssl.SSLCertVerificationError)), None)
+        if refusal is None:
+            return None
+        if refusal.verify_code in _UNTRUSTED_ISSUER:
+            advice = (
+                "through a proxy, vante trusts only the public CAs in its own bundle, not a CA "
+                "installed only in the operating system. Have the endpoint send its full "
+                'certificate chain, from a public CA, or set llm.egress = "direct" in the global '
+                "config if the endpoint may see your address"
+            )
+        else:
+            advice = "check the provider's base_url, the endpoint's certificate and your clock"
+        host = urlsplit(self.base_url).hostname
+        reason = refusal.verify_message.rstrip(".")
+        return self.redact(f"the certificate of {host} was refused{self.via} ({reason}); {advice}")
 
     def redact(self, text: str) -> str:
         """`text` without the key, the proxy's credentials or any other registered secret."""
@@ -252,7 +294,9 @@ def probe_provider(
             ProbeStatus.UNREACHABLE, f"{url} didn't answer in time{provider_route.via}"
         )
     except httpx2.HTTPError as error:
-        detail = provider_route.redact(f"couldn't reach {url}{provider_route.via}: {error}")
+        detail = provider_route.certificate_refusal(error) or provider_route.redact(
+            f"couldn't reach {url}{provider_route.via}: {error}"
+        )
         return ProbeResult(ProbeStatus.UNREACHABLE, detail)
     return _probe_result(url, status, location, provider_route)
 
@@ -287,13 +331,14 @@ def _egress_refusals() -> Generator[None]:
         raise TransportError(str(error)) from None
 
 
-def _ssl_context() -> ssl.SSLContext:
-    """httpx2's default certificate checks, without the environment's CA settings.
-
-    On macOS and Windows the operating system does the check, so a CA the analyst installed
-    there works for a gateway. ADR-0021 names the cost under a proxy profile.
-    """
-    return httpx2.create_ssl_context(trust_env=False)
+def error_chain(error: BaseException) -> Iterator[BaseException]:
+    """`error` and the exceptions it was raised from, outermost first."""
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        yield current
+        current = current.__cause__ or current.__context__
 
 
 class _AsyncNetworkAdapter(httpcore2.AsyncNetworkBackend):
