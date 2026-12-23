@@ -2,7 +2,8 @@
 
 Every secret value of at least `MIN_SECRET_LENGTH` characters is replaced with
 ``[REDACTED:<config key>]``, matching longest values first, also where a URL
-percent-encodes it. Secrets that overlap in the text are redacted together, as one run.
+percent-encodes it, `repr` or JSON escapes it, or a library shortens it in the middle.
+Secrets that overlap in the text are redacted together, as one run.
 This package is framework-free (ADR-0005) so the store, runner, logging and LangGraph
 checkpoint serializer can all share one `Redactor`.
 """

@@ -33,3 +33,21 @@ An unexpected error that vante only shows as a message is also written with its 
 ## Amendment (2026-12-22): the store redacts in one layer
 
 Every write goes through `Transaction`, which redacts the text it is given before any other store code sees it. The modules below it hold no redactor, so there is one place to check, and a test puts a secret into every text field of every write operation. An investigation given to a write isn't redacted, since its name is only looked up. A claim read back to be compared or confirmed is redacted by the same layer, because it may be older than a secret configured since. Other data from before then stays as it is, also where a merge moves it. Artifacts are redacted as their bytes are written. Text that is only ever matched as a whole is refused when it holds a secret, since two keys could become the same placeholder: an investigation's name, a registry identifier, and the keys of proposals and analyst messages.
+
+## Amendment (2026-12-23): escaped and shortened secrets are redacted too
+
+An error message often quotes a value with `repr`, and a tool's output may hold it as JSON. Both escape backslashes, quotes, control characters and some others, so the secret no longer appears as configured. Redaction therefore matches each character of a secret as it is, percent-encoded, or escaped as Python's `repr` (of text or of its UTF-8 bytes) or JSON writes it, once or twice over, as in the `repr` of a `repr`. That holds for text, bytes and streams. A secret of only letters, digits and `_.-~` looks the same escaped, so this adds nothing for it.
+
+A secret of at least 16 characters is also matched when it is shortened in the middle, as `reprlib` and pydantic do: its first and last 8 characters must show, with `...` or `…` between them on the same line. More of the secret may show beside the ellipsis, up to 24 characters on each side. What stands there isn't compared with the secret, since an escape may be cut in half, and the whole shortened form is replaced.
+
+A backslash directly before a secret that starts with a quote or slash, or beside one that itself starts or ends with a backslash, can't be told apart from an escape, so it may be replaced with the secret.
+
+Some forms aren't redacted, since matching them would mangle ordinary text or can't be done reliably:
+
+- a secret cut off at one end, or shortened so that fewer than 8 characters show at either end, including the masked keys some services print
+- a shortened secret under 16 characters, or slightly longer if its eighth character is a backslash
+- a shortened secret that shows more than 24 further characters on one side
+- a secret split into pieces with other text between them, such as line breaks from wrapping or the adjacent string literals `pprint` writes
+- a secret escaped more than twice, percent-encoded more than once, or escaped and then percent-encoded
+- a backslash written as a hex escape such as `\u005c`, which neither `repr` nor Python's `json` does
+- other encodings, such as Base64, HTML entities or a shell's quoting

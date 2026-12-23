@@ -65,7 +65,7 @@ class Redactor:
         return text if matchers is None or not text else matchers.text.redact(text)
 
     def redact_bytes(self, data: bytes) -> bytes:
-        """Replace exact UTF-8 secret sequences even in otherwise binary data."""
+        """Like `redact_text` for UTF-8 `data`, which may be binary otherwise."""
         matchers = self._matchers
         return data if matchers is None else matchers.data.redact(data)
 
