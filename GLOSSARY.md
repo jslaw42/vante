@@ -469,7 +469,7 @@ An API key an adapter's manifest lists in `required_keys`, by name. It comes onl
 _Avoid_: Token, credential, secret (for this meaning)
 
 **Redaction**:
-Replacing every configured secret of at least 8 characters, an **adapter key** or **provider key** resolved from the keychain included, with `[REDACTED:<config key>]` before vante stores, logs or shows anything. It also catches the secret percent-encoded in a URL (ADR-0014).
+Replacing every configured secret of at least 8 characters, an **adapter key** or **provider key** resolved from the keychain included, with `[REDACTED:<config key>]` before vante stores, logs or shows anything. It also catches the secret percent-encoded in a URL, escaped by Python's `repr` or JSON, or shortened in the middle (ADR-0014).
 _Avoid_: Masking, scrubbing, sanitizing
 
 **Error log**:

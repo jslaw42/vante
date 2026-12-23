@@ -8,7 +8,8 @@ import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import NamedTuple
-from urllib.parse import quote
+
+from vante.redaction._spelling import longest_spelling, spelled
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,30 +127,60 @@ def compile_matchers(secrets: Mapping[str, str]) -> Matchers:
     return Matchers(text, data)
 
 
-def _escapes(char: str) -> list[str]:
-    """How a URL may percent-encode `char`, hex digits in either case, or none if it needn't.
-
-    Covers `urllib.parse.quote` whatever its ``safe`` characters, and `quote_plus`, which
-    also turns a space into ``+``.
-    """
-    if quote(char, safe="") == char:
-        return []
-    escape = "".join(
-        "%" + "".join(f"[{d}{d.lower()}]" if d.isalpha() else d for d in f"{byte:02X}")
-        for byte in char.encode()
-    )
-    return [escape, r"\+"] if char == " " else [escape]
-
-
 def _pattern(value: str) -> str:
-    """Match `value` as it is or with any of its characters percent-encoded."""
-    parts: list[str] = []
-    for char in value:
-        escapes = _escapes(char)
-        parts.append(f"(?:{'|'.join([re.escape(char), *escapes])})" if escapes else re.escape(char))
-    return "".join(parts)
+    """Match `value` in any spelling, or shortened in the middle if both its ends show."""
+    ends = _shortened_ends(value)
+    if ends is None:
+        return spelled(value)
+    skipped = f".{{0,{ends.gap}}}?"
+    shortened = rf"{skipped}(?:\.\.\.|…){skipped}{spelled(ends.tail)}"
+    # Trying both only after the head they share keeps the search fast.
+    return f"{spelled(ends.head)}(?:{spelled(value[len(ends.head) :])}|{shortened})"
 
 
 def _longest_match(value: str) -> int:
-    """The most UTF-8 bytes `_pattern(value)` can match: three per encoded byte."""
-    return sum(len(char.encode()) * (3 if _escapes(char) else 1) for char in value)
+    """The most UTF-8 bytes `_pattern(value)` can match."""
+    whole = longest_spelling(value)
+    ends = _shortened_ends(value)
+    if ends is None:
+        return whole
+    # The ellipsis is three bytes, as dots or as one character. In text, a skipped character
+    # can be several bytes, but there the overlap counts characters.
+    shortened = longest_spelling(ends.head) + longest_spelling(ends.tail) + 2 * ends.gap + 3
+    return max(whole, shortened)
+
+
+_SHOWN_END = 8
+"""How many characters must show at each end of a shortened secret. Fewer could be a key's
+well-known prefix, or a mask that a service made on purpose."""
+
+_MAX_SHORTENED_GAP = 24
+"""The most characters to skip between a shown end and the ellipsis, escapes counted as
+written. `reprlib` and pydantic show at most 25 characters at either end, quote included."""
+
+
+class _ShortenedEnds(NamedTuple):
+    """What must show of a shortened secret."""
+
+    head: str
+    tail: str
+    gap: int
+    """How much more may show between either end and the ellipsis: any text on the same line,
+    in characters, or in bytes when matching bytes."""
+
+
+def _shortened_ends(value: str) -> _ShortenedEnds | None:
+    """The ends a shortened `value` must show, or None if it is too short for both."""
+    split = _SHOWN_END
+    # A run of backslashes is matched together with the character after it.
+    while value[split - 1 : split] == "\\":
+        split += 1
+    if len(value) < split + _SHOWN_END:
+        return None
+    # No more can show than the middle holds. The widest character's size makes the limit
+    # long enough for bytes too.
+    widest = max(len(char.encode()) for char in value)
+    middle = longest_spelling(value[split:-_SHOWN_END])
+    return _ShortenedEnds(
+        value[:split], value[-_SHOWN_END:], min(_MAX_SHORTENED_GAP * widest, middle)
+    )
