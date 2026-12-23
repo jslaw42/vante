@@ -14,7 +14,7 @@ from types import TracebackType
 from typing import Any, override
 
 from vante.redaction._exceptions import rewrite_exception
-from vante.redaction._redactor import Redactor
+from vante.redaction._redactor import Redactor, unprintable_placeholder
 
 type CurrentRedactor = Callable[[], Redactor]
 
@@ -44,7 +44,10 @@ def _redact_log_record(record: logging.LogRecord, redactor: Redactor) -> None:
     if record.exc_text is not None:
         record.exc_text = redactor.redact_text(record.exc_text)
     if isinstance(record.exc_info, tuple) and record.exc_info[0] is not None:
-        formatted = _EXC_FORMATTER.formatException(record.exc_info)
+        try:
+            formatted = _EXC_FORMATTER.formatException(record.exc_info)
+        except Exception:  # noqa: BLE001 - logging it here would recurse
+            formatted = unprintable_placeholder(record.exc_info[1])
         # Exception reprs can include payload bytes omitted by formatException.
         record.exc_text = redactor.redact_text(formatted)
         record.exc_info = None
@@ -215,7 +218,7 @@ def _redacted_unraisable(args: Any, redactor: Redactor) -> Any:
         try:
             shown = repr(culprit)
         except Exception:  # noqa: BLE001 - whatever a repr raises; the error itself is shown
-            shown = f"<unprintable {type(culprit).__name__} object>"
+            shown = unprintable_placeholder(culprit)
         if redactor.redact_text(shown) != shown:
             message = f"{message or 'Exception ignored in'}: {redactor.redact_text(shown)}"
             culprit = None
