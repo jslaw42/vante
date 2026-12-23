@@ -19,12 +19,13 @@ from session_support import (
     table_rows,
 )
 
+from vante.agents import Surroundings
 from vante.completions import CommandCompletion
 from vante.error_log import error_log_path, install_error_log
 from vante.schema import (
     VanteId,
 )
-from vante.session import Session, _commands, run_session
+from vante.session import Session, SessionHost, _commands, run_session
 from vante.session._command_definition import CompletionSnapshot, SessionCommand
 from vante.session._commands import SESSION_COMMANDS, VanteCompleter
 from vante.store import Store
@@ -164,10 +165,10 @@ async def test_status_help_unknown_suggestions_and_planned_commands(
     await run_session(
         project,
         "acme",
-        registry=fixture_registry(),
-        containers=FakeContainerCli(),
-        transport=dns_transport(),
-        driver=pipe.drive(PanelOutput(), console),
+        surroundings=Surroundings(
+            registry=fixture_registry(), containers=FakeContainerCli(), transport=dns_transport()
+        ),
+        host=SessionHost(driver=pipe.drive(PanelOutput(), console)),
     )
 
     out = buf.getvalue()
@@ -206,10 +207,12 @@ async def test_find_searches_the_transcript_until_esc(tmp_path: Path) -> None:
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            transport=dns_transport(),
-            driver=pipe.drive(output, console),
+            surroundings=Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(),
+                transport=dns_transport(),
+            ),
+            host=SessionHost(driver=pipe.drive(output, console)),
         )
     )
     try:
@@ -252,10 +255,10 @@ async def test_failing_command_prints_redacted_error_and_keeps_session_alive(
     await run_session(
         project,
         "acme",
-        registry=fixture_registry(),
-        containers=FakeContainerCli(),
-        transport=dns_transport(),
-        driver=pipe.drive(PanelOutput(), console),
+        surroundings=Surroundings(
+            registry=fixture_registry(), containers=FakeContainerCli(), transport=dns_transport()
+        ),
+        host=SessionHost(driver=pipe.drive(PanelOutput(), console)),
     )
 
     out = buf.getvalue()

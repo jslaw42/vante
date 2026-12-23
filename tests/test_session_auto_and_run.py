@@ -17,6 +17,7 @@ from fake_registry import (
 from fake_terminal import PanelOutput, PullAnswer, Script, capture_console
 from session_support import set_event, setup_project
 
+from vante.agents import Surroundings
 from vante.config import ModelRole
 from vante.project import (
     INVESTIGATIONS_DIR,
@@ -25,7 +26,7 @@ from vante.schema import (
     EntityType,
     VanteId,
 )
-from vante.session import run_session
+from vante.session import SessionHost, run_session
 from vante.specialists import Specialist
 from vante.store import Actor, LeadState, Store
 
@@ -79,11 +80,12 @@ async def test_auto_passive_changes_session_policy_only_audits_and_dispatches_au
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
-            driver=pipe.drive(PanelOutput(), console),
-            on_lead_finished=on_finish,
+            surroundings=Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
+            host=SessionHost(driver=pipe.drive(PanelOutput(), console), on_lead_finished=on_finish),
         )
     )
     # /auto passive must not revisit existing proposed l1; we approve l1 manually,
@@ -122,10 +124,10 @@ async def test_auto_passive_changes_session_policy_only_audits_and_dispatches_au
     await run_session(
         project,
         "acme",
-        registry=fixture_registry(),
-        containers=FakeContainerCli(),
-        transport=dns_transport(),
-        driver=pipe2.drive(PanelOutput(), console2),
+        surroundings=Surroundings(
+            registry=fixture_registry(), containers=FakeContainerCli(), transport=dns_transport()
+        ),
+        host=SessionHost(driver=pipe2.drive(PanelOutput(), console2)),
     )
     assert "Auto-approve policy: off" in buf2.getvalue()
 
@@ -148,11 +150,15 @@ async def test_run_creates_approved_lead_proposed_by_analyst_and_validates_input
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            transport=dns_transport(),
-            driver=pipe.drive(PanelOutput(), console),
-            on_lead_finished=lambda _s, _f: set_event(finished_event),
+            surroundings=Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(),
+                transport=dns_transport(),
+            ),
+            host=SessionHost(
+                driver=pipe.drive(PanelOutput(), console),
+                on_lead_finished=lambda _s, _f: set_event(finished_event),
+            ),
         )
     )
     # Try invalid specialist, wrong entity type (e2 is email), then valid /run.
@@ -206,11 +212,15 @@ async def test_run_takes_the_same_lists_and_ranges_as_the_other_commands(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            transport=dns_transport(),
-            driver=pipe.drive(PanelOutput(), console),
-            on_lead_finished=lambda _s, _f: set_event(finished),
+            surroundings=Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(),
+                transport=dns_transport(),
+            ),
+            host=SessionHost(
+                driver=pipe.drive(PanelOutput(), console),
+                on_lead_finished=lambda _s, _f: set_event(finished),
+            ),
         )
     )
     pipe.send_text("/run infra-mapper e1-l3\n/run infra-mapper e3-e1\n/run infra-mapper ,\n")
@@ -255,10 +265,10 @@ async def test_auto_keeps_previous_policy_when_audit_write_fails(
     await run_session(
         project,
         "acme",
-        registry=fixture_registry(),
-        containers=FakeContainerCli(),
-        transport=dns_transport(),
-        driver=pipe.drive(PanelOutput(), console),
+        surroundings=Surroundings(
+            registry=fixture_registry(), containers=FakeContainerCli(), transport=dns_transport()
+        ),
+        host=SessionHost(driver=pipe.drive(PanelOutput(), console)),
     )
 
     out = buf.getvalue()
@@ -308,11 +318,14 @@ async def test_run_rechecks_a_declined_specialists_only_image_after_external_pul
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=cli,
-            specialists={specialist.name: specialist},
-            driver=pipe.drive(PullAnswer(pipe.send_text, "n"), console),
-            on_chat=run_twice,
+            surroundings=Surroundings(
+                registry=fixture_registry(),
+                specialists={specialist.name: specialist},
+                containers=cli,
+            ),
+            host=SessionHost(
+                driver=pipe.drive(PullAnswer(pipe.send_text, "n"), console), on_chat=run_twice
+            ),
         ),
         timeout=5,
     )

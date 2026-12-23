@@ -13,7 +13,8 @@ from fake_registry import fixture_registry
 from fake_terminal import Answer, Script
 from rich.console import Console
 
-from vante.session import run_session
+from vante.agents import Surroundings
+from vante.session import SessionHost, run_session
 
 HOME = "http://localhost:8001/v1"
 OTHER = "http://localhost:8002/v1"
@@ -80,10 +81,11 @@ async def session(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            driver=pipe.drive(output, console),
-            on_lead_finished=quit_on_finish if quit_after_lead else None,
+            surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            host=SessionHost(
+                driver=pipe.drive(output, console),
+                on_lead_finished=quit_on_finish if quit_after_lead else None,
+            ),
         ),
         timeout=10,
     )

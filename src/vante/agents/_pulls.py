@@ -47,10 +47,10 @@ class ImagePulls:
     registry: Registry
     specialists: Mapping[str, Specialist] | None
     """The specialists by name; `None` is the bundled ones."""
-    session_pulls: SessionPulls | None
-    """The analyst's pull decisions so far; `None` until there is one."""
     confirm: Callable[[str], Awaitable[bool]] | None
     """Asks the analyst to pull an adapter's image; `None` when nobody can answer."""
+    session_pulls: SessionPulls | None = field(default=None, init=False)
+    """The analyst's pull decisions so far; `None` until there is one."""
     _asking: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
 
     async def capabilities(self, settings: JobSettings) -> tuple[SpecialistCapabilities, ...]:

@@ -25,12 +25,12 @@ async def status_command(session: "Session", args: list[str]) -> bool:
         session.echo(f"Purpose: {inv.purpose}")
     policy_note = (
         f"this session (config: {session.config.auto_approve.value})"
-        if session.policy is not session.config.auto_approve
+        if session.state.policy is not session.config.auto_approve
         else "from config"
     )
-    session.echo(f"Auto-approve policy: {session.policy.value} ({policy_note})")
+    session.echo(f"Auto-approve policy: {session.state.policy.value} ({policy_note})")
     session.echo(f"Investigation scope: {investigation_scope(session)}")
-    show_endpoints(session)
+    show_endpoints(session.models, session.display)
     session.echo(f"Entities: {len(entities)} ({len(seeds)} seeds)")
     _show_brief(session, inv, seeds)
     _show_specialists(session)
@@ -60,8 +60,8 @@ def _show_brief(session: "Session", inv: Investigation, seeds: list[StoredEntity
 
 
 def _show_specialists(session: "Session") -> None:
-    enabled = [c for c in session.capabilities if c.enabled]
-    disabled = [c for c in session.capabilities if not c.enabled]
+    enabled = [c for c in session.state.capabilities if c.enabled]
+    disabled = [c for c in session.state.capabilities if not c.enabled]
     if enabled:
         parts: list[str] = []
         for caps in enabled:

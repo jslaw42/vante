@@ -31,11 +31,12 @@ from rich.console import Console
 from session_support import dump, notices, row, sections, setup_project, table_rows
 
 from vante.adapters.registry import Registry
+from vante.agents import Surroundings
 from vante.blackboard import Blackboard
 from vante.config import load_config
 from vante.project import CHECKPOINTS_NAME, INVESTIGATIONS_DIR, new_investigation
 from vante.schema import Entity, EntityType, RelationType, VanteId
-from vante.session import run_session
+from vante.session import SessionHost, run_session
 from vante.specialists import specialist_capabilities
 from vante.store import (
     Actor,
@@ -100,11 +101,12 @@ async def session(
         run_session(
             project,
             investigation,
-            registry=fakes.registry or fixture_registry(),
-            containers=fakes.containers,
-            transport=dns_transport(),
-            driver=pipe.drive(panel, console),
-            on_lead_finished=on_finish,
+            surroundings=Surroundings(
+                registry=fakes.registry or fixture_registry(),
+                containers=fakes.containers,
+                transport=dns_transport(),
+            ),
+            host=SessionHost(driver=pipe.drive(panel, console), on_lead_finished=on_finish),
         )
     )
     try:

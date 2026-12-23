@@ -15,12 +15,13 @@ from fake_registry import (
 from fake_terminal import PanelOutput, Script, capture_console
 from session_support import scripted_session, setup_project
 
+from vante.agents import Surroundings
 from vante.config import ModelRole
 from vante.error_log import error_log_path, install_error_log
 from vante.schema import (
     VanteId,
 )
-from vante.session import run_session
+from vante.session import SessionHost, run_session
 from vante.store import Actor, LeadState, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
@@ -46,11 +47,10 @@ async def test_a_failed_turn_is_shown_as_a_message_and_logged_with_its_traceback
     await run_session(
         project,
         "acme",
-        registry=fixture_registry(),
-        containers=FakeContainerCli(),
-        transport=dns_transport(),
-        driver=pipe.drive(PanelOutput(), console),
-        on_chat=broken_chat,
+        surroundings=Surroundings(
+            registry=fixture_registry(), containers=FakeContainerCli(), transport=dns_transport()
+        ),
+        host=SessionHost(driver=pipe.drive(PanelOutput(), console), on_chat=broken_chat),
     )
 
     out = buf.getvalue()
@@ -108,9 +108,10 @@ async def test_report_holds_proposal_when_policy_changes_and_updates_brief(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            driver=pipe.drive(output, console),
+            surroundings=Surroundings(
+                registry=fixture_registry(), containers=FakeContainerCli(stdout=FOUND_WWW)
+            ),
+            host=SessionHost(driver=pipe.drive(output, console)),
         )
     )
     try:
@@ -220,9 +221,8 @@ async def test_quit_during_report_commit_still_shows_committed_summary(
         await run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            driver=pipe.drive(PanelOutput(), console),
+            surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            host=SessionHost(driver=pipe.drive(PanelOutput(), console)),
         )
     async with await Store.open(project) as store:
         assert (await store.get_lead(VanteId.parse("l1"))).reported_at is not None

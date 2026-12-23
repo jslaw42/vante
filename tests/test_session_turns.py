@@ -16,6 +16,7 @@ from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGenerationChunk
 from session_support import set_event, setup_project
 
+from vante.agents import Surroundings
 from vante.config import ModelRole
 from vante.project import (
     INVESTIGATIONS_DIR,
@@ -23,7 +24,7 @@ from vante.project import (
 from vante.schema import (
     VanteId,
 )
-from vante.session import run_session
+from vante.session import SessionHost, run_session
 from vante.store import LeadState, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
@@ -79,10 +80,10 @@ async def test_reports_wait_for_foreground_chat_and_print_once(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            driver=pipe.drive(output, console),
-            on_lead_finished=lambda *_: set_event(finished),
+            surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            host=SessionHost(
+                driver=pipe.drive(output, console), on_lead_finished=lambda *_: set_event(finished)
+            ),
         )
     )
     try:
@@ -165,9 +166,10 @@ async def test_ctrl_c_discards_only_chat_keeps_history_and_proposal(
             run_session(
                 project,
                 "acme",
-                registry=fixture_registry(),
-                containers=FakeContainerCli(),
-                driver=pipe.drive(PanelOutput(), console),
+                surroundings=Surroundings(
+                    registry=fixture_registry(), containers=FakeContainerCli()
+                ),
+                host=SessionHost(driver=pipe.drive(PanelOutput(), console)),
             )
         )
         pipe.send_text(policy + "First\nDiscard this\n")
@@ -217,10 +219,10 @@ async def test_live_commands_and_queued_chat_preserve_draft(
             run_session(
                 project,
                 "acme",
-                registry=fixture_registry(),
-                containers=FakeContainerCli(),
-                driver=pipe.drive(output, console),
-                on_chat=chat,
+                surroundings=Surroundings(
+                    registry=fixture_registry(), containers=FakeContainerCli()
+                ),
+                host=SessionHost(driver=pipe.drive(output, console), on_chat=chat),
             )
         )
         try:
@@ -269,9 +271,8 @@ async def test_interrupt_chat_with_queued_followup(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            driver=pipe.drive(output, console),
+            surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            host=SessionHost(driver=pipe.drive(output, console)),
         )
     )
     try:
@@ -313,10 +314,8 @@ async def test_quit_cancels_chat_and_drops_unsent_messages(tmp_path: Path) -> No
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            driver=pipe.drive(output, console),
-            on_chat=chat,
+            surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            host=SessionHost(driver=pipe.drive(output, console), on_chat=chat),
         )
     )
     try:

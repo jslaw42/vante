@@ -13,7 +13,8 @@ from fake_terminal import PanelOutput, Script, capture_console
 from rich.console import Console
 from session_support import notices, proposed_claims, scripted_session, setup_project
 
-from vante.session import run_session
+from vante.agents import Surroundings
+from vante.session import SessionHost, run_session
 from vante.store import ClaimStatus, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
@@ -160,9 +161,8 @@ async def test_claims_can_be_reviewed_while_a_background_job_runs(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            driver=pipe.drive(output, console),
+            surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            host=SessionHost(driver=pipe.drive(output, console)),
         )
     )
     try:

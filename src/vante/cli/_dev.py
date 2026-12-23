@@ -148,7 +148,7 @@ def dev_lead(
     """Run one approved lead to completion and print its specialist report."""
     dependencies = Dependencies.of(ctx)
     # Lazy import keeps non-agent CLI commands free of LangChain and LangGraph (ADR-0005).
-    from vante.agents import LeadDispatcher, open_checkpointer
+    from vante.agents import LeadDispatcher, OpenProject, Surroundings, open_checkpointer
 
     lead_id = parse_id_argument(lead, IdKind.LEAD)
     project = find_project(Path.cwd())
@@ -162,15 +162,14 @@ def dev_lead(
             registry = dependencies.registry()
             specialists = load_specialists(dependencies.specialists_dir, registry)
             dispatcher = LeadDispatcher(
-                project=project,
-                store=store,
-                checkpointer=checkpointer,
-                registry=registry,
-                containers=dependencies.containers,
-                specialists=specialists,
-                session_pulls=None,
-                transport=dependencies.transport,
-                network=dependencies.network,
+                OpenProject(project=project, store=store, checkpointer=checkpointer),
+                Surroundings(
+                    registry=registry,
+                    specialists=specialists,
+                    containers=dependencies.containers,
+                    transport=dependencies.transport,
+                    network=dependencies.network,
+                ),
             )
             return await dispatcher.run_lead(lead_id)
 

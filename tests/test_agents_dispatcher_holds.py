@@ -15,6 +15,7 @@ from fake_registry import (
 )
 from fake_scope import per_host_reader
 
+from vante.agents import DispatchCallbacks, DispatchSettings, OpenProject, Surroundings
 from vante.agents.checkpoints import open_checkpointer
 from vante.agents.dispatcher import LeadDispatcher, LeadHeldError
 from vante.config import AutoApprovePolicy, Config
@@ -75,15 +76,17 @@ async def test_a_lead_outside_its_scope_is_held_for_review_before_any_call(
     ):
         lead = await create_approved_lead(store, scope=lead_scope)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            # Simulate a session opened before permission was revoked on disk.
-            config=Config(allow_active=True) if not allowed else None,
-            registry=active_subfinder_registry(acme_project),
-            containers=containers,
-            transport=refusing_transport(requests),
-            confirm_pull=confirm_pull,
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=active_subfinder_registry(acme_project),
+                containers=containers,
+                transport=refusing_transport(requests),
+            ),
+            settings=DispatchSettings(
+                # Simulate a session opened before permission was revoked on disk.
+                config=Config(allow_active=True) if not allowed else None
+            ),
+            callbacks=DispatchCallbacks(confirm_pull=confirm_pull),
         )
 
         with pytest.raises(LeadHeldError, match=reason):
@@ -125,13 +128,13 @@ async def test_an_active_lead_runs_when_permitted_and_on_approves_its_active_fol
     ):
         lead = await create_approved_lead(store, scope=Scope.ACTIVE)
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            registry=active_subfinder_registry(tmp_path),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
-            auto_approve=lambda: AutoApprovePolicy.ON,
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(
+                registry=active_subfinder_registry(tmp_path),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
+            callbacks=DispatchCallbacks(auto_approve=lambda: AutoApprovePolicy.ON),
         )
         finished = await dispatcher.run_lead(lead.id)
 
@@ -162,12 +165,8 @@ async def test_dispatch_holds_a_passive_url_lead_when_its_host_becomes_a_subject
             )
         containers = FakeContainerCli()
         dispatcher = LeadDispatcher(
-            project=acme_project,
-            store=store,
-            checkpointer=checkpointer,
-            specialists={"reader": reader},
-            registry=registry,
-            containers=containers,
+            OpenProject(project=acme_project, store=store, checkpointer=checkpointer),
+            Surroundings(registry=registry, specialists={"reader": reader}, containers=containers),
         )
         with pytest.raises(LeadHeldError, match=r"news\.org is a subject host"):
             await dispatcher.run_lead(lead.id)

@@ -14,13 +14,14 @@ from fake_registry import (
 from fake_terminal import PanelOutput, Script, capture_console
 from session_support import HUGE, scripted_session, set_event, setup_project
 
+from vante.agents import Surroundings
 from vante.project import (
     new_investigation,
 )
 from vante.schema import (
     VanteId,
 )
-from vante.session import run_session
+from vante.session import SessionHost, run_session
 from vante.store import Actor, LeadState, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
@@ -59,10 +60,10 @@ async def test_jobs_and_cancel_kill_container_return_lead_to_approved_and_audit(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=containers,
-            transport=dns_transport(),
-            driver=pipe.drive(output, console),
+            surroundings=Surroundings(
+                registry=fixture_registry(), containers=containers, transport=dns_transport()
+            ),
+            host=SessionHost(driver=pipe.drive(output, console)),
         )
     )
     pipe.send_text("/approve l1\n")
@@ -116,10 +117,12 @@ async def test_cancel_on_failed_background_task_keeps_session_alive(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            transport=dns_transport(),
-            driver=pipe.drive(PanelOutput(), console),
+            surroundings=Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(),
+                transport=dns_transport(),
+            ),
+            host=SessionHost(driver=pipe.drive(PanelOutput(), console)),
         )
     )
     pipe.send_text("/approve l1\n")
@@ -156,10 +159,11 @@ async def test_footer_counts_a_finished_job_as_neither_running_nor_queued(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            driver=pipe.drive(output, capture_console()[0]),
-            on_lead_finished=lambda _s, _f: set_event(finished),
+            surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            host=SessionHost(
+                driver=pipe.drive(output, capture_console()[0]),
+                on_lead_finished=lambda _s, _f: set_event(finished),
+            ),
         )
     )
     pipe.send_text("/approve l1\n")

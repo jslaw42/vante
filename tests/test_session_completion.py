@@ -15,10 +15,11 @@ from fake_registry import (
 from fake_terminal import PanelOutput, Script, capture_console
 from session_support import setup_project
 
+from vante.agents import Surroundings
 from vante.schema import (
     EntityType,
 )
-from vante.session import run_session
+from vante.session import SessionHost, run_session
 from vante.store import Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
@@ -137,7 +138,7 @@ async def test_completions_refresh_after_background_lead_and_redact_metadata(
     finished_event = asyncio.Event()
 
     async def on_finish(session: Any, _finished: Any) -> None:
-        completer = session._completer
+        completer = session.view.completer
         assert completer is not None
         event = CompleteEvent()
         for line in ("/approve l", "/entity e"):
@@ -152,11 +153,12 @@ async def test_completions_refresh_after_background_lead_and_redact_metadata(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
-            driver=pipe.drive(PanelOutput(), console),
-            on_lead_finished=on_finish,
+            surroundings=Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
+            host=SessionHost(driver=pipe.drive(PanelOutput(), console), on_lead_finished=on_finish),
         )
     )
     pipe.send_text("/approve l1\n")

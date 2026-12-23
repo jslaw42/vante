@@ -17,6 +17,7 @@ from fake_registry import (
 from fake_terminal import PanelOutput, Script, capture_console
 from session_support import set_event, setup_project
 
+from vante.agents import Surroundings
 from vante.config import ModelRole
 from vante.progress import JobProgress, job_detail, track_step
 from vante.project import (
@@ -26,7 +27,7 @@ from vante.schema import (
     Scope,
     VanteId,
 )
-from vante.session import run_session
+from vante.session import SessionHost, run_session
 from vante.store import Actor, LeadState, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
@@ -63,11 +64,15 @@ async def test_scripted_session_leads_approve_runs_in_background_and_proposes_fo
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
-            driver=pipe.drive(PanelOutput(), console),
-            on_lead_finished=lambda _s, _f: set_event(finished_event),
+            surroundings=Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
+            host=SessionHost(
+                driver=pipe.drive(PanelOutput(), console),
+                on_lead_finished=lambda _s, _f: set_event(finished_event),
+            ),
         )
     )
     pipe.send_text("/leads\n/approve l1\n")
@@ -147,10 +152,10 @@ async def test_dismiss_accepts_ranges_and_multiple_ids_and_is_audited_as_analyst
     await run_session(
         project,
         "acme",
-        registry=fixture_registry(),
-        containers=FakeContainerCli(),
-        transport=dns_transport(),
-        driver=pipe.drive(PanelOutput(), console),
+        surroundings=Surroundings(
+            registry=fixture_registry(), containers=FakeContainerCli(), transport=dns_transport()
+        ),
+        host=SessionHost(driver=pipe.drive(PanelOutput(), console)),
     )
 
     out = buf.getvalue()
@@ -208,12 +213,16 @@ async def test_leads_filters_failed_retry_and_chat_seam(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            transport=dns_transport(),
-            driver=pipe.drive(PanelOutput(), console),
-            on_chat=capture_chat,
-            on_lead_finished=lambda _s, _f: set_event(finished),
+            surroundings=Surroundings(
+                registry=fixture_registry(),
+                containers=FakeContainerCli(),
+                transport=dns_transport(),
+            ),
+            host=SessionHost(
+                driver=pipe.drive(PanelOutput(), console),
+                on_chat=capture_chat,
+                on_lead_finished=lambda _s, _f: set_event(finished),
+            ),
         )
     )
     pipe.send_text(
@@ -268,10 +277,10 @@ async def test_dismiss_does_not_kill_lead_that_is_running(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=containers,
-            transport=dns_transport(),
-            driver=pipe.drive(PanelOutput(), console),
+            surroundings=Surroundings(
+                registry=fixture_registry(), containers=containers, transport=dns_transport()
+            ),
+            host=SessionHost(driver=pipe.drive(PanelOutput(), console)),
         )
     )
     pipe.send_text("/approve l1\n")
@@ -303,10 +312,12 @@ async def test_a_passive_investigation_explains_filtered_pairs_in_the_backlog(
     await run_session(
         project,
         "acme",
-        registry=active_subfinder_registry(tmp_path),
-        containers=containers,
-        transport=dns_transport(),
-        driver=pipe.drive(PanelOutput(), console),
+        surroundings=Surroundings(
+            registry=active_subfinder_registry(tmp_path),
+            containers=containers,
+            transport=dns_transport(),
+        ),
+        host=SessionHost(driver=pipe.drive(PanelOutput(), console)),
     )
 
     out = buf.getvalue()
@@ -341,11 +352,15 @@ async def test_a_widened_lead_needs_a_fresh_approval_in_an_active_investigation(
         run_session(
             project,
             "acme",
-            registry=active_subfinder_registry(tmp_path),
-            containers=FakeContainerCli(stdout=FOUND_WWW),
-            transport=dns_transport(),
-            driver=pipe.drive(PanelOutput(), console),
-            on_lead_finished=lambda _s, _f: set_event(finished),
+            surroundings=Surroundings(
+                registry=active_subfinder_registry(tmp_path),
+                containers=FakeContainerCli(stdout=FOUND_WWW),
+                transport=dns_transport(),
+            ),
+            host=SessionHost(
+                driver=pipe.drive(PanelOutput(), console),
+                on_lead_finished=lambda _s, _f: set_event(finished),
+            ),
         )
     )
     pipe.send_text("/approve l1\n")
@@ -386,10 +401,12 @@ async def test_resuming_holds_an_approved_lead_whose_scope_changed_without_any_c
         run_session(
             project,
             "acme",
-            registry=active_subfinder_registry(tmp_path),
-            containers=containers,
-            transport=dns_transport(),
-            driver=pipe.drive(PanelOutput(), console),
+            surroundings=Surroundings(
+                registry=active_subfinder_registry(tmp_path),
+                containers=containers,
+                transport=dns_transport(),
+            ),
+            host=SessionHost(driver=pipe.drive(PanelOutput(), console)),
         )
     )
     for _ in range(100):

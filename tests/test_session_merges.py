@@ -14,8 +14,9 @@ from fake_terminal import Answer, Script
 from rich.console import Console
 from session_support import dump, review, setup_project
 
+from vante.agents import Surroundings
 from vante.schema import Entity, EntityType, RelationType, VanteId
-from vante.session import run_session
+from vante.session import SessionHost, run_session
 from vante.store import AnalystInput, ClaimStatus, Relation, Store
 from vante.store.store import DATABASE_NAME
 
@@ -79,9 +80,8 @@ async def answered(
         run_session(
             project,
             "acme",
-            registry=fixture_registry(),
-            containers=FakeContainerCli(),
-            driver=pipe.drive(output, console),
+            surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
+            host=SessionHost(driver=pipe.drive(output, console)),
         )
     )
     try:

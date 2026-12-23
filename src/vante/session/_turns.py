@@ -19,47 +19,93 @@ _logger = logging.getLogger(__name__)
 
 
 class Activity:
-    """What the lead agent is doing now and since when, for the panel's busy indicator."""
+    """What the lead agent is doing now and since when, and the messages waiting for it.
 
-    def __init__(self, display: Display, redraw: Callable[[], None]) -> None:
-        self._display = display
-        self._redraw = redraw
+    The turn loop and the turns change it. The bottom panel reads it, and interrupts the chat
+    turn through it, so the panel needs neither of them.
+    """
+
+    def __init__(self) -> None:
+        self._changed: Callable[[], None] = lambda: None
         self._started = 0.0
         self._name = ""
-        self.interruptible = False
+        self._interruptible = False
+        self._messages: deque[str] = deque()
+        self._chat: asyncio.Task[None] | None = None
 
     def __bool__(self) -> bool:
         """Whether a turn is under way."""
         return bool(self._name)
 
+    def subscribe(self, changed: Callable[[], None]) -> None:
+        """Call `changed` whenever the activity begins or ends."""
+        self._changed = changed
+
+    @property
+    def waiting(self) -> bool:
+        """Whether chat messages wait for their turn."""
+        return bool(self._messages)
+
+    def enqueue(self, text: str) -> None:
+        self._messages.append(text)
+
+    def next_message(self) -> str:
+        """Take the message that has waited longest."""
+        return self._messages.popleft()
+
+    async def run_chat(self, turn: Coroutine[Any, Any, None]) -> None:
+        """Run a chat turn that `interrupt` can discard."""
+        self._chat = asyncio.create_task(turn)
+        try:
+            await self._chat
+        finally:
+            self._chat = None
+
     def status(self) -> str:
         if not self._name:
             return ""
-        elapsed = int(time.monotonic() - self._started)
-        hint = " · esc to interrupt" if self.interruptible else ""
-        return f"✻ {self._name}… {elapsed}s{hint}"
+        hint = " · esc to interrupt" if self._interruptible else ""
+        return f"✻ {self._name}… {self.elapsed()}s{hint}"
+
+    def queued(self) -> str:
+        if not self._messages:
+            return ""
+        more = f" (+{len(self._messages) - 1} more)" if len(self._messages) > 1 else ""
+        return "queued: " + redact(self._messages[0]) + more
+
+    def interrupt(self) -> bool:
+        """Discard the chat turn under way. Returns `False` when there is none to discard."""
+        if self._chat is None or self._chat.done() or not self._interruptible:
+            return False
+        if not self._chat.cancelling():
+            self._chat.cancel()
+        return True
 
     def begin_chat(self) -> None:
         """Begin a chat reply, the one activity the analyst can interrupt."""
         self.begin("Thinking", interruptible=True)
 
     def begin(self, name: str, *, interruptible: bool = False) -> None:
-        self.interruptible = interruptible
+        self._interruptible = interruptible
         self._name = name
         self._started = time.monotonic()
-        self._redraw()
+        self._changed()
 
-    def complete(self) -> None:
-        """Show how long the activity took and clear it."""
-        elapsed = int(time.monotonic() - self._started)
-        line = f"  Worked for {elapsed}s · {time.strftime('%H:%M')}"
-        self._display.transcript.turn_timing(redacted_line(line, None))
-        self.clear()
+    def elapsed(self) -> int:
+        """Seconds since the activity began."""
+        return int(time.monotonic() - self._started)
 
     def clear(self) -> None:
-        self.interruptible = False
+        self._interruptible = False
         self._name = ""
-        self._redraw()
+        self._changed()
+
+
+def complete_turn(activity: Activity, display: Display) -> None:
+    """Show how long the activity took and clear it."""
+    line = f"  Worked for {activity.elapsed()}s · {time.strftime('%H:%M')}"
+    display.transcript.turn_timing(redacted_line(line, None))
+    activity.clear()
 
 
 class TurnLoop:
@@ -79,20 +125,18 @@ class TurnLoop:
         self._chat_turn = chat
         self._deliver_reports = deliver_reports
         self._refresh_panel = refresh_panel
-        self._queue: deque[str] = deque()
         self._ready = asyncio.Event()
         self._reports_ready = False
         self._delivering_reports = False
-        self._chat: asyncio.Task[None] | None = None
 
     @property
     def pending(self) -> bool:
         """Whether messages wait, or reports wait or are being delivered."""
-        return bool(self._queue) or self._reports_ready or self._delivering_reports
+        return self._activity.waiting or self._reports_ready or self._delivering_reports
 
     def send(self, text: str) -> None:
         """Queue a chat message."""
-        self._queue.append(text)
+        self._activity.enqueue(text)
         self._ready.set()
 
     def reports_ready(self) -> None:
@@ -100,26 +144,12 @@ class TurnLoop:
         self._reports_ready = True
         self._ready.set()
 
-    def interrupt(self) -> bool:
-        """Discard the chat turn under way. Returns `False` when there is none to discard."""
-        if self._chat is None or self._chat.done() or not self._activity.interruptible:
-            return False
-        if not self._chat.cancelling():
-            self._chat.cancel()
-        return True
-
-    def queued(self) -> str:
-        if not self._queue:
-            return ""
-        more = f" (+{len(self._queue) - 1} more)" if len(self._queue) > 1 else ""
-        return "queued: " + redact(self._queue[0]) + more
-
     async def run(self) -> None:
         """Take turns until cancelled."""
         while True:
             await self._ready.wait()
             self._ready.clear()
-            while self._reports_ready or self._queue:
+            while self._reports_ready or self._activity.waiting:
                 try:
                     if self._reports_ready:
                         self._reports_ready = False
@@ -129,7 +159,7 @@ class TurnLoop:
                         finally:
                             self._delivering_reports = False
                     else:
-                        await self._run_chat(self._queue.popleft())
+                        await self._run_chat(self._activity.next_message())
                         await self._refresh_panel()
                 except Exception as error:
                     # A failed dispatch or panel refresh must not strand later messages.
@@ -139,14 +169,12 @@ class TurnLoop:
     async def _run_chat(self, text: str) -> None:
         self._display.transcript.analyst_message(Text(redact(text)))
         self._activity.begin_chat()
-        self._chat = asyncio.create_task(self._chat_turn(text))
         try:
-            await self._chat
+            await self._activity.run_chat(self._chat_turn(text))
         except asyncio.CancelledError:
             parent = asyncio.current_task()
             if parent is None or parent.cancelling():
                 raise
             self._display.notice_now("Chat turn discarded.", style="yellow")
         finally:
-            self._chat = None
             self._activity.clear()
