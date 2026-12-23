@@ -72,6 +72,15 @@ Every request carries the investigation's evidence, notes and conversation. Whoe
 
 When a session starts, vante shows each model, the roles and specialist definitions that use it and how its requests travel (on this machine, or remote through `llm.egress`), marks a provider that still needs approval, and warns when local and remote providers are mixed. `/status` adds each model's endpoint and whether its provider is trusted, approved or needs approval.
 
+### Certificates through a proxy
+
+When `llm.egress` is a proxy profile, vante checks the endpoint's certificate itself, against the public CAs in certifi's bundle. If the operating system did the check, macOS could download a missing intermediate certificate directly, past the proxy, and expose your address.
+
+The cost is that vante refuses an endpoint whose CA is installed only in your operating system, such as a company's internal CA, and one that leaves out an intermediate certificate. You can:
+
+- have the endpoint send its full certificate chain, from a public CA, or
+- set `llm.egress = "direct"` in the global config, if the endpoint may see your address. Without a proxy, the operating system does the check and a CA installed there works.
+
 ## Using different models per role
 
 ```toml
