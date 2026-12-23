@@ -1,12 +1,20 @@
 """Rewrite exceptions so that neither they nor what they chain show a secret (ADR-0014)."""
 
 import traceback
+from typing import Any
 
-from vante.redaction._redactor import Redactor
+from vante.redaction._redactor import Redactor, display_text, unprintable_placeholder
+
+# Set through these, the built-in fields change even if a class overrides or freezes them.
+_ARGS: Any = vars(BaseException)["args"]
+_OS_ERROR_FIELDS: tuple[Any, ...] = tuple(
+    vars(OSError)[name] for name in ("strerror", "filename", "filename2")
+)
 
 
 class RedactedError(Exception):
-    """An error whose own message couldn't be redacted in place, replaced by its redacted text."""
+    """An error whose own message couldn't be redacted in place, replaced by its redacted text,
+    or by its type if it has none."""
 
     __module__ = "vante.redaction"  # tracebacks show it, and it is where to import it from
 
@@ -16,33 +24,36 @@ def rewrite_exception(error: BaseException, redactor: Redactor) -> BaseException
 
     Returns `error` itself when its text is now clean, else a `RedactedError` with the
     redacted text, for exceptions whose message is computed from state that can't be
-    rewritten (such as a pydantic `ValidationError`).
+    rewritten (such as a pydantic `ValidationError`), or with only the type of an error that
+    can't be shown. Never raises an `Exception` because of what `error` holds: that would show
+    `error` unredacted, as its context.
     """
     if redactor.is_empty:
         return error
-    _redact_in_place(error, redactor, set())
-    safe = _replace_unredactable(error, redactor)
-    # Last, the whole traceback as it would be shown, for anything the rest didn't reach.
-    shown = _formatted(safe)
+    try:
+        _redact_in_place(error, redactor, set())
+        safe = _replace_unredactable(error, redactor)
+        # Last, the whole traceback as it would be shown, for anything the rest didn't reach.
+        shown = "".join(traceback.format_exception(safe))
+    except Exception:  # noqa: BLE001 - it may hold a secret, so only the type is shown
+        return RedactedError(redactor.redact_text(unprintable_placeholder(error)))
     if redactor.redact_text(shown) != shown:
         return RedactedError(redactor.redact_text(shown).strip())
     return safe
 
 
 def _replace_unredactable(error: BaseException, redactor: Redactor) -> BaseException:
-    """`error`, or a `RedactedError` in its place if its text still shows a secret; a group
+    """`error`, or a `RedactedError` in its place if it may still show a secret; a group
     with any such member is copied with that member replaced."""
     if isinstance(error, BaseExceptionGroup):
         error = _replace_members(error, redactor)
-    if not _shows_secret(error, redactor):
+    if not _may_show_secret(error, redactor):
         return error
-    try:
-        message = str(error)
-    except Exception:  # noqa: BLE001 - whatever `__str__` raises; `error` itself is shown
-        message = repr(error.args)
-    replacement = RedactedError(f"{type(error).__name__}: {redactor.redact_text(message).strip()}")
-    for note in getattr(error, "__notes__", None) or ():
-        replacement.add_note(redactor.redact_text(str(note)))
+    message = redactor.redact_text(display_text(error)).strip()
+    replacement = RedactedError(f"{type(error).__name__}: {message}")
+    notes = redactor.redact_value(getattr(error, "__notes__", None))
+    for note in notes if isinstance(notes, list | tuple) else ():
+        replacement.add_note(redactor.redact_text(display_text(note)))
     return replacement.with_traceback(error.__traceback__)
 
 
@@ -73,42 +84,37 @@ def _redact_in_place(error: BaseException, redactor: Redactor, seen: set[int]) -
         if linked is None:
             continue
         _redact_in_place(linked, redactor, seen)
-        if _shows_secret(linked, redactor):
-            # A chained exception that still shows a secret is dropped, not shown.
+        if _may_show_secret(linked, redactor):
+            # A chained exception that may still show a secret is dropped, not shown.
             error.__cause__ = None
             error.__suppress_context__ = True
 
 
 def _redact_fields(error: BaseException, redactor: Redactor) -> None:
     """Redact the arguments, attributes and notes of `error` itself."""
-    error.args = tuple(redactor.redact_value(arg) for arg in error.args)
-    for name, value in list(vars(error).items()):
+    _ARGS.__set__(error, tuple(redactor.redact_value(arg) for arg in _ARGS.__get__(error)))
+    attributes = vars(error)
+    for name, value in list(attributes.items()):
         if isinstance(value, str):
-            setattr(error, name, redactor.redact_text(value))
+            safe = redactor.redact_text(value)
+            try:
+                setattr(error, name, safe)
+            except Exception:  # noqa: BLE001 - such as a frozen dataclass's; set it directly
+                attributes[name] = safe
     if isinstance(error, OSError):
-        for name in ("strerror", "filename", "filename2"):
-            value = getattr(error, name)
+        for field in _OS_ERROR_FIELDS:
+            value = field.__get__(error)
             if isinstance(value, str):
-                setattr(error, name, redactor.redact_text(value))
-    notes = getattr(error, "__notes__", None)
+                field.__set__(error, redactor.redact_text(value))
+    notes = attributes.get("__notes__")
     if isinstance(notes, list):
-        error.__notes__ = [redactor.redact_value(note) for note in notes]
+        attributes["__notes__"] = [redactor.redact_value(note) for note in notes]
 
 
-def _shows_secret(error: BaseException, redactor: Redactor) -> bool:
-    shown = _shown(error)
+def _may_show_secret(error: BaseException, redactor: Redactor) -> bool:
+    """Whether `error` shows a secret, or can't be shown and so may hold one."""
+    try:
+        shown = "".join(traceback.format_exception_only(error))
+    except Exception:  # noqa: BLE001 - it may hold a secret, so it isn't logged
+        return True
     return redactor.redact_text(shown) != shown
-
-
-def _formatted(error: BaseException) -> str:
-    try:
-        return "".join(traceback.format_exception(error))
-    except Exception:  # noqa: BLE001 - as in `_shown`
-        return _shown(error)
-
-
-def _shown(error: BaseException) -> str:
-    try:
-        return "".join(traceback.format_exception_only(error))
-    except Exception:  # noqa: BLE001 - whatever `__str__` raises; `error` itself is shown
-        return repr(error.args)

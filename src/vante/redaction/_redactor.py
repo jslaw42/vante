@@ -105,9 +105,19 @@ class Redactor:
         return {self.redact_text(k): self.redact_json(v) for k, v in attributes.items()}
 
     def redact_value(self, value: Any) -> Any:
-        """Prepare structured fields for logging without retaining arbitrary objects."""
+        """Prepare structured fields for logging without retaining arbitrary objects.
+
+        Never raises an `Exception`: what can't be read or shown becomes a placeholder.
+        """
         if self.is_empty:
             return value
+        try:
+            return self._redact_value(value)
+        except Exception:  # noqa: BLE001 - its text may hold a secret, so it isn't logged
+            # A container that holds itself, or that fails while it is read.
+            return self.redact_text(unprintable_placeholder(value))
+
+    def _redact_value(self, value: Any) -> Any:
         if isinstance(value, str):
             return self.redact_text(value)
         if isinstance(value, bytes):
@@ -115,13 +125,13 @@ class Redactor:
         if value is None or type(value) in (bool, int, float):
             return value
         if isinstance(value, dict):
-            return {self.redact_value(k): self.redact_value(v) for k, v in value.items()}
+            return {self._redact_value(k): self._redact_value(v) for k, v in value.items()}
         for kind in (list, tuple, set, frozenset):
             if isinstance(value, kind):
-                return kind(self.redact_value(item) for item in value)
+                return kind(self._redact_value(item) for item in value)
         # A handler may use either str or repr, including inside a container.
         # Retain only the redacted display text for other objects.
-        return self.redact_text(str(value))
+        return self.redact_text(display_text(value))
 
     def _record(self, path: str, value: str) -> bool:
         if len(value) < MIN_SECRET_LENGTH:
@@ -135,6 +145,19 @@ class Redactor:
     def _recompile(self) -> None:
         if self._entries:
             self._matchers = compile_matchers(self._entries)
+
+
+def display_text(value: object) -> str:
+    """``str(value)``, or a placeholder naming its type if that raises."""
+    try:
+        return str(value)
+    except Exception:  # noqa: BLE001 - its text may hold a secret, so it isn't logged
+        return unprintable_placeholder(value)
+
+
+def unprintable_placeholder(value: object) -> str:
+    """What to show for an object that can't be converted to text."""
+    return f"<unprintable {type(value).__name__} object>"
 
 
 def _redact_stream[T: (str, bytes)](stream: StreamRedactor[T], chunks: Iterable[T]) -> Iterator[T]:
