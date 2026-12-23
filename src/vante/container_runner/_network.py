@@ -24,7 +24,7 @@ from vante.container_runner._cleanup import tear_down
 from vante.container_runner._client import Completed, ContainerCli
 from vante.container_runner._daemon import is_native_linux
 from vante.container_runner._hardening import HELPER_RESOURCES, Host, refuse_root
-from vante.container_runner._output import STDERR_TAIL_LINES, indented
+from vante.container_runner._output import last_lines
 from vante.egress import Egress, is_loopback, proxy_address, proxy_via, shown_proxy
 
 _DIRECT_NETWORK = "bridge"
@@ -74,12 +74,14 @@ _DIRECT_ROUTE = Route(network=_DIRECT_NETWORK)
 
 
 def refuse_https_proxy(egress: Egress, advice: str = "") -> None:
-    """Refuse an `https://` proxy, which container adapters can't use yet (ADR-0021)."""
+    """Refuse an `https://` proxy, which container adapters can't use yet (ADR-0021). `advice`
+    is a sentence saying what to do instead."""
     if egress.proxy is not None and egress.proxy.scheme == "https":
         raise RunnerError(
             f"the egress profile {egress.profile} uses an https:// proxy, which container "
             "adapters can't use yet: the egress forwarder relays TCP, so a tool checking the "
-            f"proxy's certificate would see the forwarder's address instead{advice}"
+            f"proxy's certificate would see the forwarder's address instead"
+            + (f". {advice}" if advice else "")
         )
 
 
@@ -268,11 +270,8 @@ async def _must(
     """Run a setup command; a failure refuses the run, naming what couldn't be done."""
     done = await cli.call(args, env=env)
     if done.exit_status != 0:
-        message = f"vante couldn't {doing} (exit status {done.exit_status})"
-        tail = done.stderr.strip().splitlines()[-STDERR_TAIL_LINES:]
-        if tail:
-            message += f":\n{indented(tail)}"
-        raise RunnerError(message)
+        tail = last_lines(done.stderr.strip())
+        raise RunnerError(f"vante couldn't {doing} (exit status {done.exit_status}){tail}")
     return done
 
 

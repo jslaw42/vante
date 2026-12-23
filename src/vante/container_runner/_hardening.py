@@ -72,8 +72,8 @@ class Host:
 
     @classmethod
     def leased(cls, config: Config, seconds: float) -> "Host":
-        """A new run by the current user whose containers are done within `seconds`, not
-        counting setup and cleanup."""
+        """A new run by the current user whose containers should be done within
+        `seconds`; the lease adds `LEASE_MARGIN` to that."""
         return cls(
             cli=config.container.cli,
             token=secrets.token_hex(8),

@@ -1,4 +1,5 @@
-"""What a container adapter writes: contract records on stdout, and the stderr that is kept."""
+"""What containers and the container CLI write: a run's contract records and stderr, and the end
+of a failed command's stderr."""
 
 import asyncio
 
@@ -23,6 +24,13 @@ _STDERR_TAIL_BYTES = 2**16
 def indented(lines: list[str]) -> str:
     """`lines` of a command's stderr as an error message shows them."""
     return "\n".join(f"  {line}" for line in lines)
+
+
+def last_lines(stderr: str) -> str:
+    """The end of a failed command's `stderr`, to append to an error message; empty if there is
+    none."""
+    lines = stderr.splitlines()[-STDERR_TAIL_LINES:]
+    return f":\n{indented(lines)}" if lines else ""
 
 
 async def drain(stream: asyncio.StreamReader) -> None:

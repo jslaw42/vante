@@ -82,7 +82,7 @@ async def container_run(
     refuse_root(manifest.name)
     refuse_https_proxy(
         egress,
-        f". Pin {manifest.name} to an http:// or socks5h:// profile in [egress.adapters]",
+        f"Pin {manifest.name} to an http:// or socks5h:// profile in [egress.adapters]",
     )
     if not await cli.has_image(image.by_digest):
         raise RunnerError(

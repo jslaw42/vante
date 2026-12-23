@@ -5,20 +5,14 @@ from pathlib import Path
 
 import pytest
 from adapter_runs import run_adapter
-from container_run_support import (
-    evidence_of,
-    failed,
-    only_run,
-)
+from container_run_support import evidence_of, failed, only_run
 from fake_containers import FakeContainerCli, jsonl
 from fake_registry import E1, FOUND_WWW, HEADER, WWW
 from fake_registry import fixture_registry as registry
 
 from vante.agent_tools import AgentToolError, AgentTools
 from vante.container_runner import Completed
-from vante.schema import (
-    ArtifactRecord,
-)
+from vante.schema import ArtifactRecord
 from vante.store import ArtifactRef, Store
 
 pytestmark = pytest.mark.usefixtures("clean_environment")

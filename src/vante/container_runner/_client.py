@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from vante.adapters.base import RunnerError
-from vante.container_runner._output import STDERR_TAIL_LINES, indented
+from vante.container_runner._output import last_lines
 from vante.container_runner._process import Subprocess, stopped_on_error
 from vante.errors import VanteError
 
@@ -194,11 +194,8 @@ class DockerCli:
             _, stderr = await asyncio.gather(report(process.stdout), process.stderr.read())
             exit_status = await process.wait()
         if exit_status != 0:
-            tail = stderr.decode(errors="replace").splitlines()[-STDERR_TAIL_LINES:]
-            message = f"pulling {reference} failed with status {exit_status}"
-            if tail:
-                message += f":\n{indented(tail)}"
-            raise PullError(message)
+            tail = last_lines(stderr.decode(errors="replace"))
+            raise PullError(f"pulling {reference} failed with status {exit_status}{tail}")
 
     async def _start(
         self, *args: str, env: Mapping[str, str] | None = None, **streams: int

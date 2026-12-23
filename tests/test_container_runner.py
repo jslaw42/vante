@@ -30,21 +30,12 @@ from fake_registry import SUBFINDER_IMAGE as IMAGE
 from fake_registry import fixture_registry as registry
 from pydantic import JsonValue
 
-from vante.adapters.base import (
-    AdapterManifest,
-    AdapterScope,
-    RunContext,
-    RunnerError,
-)
+from vante.adapters.base import AdapterManifest, AdapterScope, RunContext, RunnerError
 from vante.adapters.registry import ContainerAdapter, NativeAdapter, Registry
 from vante.container_runner import DaemonAnswer
 from vante.ingest import IngestError
 from vante.project import init_project, new_investigation
-from vante.schema import (
-    ContractRecord,
-    EntityRecord,
-    EntityType,
-)
+from vante.schema import ContractRecord, EntityRecord, EntityType
 
 pytestmark = pytest.mark.usefixtures("clean_environment")
 

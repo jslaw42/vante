@@ -23,9 +23,7 @@ from fake_containers import FakeContainerCli, jsonl
 from fake_registry import E1, FOUND_WWW, HEADER, WWW
 from fake_registry import fixture_registry as registry
 
-from vante.adapters.base import (
-    RunnerError,
-)
+from vante.adapters.base import RunnerError
 from vante.adapters.run import AdapterRunRequest
 from vante.container_runner import _cleanup, _network, _run
 from vante.runner import AdapterRunner, AdapterRunResult

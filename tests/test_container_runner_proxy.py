@@ -25,9 +25,7 @@ from fake_registry import FORWARDER_IMAGE as FORWARDER
 from fake_registry import SUBFINDER_IMAGE as IMAGE
 from fake_registry import fixture_registry as registry
 
-from vante.adapters.base import (
-    RunnerError,
-)
+from vante.adapters.base import RunnerError
 from vante.adapters.registry import load_registry
 from vante.container_runner import Completed
 from vante.store import ArtifactRef, Store

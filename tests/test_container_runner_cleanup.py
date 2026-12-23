@@ -20,14 +20,10 @@ from fake_registry import E1, FOUND_WWW
 from fake_registry import SUBFINDER_IMAGE as IMAGE
 from fake_registry import fixture_registry as registry
 
-from vante.adapters.base import (
-    RunnerError,
-)
+from vante.adapters.base import RunnerError
 from vante.container_runner import Completed, _cleanup, _hardening, _network, _process, remove_stale
 from vante.ingest import IngestError
-from vante.schema import (
-    ArtifactRecord,
-)
+from vante.schema import ArtifactRecord
 
 pytestmark = pytest.mark.usefixtures("clean_environment")
 

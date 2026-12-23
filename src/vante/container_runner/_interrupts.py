@@ -6,16 +6,19 @@ import signal
 import threading
 from collections.abc import Coroutine, Generator
 from types import FrameType
-from typing import Any
+from typing import Any, ClassVar
 
 
 class _DeferredSigint:
     """A SIGINT handler that holds an interrupt back until the last cleanup under it ends.
 
     `KeyboardInterrupt` stops the event loop even when it is raised inside one task, so only the
-    last of several concurrent cleanups may raise it. They find each other through the installed
-    handler: whichever starts first installs one, and the others join it.
+    last of several concurrent cleanups may raise it. The first to start installs a handler, and
+    the others join it.
     """
+
+    _current: ClassVar["_DeferredSigint | None"] = None
+    """The one that cleanups are under now. SIGINT is the whole process's, so it is too."""
 
     def __init__(self, previous: Any) -> None:
         self._previous = previous
@@ -26,21 +29,23 @@ class _DeferredSigint:
         self._received = True
 
     @classmethod
-    def installed(cls) -> "_DeferredSigint | None":
-        """The handler in place, installed now if there is none yet. `None` where SIGINT can't
-        be deferred: outside the main thread, or when it is ignored or not Python's to handle."""
+    def join(cls) -> "_DeferredSigint | None":
+        """The handler to hold SIGINT under, installed if no cleanup is under one yet. `None`
+        where SIGINT can't be deferred: outside the main thread, or when it is ignored or not
+        Python's to handle."""
         if threading.current_thread() is not threading.main_thread():
             return None
-        current = signal.getsignal(signal.SIGINT)
-        if isinstance(current, cls) and current._active:
-            return current
-        if current is None or current is signal.SIG_IGN:
+        if cls._current is not None:
+            return cls._current
+        previous = signal.getsignal(signal.SIGINT)
+        if previous is None or previous is signal.SIG_IGN:
             return None
-        deferred = cls(current)
+        deferred = cls(previous)
         try:
             signal.signal(signal.SIGINT, deferred)
         except ValueError:
             return None
+        cls._current = deferred
         return deferred
 
     @contextlib.contextmanager
@@ -54,6 +59,7 @@ class _DeferredSigint:
             self._active -= 1
             if not self._active:
                 signal.signal(signal.SIGINT, self._previous)
+                type(self)._current = None
                 if self._received:
                     raise KeyboardInterrupt
 
@@ -66,7 +72,7 @@ async def uninterruptible(coro: Coroutine[Any, Any, None]) -> None:
     """
     task = asyncio.create_task(coro)
     interrupted: BaseException | None = None
-    deferred = _DeferredSigint.installed()
+    deferred = _DeferredSigint.join()
     with contextlib.nullcontext() if deferred is None else deferred.hold():
         while not task.done():
             try:
