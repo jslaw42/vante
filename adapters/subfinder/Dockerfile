@@ -25,7 +25,7 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
  && cp "$(go env GOMODCACHE)/github.com/projectdiscovery/subfinder/v2@${TOOL_VERSION}/LICENSE.md" /out/
 
 # The Python base every adapter wrapper shares.
-FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 ARG TOOL_VERSION
 # Runs as any UID with a read-only root: HOME is the writable /tmp.
 ENV ADAPTER_VERSION=$TOOL_VERSION HOME=/tmp
