@@ -8,7 +8,7 @@ ARG TOOL_VERSION=2.4.0
 
 # trafilatura is installed from wheels only, every one checked against requirements.txt's hashes,
 # into a virtual environment on the same base as the final stage, so its paths stay valid there.
-FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS tool
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS tool
 ARG TOOL_VERSION
 COPY requirements.txt /tmp/requirements.txt
 RUN grep -qx "trafilatura==${TOOL_VERSION} \\\\" /tmp/requirements.txt \
@@ -20,7 +20,7 @@ RUN python3 -m venv /opt/venv \
  && cp "/opt/venv/lib/python3.15/site-packages/trafilatura-${TOOL_VERSION}.dist-info/licenses/LICENSE" /out/LICENSE
 
 # The Python base every adapter wrapper shares.
-FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 ARG TOOL_VERSION
 # Runs as any UID with a read-only root: HOME is the writable /tmp.
 ENV ADAPTER_VERSION=$TOOL_VERSION HOME=/tmp

@@ -10,7 +10,7 @@ ARG TOOL_VERSION=1.5.2.7
 
 # user-scanner and its dependencies, pinned in requirements.txt, are installed from wheels into a
 # virtual environment on the same base as the final stage, so the environment copies over as is.
-FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f AS tool
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS tool
 ARG TOOL_VERSION
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
 COPY requirements.txt /tmp/requirements.txt
@@ -25,7 +25,7 @@ RUN python3 -m venv /opt/user-scanner \
  && test -f /out/LICENSE
 
 # The Python base every adapter wrapper shares.
-FROM python:3.15-slim@sha256:614f36057c9e5cc2d5e0f537d9e6986170e27bc010d05aefe969ab3e11da9f5f
+FROM python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 ARG TOOL_VERSION
 # Runs as any UID with a read-only root: HOME is the writable /tmp.
 ENV ADAPTER_VERSION=$TOOL_VERSION HOME=/tmp
