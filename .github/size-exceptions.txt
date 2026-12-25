@@ -2,10 +2,6 @@
 # split the code instead of adding or raising an entry.
 # After shrinking code: uv run python .github/scripts/size_limits.py --shrink
 
-.github/scripts/check_adapter_output.py::problems arguments 6
-.github/scripts/check_adapter_output.py::problems branches 13
-.github/scripts/check_adapter_output.py::problems complexity 13
-
 evals/north_star/drive.py::drive arguments 6
 
 evals/north_star/run.py::run_eval arguments 8
@@ -121,8 +117,6 @@ tests/test_agents_specialist.py::test_usage_records_what_the_provider_reported_a
 
 tests/test_blackboard.py lines 740
 tests/test_blackboard.py::blackboard arguments 7
-
-tests/test_check_adapter_output.py::_CheckerModule.problems arguments 6
 
 tests/test_claims_and_leads_across_investigations.py lines 729
 tests/test_claims_and_leads_across_investigations.py::session arguments 6

@@ -13,14 +13,15 @@ SCHEMA_PATH = Path(__file__).parents[1] / "src" / "vante" / "schema" / "contract
 
 
 class _CheckerModule(Protocol):
+    def Adapter(self, name: str, version: str) -> object: ...
+
     def problems(
         self,
         schema: dict[str, object],
         stdin: object,
         lines: list[str],
         artifacts: Path,
-        name: str,
-        version: str,
+        adapter: object,
     ) -> list[str]: ...
 
     def main(self, argv: list[str]) -> int: ...
@@ -43,6 +44,7 @@ def _load_schema() -> dict[str, object]:
 
 checker = _load_checker()
 SCHEMA = _load_schema()
+SUBFINDER = checker.Adapter("subfinder", "v2.17.0")
 VALID_INPUT: dict[str, object] = {
     "contract_version": "1.1",
     "inputs": [{"id": "e1", "type": "domain", "value": "example.com"}],
@@ -90,7 +92,7 @@ def _valid_run(
 def test_valid_output_has_no_problems(tmp_path: Path) -> None:
     lines, artifacts = _valid_run(tmp_path)
 
-    found = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, "subfinder", "v2.17.0")
+    found = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, SUBFINDER)
 
     assert found == []
 
@@ -98,7 +100,7 @@ def test_valid_output_has_no_problems(tmp_path: Path) -> None:
 def test_higher_minor_contract_version_is_accepted(tmp_path: Path) -> None:
     lines, artifacts = _valid_run(tmp_path, contract_version="1.9")
 
-    found = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, "subfinder", "v2.17.0")
+    found = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, SUBFINDER)
 
     assert found == []
 
@@ -107,7 +109,7 @@ def test_higher_minor_contract_version_is_accepted(tmp_path: Path) -> None:
 def test_unsupported_major_contract_version_is_rejected(tmp_path: Path, bad_version: str) -> None:
     lines, artifacts = _valid_run(tmp_path, contract_version=bad_version)
 
-    found = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, "subfinder", "v2.17.0")
+    found = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, SUBFINDER)
 
     assert any("contract version" in problem for problem in found)
 
@@ -119,7 +121,7 @@ def test_unsupported_major_input_contract_version_is_rejected(
     lines, artifacts = _valid_run(tmp_path)
     bad_input = {**VALID_INPUT, "contract_version": bad_version}
 
-    found = checker.problems(SCHEMA, bad_input, lines, artifacts, "subfinder", "v2.17.0")
+    found = checker.problems(SCHEMA, bad_input, lines, artifacts, SUBFINDER)
 
     assert any("contract version" in problem for problem in found)
 
@@ -136,7 +138,7 @@ def test_second_header_record_is_rejected(tmp_path: Path) -> None:
         )
     )
 
-    found = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, "subfinder", "v2.17.0")
+    found = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, SUBFINDER)
 
     assert any("header" in problem for problem in found)
 
@@ -149,7 +151,7 @@ def test_non_standard_json_constants_are_rejected(tmp_path: Path, constant: str)
         f'"attributes":{{"score":{constant}}}}}'
     )
 
-    found = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, "subfinder", "v2.17.0")
+    found = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, SUBFINDER)
 
     assert any("line 4: not JSON:" in problem for problem in found)
 
@@ -179,7 +181,7 @@ def test_symlink_escaping_artifacts_directory_is_rejected(tmp_path: Path) -> Non
         json.dumps({"kind": "entity", "ref": "d1", "type": "domain", "value": "www.example.com"}),
     ]
 
-    found = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, "subfinder", "v2.17.0")
+    found = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, SUBFINDER)
 
     assert any("escape.jsonl" in problem for problem in found)
 
@@ -188,11 +190,11 @@ def test_missing_or_corrupt_artifact_is_rejected(tmp_path: Path) -> None:
     lines, artifacts = _valid_run(tmp_path)
     (artifacts / "raw.jsonl").write_bytes(b"tampered\n")
 
-    corrupt = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, "subfinder", "v2.17.0")
+    corrupt = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, SUBFINDER)
     assert any("raw.jsonl" in problem for problem in corrupt)
 
     (artifacts / "raw.jsonl").unlink()
-    missing = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, "subfinder", "v2.17.0")
+    missing = checker.problems(SCHEMA, VALID_INPUT, lines, artifacts, SUBFINDER)
     assert any("raw.jsonl" in problem for problem in missing)
 
 
