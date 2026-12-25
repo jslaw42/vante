@@ -1,3 +1,0 @@
-# Code over the size and complexity limits, with its recorded size. This list only shrinks:
-# split the code instead of adding or raising an entry.
-# After shrinking code: uv run python .github/scripts/size_limits.py --shrink

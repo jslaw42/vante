@@ -19,8 +19,7 @@ pre-commit fails on a function over 10 cyclomatic complexity, 12 branches, 50 st
 
 - Split by responsibility: give each part one job and a name that says it. Don't cut a function or file at an arbitrary line to get under a number.
 - Look for an existing helper, in `src/` or in the tests' `fake_*.py` and `conftest.py`, before writing a new one.
-- Don't add exceptions or raise the limits. `.github/size-exceptions.txt` lists the code that was already over them with its recorded size, and only shrinks. When you move listed code to another file or rename it, change its entry to match, with the same or a smaller size.
-- After shrinking listed code, run `uv run python .github/scripts/size_limits.py --shrink` and commit the list.
+- There are no exceptions, and neither `noqa` nor `per-file-ignores` lifts a limit. Split the code instead of raising a limit; [CONTRIBUTING.md](CONTRIBUTING.md#size-limits) says what to do about a limit that proves wrong.
 
 ## Workflow
 

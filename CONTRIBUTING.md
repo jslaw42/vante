@@ -36,15 +36,7 @@ If a change drops the total below the floor, add the missing tests instead of lo
 
 ### Size limits
 
-One of the pre-commit hooks limits the size and complexity of functions and files; [AGENTS.md](AGENTS.md#size-limits) has the numbers and what to do about them. Code that was already over a limit is listed in `.github/size-exceptions.txt`. When reviewing, treat a new or raised entry as a finding unless it follows code that moved.
-
-If a merge conflicts in the list, take either side and run `uv run python .github/scripts/size_limits.py --shrink`, which drops and lowers entries to match the merged code.
-
-A maintainer can rewrite the whole list from the current code. This also records new and grown violations, so don't use it to get past the check:
-
-```sh
-uv run python .github/scripts/size_limits.py --regenerate
-```
+Two of the pre-commit hooks limit the size and complexity of functions and files, without exceptions; [AGENTS.md](AGENTS.md#size-limits) has the numbers and what to do about them. A limit that proves wrong is changed for all code in `pyproject.toml`, with the reason in the pull request.
 
 ## Workflow
 
