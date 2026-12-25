@@ -11,6 +11,7 @@ from vante.approvals import (
     ProviderGate,
     ProviderNotApproved,
     ProviderUse,
+    SelectedModel,
     approvals_path,
     provider_use,
     trusted_providers,
@@ -134,8 +135,7 @@ def test_a_specialist_definition_names_itself_as_the_source(tmp_path: Path) -> N
         ModelRole.SPECIALIST,
         purpose="the web specialist",
         source=lambda key: None,
-        model="other:tiny",
-        model_source="the web specialist definition (model)",
+        model=SelectedModel(reference="other:tiny", source="the web specialist definition (model)"),
     )
 
     assert use == ProviderUse(
@@ -153,7 +153,7 @@ def test_a_model_naming_no_defined_provider_needs_no_approval(tmp_path: Path) ->
         ModelRole.LEAD,
         purpose="the lead agent",
         source=lambda key: None,
-        model="nowhere:big",
+        model=SelectedModel(reference="nowhere:big", source="a specialist definition"),
     )
 
     assert use is None

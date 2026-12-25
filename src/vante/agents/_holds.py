@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from vante.adapters.registry import Registry
-from vante.approvals import ProviderGate, provider_use
+from vante.approvals import ProviderGate, SelectedModel, provider_use
 from vante.blackboard import hold_reason
 from vante.config import Config, ModelRole
 from vante.errors import VanteError
@@ -75,13 +75,18 @@ async def clear_provider(
     gate: ProviderGate, specialist: Specialist, config: Config, source: SettingSource
 ) -> None:
     """Have `gate` clear the provider `specialist`'s model runs on, or raise its refusal."""
+    model = None
+    if specialist.model is not None:
+        model = SelectedModel(
+            reference=specialist.model,
+            source=f"the {specialist.name} specialist definition (model)",
+        )
     await gate.clear(
         provider_use(
             config,
             ModelRole.SPECIALIST,
             purpose=f"the {specialist.name} specialist",
             source=source,
-            model=specialist.model,
-            model_source=f"the {specialist.name} specialist definition (model)",
+            model=model,
         )
     )
