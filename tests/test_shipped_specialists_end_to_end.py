@@ -64,7 +64,7 @@ from fetch_page.network import Network
 from vante.adapters.base import RunnerError
 from vante.agent_tools import OPEN_LEAD_STATES
 from vante.config import load_config
-from vante.doctor import Status, diagnose
+from vante.doctor import EffectiveConfig, Machine, Status, diagnose
 from vante.export import export_graphml, export_json
 from vante.project import INVESTIGATIONS_DIR, init_project, new_investigation
 from vante.schema import (
@@ -729,9 +729,9 @@ async def test_removing_a_key_the_search_url_an_image_or_the_runtime_leaves_the_
         project_dir=project, investigation_dir=project / INVESTIGATIONS_DIR / "acme"
     )
 
-    report = await diagnose(
-        world.registry, world.containers, config, project=project, specialists=world.specialists
-    )
+    machine = Machine(containers=world.containers)
+    effective = EffectiveConfig(config=config, project=project)
+    report = await diagnose(world.registry, machine, effective, specialists=world.specialists)
     doctor = {check.name: check.detail for check in report.specialists}
     told_by_doctor = {
         name: found[1]

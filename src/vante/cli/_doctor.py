@@ -11,7 +11,7 @@ from vante.cli._configuration import config_dirs
 from vante.cli._dependencies import Dependencies
 from vante.cli._output import print_checks
 from vante.config import load_config, setting_source
-from vante.doctor import diagnose
+from vante.doctor import EffectiveConfig, Machine, diagnose
 from vante.specialists import load_specialists
 
 
@@ -37,14 +37,15 @@ def doctor(
     report = asyncio.run(
         diagnose(
             registry,
-            dependencies.containers_for(config),
-            config,
-            project=project,
-            network=dependencies.network,
-            specialists=specialists,
-            source=lambda key: setting_source(
-                key, project_dir=project, investigation_dir=investigation
+            Machine(containers=dependencies.containers_for(config), network=dependencies.network),
+            EffectiveConfig(
+                config=config,
+                project=project,
+                source=lambda key: setting_source(
+                    key, project_dir=project, investigation_dir=investigation
+                ),
             ),
+            specialists=specialists,
             test_llm=test_llm,
         )
     )

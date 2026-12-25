@@ -16,6 +16,7 @@ from fake_registry import REGISTRY_FIXTURES, fixture_registry
 from keyring.backend import KeyringBackend
 from provider_support import GLOBAL_CONFIG
 
+from vante.adapters.registry import Registry
 from vante.agent_tools import AgentTools
 from vante.cli import app
 from vante.project import init_project, new_investigation
@@ -205,6 +206,18 @@ def dns_replay(clean_environment: None, monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @pytest.fixture
+def registry() -> Registry:
+    return fixture_registry()
+
+
+@pytest.fixture
+def pinned(registry: Registry) -> Registry:
+    """The fixture registry without holehe, which images.lock doesn't pin, so it can't run."""
+    adapters = {name: a for name, a in registry.adapters.items() if name != "holehe"}
+    return Registry(adapters, registry.images)
+
+
+@pytest.fixture
 def cli_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     """Commands use the fixture registry instead of the shipped adapters."""
     replace_dependencies(monkeypatch, registry=fixture_registry)
@@ -260,6 +273,14 @@ def project(cwd: Path) -> Path:
     """A project in the current directory, made with `vante init`."""
     assert runner.invoke(app, ["init"]).exit_code == 0
     return cwd
+
+
+@pytest.fixture
+def bare_project(tmp_path: Path) -> Path:
+    """An empty project directory, which `vante init` never touched."""
+    path = tmp_path / "project"
+    path.mkdir()
+    return path
 
 
 @pytest.fixture

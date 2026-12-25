@@ -95,8 +95,6 @@ tests/test_config.py lines 1725
 
 tests/test_container_cli.py lines 648
 
-tests/test_doctor.py lines 1390
-
 tests/test_egress.py::egress_for arguments 8
 
 tests/test_ingest.py lines 1128
