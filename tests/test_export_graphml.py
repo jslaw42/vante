@@ -13,7 +13,7 @@ import vante
 from vante.export import export_graphml
 from vante.project import new_investigation
 from vante.schema import Entity, EntityType, RelationType, VanteId
-from vante.store import AnalystInput, Relation, Store
+from vante.store import AnalystInput, NewClaim, Relation, Store
 
 XSI_NS = "http://www.w3.org/2001/XMLSchema-instance"
 GRAPHML_SCHEMA_LOCATION = f"{GRAPHML_NS} http://graphml.graphdrawing.org/xmlns/1.0/graphml.xsd"
@@ -210,28 +210,34 @@ async def test_confirmed_same_as_merges_entities_relations_and_seeds_and_exclude
             evidence=v4,
         )
         same = await tx.propose_claim(
-            Relation(RelationType.SAME_AS, e1, e3),
+            NewClaim(
+                Relation(RelationType.SAME_AS, e1, e3),
+                confidence=0.95,
+                rationale="same person",
+                evidence=[v4],
+            ),
             investigation="second",
-            confidence=0.95,
-            rationale="same person",
-            evidence=[v4],
         )
         await tx.confirm_claim(
             same.id, investigation="second", merge=await tx.merge_preview(same.id)
         )
         await tx.propose_claim(
-            Entity(type=EntityType.EMAIL, value="jane@acme.com"),
+            NewClaim(
+                Entity(type=EntityType.EMAIL, value="jane@acme.com"),
+                confidence=0.5,
+                rationale="guessed email",
+                evidence=[v4],
+            ),
             investigation="second",
-            confidence=0.5,
-            rationale="guessed email",
-            evidence=[v4],
         )
         rejected = await tx.propose_claim(
-            Relation(RelationType.OWNS, e1, e2),
+            NewClaim(
+                Relation(RelationType.OWNS, e1, e2),
+                confidence=0.2,
+                rationale="unlikely",
+                evidence=[v4],
+            ),
             investigation="second",
-            confidence=0.2,
-            rationale="unlikely",
-            evidence=[v4],
         )
         await tx.reject_claim(rejected.id, investigation="second")
 

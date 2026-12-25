@@ -1,7 +1,7 @@
 """Specialist capabilities and effective allowlists (ADR-0020, ADR-0021, ADR-0023, ADR-0024).
 
-Given the effective config, the adapter registry and a `ContainerCli` (never running Docker in
-tests), `specialist_capabilities` classifies every adapter on each specialist's allowlist as:
+Given an `AdapterEnvironment` (whose `ContainerCli` never runs Docker in tests),
+`specialist_capabilities` classifies every adapter on each specialist's allowlist as:
 
 - *runnable*: a native adapter, or a container adapter whose pinned image is pulled;
 - *pullable*: a container adapter whose image `images.lock` pins, not pulled yet;
@@ -57,6 +57,22 @@ class AdapterState(StrEnum):
     """A container adapter whose image `images.lock` pins, not pulled yet."""
     UNAVAILABLE = "unavailable"
     """Can't run or be pulled under the current config and environment."""
+
+
+@dataclass(frozen=True)
+class AdapterEnvironment:
+    """What decides whether an adapter can run here, apart from the analyst's pull decisions."""
+
+    config: Config
+    """The effective config."""
+    registry: Registry
+    cli: ContainerCli
+    env: Mapping[str, str] | None = None
+    """The process environment, whose proxy variables a ``direct`` run refuses (ADR-0021);
+    `None` reads it."""
+    uid: int | None = None
+    """The user vante runs as, which mustn't be root for container runs; `None` is the current
+    process's."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -176,38 +192,29 @@ def allowlist_manifests(
 
 
 async def specialist_capabilities(
-    config: Config,
-    registry: Registry,
-    cli: ContainerCli,
+    environment: AdapterEnvironment,
     *,
     specialists: Mapping[str, Specialist] | None = None,
     session: SessionPulls | None = None,
     source: SettingSource | None = None,
-    env: Mapping[str, str] | None = None,
-    uid: int | None = None,
 ) -> tuple[SpecialistCapabilities, ...]:
-    """Compute capabilities for every specialist under `config`, `registry` and `cli`.
+    """Compute capabilities for every specialist in `environment`.
 
-    `specialists` defaults to the built-in specialists validated against `registry`.
+    `specialists` defaults to the built-in specialists validated against its registry.
     `session` is the session's pull decisions, or `None` outside a session: a declined adapter
     stays unavailable until its image is actually present locally (ADR-0020). `source` says
-    which config layer sets a key, to name it in reasons and errors. `env` is the process
-    environment, whose proxy variables a ``direct`` run refuses (ADR-0021); `None` reads it.
-    `uid` is the user vante runs as, which mustn't be root for container runs; `None` is the
-    current process's.
+    which config layer sets a key, to name it in reasons and errors.
 
     The result is a snapshot: images get pulled and removed, and daemons stop. Callers that
     start leads (the dispatcher) call this again before every lead start, since ADR-0020
     checks the images again before every lead.
 
-    Raises `UnknownSpecialistError` if `config.specialists` names an unknown specialist.
+    Raises `UnknownSpecialistError` if the config's `specialists` names an unknown specialist.
     """
-    catalog = bundled_specialists(registry) if specialists is None else specialists
+    catalog = bundled_specialists(environment.registry) if specialists is None else specialists
     where = _specialists_source(source)
-    selected = _selected_specialists(config, catalog, where)
-    checker = _AdapterChecker(
-        config=config, registry=registry, cli=cli, session=session, env=env, uid=uid
-    )
+    selected = _selected_specialists(environment.config, catalog, where)
+    checker = _AdapterChecker(environment, session)
     return tuple(
         [
             SpecialistCapabilities(
@@ -245,22 +252,13 @@ def _selected_specialists(
 class _AdapterChecker:
     """Checks and caches each adapter's availability once per `specialist_capabilities` call."""
 
-    def __init__(
-        self,
-        *,
-        config: Config,
-        registry: Registry,
-        cli: ContainerCli,
-        session: SessionPulls | None,
-        env: Mapping[str, str] | None,
-        uid: int | None,
-    ) -> None:
-        self._config = config
-        self._registry = registry
-        self._cli = cli
+    def __init__(self, environment: AdapterEnvironment, session: SessionPulls | None) -> None:
+        self._config = environment.config
+        self._registry = environment.registry
+        self._cli = environment.cli
+        self._env = environment.env
+        self._uid = environment.uid
         self._declined = frozenset() if session is None else session.declined
-        self._env = env
-        self._uid = uid
         self._adapters: dict[str, AdapterCapability] = {}
         self._images: dict[str, bool] = {}
         self._runtime: _Runtime | None = None

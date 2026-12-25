@@ -11,7 +11,7 @@ from vante.blackboard import scope_refusal
 from vante.lead_scope import classify_lead
 from vante.schema import IdKind, InvalidVanteIdError, VanteId, parse_id
 from vante.specialists import SpecialistCapabilities
-from vante.store import Actor, Lead, Store, StoredEntity, StoreError, UnknownIdError
+from vante.store import Actor, Lead, NewLead, Store, StoredEntity, StoreError, UnknownIdError
 
 
 class _ProposeLeadArgs(BaseModel):
@@ -70,16 +70,18 @@ def build_propose_lead_tool(
                 lead = await blackboard_propose_lead(
                     tx,
                     investigation,
-                    specialist=specialist,
-                    subjects=[entity.id for entity in classified.subjects],
-                    rationale=(
-                        cleaned_rationale
-                        if explanation is None
-                        else f"{cleaned_rationale} {explanation}"
+                    NewLead(
+                        specialist=specialist,
+                        subjects=[entity.id for entity in classified.subjects],
+                        rationale=(
+                            cleaned_rationale
+                            if explanation is None
+                            else f"{cleaned_rationale} {explanation}"
+                        ),
+                        scope=classified.scope,
+                        proposed_by=Actor.LEAD_AGENT,
+                        depth=_proposal_depth(prior_leads, classified.subjects),
                     ),
-                    scope=classified.scope,
-                    proposed_by=Actor.LEAD_AGENT,
-                    depth=_proposal_depth(prior_leads, classified.subjects),
                     allow_active=allow_active,
                 )
         except (StoreError, ValueError) as error:

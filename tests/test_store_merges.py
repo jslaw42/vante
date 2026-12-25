@@ -16,6 +16,8 @@ from vante.store import (
     AnalystInput,
     ClaimStatus,
     MergePreview,
+    NewClaim,
+    NewLead,
     Relation,
     Scope,
     Store,
@@ -41,11 +43,13 @@ async def entity(store: Store, entity_type: EntityType, value: str) -> StoredEnt
 async def same_as(store: Store, one: VanteId, other: VanteId, evidence: VanteId) -> VanteId:
     async with store.write() as tx:
         claim = await tx.propose_claim(
-            Relation(RelationType.SAME_AS, one, other),
+            NewClaim(
+                Relation(RelationType.SAME_AS, one, other),
+                confidence=0.6,
+                rationale="same photo",
+                evidence=[evidence],
+            ),
             investigation=ACME,
-            confidence=0.6,
-            rationale="same photo",
-            evidence=[evidence],
         )
     return claim.id
 
@@ -157,11 +161,13 @@ async def test_only_a_proposed_same_as_with_confirmed_endpoints_has_a_preview(
     page = await said(store, "page")
     async with store.write() as tx:
         alias = await tx.propose_claim(
-            Entity(type=EntityType.PERSON, value="J. Doe"),
+            NewClaim(
+                Entity(type=EntityType.PERSON, value="J. Doe"),
+                confidence=0.5,
+                rationale="alias",
+                evidence=[page],
+            ),
             investigation=ACME,
-            confidence=0.5,
-            rationale="alias",
-            evidence=[page],
         )
     claim = await same_as(store, jane.id, alias.id, page)
 
@@ -216,11 +222,13 @@ async def test_a_redirect_chain_resolves_seeds_and_lead_subjects_after_reopening
             await tx.add_seed(ACME, three.id)
             lead = await tx.create_lead(
                 ACME,
-                specialist="people",
-                subjects=[two.id, three.id],
-                rationale="look",
-                scope=Scope.PASSIVE,
-                proposed_by=Actor.ANALYST,
+                NewLead(
+                    "people",
+                    [two.id, three.id],
+                    "look",
+                    scope=Scope.PASSIVE,
+                    proposed_by=Actor.ANALYST,
+                ),
             )
         page = await said(store, "page")
         for claim in (
@@ -344,9 +352,11 @@ async def test_same_as_between_ids_of_one_entity_is_refused(store: Store) -> Non
     async with store.write() as tx:
         with pytest.raises(StoreError, match="already"):
             await tx.propose_claim(
-                Relation(RelationType.SAME_AS, jd.id, jane.id),
+                NewClaim(
+                    Relation(RelationType.SAME_AS, jd.id, jane.id),
+                    confidence=0.5,
+                    rationale="r",
+                    evidence=[page],
+                ),
                 investigation=INVESTIGATION,
-                confidence=0.5,
-                rationale="r",
-                evidence=[page],
             )

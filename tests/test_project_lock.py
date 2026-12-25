@@ -17,7 +17,7 @@ from vante.project import (
     new_investigation,
     project_lock,
 )
-from vante.store import Actor, LeadState, Store, StoreVersionError
+from vante.store import Actor, LeadState, LeadTransition, NewLead, Store, StoreVersionError
 
 pytestmark = pytest.mark.usefixtures("registry_specialists")
 
@@ -130,44 +130,30 @@ async def test_running_leads_across_investigations_recover_to_approved_with_syst
 
     async with await Store.open(project) as store, store.write() as tx:
         running_acme = await tx.create_lead(
-            "acme",
-            specialist="infra-mapper",
-            subjects=[first.seeds[0].id],
-            rationale="Map domain",
-            proposed_by=Actor.ANALYST,
+            "acme", NewLead("infra-mapper", [first.seeds[0].id], "Map domain", Actor.ANALYST)
         )
-        await tx.transition_lead(running_acme.id, LeadState.APPROVED, actor=Actor.ANALYST)
-        await tx.transition_lead(running_acme.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+        await tx.transition_lead(running_acme.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
+        await tx.transition_lead(running_acme.id, LeadTransition(LeadState.RUNNING, Actor.SYSTEM))
 
         untouched_proposed = await tx.create_lead(
             "acme",
-            specialist="web-researcher",
-            subjects=[first.seeds[0].id],
-            rationale="Still proposed",
-            proposed_by=Actor.LEAD_AGENT,
+            NewLead("web-researcher", [first.seeds[0].id], "Still proposed", Actor.LEAD_AGENT),
         )
 
         running_beta = await tx.create_lead(
-            "beta",
-            specialist="email-recon",
-            subjects=[second.seeds[0].id],
-            rationale="Check email",
-            proposed_by=Actor.ANALYST,
+            "beta", NewLead("email-recon", [second.seeds[0].id], "Check email", Actor.ANALYST)
         )
-        await tx.transition_lead(running_beta.id, LeadState.APPROVED, actor=Actor.ANALYST)
-        await tx.transition_lead(running_beta.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+        await tx.transition_lead(running_beta.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
+        await tx.transition_lead(running_beta.id, LeadTransition(LeadState.RUNNING, Actor.SYSTEM))
 
         done_beta = await tx.create_lead(
             "beta",
-            specialist="web-researcher",
-            subjects=[second.seeds[0].id],
-            rationale="Already finished",
-            proposed_by=Actor.ANALYST,
+            NewLead("web-researcher", [second.seeds[0].id], "Already finished", Actor.ANALYST),
         )
-        await tx.transition_lead(done_beta.id, LeadState.APPROVED, actor=Actor.ANALYST)
-        await tx.transition_lead(done_beta.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+        await tx.transition_lead(done_beta.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
+        await tx.transition_lead(done_beta.id, LeadTransition(LeadState.RUNNING, Actor.SYSTEM))
         await tx.transition_lead(
-            done_beta.id, LeadState.DONE, actor=Actor.SYSTEM, result_summary="Done"
+            done_beta.id, LeadTransition(LeadState.DONE, Actor.SYSTEM, result_summary="Done")
         )
 
     async with project_lock(project) as lock:
@@ -367,13 +353,12 @@ def test_cli_writing_command_recovers_running_lead_and_truncates_wal(
         async with await Store.open(project) as store, store.write() as tx:
             lead = await tx.create_lead(
                 "acme",
-                specialist="infra-mapper",
-                subjects=[created.seeds[0].id],
-                rationale="Left running on crash",
-                proposed_by=Actor.ANALYST,
+                NewLead(
+                    "infra-mapper", [created.seeds[0].id], "Left running on crash", Actor.ANALYST
+                ),
             )
-            await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
-            await tx.transition_lead(lead.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+            await tx.transition_lead(lead.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
+            await tx.transition_lead(lead.id, LeadTransition(LeadState.RUNNING, Actor.SYSTEM))
 
     asyncio.run(leave_running_lead())
 

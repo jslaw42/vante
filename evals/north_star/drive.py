@@ -34,6 +34,7 @@ from vante.panel import SessionApp, SessionDriver
 from vante.project import CONFIG_NAME, init_project, new_investigation
 from vante.schema import VanteId
 from vante.session import Session, SessionHost, run_session
+from vante.specialists import AdapterEnvironment
 from vante.store import LeadState
 
 INVESTIGATION = "north-star"
@@ -92,7 +93,8 @@ async def create_project(
 
     async def blackboard() -> Blackboard:
         return await load_blackboard(
-            config, world.adapters(), world.containers_for(config), specialists=world.specialists
+            AdapterEnvironment(config, world.adapters(), world.containers_for(config)),
+            specialists=world.specialists,
         )
 
     purpose = truth.purpose or "Who is behind " + ", ".join(s.value for s in truth.seeds) + "?"

@@ -18,7 +18,7 @@ from session_support import (
 
 from vante.project import new_investigation
 from vante.schema import Entity, EntityType, RelationType, VanteId
-from vante.store import AnalystInput, Relation, Store
+from vante.store import AnalystInput, NewClaim, Relation, Store
 from vante.store.store import DATABASE_NAME
 
 pytestmark = pytest.mark.usefixtures("session_environment")
@@ -47,20 +47,25 @@ async def mixed_claims(project: Path) -> Claims:
         async with store.write() as tx:
             said = await tx.record_evidence(AnalystInput("acme", "Jane Doe works at Acme Corp"))
             jane = await tx.propose_claim(
-                JANE, investigation="acme", confidence=0.9, rationale="named", evidence=[said]
+                NewClaim(JANE, confidence=0.9, rationale="named", evidence=[said]),
+                investigation="acme",
             )
             acme_corp = await tx.propose_claim(
-                ACME_CORP, investigation="acme", confidence=0.6, rationale="named", evidence=[said]
+                NewClaim(ACME_CORP, confidence=0.6, rationale="named", evidence=[said]),
+                investigation="acme",
             )
             employed_by = await tx.propose_claim(
-                Relation(RelationType.EMPLOYED_BY, jane.id, acme_corp.id),
+                NewClaim(
+                    Relation(RelationType.EMPLOYED_BY, jane.id, acme_corp.id),
+                    confidence=0.75,
+                    rationale="works at",
+                    evidence=[said],
+                ),
                 investigation="beta",
-                confidence=0.75,
-                rationale="works at",
-                evidence=[said],
             )
             historical = await tx.propose_claim(
-                HISTORICAL, investigation="acme", confidence=0.4, rationale="old", evidence=[said]
+                NewClaim(HISTORICAL, confidence=0.4, rationale="old", evidence=[said]),
+                investigation="acme",
             )
         async with store.write() as tx:
             await tx.confirm_claim(jane.id, investigation="acme")
@@ -189,11 +194,13 @@ async def test_claims_shows_an_entity_endpoint_and_the_relation_a_confirmation_m
         jane = (await store.get_claim(claims.jane)).fact
         async with store.write() as tx:
             owns = await tx.propose_claim(
-                Relation(RelationType.OWNS, claims.jane, seed),
+                NewClaim(
+                    Relation(RelationType.OWNS, claims.jane, seed),
+                    confidence=0.5,
+                    rationale="her domain",
+                    evidence=[claims.said],
+                ),
                 investigation="acme",
-                confidence=0.5,
-                rationale="her domain",
-                evidence=[claims.said],
             )
         async with store.write() as tx:
             await tx.confirm_claim(owns.id, investigation="beta")
@@ -210,12 +217,14 @@ async def test_claims_by_lead_includes_decisions_and_excludes_other_origins(tmp_
         said = await tx.record_evidence(AnalystInput("acme", "Jane and John work at Acme"))
         for entity, lead in [(JANE, "l1"), (ACME_CORP, None), (HISTORICAL, "l1")]:
             await tx.propose_claim_with_outcome(
-                entity,
+                NewClaim(
+                    entity,
+                    confidence=0.8,
+                    rationale="named",
+                    evidence=[said],
+                    originating_lead=VanteId.parse(lead) if lead is not None else None,
+                ),
                 investigation="acme",
-                confidence=0.8,
-                rationale="named",
-                evidence=[said],
-                originating_lead=VanteId.parse(lead) if lead is not None else None,
             )
     out = await review(project, "/reject c1\n/claims l1\n/claims l99\n")
     assert listed(out) == ["c1", "c3"]

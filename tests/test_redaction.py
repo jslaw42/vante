@@ -27,6 +27,7 @@ from vante.redaction import (
     install_logging_redaction,
     process_redactor,
 )
+from vante.store import LeadTransition, NewClaim, NewLead, TokenUsage
 
 
 def test_replaces_configured_secrets_with_config_path_placeholder() -> None:
@@ -470,15 +471,17 @@ async def test_store_redacts_evidence_entities_relations_and_claims_on_write(
                 evidence=ev_run,
             )
             claim = await tx.propose_claim(
-                Entity(
-                    type=EntityType.DOCUMENT,
-                    value=f"Report for {secret}",
-                    attributes={"excerpt": secret},
+                NewClaim(
+                    Entity(
+                        type=EntityType.DOCUMENT,
+                        value=f"Report for {secret}",
+                        attributes={"excerpt": secret},
+                    ),
+                    0.8,
+                    f"matched token {secret} ({short})",
+                    [ev_input],
                 ),
                 investigation="case-1",
-                confidence=0.8,
-                rationale=f"matched token {secret} ({short})",
-                evidence=[ev_input],
             )
             confirmed = await tx.confirm_claim(
                 claim.id,
@@ -1370,33 +1373,30 @@ async def test_store_redacts_lead_rationale_report_error_and_their_audit_entries
             )
             done = await tx.create_lead(
                 "case-1",
-                specialist="infra",
-                subjects=[domain.id],
-                rationale=f"try key {secret} (tiny123)",
-                proposed_by=Actor.LEAD_AGENT,
+                NewLead("infra", [domain.id], f"try key {secret} (tiny123)", Actor.LEAD_AGENT),
             )
             failed = await tx.create_lead(
-                "case-1",
-                specialist="infra",
-                subjects=[domain.id],
-                rationale="second pass",
-                proposed_by=Actor.LEAD_AGENT,
+                "case-1", NewLead("infra", [domain.id], "second pass", Actor.LEAD_AGENT)
             )
             for lead in (done.id, failed.id):
-                await tx.transition_lead(lead, LeadState.APPROVED, actor=Actor.ANALYST)
-                await tx.transition_lead(lead, LeadState.RUNNING, actor=Actor.SYSTEM)
+                await tx.transition_lead(lead, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
+                await tx.transition_lead(lead, LeadTransition(LeadState.RUNNING, Actor.SYSTEM))
             await tx.transition_lead(
                 done.id,
-                LeadState.DONE,
-                actor=Actor.SYSTEM,
-                result_summary=f"found {secret} in banner",
-                details={"echo": [secret, "tiny123"]},
+                LeadTransition(
+                    LeadState.DONE,
+                    Actor.SYSTEM,
+                    result_summary=f"found {secret} in banner",
+                    details={"echo": [secret, "tiny123"]},
+                ),
             )
             await tx.transition_lead(
                 failed.id,
-                LeadState.FAILED,
-                actor=Actor.SYSTEM,
-                error=f"401 for https://api.shodan.io/?key={secret}",
+                LeadTransition(
+                    LeadState.FAILED,
+                    Actor.SYSTEM,
+                    error=f"401 for https://api.shodan.io/?key={secret}",
+                ),
             )
 
         stored_done = await store.get_lead(done.id)
@@ -1778,18 +1778,18 @@ async def test_store_redacts_lead_specialist_audit_action_and_usage_role_and_mod
             )
             lead = await tx.create_lead(
                 "case-1",
-                specialist=f"infra-{secret}",  # an LLM proposal names it
-                subjects=[domain.id],
-                rationale="check the host",
-                proposed_by=Actor.LEAD_AGENT,
+                # An LLM proposal names the specialist.
+                NewLead(f"infra-{secret}", [domain.id], "check the host", Actor.LEAD_AGENT),
             )
             await tx.append_audit("case-1", actor=Actor.SYSTEM, action=f"note {secret}")
             usage = await tx.record_usage(
                 "case-1",
-                role=f"lead {secret}",
-                model=f"anthropic:{secret}",
-                input_tokens=1,
-                output_tokens=2,
+                TokenUsage(
+                    role=f"lead {secret}",
+                    model=f"anthropic:{secret}",
+                    input_tokens=1,
+                    output_tokens=2,
+                ),
                 lead=lead.id,
             )
 

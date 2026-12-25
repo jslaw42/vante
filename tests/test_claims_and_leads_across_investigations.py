@@ -37,13 +37,14 @@ from vante.config import load_config
 from vante.project import CHECKPOINTS_NAME, INVESTIGATIONS_DIR, new_investigation
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.session import SessionHost, run_session
-from vante.specialists import specialist_capabilities
+from vante.specialists import AdapterEnvironment, specialist_capabilities
 from vante.store import (
     Actor,
     AnalystInput,
     ClaimStatus,
     EvidenceKind,
     LeadState,
+    NewLead,
     Relation,
     Store,
 )
@@ -163,7 +164,9 @@ def claim_id(number: int) -> VanteId:
 
 async def blackboard(project: Path) -> Blackboard:
     config = load_config(project_dir=project)
-    caps = await specialist_capabilities(config, fixture_registry(), FakeContainerCli())
+    caps = await specialist_capabilities(
+        AdapterEnvironment(config, fixture_registry(), FakeContainerCli())
+    )
     return Blackboard.from_config(config, caps)
 
 
@@ -359,11 +362,7 @@ async def merged_people(project: Path, monkeypatch: pytest.MonkeyPatch) -> Peopl
     async with await Store.open(project) as store:
         async with store.write() as tx:
             linked = await tx.create_lead(
-                "beta",
-                specialist="review",
-                subjects=[j_doe],
-                rationale="review the second identity",
-                proposed_by=Actor.ANALYST,
+                "beta", NewLead("review", [j_doe], "review the second identity", Actor.ANALYST)
             )
         before_leads = [lead.id for lead in await store.list_leads("beta")]
         before_seeds = [seed.id for seed in await store.seeds("beta")]

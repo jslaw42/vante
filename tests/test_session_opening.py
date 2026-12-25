@@ -27,7 +27,7 @@ from vante.schema import (
     VanteId,
 )
 from vante.session import SessionHost, run_session
-from vante.store import Actor, LeadState, Store
+from vante.store import Actor, LeadState, LeadTransition, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
 
@@ -116,8 +116,12 @@ async def test_recovery_notice_at_start_and_stored_brief_in_status(
     project = await setup_project(tmp_path, purpose="Perimeter audit")
     async with await Store.open(project) as store, store.write() as tx:
         await tx.set_brief("acme", "Stored brief: example.com is the primary domain.")
-        await tx.transition_lead(VanteId.parse("l1"), LeadState.APPROVED, actor=Actor.ANALYST)
-        await tx.transition_lead(VanteId.parse("l1"), LeadState.RUNNING, actor=Actor.SYSTEM)
+        await tx.transition_lead(
+            VanteId.parse("l1"), LeadTransition(LeadState.APPROVED, Actor.ANALYST)
+        )
+        await tx.transition_lead(
+            VanteId.parse("l1"), LeadTransition(LeadState.RUNNING, Actor.SYSTEM)
+        )
 
     # Deselect infra-mapper in project config and simulate a stopped container daemon.
     (project / "vante.toml").write_text("specialists = []\n", encoding="utf-8")

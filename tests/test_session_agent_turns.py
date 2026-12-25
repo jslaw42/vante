@@ -22,7 +22,7 @@ from vante.schema import (
     VanteId,
 )
 from vante.session import SessionHost, run_session
-from vante.store import Actor, LeadState, Store
+from vante.store import Actor, LeadState, LeadTransition, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
 
@@ -146,9 +146,11 @@ async def test_reopen_delivers_pending_reports_before_commands_and_resumes_threa
     await scripted_session(project, "First question\n", ("Worked for", ""))
     async with await Store.open(project) as store, store.write() as tx:
         lid = VanteId.parse("l1")
-        await tx.transition_lead(lid, LeadState.APPROVED, actor=Actor.ANALYST)
-        await tx.transition_lead(lid, LeadState.RUNNING, actor=Actor.SYSTEM)
-        await tx.transition_lead(lid, LeadState.FAILED, actor=Actor.SYSTEM, error="timeout")
+        await tx.transition_lead(lid, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
+        await tx.transition_lead(lid, LeadTransition(LeadState.RUNNING, Actor.SYSTEM))
+        await tx.transition_lead(
+            lid, LeadTransition(LeadState.FAILED, Actor.SYSTEM, error="timeout")
+        )
     output = PanelOutput()
     out = await scripted_session(project, "/jobs\nFollow up\n", ("Last answer.", ""), output=output)
     assert "Reporting on l1" in output.text

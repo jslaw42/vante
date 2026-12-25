@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 
 from vante.schema import Entity, EntityType, VanteId
-from vante.store import AdapterRun, AnalystInput, Claim, Relation, Store, StoredEntity
+from vante.store import AdapterRun, AnalystInput, Claim, NewClaim, Relation, Store, StoredEntity
 
 INVESTIGATION = "acme"
 
@@ -23,11 +23,8 @@ async def entity(store: Store, entity_type: EntityType, value: str) -> StoredEnt
 async def propose(store: Store, asserts: Entity | Relation, evidence: VanteId) -> Claim:
     async with store.write() as tx:
         return await tx.propose_claim(
-            asserts,
+            NewClaim(asserts, confidence=0.8, rationale="it looks that way", evidence=[evidence]),
             investigation=INVESTIGATION,
-            confidence=0.8,
-            rationale="it looks that way",
-            evidence=[evidence],
         )
 
 

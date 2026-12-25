@@ -28,7 +28,7 @@ from vante.schema import (
     VanteId,
 )
 from vante.session import SessionHost, run_session
-from vante.store import Actor, LeadState, Store
+from vante.store import Actor, LeadState, LeadTransition, NewLead, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
 
@@ -132,18 +132,11 @@ async def test_dismiss_accepts_ranges_and_multiple_ids_and_is_audited_as_analyst
         await tx.add_investigation("other")
         for i in range(2, 7):
             await tx.create_lead(
-                "acme",
-                specialist="infra-mapper",
-                subjects=[E1],
-                rationale=f"proposed lead {i}",
-                proposed_by=Actor.LEAD_AGENT,
+                "acme", NewLead("infra-mapper", [E1], f"proposed lead {i}", Actor.LEAD_AGENT)
             )
         await tx.create_lead(
             "other",
-            specialist="infra-mapper",
-            subjects=[E1],
-            rationale="belongs to other investigation",
-            proposed_by=Actor.LEAD_AGENT,
+            NewLead("infra-mapper", [E1], "belongs to other investigation", Actor.LEAD_AGENT),
         )
 
     console, buf = capture_console()
@@ -190,10 +183,15 @@ async def test_leads_filters_failed_retry_and_chat_seam(
 ) -> None:
     project = await setup_project(tmp_path)
     async with await Store.open(project) as store, store.write() as tx:
-        await tx.transition_lead(VanteId.parse("l1"), LeadState.APPROVED, actor=Actor.ANALYST)
-        await tx.transition_lead(VanteId.parse("l1"), LeadState.RUNNING, actor=Actor.SYSTEM)
         await tx.transition_lead(
-            VanteId.parse("l1"), LeadState.FAILED, actor=Actor.SYSTEM, error="transient error"
+            VanteId.parse("l1"), LeadTransition(LeadState.APPROVED, Actor.ANALYST)
+        )
+        await tx.transition_lead(
+            VanteId.parse("l1"), LeadTransition(LeadState.RUNNING, Actor.SYSTEM)
+        )
+        await tx.transition_lead(
+            VanteId.parse("l1"),
+            LeadTransition(LeadState.FAILED, Actor.SYSTEM, error="transient error"),
         )
 
     fake = ScriptedChatModel(
@@ -388,9 +386,11 @@ async def test_resuming_holds_an_approved_lead_whose_scope_changed_without_any_c
     project = await setup_project(tmp_path)
     (project / INVESTIGATIONS_DIR / "acme" / "vante.toml").write_text("allow_active = true\n")
     async with await Store.open(project) as store, store.write() as tx:
-        await tx.transition_lead(VanteId.parse("l1"), LeadState.APPROVED, actor=Actor.ANALYST)
+        await tx.transition_lead(
+            VanteId.parse("l1"), LeadTransition(LeadState.APPROVED, Actor.ANALYST)
+        )
         if left is LeadState.RUNNING:  # a crash left it running
-            await tx.transition_lead(VanteId.parse("l1"), left, actor=Actor.SYSTEM)
+            await tx.transition_lead(VanteId.parse("l1"), LeadTransition(left, Actor.SYSTEM))
     model = ScriptedChatModel(script=[])
     install_model(monkeypatch, lambda *_: model)
     containers = FakeContainerCli(stdout=FOUND_WWW)

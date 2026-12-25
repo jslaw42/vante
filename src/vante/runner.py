@@ -54,7 +54,7 @@ from vante.adapters.registry import (
     bundled_registry,
 )
 from vante.adapters.run import AdapterRunRequest, ResolvedRun
-from vante.blackboard import Blackboard, scope_refusal
+from vante.blackboard import Blackboard, RunOutsideLead, scope_refusal
 from vante.config import Config, load_config
 from vante.container_runner import ContainerCli, DockerCli, container_run
 from vante.egress import (
@@ -248,10 +248,12 @@ class AdapterRunner:
                     await self.blackboard.propose_for_run(
                         tx,
                         request.investigation,
-                        adapter=request.adapter,
-                        subjects=targets,
-                        evidence=summary.evidence,
-                        new_entities=summary.new_entities,
+                        RunOutsideLead(
+                            adapter=request.adapter,
+                            subjects=targets,
+                            evidence=summary.evidence,
+                            new_entities=summary.new_entities,
+                        ),
                     )
                 )
 

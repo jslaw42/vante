@@ -17,6 +17,8 @@ from vante.store import (
     Actor,
     Lead,
     LeadState,
+    LeadTransition,
+    NewLead,
     Store,
     StoredEntity,
     Transaction,
@@ -145,14 +147,16 @@ async def create_manual_run(
         lead = await propose_lead(
             tx,
             investigation,
-            specialist=specialist,
-            subjects=[subject.id for subject in classified.subjects],
-            rationale=rationale if explanation is None else f"{rationale}. {explanation}",
-            scope=classified.scope,
-            proposed_by=Actor.ANALYST,
-            depth=0,
+            NewLead(
+                specialist=specialist,
+                subjects=[subject.id for subject in classified.subjects],
+                rationale=rationale if explanation is None else f"{rationale}. {explanation}",
+                scope=classified.scope,
+                proposed_by=Actor.ANALYST,
+                depth=0,
+            ),
         )
-        lead = await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
+        lead = await tx.transition_lead(lead.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
     return ManualRun(lead=lead, explanation=explanation)
 
 
@@ -189,7 +193,9 @@ async def _decide(
             if refusal is not None:
                 refused.append(LeadRefusal(lead=lead_id, reason=refusal))
                 continue
-            decided.append(await tx.transition_lead(lead_id, to_state, actor=Actor.ANALYST))
+            decided.append(
+                await tx.transition_lead(lead_id, LeadTransition(to_state, Actor.ANALYST))
+            )
     return LeadDecisions(decided=tuple(decided), refused=tuple(refused))
 
 

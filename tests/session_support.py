@@ -21,8 +21,8 @@ from vante.project import INVESTIGATIONS_DIR, init_project, new_investigation
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.session import SessionHost, run_session
 from vante.session._opening import SAVED_TRANSCRIPT_NAME
-from vante.specialists import specialist_capabilities
-from vante.store import AnalystInput, Relation, Store
+from vante.specialists import AdapterEnvironment, specialist_capabilities
+from vante.store import AnalystInput, NewClaim, Relation, Store
 from vante.store.store import DATABASE_NAME
 
 HUGE = 10**30
@@ -51,7 +51,7 @@ async def setup_project(
 
     async def board() -> Blackboard:
         cfg = load_config(project_dir=directory)
-        caps = await specialist_capabilities(cfg, reg, cli)
+        caps = await specialist_capabilities(AdapterEnvironment(cfg, reg, cli))
         return Blackboard.from_config(cfg, caps)
 
     await new_investigation(
@@ -172,15 +172,18 @@ async def proposed_claims(project: Path) -> Proposed:
         said = await tx.record_evidence(AnalystInput("beta", "Jane Doe works at Acme Corp"))
         claims = [
             await tx.propose_claim(
-                asserts, investigation="beta", confidence=0.8, rationale="said", evidence=[said]
+                NewClaim(asserts, confidence=0.8, rationale="said", evidence=[said]),
+                investigation="beta",
             )
             for asserts in (JANE, ACME_CORP)
         ]
         works = await tx.propose_claim(
-            Relation(RelationType.EMPLOYED_BY, claims[0].id, claims[1].id),
+            NewClaim(
+                Relation(RelationType.EMPLOYED_BY, claims[0].id, claims[1].id),
+                confidence=0.7,
+                rationale="works at",
+                evidence=[said],
+            ),
             investigation="beta",
-            confidence=0.7,
-            rationale="works at",
-            evidence=[said],
         )
     return Proposed(claims[0].id, claims[1].id, works.id, said)

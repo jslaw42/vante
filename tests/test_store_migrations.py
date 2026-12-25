@@ -13,7 +13,11 @@ from vante.store import (
     AnalystInput,
     ClaimStatus,
     LeadState,
+    LeadTransition,
+    NewClaim,
+    NewLead,
     Store,
+    TokenUsage,
     UnknownIdError,
 )
 from vante.store._db import _statements
@@ -172,21 +176,27 @@ async def test_migrating_a_version_1_database_preserves_data_and_enables_new_fea
             updated = await tx.set_brief("acme", "Migrated brief")
             lead = await tx.create_lead(
                 "acme",
-                specialist="infra-mapper",
-                subjects=[domain.id, ip.id],
-                rationale="Map subdomains",
-                scope=Scope.PASSIVE,
-                proposed_by=Actor.BLACKBOARD,
-                depth=0,
+                NewLead(
+                    "infra-mapper",
+                    [domain.id, ip.id],
+                    "Map subdomains",
+                    scope=Scope.PASSIVE,
+                    proposed_by=Actor.BLACKBOARD,
+                    depth=0,
+                ),
             )
-            approved = await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
+            approved = await tx.transition_lead(
+                lead.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST)
+            )
             usage = await tx.record_usage(
                 "acme",
+                TokenUsage(
+                    role="specialist",
+                    model="anthropic:claude-haiku-4-5",
+                    input_tokens=100,
+                    output_tokens=25,
+                ),
                 lead=lead.id,
-                role="specialist",
-                model="anthropic:claude-haiku-4-5",
-                input_tokens=100,
-                output_tokens=25,
             )
 
         assert updated.brief == "Migrated brief"
@@ -311,7 +321,8 @@ async def test_migrating_a_v4_database_keeps_usage_rows_and_allows_unknown_count
 
         async with store.write() as tx:
             unknown = await tx.record_usage(
-                "acme", role="lead", model="local:m", input_tokens=None, output_tokens=None
+                "acme",
+                TokenUsage(role="lead", model="local:m", input_tokens=None, output_tokens=None),
             )
 
         assert await store.list_usage("acme") == [existing, unknown]
@@ -374,11 +385,13 @@ async def test_reopening_a_v5_database_keeps_claims_and_marks_their_origin_unkno
 
         async with store.write() as tx:
             newer = await tx.propose_claim(
-                proposed.asserts,
+                NewClaim(
+                    proposed.asserts,
+                    confidence=0.7,
+                    rationale="named on the about page",
+                    evidence=[await tx.record_evidence(AnalystInput("acme", "about page"))],
+                ),
                 investigation="acme",
-                confidence=0.7,
-                rationale="named on the about page",
-                evidence=[await tx.record_evidence(AnalystInput("acme", "about page"))],
             )
 
         assert newer.originating_investigation == "acme"

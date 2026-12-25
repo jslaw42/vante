@@ -12,7 +12,7 @@ from vante import llm
 from vante.agents import lead as lead_module
 from vante.cli import app
 from vante.schema import VanteId
-from vante.store import Actor, LeadState, Store
+from vante.store import Actor, LeadState, LeadTransition, Store
 
 pytestmark = pytest.mark.usefixtures(
     "clean_environment",
@@ -92,13 +92,13 @@ def test_dev_chat_delivers_pending_report_before_answering(
     async def finish_l1() -> None:
         async with await Store.open(project) as store, store.write() as tx:
             l1 = VanteId.parse("l1")
-            await tx.transition_lead(l1, LeadState.APPROVED, actor=Actor.ANALYST)
-            await tx.transition_lead(l1, LeadState.RUNNING, actor=Actor.SYSTEM)
+            await tx.transition_lead(l1, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
+            await tx.transition_lead(l1, LeadTransition(LeadState.RUNNING, Actor.SYSTEM))
             await tx.transition_lead(
                 l1,
-                LeadState.DONE,
-                actor=Actor.SYSTEM,
-                result_summary="DNS found mail.example.com.",
+                LeadTransition(
+                    LeadState.DONE, Actor.SYSTEM, result_summary="DNS found mail.example.com."
+                ),
             )
 
     asyncio.run(finish_l1())

@@ -11,6 +11,7 @@ from vante.store import (
     AdapterRun,
     AnalystInput,
     ArtifactRef,
+    NewClaim,
     Relation,
     Store,
     StoredRelation,
@@ -378,21 +379,25 @@ async def test_a_snapshot_holds_the_whole_knowledge_base(store: Store) -> None:
         one = await tx.upsert_entity(Entity(type=EntityType.PERSON, value="Jane"), evidence=run)
         two = await tx.upsert_entity(Entity(type=EntityType.PERSON, value="J."), evidence=run)
         same = await tx.propose_claim(
-            Relation(RelationType.SAME_AS, one.id, two.id),
+            NewClaim(
+                Relation(RelationType.SAME_AS, one.id, two.id),
+                confidence=0.9,
+                rationale="same photo",
+                evidence=[run],
+            ),
             investigation=INVESTIGATION,
-            confidence=0.9,
-            rationale="same photo",
-            evidence=[run],
         )
         same = await tx.confirm_claim(
             same.id, investigation=INVESTIGATION, merge=await tx.merge_preview(same.id)
         )
         open_claim = await tx.propose_claim(
-            Entity(type=EntityType.EMAIL, value="jane@acme.com"),
+            NewClaim(
+                Entity(type=EntityType.EMAIL, value="jane@acme.com"),
+                confidence=0.4,
+                rationale="guessed from the pattern",
+                evidence=[run],
+            ),
             investigation=INVESTIGATION,
-            confidence=0.4,
-            rationale="guessed from the pattern",
-            evidence=[run],
         )
 
     snapshot = await store.snapshot()

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from vante.container_runner import remove_leftover_run_directories
 from vante.project._layout import CHECKPOINTS_NAME, LOCK_NAME, ProjectError
-from vante.store import DATABASE_NAME, Actor, Lead, LeadState, Store, checkpoint_wal
+from vante.store import DATABASE_NAME, Actor, Lead, LeadState, LeadTransition, Store, checkpoint_wal
 
 
 class ProjectLockedError(ProjectError):
@@ -101,9 +101,11 @@ async def _recover_project(project: Path) -> tuple[tuple[Lead, ...], tuple[str, 
                 recovered.append(
                     await tx.transition_lead(
                         lead.id,
-                        LeadState.APPROVED,
-                        actor=Actor.SYSTEM,
-                        details={"reason": "recovered"},
+                        LeadTransition(
+                            LeadState.APPROVED,
+                            Actor.SYSTEM,
+                            details={"reason": "recovered"},
+                        ),
                     )
                 )
             if removed:

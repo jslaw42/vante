@@ -35,7 +35,7 @@ from vante.schema import (
     VanteId,
     parse_id,
 )
-from vante.store import Claim, ProposalOutcome, Relation, Store, StoreError
+from vante.store import Claim, NewClaim, ProposalOutcome, Relation, Store, StoreError
 
 _EVIDENCE = (
     "IDs of existing evidence the claim rests on, such as ['v3'], when inferring from what "
@@ -222,13 +222,15 @@ class ClaimProposals:
                     )
                     cited.append(message)
                 proposal = await tx.propose_claim_with_outcome(
-                    asserts,
+                    NewClaim(
+                        asserts,
+                        confidence=support.confidence,
+                        rationale=support.rationale,
+                        evidence=list(dict.fromkeys(cited)),
+                        originating_lead=self._lead,
+                    ),
                     investigation=self._investigation,
-                    confidence=support.confidence,
-                    rationale=support.rationale,
-                    evidence=list(dict.fromkeys(cited)),
                     proposal_key=key,
-                    originating_lead=self._lead,
                 )
         except (StoreError, ValueError) as error:
             raise tool_error(str(error)) from None

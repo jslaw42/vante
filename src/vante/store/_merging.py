@@ -43,7 +43,7 @@ def merge(
             "WHERE id = :merged OR merged_into = :merged",
             {"survivor": survivor, "merged": merged},
         )
-        _move_links(conn, "entity_evidence", "entity_id", "evidence_id", merged, survivor)
+        _move_evidence(conn, "entity_evidence", "entity_id", merged, survivor)
         conn.execute(
             "UPDATE registry_identifiers SET entity_id = ? WHERE entity_id = ?", (survivor, merged)
         )
@@ -80,23 +80,19 @@ def _move_relations(conn: sqlite3.Connection, merged: int, survivor: int) -> Non
             existing["attributes"],
             _values.from_json(row["attributes"]),
         )
-        _move_links(
-            conn, "relation_evidence", "relation_id", "evidence_id", row["id"], existing["id"]
-        )
+        _move_evidence(conn, "relation_evidence", "relation_id", row["id"], existing["id"])
         conn.execute(
             "UPDATE claims SET relation_id = ? WHERE relation_id = ?", (existing["id"], row["id"])
         )
         conn.execute("DELETE FROM relations WHERE id = ?", (row["id"],))
 
 
-def _move_links(
-    conn: sqlite3.Connection, table: str, owner: str, linked: str, old: int, new: int
-) -> None:
-    """Re-point the rows of a link table from one owner to another, without duplicates."""
+def _move_evidence(conn: sqlite3.Connection, table: str, owner: str, old: int, new: int) -> None:
+    """Re-point the evidence links in `table` from one owner to another, without duplicates."""
     # The table and column names are ours, never input.
     conn.execute(
-        f"INSERT OR IGNORE INTO {table} ({owner}, {linked}) "  # noqa: S608
-        f"SELECT ?, {linked} FROM {table} WHERE {owner} = ?",
+        f"INSERT OR IGNORE INTO {table} ({owner}, evidence_id) "  # noqa: S608
+        f"SELECT ?, evidence_id FROM {table} WHERE {owner} = ?",
         (new, old),
     )
     conn.execute(f"DELETE FROM {table} WHERE {owner} = ?", (old,))  # noqa: S608

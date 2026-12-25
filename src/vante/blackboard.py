@@ -32,13 +32,26 @@ from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 
-from vante.adapters.registry import Registry
 from vante.config import AutoApprovePolicy, Config
-from vante.container_runner import ContainerCli
 from vante.lead_scope import ALLOW_ACTIVE_HINT, LeadScope, classify_lead
 from vante.schema import EntityType, Scope, VanteId
-from vante.specialists import Specialist, SpecialistCapabilities, specialist_capabilities
-from vante.store import Actor, Claim, Lead, LeadState, Store, StoredEntity, Transaction
+from vante.specialists import (
+    AdapterEnvironment,
+    Specialist,
+    SpecialistCapabilities,
+    specialist_capabilities,
+)
+from vante.store import (
+    Actor,
+    Claim,
+    Lead,
+    LeadState,
+    LeadTransition,
+    NewLead,
+    Store,
+    StoredEntity,
+    Transaction,
+)
 from vante.tools import SettingSource
 
 
@@ -98,13 +111,8 @@ def auto_approves(policy: AutoApprovePolicy, scope: Scope, *, allow_active: bool
 async def propose_lead(
     tx: Transaction,
     investigation: str,
+    lead: NewLead,
     *,
-    specialist: str,
-    subjects: Sequence[VanteId],
-    rationale: str,
-    scope: Scope,
-    proposed_by: Actor,
-    depth: int,
     policy: AutoApprovePolicy = AutoApprovePolicy.OFF,
     allow_active: bool = False,
 ) -> Lead:
@@ -113,22 +121,37 @@ async def propose_lead(
     `allow_active` is the investigation scope: a lead outside it stays proposed. Both steps
     and their audit entries are written in `tx`.
     """
-    lead = await tx.create_lead(
-        investigation,
-        specialist=specialist,
-        subjects=subjects,
-        rationale=rationale,
-        scope=scope,
-        proposed_by=proposed_by,
-        depth=depth,
-    )
-    if proposed_by is not Actor.BLACKBOARD or not auto_approves(
-        policy, lead.scope, allow_active=allow_active
+    proposed = await tx.create_lead(investigation, lead)
+    if proposed.proposed_by is not Actor.BLACKBOARD or not auto_approves(
+        policy, proposed.scope, allow_active=allow_active
     ):
-        return lead
+        return proposed
     return await tx.transition_lead(
-        lead.id, LeadState.APPROVED, actor=Actor.AUTO_APPROVE, details={"policy": policy.value}
+        proposed.id,
+        LeadTransition(LeadState.APPROVED, Actor.AUTO_APPROVE, details={"policy": policy.value}),
     )
+
+
+@dataclass(frozen=True, kw_only=True)
+class RunOutsideLead:
+    """A stored adapter run outside any lead: what ran on what, and what it created."""
+
+    adapter: str
+    subjects: Sequence[StoredEntity]
+    evidence: VanteId
+    new_entities: Sequence[VanteId]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Occasion:
+    """What the blackboard proposes leads after: the entities it brought, and how far they are
+    from the seeds."""
+
+    entities: Sequence[StoredEntity]
+    origin: str
+    """Where the entities come from, as a lead's rationale names it."""
+    depth: int = 0
+    from_seeds: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -160,28 +183,19 @@ class Blackboard:
     ) -> list[Lead]:
         """Propose leads at depth 0 for `seeds`, the seeds just added to `investigation`."""
         # A seed is new to the investigation, not always to the project (ADR-0027).
-        return await self._propose(
-            tx, investigation, seeds, depth=0, origin="new seeds", from_seeds=True
-        )
+        occasion = _Occasion(entities=seeds, origin="new seeds", from_seeds=True)
+        return await self._propose(tx, investigation, occasion)
 
     async def propose_for_run(
-        self,
-        tx: Transaction,
-        investigation: str,
-        *,
-        adapter: str,
-        subjects: Sequence[StoredEntity],
-        evidence: VanteId,
-        new_entities: Sequence[VanteId],
+        self, tx: Transaction, investigation: str, run: RunOutsideLead
     ) -> list[Lead]:
-        """Propose leads at depth 0 for what a run of `adapter` on `subjects`, outside any lead,
-        created."""
-        types = {s.type for s in subjects}
-        if any(adapter in s.adapters and types & s.accepts for s in self._without_follow_ups()):
+        """Propose leads at depth 0 for what `run` created."""
+        types = {s.type for s in run.subjects}
+        if any(run.adapter in s.adapters and types & s.accepts for s in self._without_follow_ups()):
             return []
-        entities = [await tx.get_entity(e) for e in new_entities]
-        origin = f"{adapter} run {evidence}"
-        return await self._propose(tx, investigation, entities, depth=0, origin=origin)
+        entities = [await tx.get_entity(e) for e in run.new_entities]
+        occasion = _Occasion(entities=entities, origin=f"{run.adapter} run {run.evidence}")
+        return await self._propose(tx, investigation, occasion)
 
     async def propose_for_lead(self, tx: Transaction, lead: VanteId) -> list[Lead]:
         """Propose leads one hop deeper than `lead` for its new entities, unless its
@@ -189,14 +203,12 @@ class Blackboard:
         finished = await tx.get_lead(lead)
         if any(s.name == finished.specialist for s in self._without_follow_ups()):
             return []
-        entities = await tx.new_entities_of_lead(lead)
-        return await self._propose(
-            tx,
-            finished.investigation,
-            entities,
-            depth=finished.depth + 1,
+        occasion = _Occasion(
+            entities=await tx.new_entities_of_lead(lead),
             origin=f"lead {finished.id}",
+            depth=finished.depth + 1,
         )
+        return await self._propose(tx, finished.investigation, occasion)
 
     def _without_follow_ups(self) -> list[Specialist]:
         """The specialists whose results propose nothing, enabled or not: being disabled doesn't
@@ -204,23 +216,17 @@ class Blackboard:
         return [c.specialist for c in self.specialists if not c.specialist.results_propose]
 
     async def _propose(
-        self,
-        tx: Transaction,
-        investigation: str,
-        entities: Sequence[StoredEntity],
-        *,
-        depth: int,
-        origin: str,
-        from_seeds: bool = False,
+        self, tx: Transaction, investigation: str, occasion: _Occasion
     ) -> list[Lead]:
-        if depth > self.max_depth or not entities:
+        entities = occasion.entities
+        if occasion.depth > self.max_depth or not entities:
             return []
         hosts = await tx.subject_hosts()
         proposed: list[Lead] = []
         for capabilities in self.specialists:
             if not capabilities.enabled:
                 continue
-            if capabilities.specialist.proposed_for == "seeds" and not from_seeds:
+            if capabilities.specialist.proposed_for == "seeds" and not occasion.from_seeds:
                 continue
             name = capabilities.specialist.name
             accepts = capabilities.effective_accepts
@@ -236,17 +242,21 @@ class Blackboard:
             )
             if not classified.subjects:
                 continue
-            rationale = _rationale(classified.subjects, origin, entities_new=not from_seeds)
+            rationale = _rationale(
+                classified.subjects, occasion.origin, entities_new=not occasion.from_seeds
+            )
             explanation = classified.explanation()
             lead = await propose_lead(
                 tx,
                 investigation,
-                specialist=name,
-                subjects=[e.id for e in classified.subjects],
-                rationale=rationale if explanation is None else f"{rationale}. {explanation}",
-                scope=classified.scope,
-                proposed_by=Actor.BLACKBOARD,
-                depth=depth,
+                NewLead(
+                    specialist=name,
+                    subjects=[e.id for e in classified.subjects],
+                    rationale=rationale if explanation is None else f"{rationale}. {explanation}",
+                    scope=classified.scope,
+                    proposed_by=Actor.BLACKBOARD,
+                    depth=occasion.depth,
+                ),
                 policy=self.policy,
                 allow_active=self.allow_active,
             )
@@ -255,24 +265,19 @@ class Blackboard:
 
 
 async def load_blackboard(
-    config: Config,
-    registry: Registry,
-    cli: ContainerCli,
+    environment: AdapterEnvironment,
     *,
     specialists: Mapping[str, Specialist] | None = None,
     source: SettingSource | None = None,
-    env: Mapping[str, str] | None = None,
-    uid: int | None = None,
 ) -> Blackboard:
-    """The blackboard under `config`, with the specialists' capabilities computed now.
+    """The blackboard under the environment's config, with the specialists' capabilities
+    computed now.
 
     The arguments are `specialist_capabilities`'s. Outside a session nobody has declined a
     pull, so pullable adapters count everywhere (ADR-0023).
     """
-    found = await specialist_capabilities(
-        config, registry, cli, specialists=specialists, source=source, env=env, uid=uid
-    )
-    return Blackboard.from_config(config, found)
+    found = await specialist_capabilities(environment, specialists=specialists, source=source)
+    return Blackboard.from_config(environment.config, found)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -305,7 +310,8 @@ async def finish_lead(
     state = LeadState.DONE if report is not None else LeadState.FAILED
     async with store.write() as tx:
         finished = await tx.transition_lead(
-            lead, state, actor=Actor.SYSTEM, result_summary=report, error=error
+            lead,
+            LeadTransition(state, Actor.SYSTEM, result_summary=report, error=error),
         )
         proposals = await blackboard.propose_for_lead(tx, lead)
         claims = await tx.take_claim_notices(lead)

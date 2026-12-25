@@ -28,7 +28,7 @@ from vante.blackboard import Blackboard
 from vante.config import load_config
 from vante.schema import EntityType, VanteId
 from vante.session import SessionHost, run_session
-from vante.specialists import Specialist, definition, specialist_capabilities
+from vante.specialists import AdapterEnvironment, Specialist, definition, specialist_capabilities
 from vante.specialists.definition import load_specialists
 from vante.store import Lead, LeadState, Store
 
@@ -92,7 +92,7 @@ class World:
     async def blackboard(self, project: Path) -> Blackboard:
         config = load_config(project_dir=project)
         caps = await specialist_capabilities(
-            config, self.registry, self.containers, specialists=self.specialists
+            AdapterEnvironment(config, self.registry, self.containers), specialists=self.specialists
         )
         return Blackboard.from_config(config, caps)
 

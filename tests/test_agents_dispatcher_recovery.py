@@ -24,7 +24,7 @@ from vante.agents.specialist import thread_id
 from vante.schema import (
     VanteId,
 )
-from vante.store import Actor, Lead, LeadState, Store
+from vante.store import Actor, Lead, LeadState, LeadTransition, Store
 from vante.store import store as store_module
 
 pytestmark = pytest.mark.usefixtures("session_environment")
@@ -164,7 +164,7 @@ async def test_interrupted_lead_resumes_thread_while_retried_failed_lead_starts_
 
         # Re-approve failed lead -> must delete old thread and start fresh!
         async with store.write() as tx:
-            await tx.transition_lead(lead_b.id, LeadState.APPROVED, actor=Actor.ANALYST)
+            await tx.transition_lead(lead_b.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
 
         model_b2 = ScriptedChatModel(
             script=[ScriptedTurn(tool_calls=(ScriptedCall("finish", {"report": "Fresh retry."}),))]

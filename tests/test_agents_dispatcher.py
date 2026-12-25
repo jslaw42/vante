@@ -27,7 +27,7 @@ from vante.schema import (
     VanteId,
 )
 from vante.specialists import Specialist
-from vante.store import Actor, LeadState, Store
+from vante.store import Actor, LeadState, NewLead, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
 
@@ -167,11 +167,7 @@ async def test_dispatcher_refuses_non_approved_lead(acme_project: Path) -> None:
     ):
         async with store.write() as tx:
             proposed = await tx.create_lead(
-                "acme",
-                specialist="infra-mapper",
-                subjects=[E1],
-                rationale="not approved",
-                proposed_by=Actor.ANALYST,
+                "acme", NewLead("infra-mapper", [E1], "not approved", Actor.ANALYST)
             )
         dispatcher = LeadDispatcher(
             OpenProject(project=acme_project, store=store, checkpointer=checkpointer),

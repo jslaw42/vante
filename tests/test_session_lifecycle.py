@@ -22,7 +22,7 @@ from vante.project import ProjectLock, project_lock
 from vante.redaction import Redactor
 from vante.schema import VanteId
 from vante.session import Session, SessionHost, _opening, run_session
-from vante.store import Actor, LeadState, Store
+from vante.store import Actor, LeadState, LeadTransition, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
 
@@ -145,7 +145,9 @@ async def test_a_failing_stage_closes_what_was_open_and_leaves_the_project_usabl
 ) -> None:
     project = await setup_project(tmp_path)
     async with await Store.open(project) as store, store.write() as tx:
-        await tx.transition_lead(VanteId.parse("l1"), LeadState.APPROVED, actor=Actor.ANALYST)
+        await tx.transition_lead(
+            VanteId.parse("l1"), LeadTransition(LeadState.APPROVED, Actor.ANALYST)
+        )
     reached = OPENING[: OPENING.index(failing) + 1]
     opened = reached[:-1]
     closing = [
