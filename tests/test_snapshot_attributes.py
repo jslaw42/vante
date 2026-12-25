@@ -34,6 +34,7 @@ from vante.store import (
     AnalystInput,
     AttributeSnapshot,
     MergePreview,
+    NewClaim,
     Relation,
     Store,
     StoreError,
@@ -345,11 +346,13 @@ async def merge(store: Store, one: VanteId, other: VanteId) -> tuple[MergePrevie
     async with store.write() as tx:
         evidence = await tx.record_evidence(AnalystInput(INVESTIGATION, "same photo"))
         claim = await tx.propose_claim(
-            Relation(RelationType.SAME_AS, one, other),
+            NewClaim(
+                Relation(RelationType.SAME_AS, one, other),
+                confidence=0.6,
+                rationale="same photo",
+                evidence=[evidence],
+            ),
             investigation=INVESTIGATION,
-            confidence=0.6,
-            rationale="same photo",
-            evidence=[evidence],
         )
         preview = await tx.merge_preview(claim.id)
         await tx.confirm_claim(claim.id, investigation=INVESTIGATION, merge=preview)

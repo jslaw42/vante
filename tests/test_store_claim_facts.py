@@ -8,6 +8,7 @@ from vante.store import (
     AnalystInput,
     Claim,
     ClaimStatus,
+    NewClaim,
     Relation,
     Store,
     StoredRelation,
@@ -22,11 +23,10 @@ async def test_a_claimed_entity_is_not_an_entity_until_confirmed(store: Store) -
 
     async with store.write() as tx:
         claim = await tx.propose_claim(
-            jane,
+            NewClaim(
+                jane, confidence=0.7, rationale="named as CFO on the team page", evidence=[page]
+            ),
             investigation=INVESTIGATION,
-            confidence=0.7,
-            rationale="named as CFO on the team page",
-            evidence=[page],
         )
 
     assert claim.id.kind is IdKind.CLAIM
@@ -54,31 +54,28 @@ async def test_a_claim_needs_evidence_and_a_confidence_from_0_to_1(store: Store)
     async with store.write() as tx:
         with pytest.raises(StoreError, match="evidence"):
             await tx.propose_claim(
-                jane, investigation=INVESTIGATION, confidence=0.5, rationale="because", evidence=[]
+                NewClaim(jane, confidence=0.5, rationale="because", evidence=[]),
+                investigation=INVESTIGATION,
             )
         with pytest.raises(UnknownIdError, match="v99"):
             await tx.propose_claim(
-                jane,
+                NewClaim(
+                    jane,
+                    confidence=0.5,
+                    rationale="because",
+                    evidence=[VanteId(IdKind.EVIDENCE, 99)],
+                ),
                 investigation=INVESTIGATION,
-                confidence=0.5,
-                rationale="because",
-                evidence=[VanteId(IdKind.EVIDENCE, 99)],
             )
         with pytest.raises(ValueError, match="confidence"):
             await tx.propose_claim(
-                jane,
+                NewClaim(jane, confidence=1.5, rationale="because", evidence=[evidence]),
                 investigation=INVESTIGATION,
-                confidence=1.5,
-                rationale="because",
-                evidence=[evidence],
             )
         with pytest.raises(ValueError, match="rationale"):
             await tx.propose_claim(
-                jane,
+                NewClaim(jane, confidence=0.5, rationale=" ", evidence=[evidence]),
                 investigation=INVESTIGATION,
-                confidence=0.5,
-                rationale=" ",
-                evidence=[evidence],
             )
 
     assert await store.claims() == []
@@ -211,9 +208,6 @@ async def test_a_claimed_relation_must_be_allowed_in_a_claim(store: Store) -> No
         ):
             with pytest.raises(StoreError):
                 await tx.propose_claim(
-                    relation,
+                    NewClaim(relation, confidence=0.5, rationale="r", evidence=[page]),
                     investigation=INVESTIGATION,
-                    confidence=0.5,
-                    rationale="r",
-                    evidence=[page],
                 )

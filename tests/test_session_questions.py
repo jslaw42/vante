@@ -31,7 +31,7 @@ from vante.schema import (
     VanteId,
 )
 from vante.session import SessionHost, run_session
-from vante.store import Actor, LeadState, Store
+from vante.store import Actor, LeadState, LeadTransition, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
 
@@ -131,7 +131,9 @@ async def test_auto_approved_lead_asks_before_pulling_and_runs_without_recording
     cli = FakeContainerCli(stdout=FOUND_WWW, missing_images={SUBFINDER_IMAGE})
     project = await setup_project(tmp_path, containers=cli)
     async with await Store.open(project) as store, store.write() as tx:
-        await tx.transition_lead(VanteId.parse("l1"), LeadState.APPROVED, actor=Actor.AUTO_APPROVE)
+        await tx.transition_lead(
+            VanteId.parse("l1"), LeadTransition(LeadState.APPROVED, Actor.AUTO_APPROVE)
+        )
     model = ScriptedChatModel(
         script=[
             ScriptedTurn(

@@ -63,6 +63,7 @@ from vante.llm_transport import ProbeResult, ProbeStatus, probe_provider
 from vante.providers import transport_description
 from vante.redaction import redact_url
 from vante.specialists import (
+    AdapterEnvironment,
     AdapterState,
     Specialist,
     SpecialistCapabilities,
@@ -218,12 +219,9 @@ async def diagnose(
         else {}
     )
     capabilities = await specialist_capabilities(
-        config,
-        registry,
-        _CheckedCli(cli, runtime, present_by_digest),
+        AdapterEnvironment(config, registry, _CheckedCli(cli, runtime, present_by_digest), env=env),
         specialists=specialists,
         source=source,
-        env=env,
     )
     return Report(
         runtime=runtime.checks,

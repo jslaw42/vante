@@ -22,7 +22,7 @@ from vante.schema import (
     VanteId,
 )
 from vante.session import SessionHost, run_session
-from vante.store import Actor, LeadState, Store
+from vante.store import Actor, LeadState, NewLead, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
 
@@ -185,10 +185,7 @@ async def test_jobs_detail_of_an_undispatched_lead_help_and_invalid_ids(tmp_path
     async with await Store.open(project) as store, store.write() as tx:
         other = await tx.create_lead(
             "beta",
-            specialist="infra-mapper",
-            subjects=[(await store.seeds("beta"))[0].id],
-            rationale="map",
-            proposed_by=Actor.ANALYST,
+            NewLead("infra-mapper", [(await store.seeds("beta"))[0].id], "map", Actor.ANALYST),
         )
     out = await scripted_session(
         project,

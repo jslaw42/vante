@@ -73,6 +73,7 @@ from vante.store import (
     AdapterRun,
     ArtifactChangedError,
     ArtifactRef,
+    NewClaim,
     Relation,
     Store,
     Transaction,
@@ -502,11 +503,13 @@ class _Writer:
             )
             for other in conflicts:
                 claim = await self._tx.propose_claim(
-                    Relation(RelationType.SAME_AS, stored.id, other),
+                    NewClaim(
+                        Relation(RelationType.SAME_AS, stored.id, other),
+                        0.5,
+                        "The registry record links identifiers held by separate entities.",
+                        [self._evidence],
+                    ),
                     investigation=self._investigation,
-                    confidence=0.5,
-                    rationale="The registry record links identifiers held by separate entities.",
-                    evidence=[self._evidence],
                 )
                 if claim.id not in self.claims:
                     self.claims.append(claim.id)
@@ -546,11 +549,8 @@ class _Writer:
             # Two distinct refs can now resolve to one registry owner.
             return
         proposed = await self._tx.propose_claim(
-            assertion,
+            NewClaim(assertion, claim.confidence, claim.rationale, [self._evidence]),
             investigation=self._investigation,
-            confidence=claim.confidence,
-            rationale=claim.rationale,
-            evidence=[self._evidence],
         )
         if isinstance(asserts, EntityRecord):
             self._ids[asserts.ref] = proposed.id

@@ -35,11 +35,15 @@ from vante.store import (
     AnalystInput,
     ArtifactRef,
     LeadState,
+    LeadTransition,
     MergePreview,
+    NewClaim,
+    NewLead,
     ProposalOutcome,
     Relation,
     Store,
     StoreError,
+    TokenUsage,
     Transaction,
     UnknownIdError,
 )
@@ -81,29 +85,47 @@ def text_fields(annotation: Any) -> Iterator[Route]:
         return
     if isinstance(annotation, TypeAliasType):
         annotation = annotation.__value__
-    origin, args = get_origin(annotation), get_args(annotation)
+    origin = get_origin(annotation)
     if annotation is str:
         yield ()
     elif origin in (Union, UnionType):
-        for member in args:
+        for member in get_args(annotation):
             yield from text_fields(member)
     elif origin is Literal:
         return
-    elif isinstance(origin, type) and issubclass(origin, Mapping):
+    elif isinstance(origin, type):
+        yield from container_fields(annotation, origin)
+    elif isinstance(annotation, type):
+        yield from class_fields(annotation)
+    else:
+        raise untaught(annotation)
+
+
+def container_fields(annotation: Any, container: type) -> Iterator[Route]:
+    """`text_fields` of a mapping or collection type, such as `Sequence[str]`."""
+    args = get_args(annotation)
+    if issubclass(container, Mapping):
         yield (KEY,)
         yield from ((VALUE, *path) for path in text_fields(args[1]))
-    elif isinstance(origin, type) and issubclass(origin, Collection):
+    elif issubclass(container, Collection):
         yield from ((ITEM, *path) for path in text_fields(args[0]))
-    elif isinstance(annotation, type) and issubclass(annotation, (*NOT_TEXT, *READ_BACK)):
-        return
-    elif isinstance(annotation, type) and (
-        is_dataclass(annotation) or issubclass(annotation, BaseModel)
-    ):
-        hints = get_type_hints(annotation)
-        for name in field_names(annotation):
-            yield from ((annotation, name, *path) for path in text_fields(hints[name]))
     else:
-        raise TypeError(f"teach this test what text {annotation!r} can hold")
+        raise untaught(annotation)
+
+
+def class_fields(annotation: type) -> Iterator[Route]:
+    """`text_fields` of a record type, or none for a class whose values hold no new text."""
+    if issubclass(annotation, (*NOT_TEXT, *READ_BACK)):
+        return
+    if not is_dataclass(annotation) and not issubclass(annotation, BaseModel):
+        raise untaught(annotation)
+    hints = get_type_hints(annotation)
+    for name in field_names(annotation):
+        yield from ((annotation, name, *path) for path in text_fields(hints[name]))
+
+
+def untaught(annotation: Any) -> TypeError:
+    return TypeError(f"teach this test what text {annotation!r} can hold")
 
 
 def field_names(record: type) -> list[str]:
@@ -164,19 +186,22 @@ def samples(stored: Stored) -> dict[type, Any]:
             endpoint="https://dns.example",
             exit_status=0,
         ),
+        NewClaim: NewClaim(
+            Entity(type=EntityType.PERSON, value="Ann", attributes={"born": "1990"}),
+            confidence=0.5,
+            rationale="looks right",
+            evidence=[stored.analyst],
+        ),
+        NewLead: NewLead("infra", [stored.person], "worth a look", Actor.ANALYST),
+        LeadTransition: LeadTransition(LeadState.APPROVED, Actor.ANALYST),
+        TokenUsage: TokenUsage(role="lead", model="m", input_tokens=1, output_tokens=1),
     }
 
 
 def calls(stored: Stored) -> dict[str, dict[str, Any]]:
     """Valid arguments for each write operation."""
     sample = samples(stored)
-    claim: dict[str, Any] = {
-        "asserts": sample[Entity],
-        "investigation": CASE,
-        "confidence": 0.5,
-        "rationale": "looks right",
-        "evidence": [stored.analyst],
-    }
+    claim: dict[str, Any] = {"claim": sample[NewClaim], "investigation": CASE}
     return {
         "add_investigation": {"name": "new"},
         "set_brief": {"investigation": CASE, "brief": "so far"},
@@ -192,40 +217,29 @@ def calls(stored: Stored) -> dict[str, dict[str, Any]]:
         "take_claim_notices": {"lead": stored.lead},
         "confirm_claim": {"claim": stored.claim, "investigation": CASE},
         "reject_claim": {"claim": stored.claim, "investigation": CASE},
-        "create_lead": {
-            "investigation": CASE,
-            "specialist": "infra",
-            "subjects": [stored.person],
-            "rationale": "worth a look",
-            "proposed_by": Actor.ANALYST,
-        },
+        "create_lead": {"investigation": CASE, "lead": sample[NewLead]},
         "add_lead_run": {"lead": stored.lead, "evidence": stored.run},
-        "transition_lead": {
-            "lead": stored.lead,
-            "to_state": LeadState.APPROVED,
-            "actor": Actor.ANALYST,
-        },
+        "transition_lead": {"lead": stored.lead, "transition": sample[LeadTransition]},
         "hold_lead": {"lead": stored.lead, "scope": Scope.ACTIVE, "reason": "wider"},
         "mark_lead_reported": {"lead": stored.done_lead},
         "append_audit": {"actor": Actor.SYSTEM, "action": "noted"},
-        "record_usage": {
-            "investigation": CASE,
-            "role": "lead",
-            "model": "m",
-            "input_tokens": 1,
-            "output_tokens": 1,
-        },
+        "record_usage": {"investigation": CASE, "usage": sample[TokenUsage]},
     }
 
 
-def alongside(stored: Stored) -> dict[tuple[str, str], dict[str, Any]]:
-    """What else a call needs before one of its parameters may be given at all."""
+def alongside(stored: Stored) -> dict[tuple[str, Route], dict[str, Any]]:
+    """What else a call needs before one of its text fields may be given at all."""
+    done = LeadTransition(LeadState.DONE, Actor.SYSTEM, result_summary="nothing")
+    failed = LeadTransition(LeadState.FAILED, Actor.SYSTEM, error="timed out")
     return {
-        ("transition_lead", "result_summary"): {
+        ("transition_lead", ("transition", LeadTransition, "result_summary")): {
             "lead": stored.running_lead,
-            "to_state": LeadState.DONE,
+            "transition": done,
         },
-        ("transition_lead", "error"): {"lead": stored.running_lead, "to_state": LeadState.FAILED},
+        ("transition_lead", ("transition", LeadTransition, "error")): {
+            "lead": stored.running_lead,
+            "transition": failed,
+        },
     }
 
 
@@ -276,29 +290,27 @@ async def stored(store: Store) -> Stored:
             )
         ]
         claim = await tx.propose_claim(
-            Entity(type=EntityType.PERSON, value="Joe"),
+            NewClaim(
+                Entity(type=EntityType.PERSON, value="Joe"),
+                confidence=0.5,
+                rationale="looks right",
+                evidence=[analyst],
+            ),
             investigation=CASE,
-            confidence=0.5,
-            rationale="looks right",
-            evidence=[analyst],
         )
         leads = [
             (
                 await tx.create_lead(
-                    CASE,
-                    specialist="infra",
-                    subjects=[person],
-                    rationale="worth a look",
-                    proposed_by=Actor.ANALYST,
+                    CASE, NewLead("infra", [person], "worth a look", Actor.ANALYST)
                 )
             ).id
             for _ in range(3)
         ]
         for lead in leads[1:]:
             for state in (LeadState.APPROVED, LeadState.RUNNING):
-                await tx.transition_lead(lead, state, actor=Actor.ANALYST)
+                await tx.transition_lead(lead, LeadTransition(state, Actor.ANALYST))
         await tx.transition_lead(
-            leads[2], LeadState.DONE, actor=Actor.SYSTEM, result_summary="nothing"
+            leads[2], LeadTransition(LeadState.DONE, Actor.SYSTEM, result_summary="nothing")
         )
         found = Stored(analyst, analyst, artifact, person, company, claim.id, *leads)
         run = await tx.record_evidence(samples(found)[AdapterRun])
@@ -344,7 +356,7 @@ async def test_a_secret_in_any_text_field_is_not_stored(
 ) -> None:
     parameter, *rest = path
     assert isinstance(parameter, str)
-    arguments = calls(stored)[operation] | alongside(stored).get((operation, parameter), {})
+    arguments = calls(stored)[operation] | alongside(stored).get((operation, path), {})
     arguments[parameter] = with_secret(arguments.get(parameter), tuple(rest), samples(stored))
 
     async def write() -> object:
@@ -373,18 +385,16 @@ async def test_a_claim_older_than_the_secret_still_matches_and_is_confirmed_reda
     document = Entity(
         type=EntityType.URL, value=f"https://a.example/{SECRET}", attributes={"seen": SECRET}
     )
-    proposal: dict[str, Any] = {"investigation": CASE, "confidence": 0.5, "rationale": "seen"}
     async with await Store.open(tmp_path, redactor=Redactor()) as store, store.write() as tx:
         await tx.add_investigation(CASE)
         evidence = await tx.record_evidence(AnalystInput(CASE, "typed"))
-        old = await tx.propose_claim(document, evidence=[evidence], proposal_key="k", **proposal)
+        claim = NewClaim(document, confidence=0.5, rationale="seen", evidence=[evidence])
+        old = await tx.propose_claim(claim, investigation=CASE, proposal_key="k")
 
     redactor = Redactor({"keys.demo": SECRET})
     async with await Store.open(tmp_path, redactor=redactor) as store, store.write() as tx:
-        retry = await tx.propose_claim_with_outcome(
-            document, evidence=[evidence], proposal_key="k", **proposal
-        )
-        equivalent = await tx.propose_claim_with_outcome(document, evidence=[evidence], **proposal)
+        retry = await tx.propose_claim_with_outcome(claim, investigation=CASE, proposal_key="k")
+        equivalent = await tx.propose_claim_with_outcome(claim, investigation=CASE)
         confirmed = await tx.confirm_claim(old.id, investigation=CASE)
         assert isinstance(confirmed.fact, VanteId)
         fact = await tx.get_entity(confirmed.fact)

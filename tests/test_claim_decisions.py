@@ -12,6 +12,7 @@ from vante.store import (
     AnalystInput,
     Claim,
     ClaimStatus,
+    NewClaim,
     Relation,
     Store,
     StoreError,
@@ -40,11 +41,8 @@ async def store(tmp_path: Path) -> AsyncIterator[Store]:
                 Relation(RelationType.SAME_AS, C1, C4),
             ):
                 await tx.propose_claim(
-                    asserts,
+                    NewClaim(asserts, confidence=0.8, rationale="said", evidence=[said]),
                     investigation=BETA,
-                    confidence=0.8,
-                    rationale="said",
-                    evidence=[said],
                 )
         yield store
 

@@ -17,7 +17,7 @@ from session_support import dump, review, setup_project
 from vante.agents import Surroundings
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.session import SessionHost, run_session
-from vante.store import AnalystInput, ClaimStatus, Relation, Store
+from vante.store import AnalystInput, ClaimStatus, NewClaim, Relation, Store
 from vante.store.store import DATABASE_NAME
 
 pytestmark = pytest.mark.usefixtures("session_environment")
@@ -53,11 +53,13 @@ async def merge_claim(project: Path) -> Merge:
         )
         page = await tx.record_evidence(AnalystInput("acme", "both names on one page"))
         same = await tx.propose_claim(
-            Relation(RelationType.SAME_AS, j_doe.id, jane.id),
+            NewClaim(
+                Relation(RelationType.SAME_AS, j_doe.id, jane.id),
+                confidence=0.6,
+                rationale="same photo",
+                evidence=[page],
+            ),
             investigation="acme",
-            confidence=0.6,
-            rationale="same photo",
-            evidence=[page],
         )
     return Merge(jane.id, j_doe.id, acme.id, same.id, page)
 
@@ -68,10 +70,9 @@ async def answered(
     answer: str,
     *,
     done: str,
-    then: str = "",
     before: Callable[[], None] = lambda: None,
 ) -> tuple[str, Answer]:
-    """Run `command`, give `answer` to its question, wait for `done`, then run `then`."""
+    """Run `command`, give `answer` to its question, wait for `done`, then quit."""
     buf = io.StringIO()
     console = Console(file=buf, width=240, no_color=True)
     pipe = Script()
@@ -89,9 +90,6 @@ async def answered(
             pipe.send_text(command)
             while done not in buf.getvalue():
                 await asyncio.sleep(0.01)
-            pipe.send_text(then)
-            if then:
-                await asyncio.sleep(0.2)
     finally:
         pipe.send_text("/quit\ny\n")
         await asyncio.wait_for(task, 5)
@@ -196,18 +194,22 @@ async def test_a_same_as_with_an_unconfirmed_endpoint_is_refused_before_asking(
     merge = await merge_claim(project)
     async with await Store.open(project) as store, store.write() as tx:
         alias = await tx.propose_claim(
-            Entity(type=EntityType.PERSON, value="Jane D."),
+            NewClaim(
+                Entity(type=EntityType.PERSON, value="Jane D."),
+                confidence=0.5,
+                rationale="alias",
+                evidence=[merge.page],
+            ),
             investigation="acme",
-            confidence=0.5,
-            rationale="alias",
-            evidence=[merge.page],
         )
         pending = await tx.propose_claim(
-            Relation(RelationType.SAME_AS, merge.jane, alias.id),
+            NewClaim(
+                Relation(RelationType.SAME_AS, merge.jane, alias.id),
+                confidence=0.5,
+                rationale="same",
+                evidence=[merge.page],
+            ),
             investigation="acme",
-            confidence=0.5,
-            rationale="same",
-            evidence=[merge.page],
         )
     before = dump(project)
 
@@ -252,11 +254,13 @@ async def test_preview_flags_self_loops_and_attribute_conflicts(tmp_path: Path) 
         )
         await tx.upsert_relation(Relation(RelationType.OWNS, first.id, other.id), evidence=said)
         claim = await tx.propose_claim(
-            Relation(RelationType.SAME_AS, first.id, other.id),
+            NewClaim(
+                Relation(RelationType.SAME_AS, first.id, other.id),
+                confidence=0.5,
+                rationale="similar names",
+                evidence=[said],
+            ),
             investigation="acme",
-            confidence=0.5,
-            rationale="similar names",
-            evidence=[said],
         )
     out, _ = await answered(project, f"/confirm {claim.id}\n", "n\n", done="cancelled")
     assert f"becomes {first.id} owns {first.id} (self-loop)" in out

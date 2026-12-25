@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from vante.schema import Entity, EntityType, IdKind, RelationType, VanteId, is_allowed_relation
 from vante.store import _entities, _evidence, _leads, _relations, _values
+from vante.store._inputs import NewClaim
 from vante.store.models import (
     Claim,
     ClaimProposal,
@@ -129,15 +130,19 @@ class _Proposal:
     evidence: frozenset[int]
 
 
+@dataclass(frozen=True, slots=True)
+class _Origin:
+    """Where a claim is proposed: the rows of its investigation and, if one did, its lead."""
+
+    investigation: int
+    lead: int | None
+
+
 def propose_claim(
     conn: sqlite3.Connection,
-    asserts: Entity | Relation,
+    claim: NewClaim,
     investigation: str,
-    confidence: float,
-    rationale: str,
-    evidence: Sequence[VanteId],
     proposal_key: str | None,
-    originating_lead: VanteId | None,
     *,
     as_written_now: AsWrittenNow,
 ) -> ClaimProposal:
@@ -150,56 +155,89 @@ def propose_claim(
     Stored claims are compared `as_written_now`, so that one older than a configured secret
     still matches the same assertion proposed again.
     """
-    originating_investigation_id = _values.investigation_number(conn, investigation)
-    lead_number = None
-    if originating_lead is not None:
-        lead_number = _values.number(originating_lead, IdKind.LEAD)
-        if _leads.read_lead(conn, lead_number).investigation != investigation:
-            raise StoreError(f"lead {originating_lead} belongs to a different investigation")
-    evidence_numbers = _evidence.require_evidence(conn, evidence)
-    if not 0 <= confidence <= 1:  # also refuses NaN
-        raise ValueError(f"a claim's confidence must be from 0 to 1, got {confidence}")
-    if not rationale.strip():
-        raise ValueError("a claim's rationale must not be blank")
-    proposal = _Proposal(_assertion(conn, asserts), frozenset(evidence_numbers))
+    origin = _origin(conn, investigation, claim.originating_lead)
+    evidence = _evidence.require_evidence(conn, claim.evidence)
+    _check_reasoning(claim)
+    proposal = _Proposal(_assertion(conn, claim.asserts), frozenset(evidence))
     if proposal_key is not None:
-        if not proposal_key.strip():
-            raise ValueError("a proposal key must not be blank")
-        row = conn.execute(
-            "SELECT claim_id FROM claim_proposals WHERE investigation_id = ? AND key = ?",
-            (originating_investigation_id, proposal_key),
-        ).fetchone()
-        if row is not None:
-            original = read_claim(conn, row["claim_id"])
+        original = _claim_under_key(conn, origin.investigation, proposal_key)
+        if original is not None:
             if _proposal_of(conn, original, as_written_now) != proposal:
                 raise StoreError(
                     f"proposal key {proposal_key!r} already proposed {original.id} "
                     "with a different assertion or evidence"
                 )
             return ClaimProposal(original, ProposalOutcome.RETRY)
+    # Checked before looking for an equivalent claim: a relation that is no
+    # longer valid, say onto a rejected claim, is refused, not matched.
+    asserted = _asserted_columns(conn, claim.asserts)
+    equivalent = _equivalent_claim(conn, claim.asserts, proposal, as_written_now)
+    if equivalent is not None:
+        _remember_key(conn, origin.investigation, proposal_key, equivalent.id.number)
+        return ClaimProposal(equivalent, ProposalOutcome.EQUIVALENT)
+    claim_number = _insert_claim(conn, claim, origin, asserted, evidence)
+    _remember_key(conn, origin.investigation, proposal_key, claim_number)
+    return ClaimProposal(read_claim(conn, claim_number), ProposalOutcome.NEW)
+
+
+def _origin(conn: sqlite3.Connection, investigation: str, lead: VanteId | None) -> _Origin:
+    investigation_number = _values.investigation_number(conn, investigation)
+    if lead is None:
+        return _Origin(investigation_number, None)
+    lead_number = _values.number(lead, IdKind.LEAD)
+    if _leads.read_lead(conn, lead_number).investigation != investigation:
+        raise StoreError(f"lead {lead} belongs to a different investigation")
+    return _Origin(investigation_number, lead_number)
+
+
+def _check_reasoning(claim: NewClaim) -> None:
+    """Refuse a confidence that isn't one and a rationale that says nothing."""
+    if not 0 <= claim.confidence <= 1:  # also refuses NaN
+        raise ValueError(f"a claim's confidence must be from 0 to 1, got {claim.confidence}")
+    if not claim.rationale.strip():
+        raise ValueError("a claim's rationale must not be blank")
+
+
+def _claim_under_key(conn: sqlite3.Connection, investigation: int, key: str) -> Claim | None:
+    """The claim first proposed under this proposal key in the investigation, if any."""
+    if not key.strip():
+        raise ValueError("a proposal key must not be blank")
+    row = conn.execute(
+        "SELECT claim_id FROM claim_proposals WHERE investigation_id = ? AND key = ?",
+        (investigation, key),
+    ).fetchone()
+    return None if row is None else read_claim(conn, row["claim_id"])
+
+
+def _asserted_columns(conn: sqlite3.Connection, asserts: Entity | Relation) -> dict[str, object]:
+    """The columns that hold what a claim asserts, once a relation is known to be valid."""
     columns: dict[str, object] = {
-        "status": ClaimStatus.PROPOSED.value,
-        "confidence": confidence,
-        "rationale": rationale,
-        "proposed_at": _values.to_text(_values.now()),
-        "originating_investigation_id": originating_investigation_id,
-        "originating_lead_id": lead_number,
-        "notice_pending": int(lead_number is not None),
         "type": asserts.type.value,
         "attributes": _values.to_json(asserts.attributes),
     }
     if isinstance(asserts, Entity):
-        columns |= {"asserts": "entity", "value": asserts.value}
-    else:
-        # Checked before looking for an equivalent claim: a relation that is no
-        # longer valid, say onto a rejected claim, is refused, not matched.
-        columns |= {"asserts": "relation"} | _claimed_relation_columns(conn, asserts)
-    # Two namesakes can appear in the same message. Only a retry identifies a soft entity.
-    soft = isinstance(asserts, Entity) and asserts.normalized_key is None
-    equivalent = None if soft else _equivalent_claim(conn, proposal, as_written_now)
-    if equivalent is not None:
-        _remember_key(conn, originating_investigation_id, proposal_key, equivalent.id.number)
-        return ClaimProposal(equivalent, ProposalOutcome.EQUIVALENT)
+        return columns | {"asserts": "entity", "value": asserts.value}
+    return columns | {"asserts": "relation"} | _claimed_relation_columns(conn, asserts)
+
+
+def _insert_claim(
+    conn: sqlite3.Connection,
+    claim: NewClaim,
+    origin: _Origin,
+    asserted: dict[str, object],
+    evidence: Sequence[int],
+) -> int:
+    """Store the proposed claim with its evidence links and return its row number."""
+    columns: dict[str, object] = {
+        "status": ClaimStatus.PROPOSED.value,
+        "confidence": claim.confidence,
+        "rationale": claim.rationale,
+        "proposed_at": _values.to_text(_values.now()),
+        "originating_investigation_id": origin.investigation,
+        "originating_lead_id": origin.lead,
+        "notice_pending": int(origin.lead is not None),
+        **asserted,
+    }
     names = ", ".join(columns)
     placeholders = ", ".join(f":{name}" for name in columns)
     cursor = conn.execute(
@@ -209,10 +247,9 @@ def propose_claim(
     claim_number = _values.inserted_id(cursor)
     conn.executemany(
         "INSERT INTO claim_evidence (claim_id, evidence_id) VALUES (?, ?)",
-        [(claim_number, e) for e in evidence_numbers],
+        [(claim_number, e) for e in evidence],
     )
-    _remember_key(conn, originating_investigation_id, proposal_key, claim_number)
-    return ClaimProposal(read_claim(conn, claim_number), ProposalOutcome.NEW)
+    return claim_number
 
 
 def take_claim_notices(conn: sqlite3.Connection, lead: VanteId) -> list[Claim]:
@@ -228,6 +265,7 @@ def take_claim_notices(conn: sqlite3.Connection, lead: VanteId) -> list[Claim]:
 
 def _equivalent_claim(
     conn: sqlite3.Connection,
+    asserts: Entity | Relation,
     proposal: _Proposal,
     as_written_now: AsWrittenNow,
 ) -> Claim | None:
@@ -236,6 +274,9 @@ def _equivalent_claim(
     A pending one is reused. A decided one stands: proposing it again on the same
     evidence must not reopen a rejection or re-ask about a fact.
     """
+    # Two namesakes can appear in the same message. Only a retry identifies a soft entity.
+    if isinstance(asserts, Entity) and asserts.normalized_key is None:
+        return None
     rows = conn.execute(
         """
         SELECT claims.id FROM claims JOIN claim_evidence ON claim_evidence.claim_id = claims.id

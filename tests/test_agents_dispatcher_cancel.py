@@ -23,7 +23,7 @@ from vante.agents import (
 from vante.agents._lead_run import LeadJobs
 from vante.agents.specialist import SpecialistOutcome
 from vante.schema import VanteId
-from vante.store import Actor, LeadState, Store, Transaction
+from vante.store import Actor, LeadState, LeadTransition, NewLead, Store, Transaction
 
 pytestmark = pytest.mark.usefixtures("session_environment")
 
@@ -39,14 +39,10 @@ async def project(tmp_path: Path) -> Path:
     async with await Store.open(project) as store, store.write() as tx:
         first = await tx.get_lead(L1)
         await tx.create_lead(
-            "acme",
-            specialist=first.specialist,
-            subjects=first.subjects,
-            rationale="again",
-            proposed_by=Actor.ANALYST,
+            "acme", NewLead(first.specialist, first.subjects, "again", Actor.ANALYST)
         )
         for lead in (L1, L2):
-            await tx.transition_lead(lead, LeadState.APPROVED, actor=Actor.ANALYST)
+            await tx.transition_lead(lead, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
     return project
 
 

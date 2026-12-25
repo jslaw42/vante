@@ -30,7 +30,7 @@ from vante.llm import UNREPORTED_TOKENS
 from vante.llm_transport import error_chain
 from vante.redaction import process_redactor
 from vante.schema import VanteId
-from vante.store import Store, is_token_count
+from vante.store import Store, TokenUsage, is_token_count
 
 
 async def finish_shielded[T](write: Coroutine[Any, Any, T]) -> T:
@@ -297,12 +297,14 @@ class ModelCalls:
             async with self.store.write() as tx:
                 await tx.record_usage(
                     self.investigation,
-                    role=self.role.value,
-                    model=self.model_reference,
-                    returned_model=returned_model(reply),
-                    endpoint=model_endpoint(self.config, self.model_reference),
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
+                    TokenUsage(
+                        role=self.role.value,
+                        model=self.model_reference,
+                        returned_model=returned_model(reply),
+                        endpoint=model_endpoint(self.config, self.model_reference),
+                        input_tokens=input_tokens,
+                        output_tokens=output_tokens,
+                    ),
                     lead=self.lead,
                 )
 

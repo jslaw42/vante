@@ -21,6 +21,7 @@ from vante.store import (
     Investigation,
     Lead,
     LeadState,
+    NewClaim,
     Store,
     StoredEntity,
     Transaction,
@@ -324,12 +325,9 @@ def _claim(project: Path, *, decide: str | None) -> VanteId:
         async with store.write() as tx:
             await tx.add_investigation("chat")
             evidence = await tx.record_evidence(AnalystInput("chat", "Jane Doe works at Acme"))
+            jane = Entity(type=EntityType.PERSON, value="Jane Doe")
             claim = await tx.propose_claim(
-                Entity(type=EntityType.PERSON, value="Jane Doe"),
-                investigation="chat",
-                confidence=0.8,
-                rationale="the analyst said so",
-                evidence=[evidence],
+                NewClaim(jane, 0.8, "the analyst said so", [evidence]), investigation="chat"
             )
             if decide == "reject":
                 await tx.reject_claim(claim.id, investigation="chat")

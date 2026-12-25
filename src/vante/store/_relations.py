@@ -123,8 +123,8 @@ def _incident_relations(
     ]
 
 
-def relation_number(conn: sqlite3.Connection, relation: Relation | StoredRelation) -> int:
-    """The row of the stored relation with this type, source and target."""
+def known_relation(conn: sqlite3.Connection, relation: Relation | StoredRelation) -> int | None:
+    """The row of the stored relation with this type, source and target, if there is one."""
     row = conn.execute(
         "SELECT id FROM relations WHERE type = ? AND source_id = ? AND target_id = ?",
         (
@@ -133,19 +133,23 @@ def relation_number(conn: sqlite3.Connection, relation: Relation | StoredRelatio
             _entities.resolve(conn, _values.number(relation.target, IdKind.ENTITY)),
         ),
     ).fetchone()
-    if row is None:
+    return None if row is None else _values.row_id(row)
+
+
+def relation_number(conn: sqlite3.Connection, relation: Relation | StoredRelation) -> int:
+    """`known_relation`, for a relation that must be stored."""
+    number = known_relation(conn, relation)
+    if number is None:
         raise UnknownIdError(
             f"no relation {relation.source} -[{relation.type}]-> {relation.target}"
         )
-    return _values.row_id(row)
+    return number
 
 
 def upsert_relation(
     conn: sqlite3.Connection,
     relation: Relation,
     evidence: Sequence[VanteId],
-    *,
-    prior: set[VanteId] | None = None,
 ) -> StoredRelation:
     """Insert the relation, or attach the evidence to the stored one with the same identity.
 
@@ -165,8 +169,6 @@ def upsert_relation(
     relation_number = _upsert_relation_row(
         conn, relation.type, source.id.number, target.id.number, relation.attributes
     )
-    if prior is not None:
-        prior.update(read_relation(conn, relation_number).evidence)
     conn.executemany(
         "INSERT OR IGNORE INTO relation_evidence (relation_id, evidence_id) VALUES (?, ?)",
         [(relation_number, e) for e in evidence_numbers],

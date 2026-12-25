@@ -61,13 +61,14 @@ from vante.schema import (
     VanteId,
 )
 from vante.specialists import (
+    AdapterEnvironment,
     Specialist,
     SpecialistCapabilities,
     definition,
     specialist_capabilities,
 )
 from vante.specialists.definition import read_specialist_file
-from vante.store import Actor, AnalystInput, Lead, LeadState, Store
+from vante.store import Actor, AnalystInput, Lead, LeadState, LeadTransition, NewLead, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment")
 
@@ -85,7 +86,7 @@ async def capabilities_for(
     specialists: dict[str, Specialist] | None = None,
 ) -> SpecialistCapabilities:
     capabilities = await specialist_capabilities(
-        config, registry, containers, specialists=specialists
+        AdapterEnvironment(config, registry, containers), specialists=specialists
     )
     return next(c for c in capabilities if c.specialist.name == name)
 
@@ -100,13 +101,12 @@ async def create_running_lead(
     async with store.write() as tx:
         lead = await tx.create_lead(
             "acme",
-            specialist=specialist,
-            subjects=subjects if subjects is not None else [E1],
-            rationale=rationale,
-            proposed_by=Actor.ANALYST,
+            NewLead(
+                specialist, subjects if subjects is not None else [E1], rationale, Actor.ANALYST
+            ),
         )
-        lead = await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
-        return await tx.transition_lead(lead.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+        lead = await tx.transition_lead(lead.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
+        return await tx.transition_lead(lead.id, LeadTransition(LeadState.RUNNING, Actor.SYSTEM))
 
 
 async def test_specialist_runs_dns_and_subfinder_queries_graph_and_finishes_with_report(
@@ -237,7 +237,7 @@ async def test_specialist_front_matter_model_override_is_used_and_recorded_in_us
         prompt="Custom specialist.",
     )
     [caps] = await specialist_capabilities(
-        config, reg, containers, specialists={"infra-mapper": custom}
+        AdapterEnvironment(config, reg, containers), specialists={"infra-mapper": custom}
     )
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
@@ -369,14 +369,12 @@ async def test_run_adapter_skips_subjects_of_unsupported_type_and_names_them(
                 Entity(type=EntityType.IP, value="192.0.2.99"), evidence=ev
             )
             lead = await tx.create_lead(
-                "acme",
-                specialist="infra-mapper",
-                subjects=[E1, ip_entity.id],
-                rationale="mixed subjects",
-                proposed_by=Actor.ANALYST,
+                "acme", NewLead("infra-mapper", [E1, ip_entity.id], "mixed subjects", Actor.ANALYST)
             )
-            lead = await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
-            lead = await tx.transition_lead(lead.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+            await tx.transition_lead(lead.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
+            lead = await tx.transition_lead(
+                lead.id, LeadTransition(LeadState.RUNNING, Actor.SYSTEM)
+            )
 
         ip_id = str(ip_entity.id)
         fake = ScriptedChatModel(
@@ -454,7 +452,7 @@ async def test_step_limit_fails_with_step_limit(
         prompt="Short leash.",
     )
     [caps] = await specialist_capabilities(
-        config, reg, containers, specialists={"infra-mapper": capped}
+        AdapterEnvironment(config, reg, containers), specialists={"infra-mapper": capped}
     )
 
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
@@ -1479,7 +1477,7 @@ async def test_username_hunter_runs_both_adapters_on_the_subject(
         )
     )
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
-    caps = await specialist_capabilities(config, reg, containers)
+    caps = await specialist_capabilities(AdapterEnvironment(config, reg, containers))
     hunter = next(c for c in caps if c.specialist.name == "username-hunter")
 
     def search(request: httpx2.Request) -> httpx2.Response:
@@ -1563,7 +1561,8 @@ async def test_org_profiler_proposes_a_registry_match_and_reuses_it_after_confir
             assert outcome.succeeded, outcome.error
             async with store.write() as tx:
                 return await tx.transition_lead(
-                    lead.id, LeadState.DONE, actor=Actor.SYSTEM, result_summary=outcome.report
+                    lead.id,
+                    LeadTransition(LeadState.DONE, Actor.SYSTEM, result_summary=outcome.report),
                 )
 
         first = await profile()

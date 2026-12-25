@@ -34,7 +34,7 @@ from vante.redaction import process_redactor
 from vante.runner import AdapterRunner
 from vante.schema import VanteId
 from vante.specialists import SpecialistCapabilities
-from vante.store import Actor, Lead, LeadState, Store, Transaction
+from vante.store import Actor, Lead, LeadState, LeadTransition, Store, Transaction
 
 _logger = logging.getLogger(__name__)
 
@@ -98,7 +98,9 @@ class LeadJobs:
         self, lead: Lead, settings: JobSettings, prepared: PreparedImages
     ) -> SpecialistOutcome:
         async with self.store.write() as tx:
-            running_lead = await tx.transition_lead(lead.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+            running_lead = await tx.transition_lead(
+                lead.id, LeadTransition(LeadState.RUNNING, Actor.SYSTEM)
+            )
         subjects = await resolve_lead_subjects(self.store, running_lead)
         with self.progress.running(running_lead, subjects):
             if prepared.pull_error is not None:
@@ -180,7 +182,8 @@ async def return_to_approved(
         if current.state is not LeadState.RUNNING:
             return False
         await tx.transition_lead(
-            lead_id, LeadState.APPROVED, actor=Actor.SYSTEM, details={"reason": reason}
+            lead_id,
+            LeadTransition(LeadState.APPROVED, Actor.SYSTEM, details={"reason": reason}),
         )
         if by_analyst:
             await audit_analyst_cancel(tx, current)

@@ -13,7 +13,7 @@ from langchain_core.messages import ToolMessage
 from vante import llm
 from vante.cli import app
 from vante.schema import VanteId
-from vante.store import Actor, AdapterRun, LeadState, Store
+from vante.store import Actor, AdapterRun, LeadState, LeadTransition, Store
 
 pytestmark = pytest.mark.usefixtures("session_environment", "cli_registry")
 
@@ -22,7 +22,7 @@ def approve_lead(project: Path, lead_id: str) -> None:
     async def _approve() -> None:
         async with await Store.open(project) as store, store.write() as tx:
             await tx.transition_lead(
-                VanteId.parse(lead_id), LeadState.APPROVED, actor=Actor.ANALYST
+                VanteId.parse(lead_id), LeadTransition(LeadState.APPROVED, Actor.ANALYST)
             )
 
     asyncio.run(_approve())

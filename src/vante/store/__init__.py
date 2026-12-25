@@ -2,6 +2,7 @@
 
 from vante.schema import Scope
 from vante.store._db import BUSY_TIMEOUT_SECONDS, StoreVersionError, checkpoint_wal
+from vante.store._inputs import LeadTransition, NewClaim, NewLead, TokenUsage
 from vante.store._transaction import Transaction
 from vante.store.artifacts import DIRECTORY_NAME as ARTIFACTS_DIR
 from vante.store.models import (
@@ -64,7 +65,10 @@ __all__ = [
     "Investigation",
     "Lead",
     "LeadState",
+    "LeadTransition",
     "MergePreview",
+    "NewClaim",
+    "NewLead",
     "ProposalOutcome",
     "Relation",
     "Scope",
@@ -76,6 +80,7 @@ __all__ = [
     "StoredEntity",
     "StoredRelation",
     "Subgraph",
+    "TokenUsage",
     "Transaction",
     "UnknownIdError",
     "UsageRecord",

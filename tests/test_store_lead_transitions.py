@@ -9,6 +9,8 @@ from vante.store import (
     InvalidTransitionError,
     Lead,
     LeadState,
+    LeadTransition,
+    NewLead,
     Store,
     StoreError,
     Transaction,
@@ -43,11 +45,7 @@ async def _lead_in_state(store: Store, target: LeadState) -> Lead:
     domain = await add_entity(store, Entity(type=EntityType.DOMAIN, value="acme.com"))
     async with store.write() as tx:
         lead = await tx.create_lead(
-            INVESTIGATION,
-            specialist="infra-mapper",
-            subjects=[domain],
-            rationale="Lifecycle test",
-            proposed_by=Actor.BLACKBOARD,
+            INVESTIGATION, NewLead("infra-mapper", [domain], "Lifecycle test", Actor.BLACKBOARD)
         )
         paths: dict[LeadState, list[tuple[LeadState, Actor]]] = {
             LeadState.PROPOSED: [],
@@ -71,10 +69,12 @@ async def _lead_in_state(store: Store, target: LeadState) -> Lead:
         for step, actor in paths[target]:
             lead = await tx.transition_lead(
                 lead.id,
-                step,
-                actor=actor,
-                result_summary="finished" if step is LeadState.DONE else None,
-                error="timeout" if step is LeadState.FAILED else None,
+                LeadTransition(
+                    step,
+                    actor,
+                    result_summary="finished" if step is LeadState.DONE else None,
+                    error="timeout" if step is LeadState.FAILED else None,
+                ),
             )
     return lead
 
@@ -92,11 +92,13 @@ async def test_every_allowed_lead_transition_succeeds_and_writes_one_audit_entry
     async with store.write() as tx:
         updated = await tx.transition_lead(
             lead.id,
-            to_state,
-            actor=actor,
-            details={"error": "fake", "result_summary": "fake", "note": "kept"},
-            result_summary="found 3 subdomains" if to_state is LeadState.DONE else None,
-            error="container timed out" if to_state is LeadState.FAILED else None,
+            LeadTransition(
+                to_state,
+                actor,
+                details={"error": "fake", "result_summary": "fake", "note": "kept"},
+                result_summary="found 3 subdomains" if to_state is LeadState.DONE else None,
+                error="container timed out" if to_state is LeadState.FAILED else None,
+            ),
         )
 
     assert updated.state is to_state
@@ -141,7 +143,7 @@ async def test_every_disallowed_lead_transition_is_refused_with_nothing_written(
 
     with pytest.raises(InvalidTransitionError):
         async with store.write() as tx:
-            await tx.transition_lead(lead.id, to_state, actor=Actor.ANALYST)
+            await tx.transition_lead(lead.id, LeadTransition(to_state, Actor.ANALYST))
 
     assert await store.get_lead(lead.id) == lead
     assert await store.audit_log(INVESTIGATION) == audit_before
@@ -155,7 +157,7 @@ async def test_transition_rolls_back_lead_and_audit_together_on_transaction_fail
 
     async def _fail_after_transition() -> None:
         async with store.write() as tx:
-            await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
+            await tx.transition_lead(lead.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
             raise RuntimeError("boom")
 
     with pytest.raises(RuntimeError, match="boom"):
@@ -179,10 +181,12 @@ async def test_terminal_transition_requires_a_report_or_error(
         ):
             await tx.transition_lead(
                 lead.id,
-                to_state,
-                actor=Actor.SYSTEM,
-                result_summary=payload if to_state is LeadState.DONE else None,
-                error=payload if to_state is LeadState.FAILED else None,
+                LeadTransition(
+                    to_state,
+                    Actor.SYSTEM,
+                    result_summary=payload if to_state is LeadState.DONE else None,
+                    error=payload if to_state is LeadState.FAILED else None,
+                ),
             )
 
     assert await store.get_lead(lead.id) == lead
@@ -198,12 +202,14 @@ async def test_transition_refuses_mismatched_result_summary_or_error_with_nothin
     with pytest.raises(ValueError, match="result_summary"):
         async with store.write() as tx:
             await tx.transition_lead(
-                lead.id, LeadState.APPROVED, actor=Actor.ANALYST, result_summary="nope"
+                lead.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST, result_summary="nope")
             )
 
     with pytest.raises(ValueError, match="error"):
         async with store.write() as tx:
-            await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST, error="nope")
+            await tx.transition_lead(
+                lead.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST, error="nope")
+            )
 
     assert await store.get_lead(lead.id) == lead
     assert await store.audit_log(INVESTIGATION) == audit_before
@@ -226,7 +232,9 @@ async def test_mark_lead_reported_records_timestamp_only_on_done_or_failed_leads
 
     # Re-approving a reported failed lead clears reported_at so its retry is delivered again.
     async with store.write() as tx:
-        retried = await tx.transition_lead(failed_lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
+        retried = await tx.transition_lead(
+            failed_lead.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST)
+        )
     assert retried.reported_at is None
     assert retried.error is None
 
@@ -295,31 +303,29 @@ async def test_only_a_lead_approved_after_failing_is_a_retry(store: Store) -> No
 
     async def approved_lead(tx: Transaction) -> VanteId:
         lead = await tx.create_lead(
-            INVESTIGATION,
-            specialist="infra-mapper",
-            subjects=[domain],
-            rationale="Map infra",
-            proposed_by=Actor.ANALYST,
+            INVESTIGATION, NewLead("infra-mapper", [domain], "Map infra", Actor.ANALYST)
         )
-        await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
+        await tx.transition_lead(lead.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
         return lead.id
 
     async def fail(tx: Transaction, lead: VanteId) -> None:
-        await tx.transition_lead(lead, LeadState.RUNNING, actor=Actor.SYSTEM)
-        await tx.transition_lead(lead, LeadState.FAILED, actor=Actor.SYSTEM, error="timeout")
+        await tx.transition_lead(lead, LeadTransition(LeadState.RUNNING, Actor.SYSTEM))
+        await tx.transition_lead(
+            lead, LeadTransition(LeadState.FAILED, Actor.SYSTEM, error="timeout")
+        )
 
     async with store.write() as tx:
         lead = await approved_lead(tx)
         other = await approved_lead(tx)
         await fail(tx, other)
-        await tx.transition_lead(other, LeadState.APPROVED, actor=Actor.ANALYST)
+        await tx.transition_lead(other, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
     assert not await store.is_retried_lead(lead)
     assert await store.is_retried_lead(other)
 
     # Interrupted: approved again, but from running, so it resumes.
     async with store.write() as tx:
-        await tx.transition_lead(other, LeadState.RUNNING, actor=Actor.SYSTEM)
-        await tx.transition_lead(other, LeadState.APPROVED, actor=Actor.SYSTEM)
+        await tx.transition_lead(other, LeadTransition(LeadState.RUNNING, Actor.SYSTEM))
+        await tx.transition_lead(other, LeadTransition(LeadState.APPROVED, Actor.SYSTEM))
     assert not await store.is_retried_lead(other)
 
     # An approval that doesn't say what it came from isn't a retry.

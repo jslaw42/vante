@@ -29,7 +29,7 @@ from vante.export import export_json
 from vante.project import init_project, new_investigation
 from vante.runner import AdapterRunner, RunnerError, _collect
 from vante.schema import ContractRecord, EntityType, RelationType, VanteId
-from vante.store import AdapterRun, Snapshot, Store
+from vante.store import AdapterRun, NewLead, Snapshot, Store
 
 pytestmark = pytest.mark.usefixtures("keyed_resolver")
 
@@ -579,11 +579,7 @@ async def test_run_adapter_links_evidence_to_lead_and_refuses_lead_with_blackboa
     async with await Store.open(project) as store:
         async with store.write() as tx:
             lead = await tx.create_lead(
-                "acme",
-                specialist="infra-mapper",
-                subjects=[E1],
-                rationale="seed",
-                proposed_by=Actor.ANALYST,
+                "acme", NewLead("infra-mapper", [E1], "seed", Actor.ANALYST)
             )
 
         result = await AdapterRunner(project=project, store=store, transport=replay()).run(

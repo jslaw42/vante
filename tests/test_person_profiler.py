@@ -34,8 +34,19 @@ from vante.project import add_seeds, init_project, new_investigation, parse_seed
 from vante.runner import AdapterRunner, AdapterRunResult
 from vante.schema import EntityType, RelationType, VanteId
 from vante.session import Session, SessionHost, run_session
-from vante.specialists import SpecialistCapabilities
-from vante.store import Actor, AnalystInput, Lead, LeadState, Relation, Store, StoredEntity
+from vante.specialists import AdapterEnvironment, SpecialistCapabilities
+from vante.store import (
+    Actor,
+    AnalystInput,
+    Lead,
+    LeadState,
+    LeadTransition,
+    NewClaim,
+    NewLead,
+    Relation,
+    Store,
+    StoredEntity,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 FRENCH = json.loads((FIXTURES / "recherche-entreprises" / "search-exemple.json").read_text())
@@ -95,14 +106,12 @@ class Case:
         """A running lead that the analyst proposed."""
         async with self.store.write() as tx:
             lead = await tx.create_lead(
-                "acme",
-                specialist=specialist,
-                subjects=subjects,
-                rationale="look",
-                proposed_by=Actor.ANALYST,
+                "acme", NewLead(specialist, subjects, "look", Actor.ANALYST)
             )
-            await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
-            return await tx.transition_lead(lead.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+            await tx.transition_lead(lead.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
+            return await tx.transition_lead(
+                lead.id, LeadTransition(LeadState.RUNNING, Actor.SYSTEM)
+            )
 
     async def look_up(
         self,
@@ -136,11 +145,13 @@ class Case:
         async with self.store.write() as tx:
             [cited, *_] = (await tx.get_entity(first)).evidence
             claim = await tx.propose_claim(
-                Relation(RelationType.SAME_AS, first, second),
+                NewClaim(
+                    Relation(RelationType.SAME_AS, first, second),
+                    0.9,
+                    "the same month of birth",
+                    [cited],
+                ),
                 investigation="acme",
-                confidence=0.9,
-                rationale="the same month of birth",
-                evidence=[cited],
             )
             await tx.confirm_claim(
                 claim.id, investigation="acme", merge=await tx.merge_preview(claim.id)
@@ -152,8 +163,9 @@ class Case:
 async def case(tmp_path: Path) -> AsyncIterator[Case]:
     project = await init_project(tmp_path / "case")
     await new_investigation(project, "acme", [])
+    config = load_config(project_dir=project)
     board = await load_blackboard(
-        load_config(project_dir=project), bundled_registry(), FakeContainerCli(), env={}, uid=1000
+        AdapterEnvironment(config, bundled_registry(), FakeContainerCli(), env={}, uid=1000)
     )
     async with await Store.open(project) as store:
         yield Case(project, store, board)
@@ -379,7 +391,9 @@ async def test_the_analyst_can_run_it_on_a_found_person_in_a_session(
     async with case.store.write() as tx:
         for lead in before:
             if lead.state is LeadState.APPROVED:
-                await tx.transition_lead(lead.id, LeadState.DISMISSED, actor=Actor.ANALYST)
+                await tx.transition_lead(
+                    lead.id, LeadTransition(LeadState.DISMISSED, Actor.ANALYST)
+                )
     finished: list[FinishedLead] = []
     done = asyncio.Event()
 
