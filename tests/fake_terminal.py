@@ -9,6 +9,8 @@ import pytest
 from rich.console import Console
 from rich.text import Text
 from textual import events
+from textual.app import App
+from textual.pilot import Pilot
 from textual.widgets import Static
 
 from vante.panel import SessionApp, SessionDriver
@@ -77,15 +79,7 @@ class Script:
             printed: set[Static] = set()
 
             def print_transcript() -> None:
-                for entry in app.transcript.query(Static):
-                    if isinstance(entry, BusyIndicator) or entry in printed:
-                        continue
-                    if entry.styles.margin.top:
-                        console.line()
-                    console.print(entry.content)
-                    if entry.styles.margin.bottom:
-                        console.line()
-                    printed.add(entry)
+                _print_new_entries(app, console, printed)
 
             self._print_transcript = print_transcript
             async with app.run_test(size=(min(console.width, output.columns), 40)) as pilot:
@@ -95,24 +89,10 @@ class Script:
                     while True:
                         finished = task.done()
                         print_transcript()
-                        slots = [
-                            w
-                            for w in app.screen.query(Static)
-                            if (w.id or isinstance(w, BusyIndicator)) and w.display
-                        ]
-                        screen = "\n".join(
-                            w.content.plain for w in slots if isinstance(w.content, Text)
-                        )
+                        screen = _panel_text(app)
                         if screen != last:
                             last = screen
-                            output.current = screen
-                            output.write(screen + "\n")
-                            app.call_after_refresh(output.record_paint, screen)
-                            if output.after_paint is not None:
-                                await app.wait_for_refresh()
-                                await pilot.pause()
-                                output.after_paint()
-                                output.after_paint = None
+                            await _show_panel(pilot, output, screen)
                         if finished:
                             await task
                             return
@@ -126,6 +106,40 @@ class Script:
                         await asyncio.gather(task, return_exceptions=True)
 
         return run
+
+
+def _print_new_entries(app: SessionApp, console: Console, printed: set[Static]) -> None:
+    """Print the transcript entries that aren't in `printed` yet, and add them to it."""
+    for entry in app.transcript.query(Static):
+        if isinstance(entry, BusyIndicator) or entry in printed:
+            continue
+        if entry.styles.margin.top:
+            console.line()
+        console.print(entry.content)
+        if entry.styles.margin.bottom:
+            console.line()
+        printed.add(entry)
+
+
+def _panel_text(app: App[None]) -> str:
+    """What the busy indicator and the bottom panel's rows show now."""
+    slots = [
+        w for w in app.screen.query(Static) if (w.id or isinstance(w, BusyIndicator)) and w.display
+    ]
+    return "\n".join(w.content.plain for w in slots if isinstance(w.content, Text))
+
+
+async def _show_panel(pilot: Pilot[None], output: PanelOutput, screen: str) -> None:
+    """Hand `screen`, the panel's new text, to `output`, now and once it is painted."""
+    app = pilot.app
+    output.current = screen
+    output.write(screen + "\n")
+    app.call_after_refresh(output.record_paint, screen)
+    if output.after_paint is not None:
+        await app.wait_for_refresh()
+        await pilot.pause()
+        output.after_paint()
+        output.after_paint = None
 
 
 def capture_console() -> tuple[Console, io.StringIO]:

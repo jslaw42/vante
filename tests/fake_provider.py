@@ -134,46 +134,48 @@ class FakeEndpoint:
         if self.redirect_to is not None:
             return httpx2.Response(307, headers={"location": self.redirect_to})
         if request.method == "GET" and request.url.path.endswith("/models"):
-            if self.models_status != 200:
-                return _error(self.models_status)
-            return httpx2.Response(
-                200, json={"object": "list", "data": [{"id": "fake-model", "object": "model"}]}
-            )
+            return self._list_models()
         if request.method == "POST" and request.url.path.endswith("/chat/completions"):
-            if self.chat_status != 200:
-                return _error(self.chat_status)
-            body = json.loads(request.content)
-            count = len(self.chat_requests())
-            reply = self.replies[min(count - 1, len(self.replies) - 1)]
-            if isinstance(reply, Status):
-                return _error(reply.code, retry_after=reply.retry_after)
-            if isinstance(reply, Hang):
-                return httpx2.Response(200, extensions={FAILURE: "hang"})
-            if body.get("stream"):
-                include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
-                events = list(_sse(body["model"], reply, include_usage=include_usage))
-                if reply.drop_after is not None:
-                    return httpx2.Response(
-                        200,
-                        headers={"content-type": "text/event-stream"},
-                        content="".join(events[: reply.drop_after]),
-                        extensions={FAILURE: "drop"},
-                    )
-                return httpx2.Response(
-                    200, headers={"content-type": "text/event-stream"}, content="".join(events)
-                )
-            completion = json.dumps(_completion(body["model"], reply)).encode()
-            if reply.drop_after is not None:
-                return httpx2.Response(
-                    200,
-                    headers={"content-type": "application/json"},
-                    content=completion[: len(completion) // 2],
-                    extensions={FAILURE: "drop"},
-                )
-            return httpx2.Response(
-                200, headers={"content-type": "application/json"}, content=completion
-            )
+            return self._answer_chat(json.loads(request.content))
         return _error(404)
+
+    def _list_models(self) -> httpx2.Response:
+        if self.models_status != 200:
+            return _error(self.models_status)
+        return httpx2.Response(
+            200, json={"object": "list", "data": [{"id": "fake-model", "object": "model"}]}
+        )
+
+    def _answer_chat(self, body: dict[str, Any]) -> httpx2.Response:
+        """Answer the chat completion request recorded last with the next reply."""
+        if self.chat_status != 200:
+            return _error(self.chat_status)
+        count = len(self.chat_requests())
+        reply = self.replies[min(count - 1, len(self.replies) - 1)]
+        if isinstance(reply, Status):
+            return _error(reply.code, retry_after=reply.retry_after)
+        if isinstance(reply, Hang):
+            return httpx2.Response(200, extensions={FAILURE: "hang"})
+        return _streamed(body, reply) if body.get("stream") else _complete(body, reply)
+
+
+def _streamed(body: dict[str, Any], reply: Reply) -> httpx2.Response:
+    include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
+    events = list(_sse(body["model"], reply, include_usage=include_usage))
+    headers = {"content-type": "text/event-stream"}
+    if reply.drop_after is not None:
+        sent = "".join(events[: reply.drop_after])
+        return httpx2.Response(200, headers=headers, content=sent, extensions={FAILURE: "drop"})
+    return httpx2.Response(200, headers=headers, content="".join(events))
+
+
+def _complete(body: dict[str, Any], reply: Reply) -> httpx2.Response:
+    completion = json.dumps(_completion(body["model"], reply)).encode()
+    headers = {"content-type": "application/json"}
+    if reply.drop_after is not None:
+        sent = completion[: len(completion) // 2]
+        return httpx2.Response(200, headers=headers, content=sent, extensions={FAILURE: "drop"})
+    return httpx2.Response(200, headers=headers, content=completion)
 
 
 _ERRORS = {

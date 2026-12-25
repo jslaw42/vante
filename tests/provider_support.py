@@ -5,6 +5,7 @@ The tests that use it run with the `provider_environment` and `acme` fixtures.
 
 import asyncio
 import io
+from dataclasses import dataclass
 from pathlib import Path
 
 from fake_containers import FakeContainerCli
@@ -48,31 +49,45 @@ def questions(out: str) -> int:
     return out.count("would use a provider this project hasn't approved")
 
 
+@dataclass(frozen=True)
+class Then:
+    """What the analyst types once the first provider question is answered, and when."""
+
+    text: str = "/quit\n"
+    after_reply: str | None = None
+    """Wait until this reply is shown; `None` types on right after the answer."""
+    quit_after_lead: bool = False
+    """Quit as soon as a lead finishes, too."""
+
+
+QUIT = Then()
+
+
 async def session(
     project: Path,
     lines: str,
     answer: str = "n",
-    after: str = "/quit\n",
+    then: Then = QUIT,
     *,
-    quit_after_lead: bool = False,
-    after_reply: str | None = None,
     pipe: Script | None = None,
 ) -> str:
     """Run a session that types `lines`, answers the first provider question with `answer` and
-    then types `after` (or quits once a lead finishes, or once `after_reply` is shown); returns
-    the console output. Pass `pipe` to type at other moments too."""
+    goes on as `then` says; returns the console output. Pass `pipe` to type at other moments too."""
     buf = io.StringIO()
     console = Console(file=buf, width=200, no_color=True)
     pipe = pipe or Script()
-    output = Answer(pipe.send_text, f"{answer}\n{after if after_reply is None else ''}", "[y/N]")
+    output = Answer(
+        pipe.send_text, f"{answer}\n{then.text if then.after_reply is None else ''}", "[y/N]"
+    )
     pipe.send_text(lines)
 
     async def quit_after_reply(reply: str) -> None:
         while reply not in buf.getvalue():
             await asyncio.sleep(0.01)
-        pipe.send_text(after)
+        pipe.send_text(then.text)
 
-    waiting = None if after_reply is None else asyncio.create_task(quit_after_reply(after_reply))
+    reply = then.after_reply
+    waiting = None if reply is None else asyncio.create_task(quit_after_reply(reply))
 
     async def quit_on_finish(*_: object) -> None:
         pipe.send_text("/quit\n")
@@ -84,7 +99,7 @@ async def session(
             surroundings=Surroundings(registry=fixture_registry(), containers=FakeContainerCli()),
             host=SessionHost(
                 driver=pipe.drive(output, console),
-                on_lead_finished=quit_on_finish if quit_after_lead else None,
+                on_lead_finished=quit_on_finish if then.quit_after_lead else None,
             ),
         ),
         timeout=10,

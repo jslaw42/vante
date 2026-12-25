@@ -23,6 +23,8 @@ from vante.cli import app
 from vante.config import ModelRole
 from vante.store import Lead, Store
 
+pytestmark = pytest.mark.usefixtures("dns_replay", "cwd")
+
 SUMMARY = "Mapping complete. Review l2."
 BRIEF = "l1 found two IPs and eleven hosts. l2 awaits approval."
 QUESTION = "what did you find?"
@@ -110,9 +112,7 @@ def agent() -> ScriptedChatModel:
 @pytest.fixture
 def supervised_loop(
     global_config: Path,
-    dns_replay: None,
     containers: FakeContainerCli,
-    cwd: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     agent: ScriptedChatModel,
