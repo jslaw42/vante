@@ -59,7 +59,7 @@ A split turns the module into a package with the same import path. Its `__init__
 | Agent tools (#306) | `agent_tools/`: `_tools.py` (`AgentTools`, one method per query), `_requests.py` (reading and refusing what the agent asks for), `_answers.py` (how stored records are described), `_paging.py` (pages of a list and the notes about the rest). It stays outside `agents/`, because it must not import LangChain. |
 | Redaction (#301) | `redaction/`: `_matching.py` (one algorithm for text and bytes), `_spelling.py` (how a secret can be escaped or encoded), `_redactor.py` (`Redactor`, the secrets and what they are redacted from), `_urls.py` (`redact_url`), `_hooks.py` (logging, warnings and uncaught errors), `_exceptions.py`, `_process.py` (the owner of the process-wide redactor). `_process` installs the hooks and passes them a function that returns the current redactor; the hooks never import `_process`. |
 | Doctor (#306) | `doctor/`: `_diagnosis.py` runs the groups of checks in order, one module each: `_runtime.py`, `_images.py`, `_leftovers.py`, `_mount.py`, `_egress.py`, `_adapters.py`, `_specialists.py`, `_llm.py`. `_checks.py` and `_report.py` hold what they return, `_surroundings.py` the machine and config they run against. It stays at `vante.doctor`, in the `setup` area. |
-| Setup (#306) | `setup/`: `_images.py` and `_llm.py` (the two steps), `_questions.py`, `_global_config.py` (writing the provider and lead model), `_prompter.py`. |
+| Setup (#306) | `setup/`: `_run.py` (one run of setup), `_images.py` and `_llm.py` (the two steps), `_questions.py`, `_global_config.py` (writing the provider and lead model), `_prompter.py`. |
 
 ## How import paths change
 

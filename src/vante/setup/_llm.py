@@ -55,7 +55,7 @@ class LlmStep:
         probes = {}
         if test_llm or ((configured or self._entered) and self._wants_connection_check()):
             probes = self._probe(config)
-        self._settle(config, probes)
+        self._store_keys_and_check_rest(config, probes)
         self._prompter.report(None, self._checks)
         models = _models(self._prompter, config)
         connection = [_probe_check(alias, result) for alias, result in probes.items()]
@@ -91,7 +91,7 @@ class LlmStep:
             if alias in config.providers
         }
 
-    def _settle(self, config: Config, probes: Mapping[str, ProbeResult]) -> None:
+    def _store_keys_and_check_rest(self, config: Config, probes: Mapping[str, ProbeResult]) -> None:
         """Store the keys typed this run, and check the providers that needed none."""
         for alias in configured_providers(config):
             if alias in self._entered:

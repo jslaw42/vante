@@ -12,7 +12,7 @@ from fake_containers import FakeContainerCli
 from fake_dns import RESOLVER, dns_transport
 from fake_llm import FAKE_LEAD
 from fake_provider import FakeEndpoint
-from fake_registry import REGISTRY_FIXTURES, fixture_registry
+from fake_registry import REGISTRY_FIXTURES, fixture_registry, pinned_registry
 from keyring.backend import KeyringBackend
 from provider_support import GLOBAL_CONFIG
 
@@ -211,10 +211,8 @@ def registry() -> Registry:
 
 
 @pytest.fixture
-def pinned(registry: Registry) -> Registry:
-    """The fixture registry without holehe, which images.lock doesn't pin, so it can't run."""
-    adapters = {name: a for name, a in registry.adapters.items() if name != "holehe"}
-    return Registry(adapters, registry.images)
+def pinned() -> Registry:
+    return pinned_registry()
 
 
 @pytest.fixture
