@@ -7,9 +7,9 @@ from typing import Annotated
 import typer
 
 from vante.cli._output import fail, parse_id_argument, render_output
-from vante.inspect import render_graph
+from vante.inspect import Neighborhood, render_graph
 from vante.project import find_project
-from vante.schema import IdKind, RelationType, VanteId
+from vante.schema import IdKind, RelationType
 from vante.store import Direction
 
 
@@ -46,18 +46,20 @@ def graph(
     ] = False,
 ) -> None:
     """Inspect confirmed entities and relations as a graph or neighborhood."""
-    entity_id: VanteId | None = None
+    around: Neighborhood | None = None
     if entity is not None:
-        entity_id = parse_id_argument(entity, IdKind.ENTITY)
+        around = Neighborhood(
+            entity=parse_id_argument(entity, IdKind.ENTITY),
+            depth=1 if depth is None else depth,
+            direction=Direction.BOTH if direction is None else direction,
+        )
     elif depth is not None or direction is not None:
         fail("--depth and --direction require an entity ID, e.g. `vante graph e1 --depth 2`")
     project = find_project(Path.cwd())
     output = asyncio.run(
         render_graph(
             project,
-            entity=entity_id,
-            depth=1 if depth is None else depth,
-            direction=Direction.BOTH if direction is None else direction,
+            around=around,
             relation_types=relations,
             as_json=as_json,
         )

@@ -33,9 +33,6 @@ src/vante/ingest.py lines 585
 src/vante/ingest.py::_Batch.add complexity 13
 src/vante/ingest.py::_Batch.check_relations complexity 11
 
-src/vante/inspect.py::render_entities arguments 6
-src/vante/inspect.py::render_graph arguments 6
-
 src/vante/panel.py lines 590
 src/vante/panel.py::SessionApp.__init__ arguments 9
 src/vante/panel.py::SessionApp._edit branches 13
