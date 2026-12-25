@@ -80,24 +80,7 @@ tests/test_claims_and_leads_across_investigations.py::session arguments 6
 tests/test_claims_and_leads_across_investigations.py::test_auto_approval_follows_policy_and_scope_and_blocked_work_calls_nothing statements 54
 tests/test_claims_and_leads_across_investigations.py::test_claims_from_one_message_are_reviewed_elsewhere_and_survive_checkpoint_loss statements 56
 
-tests/test_cli_doctor.py lines 574
-tests/test_cli_doctor.py::test_doctor_only_warns_without_a_key_and_that_a_provider_variable_is_ignored arguments 6
-tests/test_cli_doctor.py::test_test_llm_tells_a_refused_key_from_an_inconclusive_answer arguments 6
-
-tests/test_cli_inspect.py lines 534
-
-tests/test_cli_inv.py lines 596
-
-tests/test_cli_setup.py lines 1154
-tests/test_cli_setup.py::test_init_creates_the_project_when_setup_fails_with_an_error arguments 6
-
-tests/test_config.py lines 1725
-
-tests/test_container_cli.py lines 648
-
 tests/test_doctor.py lines 1390
-
-tests/test_egress.py::egress_for arguments 8
 
 tests/test_ingest.py lines 1128
 
@@ -105,10 +88,6 @@ tests/test_llm.py lines 902
 tests/test_llm.py::_config arguments 6
 
 tests/test_panel.py lines 1245
-
-tests/test_project_lock.py lines 572
-
-tests/test_redaction.py lines 2012
 
 tests/test_runner.py lines 639
 
