@@ -117,6 +117,19 @@ allowed-confusables = ["❯", "›"]
 # would change the image's tag and rebuild it.
 "adapters/fetch-page/wrapper.py" = ["BLE001"]
 
+# Size and complexity limits. .github/scripts/size_limits.py checks them, not `ruff check`,
+# because it holds existing violations to their recorded size (.github/size-exceptions.txt).
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-args = 5
+max-branches = 12
+max-statements = 50
+
+[tool.size-limits]
+max-file-lines = 500
+
 [tool.ty.rules]
 # Treat every diagnostic as an error so warnings can't pile up unnoticed.
 all = "error"

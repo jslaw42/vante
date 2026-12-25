@@ -5,13 +5,22 @@ An OSINT agent harness: a Python CLI in `src/vante/` and adapter container image
 ## Done means green
 
 ```sh
-uv run pre-commit run --all-files   # lockfile, ruff (fixes in place), ty, workflow linters
+uv run pre-commit run --all-files   # lockfile, ruff (fixes in place), size limits, ty, workflow linters
 uv run pytest
 ```
 
 Both pass before you push. CI runs the same two commands, with `--cov` added to pytest, which fails below a [coverage floor](CONTRIBUTING.md#coverage). Run `uv run pytest --cov` when you add code or remove, move or rewrite tests.
 
 Tests never touch the network: pytest-socket blocks it. Fake the LLM, adapters and container runs instead of calling them.
+
+## Size limits
+
+pre-commit fails on a function over 10 cyclomatic complexity, 12 branches, 50 statements or 5 arguments (not counting `self`), and on a Python file over 500 lines, tests included. The numbers live in `pyproject.toml`.
+
+- Split by responsibility: give each part one job and a name that says it. Don't cut a function or file at an arbitrary line to get under a number.
+- Look for an existing helper, in `src/` or in the tests' `fake_*.py` and `conftest.py`, before writing a new one.
+- Don't add exceptions or raise the limits. `.github/size-exceptions.txt` lists the code that was already over them with its recorded size, and only shrinks. When you move listed code to another file or rename it, change its entry to match, with the same or a smaller size.
+- After shrinking listed code, run `uv run python .github/scripts/size_limits.py --shrink` and commit the list.
 
 ## Workflow
 
