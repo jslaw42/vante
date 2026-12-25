@@ -13,10 +13,11 @@ from evals.north_star.drive import (
     INVESTIGATION,
     EvalError,
     EvalRun,
+    RunLimits,
     create_project,
     drive,
 )
-from evals.north_star.ground_truth import load_ground_truth
+from evals.north_star.ground_truth import GroundTruth, load_ground_truth
 from evals.north_star.observation import Observation
 from evals.north_star.report import RunInfo, write_reports
 from evals.north_star.score import ReportEntry, Scorecard, score
@@ -37,45 +38,59 @@ class EvalResult:
     markdown: Path
 
 
+class EvalPaths:
+    """Where a run reads the ground truth and keeps its project.
+
+    Refuses either inside `repository`: both hold the test persona.
+    """
+
+    def __init__(self, ground_truth: Path, project: Path, *, repository: Path = REPOSITORY) -> None:
+        self.ground_truth = ground_truth.resolve()
+        self.project = project.resolve()
+        for path, what in ((self.ground_truth, "ground truth"), (self.project, "project")):
+            if path.is_relative_to(repository.resolve()):
+                raise EvalError(f"keep the {what} outside the repository: {path} is inside it")
+
+
 async def run_eval(
-    ground_truth: Path,
-    project: Path,
+    paths: EvalPaths,
     *,
-    score_only: bool = False,
-    max_rounds: int = 50,
-    time_limit: float | None = None,
+    limits: RunLimits | None = None,
     world: Surroundings | None = None,
-    repository: Path = REPOSITORY,
     log: Callable[[str], None] = lambda line: print(line, file=sys.stderr),
 ) -> EvalResult:
-    """Run the north-star scenario in a new `project` and score it against `ground_truth`.
-
-    With `score_only`, score an earlier run's project again without running anything.
-    Refuses a ground truth or project inside `repository`: both hold the test persona.
-    """
-    ground_truth, project = ground_truth.resolve(), project.resolve()
-    for path, what in ((ground_truth, "ground truth"), (project, "project")):
-        if path.is_relative_to(repository.resolve()):
-            raise EvalError(f"keep the {what} outside the repository: {path} is inside it")
-    truth = load_ground_truth(ground_truth)
+    """Run the north-star scenario in a new project and score it against the ground truth."""
+    truth = load_ground_truth(paths.ground_truth)
     started = datetime.now(UTC)
-    if score_only:
-        if find_project(project) != project:
-            raise EvalError(f"{project} isn't an eval project")
-        run = EvalRun(stopped="scored again without running")
-    else:
-        await create_project(project, truth, world)
-        log(f"Created {project} with the investigation {INVESTIGATION!r}.")
-        run = await drive(
-            project, truth, world=world, max_rounds=max_rounds, time_limit=time_limit, log=log
-        )
+    await create_project(paths.project, truth, world)
+    log(f"Created {paths.project} with the investigation {INVESTIGATION!r}.")
+    limits = RunLimits() if limits is None else limits
+    run = await drive(paths.project, truth, limits=limits, world=world, log=log)
+    return await _score_run(paths, truth, run, started)
+
+
+async def score_again(paths: EvalPaths) -> EvalResult:
+    """Score an earlier run's project again without running anything."""
+    truth = load_ground_truth(paths.ground_truth)
+    started = datetime.now(UTC)
+    if find_project(paths.project) != paths.project:
+        raise EvalError(f"{paths.project} isn't an eval project")
+    run = EvalRun(stopped="scored again without running")
+    return await _score_run(paths, truth, run, started)
+
+
+async def _score_run(
+    paths: EvalPaths, truth: GroundTruth, run: EvalRun, started: datetime
+) -> EvalResult:
+    """Score what the project holds after `run` and write the reports into it."""
+    project = paths.project
     config = load_config(project_dir=project)
     async with await Store.open(project) as store:
         seen = await Observation.read(store, INVESTIGATION)
     card = score(truth, seen, run.reasons)
     card = replace(card, adapter_errors=await _adapter_errors(project, seen))
     info = RunInfo(
-        ground_truth=str(ground_truth),
+        ground_truth=str(paths.ground_truth),
         started_at=started,
         finished_at=datetime.now(UTC),
         models=run.models,

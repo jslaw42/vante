@@ -15,7 +15,7 @@ from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn, install_mode
 from fake_registry import FOUND_WWW, fixture_registry
 
 from evals.north_star.drive import INVESTIGATION, LEAD_REQUEST, EvalError
-from evals.north_star.run import run_eval
+from evals.north_star.run import EvalPaths, run_eval, score_again
 from vante.agents import Surroundings
 from vante.config import ModelRole
 from vante.store import ClaimStatus, LeadState, Store
@@ -82,7 +82,7 @@ async def test_a_dry_run_scores_what_the_oracle_analyst_let_the_session_find(
     world = Surroundings(registry=fixture_registry(), containers=FakeContainerCli(stdout=FOUND_WWW))
 
     async with asyncio.timeout(60):
-        result = await run_eval(truth, project, world=world, log=lines.append)
+        result = await run_eval(EvalPaths(truth, project), world=world, log=lines.append)
 
     card = result.scorecard
     assert {c.ref: c.status.value for c in card.entities} == {
@@ -128,7 +128,7 @@ async def test_a_dry_run_scores_what_the_oracle_analyst_let_the_session_find(
     assert "/reject c2 -- not in the ground truth" in transcript
 
     # Scoring again needs no session and gives the same score.
-    again = await run_eval(truth, project, score_only=True, world=world)
+    again = await score_again(EvalPaths(truth, project))
     assert again.scorecard.entities == card.entities
     assert again.scorecard.decisions[0].detail == ""
     assert again.json != result.json
@@ -142,9 +142,10 @@ async def test_the_eval_refuses_a_ground_truth_or_project_inside_the_repository(
     truth.write_text(GROUND_TRUTH)
 
     with pytest.raises(EvalError, match="ground truth outside the repository"):
-        await run_eval(truth, tmp_path / "run", repository=tmp_path)
+        await run_eval(EvalPaths(truth, tmp_path / "run", repository=tmp_path))
+    repository = tmp_path / "repo"
     with pytest.raises(EvalError, match="project outside the repository"):
-        await run_eval(truth, tmp_path / "repo" / "run", repository=tmp_path / "repo")
+        await run_eval(EvalPaths(truth, repository / "run", repository=repository))
     assert not (tmp_path / "run").exists()
 
 
@@ -165,7 +166,7 @@ async def test_failed_adapter_and_report_still_produce_a_score(
     )
     world = Surroundings(registry=fixture_registry(), containers=FakeContainerCli(exit_status=1))
     async with asyncio.timeout(12):
-        result = await run_eval(truth, tmp_path / "run", world=world)
+        result = await run_eval(EvalPaths(truth, tmp_path / "run"), world=world)
     data = json.loads(result.json.read_text())
     assert "pending report" in data["run"]["stopped"]
     assert data["adapter_errors"][0]["text"] == "subfinder"
@@ -196,5 +197,5 @@ async def test_startup_is_busy_and_cannot_grant_provider_approval(
 
     monkeypatch.setattr(Session, "show_start_summary", check)
     async with asyncio.timeout(12):
-        await run_eval(truth, tmp_path / "run", world=world)
+        await run_eval(EvalPaths(truth, tmp_path / "run"), world=world)
     assert checked.is_set()

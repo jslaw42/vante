@@ -10,9 +10,9 @@ from vante.telemetry import apply_process_tracing
 
 def main(argv: list[str] | None = None) -> int:
     apply_process_tracing()
-    from evals.north_star.drive import EvalError
+    from evals.north_star.drive import EvalError, RunLimits
     from evals.north_star.ground_truth import GroundTruthError
-    from evals.north_star.run import run_eval
+    from evals.north_star.run import EvalPaths, EvalResult, run_eval, score_again
     from vante.config import ConfigError
     from vante.project import ProjectError
     from vante.specialists import SpecialistError
@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--max-rounds",
         type=int,
-        default=50,
+        default=RunLimits().rounds,
         help="stop after the oracle analyst has decided this many times (default: 50)",
     )
     parser.add_argument(
@@ -53,16 +53,16 @@ def main(argv: list[str] | None = None) -> int:
         help="score an earlier run's project again without running anything",
     )
     args = parser.parse_args(argv)
+
+    async def evaluate() -> EvalResult:
+        paths = EvalPaths(args.ground_truth, args.project)
+        if args.score_only:
+            return await score_again(paths)
+        seconds = None if args.time_limit is None else args.time_limit * 60
+        return await run_eval(paths, limits=RunLimits(args.max_rounds, seconds))
+
     try:
-        result = asyncio.run(
-            run_eval(
-                args.ground_truth,
-                args.project,
-                score_only=args.score_only,
-                max_rounds=args.max_rounds,
-                time_limit=None if args.time_limit is None else args.time_limit * 60,
-            )
-        )
+        result = asyncio.run(evaluate())
     except (EvalError, GroundTruthError, ProjectError, ConfigError, SpecialistError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

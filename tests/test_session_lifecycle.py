@@ -179,7 +179,9 @@ async def test_the_panel_can_ask_for_what_it_shows_before_there_is_a_session(
 
     def build_and_read(self: SessionApp, **parts: Any) -> None:
         build(self, **parts)
-        shown.extend(parts[name]() for name in ("policy", "status", "queued", "interrupt"))
+        activity = parts["activity"]
+        shown.extend([parts["investigation"].policy(), activity.status()])
+        shown.extend([activity.queued(), activity.interrupt()])
 
     monkeypatch.setattr(SessionApp, "__init__", build_and_read)
     await open_and_quit(project, Stages(monkeypatch))
