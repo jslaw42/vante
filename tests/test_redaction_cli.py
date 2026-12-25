@@ -61,22 +61,33 @@ def test_cli_redacts_secrets_from_error_output(
     assert "[REDACTED:keys.shodan]" in result.output
 
 
-def test_a_seed_quoting_a_secret_is_refused_even_with_an_invalid_config(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.usefixtures("containers")
+@pytest.mark.parametrize(
+    ("invalid_config", "refusal"),
+    [
+        (False, "invalid seed 'domain:[REDACTED:keys.demo].example'"),
+        # The config is checked first, so this error names the setting and not the seed.
+        (True, "VANTE_EGRESS__PROFILE: no egress profile is named [REDACTED:keys.demo]"),
+    ],
+    ids=["valid config", "invalid config"],
+)
+def test_inv_new_neither_shows_nor_stores_a_secret_that_a_seed_quotes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, invalid_config: bool, refusal: str
 ) -> None:
-    from typer.testing import CliRunner
+    from cli_support import runner
 
     from vante.cli import app
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    runner = CliRunner()
     assert runner.invoke(app, ["init"]).exit_code == 0
     secret = "sample-secret-812"
     monkeypatch.setenv("VANTE_KEYS__DEMO", secret)
-    monkeypatch.setenv("VANTE_EGRESS__PROFILE", secret)
+    if invalid_config:
+        monkeypatch.setenv("VANTE_EGRESS__PROFILE", secret)
     result = runner.invoke(app, ["inv", "new", "case", "--seed", f"domain:{secret}.example"])
     assert result.exit_code == 1
+    assert refusal in result.output
     assert secret not in result.output
     assert not (tmp_path / "investigations" / "case").exists()
     assert secret.encode() not in (tmp_path / "vante.db").read_bytes()
@@ -108,21 +119,22 @@ def test_inv_new_refuses_secret_names_and_forbidden_project_keys(
     assert marker.encode() not in (tmp_path / "vante.db").read_bytes()
 
 
+@pytest.mark.usefixtures("containers")
 def test_seed_normalization_cannot_reveal_a_configured_secret(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from typer.testing import CliRunner
+    from cli_support import runner
 
     from vante.cli import app
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     monkeypatch.setenv("VANTE_KEYS__DEMO", "Fixture-Marker")
-    runner = CliRunner()
     assert runner.invoke(app, ["init"]).exit_code == 0
     result = runner.invoke(app, ["inv", "new", "case", "--seed", "domain:Fixture-Marker.example"])
     assert "fixture-marker" not in result.output.lower()
     assert result.exit_code == 1
+    assert "invalid seed 'domain:[REDACTED:keys.demo].example'" in result.output
     assert not (tmp_path / "investigations" / "case").exists()
     assert b"fixture-marker" not in (tmp_path / "vante.db").read_bytes().lower()
 
