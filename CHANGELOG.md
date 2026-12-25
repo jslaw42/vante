@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.3.1](https://github.com/jslaw42/vante/compare/v0.3.0...v0.3.1) (2026-12-25)
+
+
+### Features
+
+* add breaches, exposed_in and adapter contract 1.3 ([#309](https://github.com/jslaw42/vante/issues/309)) ([ff7cd8c](https://github.com/jslaw42/vante/commit/ff7cd8c3f89bca29441ad80d0b77254ba88a26cf))
+* add the French and German registry identifiers ([#324](https://github.com/jslaw42/vante/issues/324)) ([b3812c3](https://github.com/jslaw42/vante/commit/b3812c37c1ab9ba3cd1e2e6a486ce486403db040))
+* add the gravatar adapter to email-recon ([#310](https://github.com/jslaw42/vante/issues/310)) ([9dbf846](https://github.com/jslaw42/vante/commit/9dbf8466e06537e47e45094011e01b89beec6951))
+* add the person-profiler specialist ([#342](https://github.com/jslaw42/vante/issues/342)) ([bb8ab16](https://github.com/jslaw42/vante/commit/bb8ab1621285ee0cfe24e9afa766989197ebde90))
+* add the shodan adapter to infra-mapper ([#327](https://github.com/jslaw42/vante/issues/327)) ([3ba5a35](https://github.com/jslaw42/vante/commit/3ba5a359b5f13eccab8d93b035ab01f750bf6c77))
+* add the xposedornot adapter to email-recon ([#321](https://github.com/jslaw42/vante/issues/321)) ([b1d463f](https://github.com/jslaw42/vante/commit/b1d463f0aab05c33b1633cfb1df92482159ce37f))
+* let a later run replace an adapter's snapshot attributes ([#319](https://github.com/jslaw42/vante/issues/319)) ([d5e9399](https://github.com/jslaw42/vante/commit/d5e9399b939ace25d5e3949b0f1b5240057e2aaa))
+* log unexpected errors that are only shown as messages ([#335](https://github.com/jslaw42/vante/issues/335)) ([7ebb855](https://github.com/jslaw42/vante/commit/7ebb855e1f756f46a30acbd701186c53601e6f69))
+* look up French companies and let org-profiler choose registers ([#330](https://github.com/jslaw42/vante/issues/330)) ([688572b](https://github.com/jslaw42/vante/commit/688572bd910360b8e50bf4ba6b473aaf83a2fe11))
+* search Companies House by person ([#315](https://github.com/jslaw42/vante/issues/315)) ([f030d87](https://github.com/jslaw42/vante/commit/f030d871970b1320ade192ffd00b12a4bc384f4b))
+* search the French register by person ([#337](https://github.com/jslaw42/vante/issues/337)) ([88a66bd](https://github.com/jslaw42/vante/commit/88a66bd2c37951922f88d4d0aac812766d2d2051))
+* **session:** accept ID ranges in /run and parse vante IDs in one place ([#328](https://github.com/jslaw42/vante/issues/328)) ([8a39d95](https://github.com/jslaw42/vante/commit/8a39d959ae600fd3e72f4ddb9d92cff4dc0e66d2))
+* **tools:** show a source's terms of use in tools info ([#308](https://github.com/jslaw42/vante/issues/308)) ([908fd0e](https://github.com/jslaw42/vante/commit/908fd0e7915b1bfc94897164b45727c06e6afd87))
+
+
+### Bug Fixes
+
+* **agents:** redact every tool refusal that repeats the model's input ([#365](https://github.com/jslaw42/vante/issues/365)) ([e355467](https://github.com/jslaw42/vante/commit/e355467bcad9767891eeada2a37199e01217ca5f))
+* delimit untrusted text in specialist prompts ([#314](https://github.com/jslaw42/vante/issues/314)) ([8dd7414](https://github.com/jslaw42/vante/commit/8dd7414d908cefa0d0c7efca57bd226397c602a0))
+* **llm:** check certificates in vante's process for proxied LLM calls ([#366](https://github.com/jslaw42/vante/issues/366)) ([ed6e9e1](https://github.com/jslaw42/vante/commit/ed6e9e12ca7e8490d2974ea15ecbcc20aafb782b))
+* **redaction:** redact errors and log records holding objects without text ([#367](https://github.com/jslaw42/vante/issues/367)) ([22c37e1](https://github.com/jslaw42/vante/commit/22c37e162d6b255f91c3cf7deb6522019b9f2e5f))
+* **redaction:** redact escaped and shortened secrets ([#368](https://github.com/jslaw42/vante/issues/368)) ([9e1d638](https://github.com/jslaw42/vante/commit/9e1d6383b34bdcb43c03895522da89c9746a219a))
+* refuse to approve a running lead ([#349](https://github.com/jslaw42/vante/issues/349)) ([ee4f5c5](https://github.com/jslaw42/vante/commit/ee4f5c57b4b8188c67806c9db7ff44987a610d61))
+* say M7 when /graph and /report are typed ([#323](https://github.com/jslaw42/vante/issues/323)) ([43ce174](https://github.com/jslaw42/vante/commit/43ce17416d9b13d2d10b99ffec7346e90fd9ed0c))
+* **session:** accept an answer from the moment its question is painted ([#357](https://github.com/jslaw42/vante/issues/357)) ([726b8ca](https://github.com/jslaw42/vante/commit/726b8ca758f6193994bee6609e9a1125f67a05af))
+* **store:** treat out-of-range IDs as unknown IDs ([#313](https://github.com/jslaw42/vante/issues/313)) ([744108f](https://github.com/jslaw42/vante/commit/744108ff70bc2a4fd9ff9ee71a54645be915b091))
+
+
+### Performance
+
+* **store:** batch the queries behind lists and exports ([#351](https://github.com/jslaw42/vante/issues/351)) ([758d314](https://github.com/jslaw42/vante/commit/758d314d3ed718cacae81cb5c500c0b0597bd40c))
+* **store:** load only what prompts and turns need ([#356](https://github.com/jslaw42/vante/issues/356)) ([f9de446](https://github.com/jslaw42/vante/commit/f9de446c61c5d69fa902d32a0a5edd98960e12d9))
+
 ## [0.3.0](https://github.com/jslaw42/vante/compare/v0.2.0...v0.3.0) (2026-12-22)
 
 
