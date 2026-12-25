@@ -84,6 +84,8 @@ class _FakeProcess:
         self.stderr = asyncio.StreamReader()
         self._exit_status = exit_status
         self._done = asyncio.Event()
+        self.killed_locally = False
+        self.closed = False
         self.stdout.feed_data(stdout)
         self.stderr.feed_data(stderr)
         if stderr_hangs:
@@ -103,6 +105,13 @@ class _FakeProcess:
 
     def kill(self) -> None:
         self._finish(KILLED)
+
+    def kill_local(self) -> None:
+        self.killed_locally = True
+        self._finish(KILLED)
+
+    async def close(self) -> None:
+        self.closed = True
 
     async def wait(self) -> int:
         await self._done.wait()
@@ -177,7 +186,8 @@ class FakeContainerCli:
     """Every command vante asked for, in order, as the argv after the CLI binary."""
     pulls: list[str] = field(default_factory=list)
     pull_platforms: list[str | None] = field(default_factory=list)
-    _processes: dict[str, _FakeProcess] = field(default_factory=dict)
+    processes: dict[str, _FakeProcess] = field(default_factory=dict)
+    """The process of each run, by container name."""
 
     def _start(self) -> None:
         if self.not_installed:
@@ -280,7 +290,7 @@ class FakeContainerCli:
             hangs=self.hangs,
             stderr_hangs=self.stderr_hangs,
         )
-        self._processes[args[args.index("--name") + 1]] = process
+        self.processes[args[args.index("--name") + 1]] = process
         return process
 
     async def kill(self, name: str) -> None:
@@ -290,7 +300,7 @@ class FakeContainerCli:
             await asyncio.Event().wait()
         if self.kills.count(name) <= self.ignore_kills:
             return
-        process = self._processes.get(name)
+        process = self.processes.get(name)
         if process is not None:
             process.kill()
 

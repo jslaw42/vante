@@ -18,12 +18,11 @@ from fake_registry import SUBFINDER_IMAGE as SUBFINDER
 from keyring.backend import KeyringBackend
 from pydantic import SecretStr
 
-from vante import container_runner
 from vante.adapters.base import RunnerError
 from vante.adapters.dns import DnsAdapter
 from vante.adapters.registry import Registry, load_registry
 from vante.config import Config, ContainerSettings, EgressProfile, EgressSettings
-from vante.container_runner import Completed
+from vante.container_runner import Completed, _daemon
 from vante.schema import AdapterScope, EntityType
 from vante.specialists import (
     AdapterState,
@@ -572,7 +571,7 @@ async def test_a_daemon_that_doesnt_answer_in_time_makes_container_adapters_unav
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Unbounded, a wedged daemon would hang even `vante inv new --seed`.
-    monkeypatch.setattr(container_runner, "DAEMON_DEADLINE", 0.05)
+    monkeypatch.setattr(_daemon, "DAEMON_DEADLINE", 0.05)
     registry = fixture_registry()
     cli = FakeContainerCli(hanging={"info"})
 

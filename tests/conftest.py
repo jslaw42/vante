@@ -1,6 +1,6 @@
 import os
 import sys
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import override
 
@@ -136,6 +136,17 @@ def no_container_cli(monkeypatch: pytest.MonkeyPatch) -> None:
 def nonroot_uid(monkeypatch: pytest.MonkeyPatch) -> None:
     """Reach container lifecycle checks even when the test runner is root."""
     monkeypatch.setattr(os, "getuid", lambda: 1000)
+
+
+@pytest.fixture
+def host(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
+    """Which OS vante runs on, so the tests don't depend on the machine running them."""
+
+    def on(platform: str) -> None:
+        monkeypatch.setattr(sys, "platform", platform)
+
+    on("darwin")
+    return on
 
 
 @pytest.fixture(autouse=True)

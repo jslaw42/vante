@@ -21,10 +21,9 @@ from fake_registry import SUBFINDER_IMAGE as SUBFINDER
 from fake_registry import adapters_with_holehe_keys, fixture_registry
 from keyring.backend import KeyringBackend
 
-from vante import container_runner
 from vante.adapters.registry import Registry, load_registry
 from vante.config import Config, load_config
-from vante.container_runner import Completed
+from vante.container_runner import Completed, _daemon
 from vante.doctor import Check, Report, Status, diagnose
 from vante.schema import EntityType
 from vante.specialists import Specialist, bundled_specialists
@@ -236,7 +235,7 @@ async def test_a_docker_info_that_exits_0_without_a_daemon_is_a_daemon_that_does
 async def test_a_daemon_that_doesnt_answer_in_time_fails_the_runtime_check(
     monkeypatch: pytest.MonkeyPatch, pinned: Registry, project: Path
 ) -> None:
-    monkeypatch.setattr(container_runner, "DAEMON_DEADLINE", 0.05)
+    monkeypatch.setattr(_daemon, "DAEMON_DEADLINE", 0.05)
     containers = FakeContainerCli(hanging={"info"})
 
     report = await diagnose(pinned, containers, Config(), project=project, env={})
