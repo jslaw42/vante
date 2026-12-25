@@ -29,6 +29,7 @@ def mount_check(containers: FakeContainerCli) -> tuple[str, ...]:
     return run
 
 
+@pytest.mark.usefixtures("nonroot_uid")
 async def test_the_project_is_mounted_into_a_hardened_container_without_network(
     pinned: Registry, bare_project: Path
 ) -> None:
@@ -59,6 +60,7 @@ async def test_the_project_is_mounted_into_a_hardened_container_without_network(
     assert list((bare_project / "artifacts" / ".runs").iterdir()) == []
 
 
+@pytest.mark.usefixtures("nonroot_uid")
 async def test_a_project_the_runtime_cant_mount_stops_container_adapters_with_a_hint(
     pinned: Registry, bare_project: Path
 ) -> None:
@@ -79,6 +81,7 @@ async def test_a_project_the_runtime_cant_mount_stops_container_adapters_with_a_
     assert check(report.adapters, "dns").status is Status.OK
 
 
+@pytest.mark.usefixtures("nonroot_uid")
 async def test_a_project_vante_cant_write_run_directories_in_fails_the_mount_check_only(
     pinned: Registry, bare_project: Path
 ) -> None:
@@ -130,6 +133,7 @@ async def test_without_a_pinned_image_present_the_mount_check_is_skipped(
     assert not any(c.args[0] == "run" for c in containers.calls)
 
 
+@pytest.mark.usefixtures("nonroot_uid")
 async def test_leftovers_whose_lease_is_past_are_removed_and_others_left_alone(
     pinned: Registry, bare_project: Path
 ) -> None:
@@ -187,6 +191,7 @@ async def test_without_leftovers_there_is_nothing_to_clean_up(
     ]
 
 
+@pytest.mark.usefixtures("nonroot_uid")
 async def test_leftover_run_directories_are_reported_without_removing_them(
     pinned: Registry, bare_project: Path
 ) -> None:
