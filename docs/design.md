@@ -15,7 +15,7 @@ vante (from *advantage*) is an open-source agent harness for OSINT work. An anal
 
 ### Who it is for
 
-- <a id="audience-1"></a>**audience-1** Third-party integrations (external adapters, specialists or entity types) are **out of scope for v1** (ADR-0011).
+- <a id="third-party-1"></a>**third-party-1** Third-party integrations (external adapters, specialists or entity types) are **out of scope for v1** (ADR-0011).
 
 Open source, built first for the author's own investigations.
 
@@ -29,13 +29,13 @@ Open source, built first for the author's own investigations.
 
 ### North-star scenario
 
-- <a id="north-star-1"></a>**north-star-1** The scenario crosses all three domains on purpose. The point of the harness is cross-domain pivoting.
+- <a id="north-star-1"></a>**north-star-1** The north-star scenario crosses all three domains on purpose. The point of the harness is cross-domain pivoting.
 
 > Seed `email:jane@acme.com`. vante finds accounts registered to the email (user-scanner), derives candidate usernames and enumerates them (maigret), pivots from the email to `acme.com` (subdomains, hosting, certificates) and to the Acme organization (registry data, other employees), and links Jane ↔ Acme. The result is a sourced entity graph, a report, and an open lead backlog for the analyst to steer.
 
 ### Package structure (ADR-0041)
 
-The Python package `src/vante/` is divided into **areas**, each one import path such as `vante.store`, stacked in layers that import only downwards. From the top: the commands (`cli`), the interactive `session` and `setup`; the `agents`, with `llm` and the `runner` of adapter runs below them; the domain areas such as `project`, `leads`, `specialists` and `claims`; the `adapters`, `container_runner` and `egress` that collect; and the `store`, `redaction`, `config` and `schema` that everything rests on. A split module is a package whose `__init__` is its interface. [ADR-0041](adr/0041-package-areas-and-import-layers.md) lists every area with its layer and the import rules.
+This section is a summary: [ADR-0041](adr/0041-package-areas-and-import-layers.md) lists every area with its layer and holds the import rules. The Python package `src/vante/` is divided into **areas**, each one import path such as `vante.store`, stacked in layers that import only downwards. At the top are the commands (`cli`), then the interactive `session` and `setup`, then the `agents`, then `llm` and the `runner` of adapter runs. The domain areas follow, such as `project`, `leads` and `specialists`, then `container_runner`, `claims` and `adapters`. At the bottom are `store`, `redaction`, `config` and `schema`. A split module is a package whose `__init__` is its interface.
 
 ## 2. CLI and interaction
 
@@ -45,7 +45,7 @@ The Python package `src/vante/` is divided into **areas**, each one import path 
 - <a id="setup-2"></a>**setup-2** `vante setup` checks the container runtime with `vante doctor`'s checks.
 - <a id="setup-3"></a>**setup-3** `vante setup` pulls the adapter images that aren't pulled after showing their total download size (`--minimal` skips this).
 - <a id="setup-4"></a>**setup-4** `vante setup` walks the analyst through one **provider**: an alias, the API base URL, whether it needs authentication, the key when it does, and a model ID typed by hand, which becomes the `lead` model.
-- <a id="setup-5"></a>**setup-5** The provider's key goes into the OS keychain, bound to that endpoint. Without a usable keychain, setup says to set the `VANTE_*` variable instead and writes the key nowhere.
+- <a id="setup-5"></a>**setup-5** The **provider key** goes into the OS keychain, bound to that endpoint. Without a usable keychain, setup says to set the `VANTE_*` variable instead and writes the key nowhere.
 - <a id="setup-6"></a>**setup-6** An optional **connection check**, the same one as `vante doctor --test-llm`, runs only if the analyst asks for it (`--test-llm`, or a yes to setup's question, whose default is no).
 - <a id="setup-7"></a>**setup-7** Setup saves the provider even when the connection check fails. A key the endpoint refuses is stored only if the analyst answers yes to keeping it anyway, whose default is no (ADR-0028).
 - <a id="setup-8"></a>**setup-8** More providers, role overrides and the other provider settings are written in the global config or the environment.
@@ -65,26 +65,25 @@ Opening, running and leaving a session:
 - <a id="session-1"></a>**session-1** `vante open` requires a terminal on stdin and stdout.
 - <a id="session-2"></a>**session-2** Textual runs on the alternate screen and pins the **bottom panel** below the **transcript** ([ADR-0036](adr/0036-textual-session.md)).
 - <a id="session-3"></a>**session-3** A session resolves its providers, models and trusted providers once, when it opens; config changes take effect in the next session.
-- <a id="session-4"></a>**session-4** Provider approvals are read before each request instead, so an approval or revocation made in another terminal applies at once.
+- <a id="session-4"></a>**session-4** Provider approvals are read before each request, so an approval or revocation made in another terminal applies at once.
 - <a id="session-5"></a>**session-5** On resume a session says which models changed since the conversation was last used, and when the same model reference now points at another endpoint.
 - <a id="session-6"></a>**session-6** On resume a session asks for a provider approval before sending the conversation to a new endpoint.
 - <a id="session-7"></a>**session-7** On resume a session keeps the history the new model can use and reports, without deleting anything, what it can't (ADR-0028).
-- <a id="session-8"></a>**session-8** During a turn, slash commands run immediately and chat messages queue for the next turn.
-- <a id="session-9"></a>**session-9** With empty input, `?` shows shortcuts, including `@` and `$` for IDs and Ctrl-F to search.
-- <a id="session-10"></a>**session-10** With empty input, Esc interrupts a chat turn just like Ctrl-C (ADR-0022), unless it first closes an agent view.
-- <a id="session-11"></a>**session-11** There is no daemon. If the analyst exits while jobs are running, vante asks first. Running containers are then killed and their leads go back to *approved*, so they re-run in the next session.
-- <a id="session-12"></a>**session-12** Leaving the session, by `/quit`, Ctrl-D, the quit question or an error after startup, restores the shell and prints the **session summary** on the normal screen.
-- <a id="session-13"></a>**session-13** The session summary shows the investigation, the session token total across all roles, the investigation's proposed leads and the project's proposed claims, with non-zero proposal counts in yellow, followed by the path of the **saved transcript**. It is redacted and follows `NO_COLOR`.
-- <a id="session-14"></a>**session-14** A non-empty `NO_COLOR` disables colour.
-- <a id="session-15"></a>**session-15** The session uses the terminal's palette and background except for the shaded input and analyst messages, the input's cursor, white reply text, gray marks and notices and the open completions.
+- <a id="session-8"></a>**session-8** The analyst chats with the lead agent in plain text and uses [slash commands](#slash-commands).
+- <a id="session-9"></a>**session-9** During a turn, slash commands run immediately and chat messages queue for the next turn.
+- <a id="session-10"></a>**session-10** With empty input, `?` shows shortcuts, including `@` and `$` for IDs and Ctrl-F to search.
+- <a id="session-11"></a>**session-11** With empty input, Esc interrupts a chat turn just like Ctrl-C (ADR-0022), unless it first closes an agent view.
+- <a id="session-12"></a>**session-12** There is no daemon. If the analyst exits while jobs are running, vante asks first. Running containers are then killed and their leads go back to *approved*, so they re-run in the next session.
+- <a id="session-13"></a>**session-13** Leaving the session, by `/quit`, Ctrl-D, the quit question or an error after startup, restores the shell and prints the **session summary** on the normal screen.
+- <a id="session-14"></a>**session-14** The session summary shows the investigation, the session token total across all roles, the investigation's proposed leads and the project's proposed claims, with non-zero proposal counts in yellow, followed by the path of the **saved transcript**. It is redacted and follows `NO_COLOR`.
+- <a id="session-15"></a>**session-15** A non-empty `NO_COLOR` disables colour.
+- <a id="session-16"></a>**session-16** The session uses the terminal's palette and background except for the shaded input and analyst messages, the input's cursor, white reply text, gray marks and notices and the open completions.
 
 Stack: Typer (subcommands), Textual (session screen and scrolling), prompt_toolkit (input buffer, history, completion of commands and vante IDs), Rich (tables and Markdown in the transcript).
 
 [M4 — Analyst control and knowledge management](m4.md) adds evidence-backed claims from chat, review, explicit seeding, scope checks and offline usage inspection. [M5 — North-star collection](m5.md) adds the people, web, certificate, registration and corporate adapters the [north-star scenario](#north-star-scenario) needs. [M6 — More sources](m6.md) adds breach, open-port and profile lookups, more company registers and person searches. M7 adds interactive graph exploration and reporting. The CLI already supports `vante graph` and GraphML export.
 
 #### Slash commands
-
-The analyst chats with the lead agent in plain text and uses slash commands:
 
 | Command | Purpose |
 |---|---|
@@ -111,7 +110,7 @@ The analyst chats with the lead agent in plain text and uses slash commands:
 - <a id="transcript-5"></a>**transcript-5** Scrolling back to the bottom or sending a message clears the `↓ N new` line and follows new output again.
 - <a id="transcript-6"></a>**transcript-6** Only the most recent 500 entries stay in the transcript, never trimmed from under a held view, and a dim `earlier messages trimmed` line marks the top once older ones are dropped.
 - <a id="transcript-7"></a>**transcript-7** Each entry rewraps on resize.
-- <a id="transcript-8"></a>**transcript-8** Selecting text takes the terminal's modifier-drag: Option in iTerm2 and Terminal.app, Shift in most others.
+- <a id="transcript-8"></a>**transcript-8** Selecting text takes the terminal's modifier-drag: Option in iTerm2 and Terminal.app, Shift in most others (ADR-0036).
 - <a id="transcript-9"></a>**transcript-9** Chat messages and slash commands appear on a shaded block with a blank row above and below the text, and one blank line separates it from the entries around it. On screen, wrapped rows line up with the text after the `›` mark.
 - <a id="transcript-10"></a>**transcript-10** Replies and reports use Markdown. Streaming replies append completed blocks without redrawing earlier text.
 - <a id="transcript-11"></a>**transcript-11** Each lead agent turn ends after one blank line with a gray `Worked for 3s · 12:00` line, indented to line up with the reply.
@@ -121,15 +120,15 @@ The analyst chats with the lead agent in plain text and uses slash commands:
 
 #### Saved transcript
 
-- <a id="saved-1"></a>**saved-1** Each session appends its transcript to `investigations/<name>/transcript.txt` as plain text without colour, wrapped at 100 columns, below a `=== Session opened 2026-12-21 14:03:00 +0100 ===` line.
-- <a id="saved-2"></a>**saved-2** The saved transcript holds what the transcript shows, redacted again on the way to disk, including timing lines such as `✻ Thought for 6s`, but never reasoning, which only the busy indicator and the agent view show.
-- <a id="saved-3"></a>**saved-3** The saved transcript's entries are written as they appear, so the file survives a crash.
-- <a id="saved-4"></a>**saved-4** The saved transcript gets the same permissions as the investigation's other files.
-- <a id="saved-5"></a>**saved-5** If a write to the saved transcript fails, saving stops for the rest of the session, a yellow notice in the transcript gives the reason and the summary on quit repeats it in place of the path; the session itself carries on.
+- <a id="saved-transcript-1"></a>**saved-transcript-1** Each session appends its transcript to `investigations/<name>/transcript.txt` as plain text without colour, wrapped at 100 columns, below a `=== Session opened 2026-12-21 14:03:00 +0100 ===` line.
+- <a id="saved-transcript-2"></a>**saved-transcript-2** The saved transcript holds what the transcript shows, redacted again on the way to disk, including timing lines such as `✻ Thought for 6s`, but never reasoning, which only the busy indicator and the agent view show.
+- <a id="saved-transcript-3"></a>**saved-transcript-3** The saved transcript's entries are written as they appear, so the file survives a crash.
+- <a id="saved-transcript-4"></a>**saved-transcript-4** The saved transcript gets the same permissions as the investigation's other files.
+- <a id="saved-transcript-5"></a>**saved-transcript-5** If a write to the saved transcript fails, saving stops for the rest of the session, a yellow notice in the transcript gives the reason and the summary on quit repeats it in place of the path; the session itself carries on.
 
 #### Bottom panel
 
-- <a id="panel-1"></a>**panel-1** From top to bottom, the panel shows the agent tabs, the input and the footer.
+- <a id="panel-1"></a>**panel-1** From top to bottom, the panel shows the agent tabs while there are jobs, the input and the footer.
 - <a id="panel-2"></a>**panel-2** While there are jobs, one line of **agent tabs** shows the lead agent, then each job with its state (a spinner while running, `○` queued, `✓` done, `✗` failed), lead ID and specialist.
 - <a id="panel-3"></a>**panel-3** When the names don't all fit, tabs show only lead IDs. When those don't fit either, the line keeps the open tab in view and marks the rest with `…`.
 - <a id="panel-4"></a>**panel-4** A finished job keeps its tab until the lead agent has reported on it, or until the analyst leaves the tab if it is open. `/jobs <lead-id>` still covers it afterwards.
@@ -164,24 +163,24 @@ The analyst chats with the lead agent in plain text and uses slash commands:
 
 While completions are open, these keys act on them instead of the input:
 
-- <a id="completion-7"></a>**completion-7** ↑/↓ move the highlight and wrap around at either end.
-- <a id="completion-8"></a>**completion-8** The highlight starts on the first match, or on the entry already typed in full.
+- <a id="completion-7"></a>**completion-7** While completions are open, ↑/↓ move the highlight and wrap around at either end.
+- <a id="completion-8"></a>**completion-8** The completion highlight starts on the first match, or on the entry already typed in full.
 - <a id="completion-9"></a>**completion-9** An ID that is typed in full but not offered, such as `c1` beside `c12`, highlights nothing, so Enter never swaps it for another.
 - <a id="completion-10"></a>**completion-10** When no part of an argument is typed yet, nothing is highlighted until an arrow key is pressed, so Enter runs `/claims ` as it stands.
-- <a id="completion-11"></a>**completion-11** Enter accepts the highlighted entry. An accepted command runs at once, unless it still needs an argument: then the input waits for one and shows its completions.
+- <a id="completion-11"></a>**completion-11** While completions are open, Enter accepts the highlighted entry. An accepted command runs at once, unless it still needs an argument: then the input waits for one and shows its completions.
 - <a id="completion-12"></a>**completion-12** An accepted argument or ID stays in the input for the next Enter, unless it was already typed in full, in which case the line is sent.
-- <a id="completion-13"></a>**completion-13** Tab writes the highlighted entry, or the first one, into the input without running anything.
-- <a id="completion-14"></a>**completion-14** Esc closes the completions until the draft changes.
+- <a id="completion-13"></a>**completion-13** While completions are open, Tab writes the highlighted entry, or the first one, into the input without running anything.
+- <a id="completion-14"></a>**completion-14** While completions are open, Esc closes the completions until the draft changes.
 - <a id="completion-15"></a>**completion-15** Accepting an argument or ID and browsing input history close the completions too, so ↑/↓ keep browsing past a recalled command.
 
 #### Transcript search
 
-- <a id="find-1"></a>**find-1** `/find [text]` or Ctrl-F searches the transcript.
+- <a id="find-1"></a>**find-1** `/find [text]` or Ctrl-F searches the transcript (ADR-0036).
 - <a id="find-2"></a>**find-2** While searching, the input becomes a `find:` prompt, and editing it searches again.
 - <a id="find-3"></a>**find-3** Matching ignores case, and whitespace in the text matches any whitespace, so a phrase wrapped across lines is still found.
 - <a id="find-4"></a>**find-4** The newest match is current. ↑ or Enter steps to the previous match and ↓ to the next, wrapping around, and each scrolls into view.
 - <a id="find-5"></a>**find-5** The current match is in reverse video and the others are underlined, so both show under `NO_COLOR`, and the highlights rewrap on resize.
-- <a id="find-6"></a>**find-6** The footer shows `match k of n` or `no matches`, and says when trimmed entries could not be searched.
+- <a id="find-6"></a>**find-6** While searching, the footer shows `match k of n` or `no matches`, and says when trimmed entries could not be searched.
 - <a id="find-7"></a>**find-7** The busy indicator is never searched.
 - <a id="find-8"></a>**find-8** Esc or Ctrl-C ends the search, removes the highlights and returns to the input with the draft intact, leaving the view at the last match.
 - <a id="find-9"></a>**find-9** A `/find` line stays out of the transcript, so later searches don't match it.
@@ -189,18 +188,18 @@ While completions are open, these keys act on them instead of the input:
 #### Busy indicator
 
 - <a id="busy-1"></a>**busy-1** A busy indicator with elapsed time for the lead agent's turn appears in the transcript below the analyst’s message, above the streamed reply.
-- <a id="busy-2"></a>**busy-2** Report turns name the leads being reported on.
+- <a id="busy-2"></a>**busy-2** During a report turn, the busy indicator names the leads being reported on.
 - <a id="busy-3"></a>**busy-3** When [thinking](#thinking) is enabled, the indicator shows up to three dim rows of the lead agent's reasoning the provider returns, after streaming redaction.
 - <a id="busy-4"></a>**busy-4** A specialist's reasoning shows in its agent view instead.
-- <a id="busy-5"></a>**busy-5** Each call has a separate buffer. Completion, failure or interruption clears it.
-- <a id="busy-6"></a>**busy-6** Only a timing line such as `✻ Thought for 6s` remains in the transcript. It measures elapsed time from the request to the last reasoning delta.
+- <a id="busy-5"></a>**busy-5** Each model call has a separate reasoning buffer. Completion, failure or interruption clears it.
+- <a id="busy-6"></a>**busy-6** Of the reasoning, only a timing line such as `✻ Thought for 6s` remains in the transcript. It measures elapsed time from the request to the last reasoning delta.
 
 ### Starting data
 
-- <a id="start-1"></a>**start-1** **Typed seeds** (CLI flag or `/seed`) enter the knowledge base directly, with analyst-supplied evidence.
-- <a id="start-2"></a>**start-2** **Free text** in the session is turned by the lead agent into **proposed entities**.
-- <a id="start-3"></a>**start-3** Confirming a proposed entity establishes a fact without starting work. Adding it as a seed is a separate choice, even when the project already knows the entity (ADR-0027).
-- <a id="start-4"></a>**start-4** File import is not part of v1.
+- <a id="starting-data-1"></a>**starting-data-1** **Typed seeds** (CLI flag or `/seed`) enter the knowledge base directly, with analyst-supplied evidence.
+- <a id="starting-data-2"></a>**starting-data-2** **Free text** in the session is turned by the lead agent into **proposed entities**.
+- <a id="starting-data-3"></a>**starting-data-3** Confirming a proposed entity establishes a fact without starting work. Adding it as a seed is a separate choice, even when the project already knows the entity (ADR-0027).
+- <a id="starting-data-4"></a>**starting-data-4** File import is not part of v1.
 
 ## 3. Projects, investigations and storage (ADR-0004, ADR-0018)
 
@@ -232,8 +231,8 @@ While completions are open, these keys act on them instead of the input:
 The error log:
 
 - <a id="error-log-1"></a>**error-log-1** The **error log** lives in the analyst's user-local state too (`$XDG_STATE_HOME/vante/vante.log`).
-- <a id="error-log-2"></a>**error-log-2** An unexpected error that vante only shows as a message is written to it with its traceback, redacted (ADR-0014).
-- <a id="error-log-3"></a>**error-log-3** An error meant for the analyst, such as an invalid config, isn't written to it, and a command that ends with an unexpected error prints the traceback instead.
+- <a id="error-log-2"></a>**error-log-2** An unexpected error that vante only shows as a message is written to the error log with its traceback, redacted (ADR-0014).
+- <a id="error-log-3"></a>**error-log-3** An error meant for the analyst, such as an invalid config, isn't written to the error log, and a command that ends with an unexpected error prints the traceback instead.
 - <a id="error-log-4"></a>**error-log-4** The error log is readable only by its owner and becomes a backup at 1 MB; two backups are kept.
 - <a id="error-log-5"></a>**error-log-5** A broad `except` logs the error, raises it again or gives a reason for doing neither; lint rejects one without.
 
@@ -265,15 +264,16 @@ Specialists:
 - <a id="specialist-1"></a>**specialist-1** **Specialists** are defined declaratively in Markdown files with TOML front matter (accepted entity types, adapter allowlist, optional model override, step limit and limits on blackboard proposals, then the prompt; ADR-0024).
 - <a id="specialist-2"></a>**specialist-2** v1 ships built-in specialists only, in the same file format a project directory could use later.
 - <a id="specialist-3"></a>**specialist-3** A specialist runs only with the adapters on its allowlist that can run right now (or, in the session, that the analyst agrees to pull), and one with none is disabled.
-- <a id="specialist-4"></a>**specialist-4** A specialist gets its lead's rationale, its subjects' values and its tool results delimited and labelled as untrusted data (ADR-0034).
-- <a id="specialist-5"></a>**specialist-5** A specialist works only on its lead's subjects.
-- <a id="specialist-6"></a>**specialist-6** Every specialist can propose claims, which the analyst decides.
-- <a id="specialist-7"></a>**specialist-7** `email-recon`: user-scanner, email-domain, web search, XposedOrNot, Gravatar. Accepts Email.
-- <a id="specialist-8"></a>**specialist-8** `username-hunter`: maigret, web search. Accepts Username.
-- <a id="specialist-9"></a>**specialist-9** `infra-mapper`: subfinder, DNS, crt.sh, RDAP, Shodan. Accepts Domain, IP.
-- <a id="specialist-10"></a>**specialist-10** `org-profiler`: GLEIF, Companies House, the French register, web search. Accepts Organization.
-- <a id="specialist-11"></a>**specialist-11** `page-reader`: archived and live page capture. Accepts URL.
-- <a id="specialist-12"></a>**specialist-12** `person-profiler`: Companies House and the French register, by person name. Accepts Person, and starts only from people someone chose (ADR-0038).
+- <a id="specialist-4"></a>**specialist-4** Specialists whose adapters are unavailable are disabled and propose nothing, and the lead agent is told what its current capabilities are, including adapters whose images aren't pulled yet (ADR-0024).
+- <a id="specialist-5"></a>**specialist-5** A specialist gets its lead's rationale, its subjects' values and its tool results delimited and labelled as untrusted data (ADR-0034).
+- <a id="specialist-6"></a>**specialist-6** A specialist works only on its lead's subjects.
+- <a id="specialist-7"></a>**specialist-7** Every specialist can propose claims, which the analyst decides.
+- <a id="specialist-8"></a>**specialist-8** `email-recon`: user-scanner, email-domain, web search, XposedOrNot, Gravatar. Accepts Email.
+- <a id="specialist-9"></a>**specialist-9** `username-hunter`: maigret, web search. Accepts Username.
+- <a id="specialist-10"></a>**specialist-10** `infra-mapper`: subfinder, DNS, crt.sh, RDAP, Shodan. Accepts Domain, IP.
+- <a id="specialist-11"></a>**specialist-11** `org-profiler`: GLEIF, Companies House, the French register, web search. Accepts Organization.
+- <a id="specialist-12"></a>**specialist-12** `page-reader`: archived and live page capture. Accepts URL.
+- <a id="specialist-13"></a>**specialist-13** `person-profiler`: Companies House and the French register, by person name. Accepts Person, and starts only from people someone chose (ADR-0038).
 
 [M5](m5.md#specialists) and [M6](m6.md#specialists) list the specialists' allowlists.
 
@@ -328,16 +328,17 @@ Providers and roles:
 - <a id="provider-1"></a>**provider-1** vante talks to LLMs over the OpenAI Chat Completions protocol only, through `langchain-openai`.
 - <a id="provider-2"></a>**provider-2** A **provider** is a configured LLM endpoint: an alias in the global config (or `VANTE_PROVIDERS__<ALIAS>__*`) with a `base_url` that includes the API prefix, and `auth`, `streaming` and `allow_insecure` switches.
 - <a id="provider-3"></a>**provider-3** vante ships no providers, no default model and no provider-specific code, and leaves routing behind the endpoint to it.
-- <a id="provider-4"></a>**provider-4** A provider with `auth` on gets a Bearer key from `VANTE_PROVIDERS__<ALIAS>__API_KEY`, the global config or the OS keychain, in that order.
-- <a id="provider-5"></a>**provider-5** A keychain entry is bound to the alias and the normalized endpoint, so changing `base_url` never sends the old key to the new server.
-- <a id="provider-6"></a>**provider-6** A provider with `auth` off sends no `Authorization` header and refuses a configured key.
-- <a id="provider-7"></a>**provider-7** The OpenAI SDK's own environment variables, such as `OPENAI_API_KEY` and `OPENAI_BASE_URL`, are ignored.
+- <a id="provider-4"></a>**provider-4** A gateway such as OpenRouter, OpenAI itself, a local Ollama or LM Studio and a self-hosted server are all configured the same way.
+- <a id="provider-5"></a>**provider-5** A provider with `auth` on gets a Bearer key from `VANTE_PROVIDERS__<ALIAS>__API_KEY`, the global config or the OS keychain, in that order.
+- <a id="provider-6"></a>**provider-6** A keychain entry is bound to the alias and the normalized endpoint, so changing `base_url` never sends the old key to the new server.
+- <a id="provider-7"></a>**provider-7** A provider with `auth` off sends no `Authorization` header and refuses a configured key.
+- <a id="provider-8"></a>**provider-8** The OpenAI SDK's own environment variables, such as `OPENAI_API_KEY` and `OPENAI_BASE_URL`, are ignored.
 - <a id="role-1"></a>**role-1** Models are configured per role (`[models] lead`, `specialist`, `report`) as `provider:model` references, and a specialist definition can override its own.
 - <a id="role-2"></a>**role-2** Only `lead` is required. Role settings from all config layers are merged first, and a missing `specialist` or `report` then takes the effective `lead`.
 - <a id="role-3"></a>**role-3** The lead agent uses `lead` for every turn; `report` is for the report agent.
 - <a id="role-4"></a>**role-4** The model ID after the first colon is passed to the provider unchanged, so any ID it accepts works.
 
-A gateway such as OpenRouter, OpenAI itself, a local Ollama or LM Studio and a self-hosted server are all configured the same way. The [provider guide](providers.md) has configurations to copy.
+The [provider guide](providers.md) has configurations to copy.
 
 Where requests go:
 
@@ -360,7 +361,7 @@ Agent behaviour:
 - <a id="tool-call-1"></a>**tool-call-1** The lead agent and specialists need native tool calling.
 - <a id="tool-call-2"></a>**tool-call-2** Streamed tool calls are assembled before anything runs, and arguments that aren't one complete JSON object (a reply cut off at the output limit) make the call malformed rather than being repaired.
 - <a id="tool-call-3"></a>**tool-call-3** A malformed call or an unknown tool is never executed: the model gets a short validation error and one **corrective turn** within its step limit, and a second invalid reply in a row fails the turn.
-- <a id="tool-call-4"></a>**tool-call-4** The budget is one per run of invalid replies: a valid reply in between earns the next mistake its own corrective turn.
+- <a id="tool-call-4"></a>**tool-call-4** The corrective-turn budget is one per run of invalid replies: a valid reply in between earns the next mistake its own corrective turn.
 - <a id="llm-call-1"></a>**llm-call-1** With `streaming = false` a provider is called for complete responses.
 - <a id="llm-call-2"></a>**llm-call-2** vante retries at most twice, only on clearly transient failures: rate limiting (429), an overloaded server (503) or a connection that couldn't be established.
 - <a id="llm-call-3"></a>**llm-call-3** vante waits as a `Retry-After` asks, up to 30 seconds, and fails at once if asked to wait longer.
@@ -372,7 +373,7 @@ Agent behaviour:
 - <a id="usage-1"></a>**usage-1** Record each LLM call's configured and reported models, endpoint, input and output tokens, role, investigation and optional lead.
 - <a id="usage-2"></a>**usage-2** Missing counts remain unknown. Mark partial totals in cumulative usage views.
 - <a id="usage-3"></a>**usage-3** Gateways, providers and external API services handle billing and financial limits ([ADR-0030](adr/0030-token-usage-and-external-billing.md)).
-- <a id="usage-4"></a>**usage-4** Concurrency caps: 3 parallel specialists and 4 parallel containers by default.
+- <a id="concurrency-1"></a>**concurrency-1** Concurrency caps: 3 parallel specialists and 4 parallel containers by default.
 
 ### Telemetry (ADR-0010)
 
@@ -417,8 +418,8 @@ Runtime and run:
 - <a id="container-6"></a>**container-6** The container reads an `AdapterInput` (contract version, inputs and non-secret settings) on stdin and streams JSONL on stdout, capped at 64 MiB by default.
 - <a id="container-7"></a>**container-7** A non-zero exit, a malformed line or going over the cap fails the run; on success stderr is kept as an artifact.
 - <a id="container-8"></a>**container-8** On timeout or cancellation vante kills the container and ingests nothing.
-- <a id="container-9"></a>**container-9** The run directory is `<project>/artifacts/.runs/<run-id>/`, mounted at `/artifacts` and removed after ingest. It lives under the project, not the system temp directory (ADR-0020).
-- <a id="container-10"></a>**container-10** The container runs as the analyst's UID and GID.
+- <a id="container-9"></a>**container-9** Everything vante starts for a run carries a `vante.run` label and a `vante.expires` lease, and the next run removes what is left past its lease (ADR-0021).
+- <a id="container-10"></a>**container-10** The run directory is `<project>/artifacts/.runs/<run-id>/`, mounted at `/artifacts` and removed after ingest. It lives under the project, not the system temp directory (ADR-0020).
 
 Images:
 
@@ -427,18 +428,17 @@ Images:
 - <a id="image-3"></a>**image-3** Each vante release pins every built-in image **by digest** in `images.lock`, and vante runs only `image@sha256:<digest>`; the digest is the trust anchor, so the host doesn't verify signatures.
 - <a id="image-4"></a>**image-4** The container runner never pulls: only `vante tools pull` and `vante setup` touch the registry, and a missing image fails with a hint to run `vante tools pull`.
 - <a id="image-5"></a>**image-5** Inside a session, a lead that needs an image that isn't pulled asks before pulling it, showing the download size `images.lock` records (M3, ADR-0020).
-- <a id="image-6"></a>**image-6** `vante tools update` comes later.
-- <a id="image-7"></a>**image-7** Each evidence record stores the digest it came from.
-- <a id="image-8"></a>**image-8** Each image must comply with the license of the tool it wraps; this is checked per adapter.
+- <a id="image-6"></a>**image-6** Each evidence record stores the digest it came from.
+- <a id="image-7"></a>**image-7** Each image must comply with the license of the tool it wraps; this is checked per adapter.
 
 Wrapped tools don't affect vante's own license because they run as separate processes.
 
 Hardening by default:
 
-- <a id="hardening-1"></a>**hardening-1** The container runs as a non-root user (the analyst's UID and GID; vante refuses to run a container as UID 0).
-- <a id="hardening-2"></a>**hardening-2** The container gets a read-only root filesystem with a size-limited `/tmp`, all capabilities dropped and `no-new-privileges`.
+- <a id="hardening-1"></a>**hardening-1** An adapter's container runs as a non-root user (the analyst's UID and GID; vante refuses to run a container as UID 0).
+- <a id="hardening-2"></a>**hardening-2** An adapter's container gets a read-only root filesystem with a size-limited `/tmp`, all capabilities dropped and `no-new-privileges`.
 - <a id="hardening-3"></a>**hardening-3** Only the run directory is mounted (never `$HOME`, never the Docker socket).
-- <a id="hardening-4"></a>**hardening-4** Pids/memory/CPU/timeout limits come from the manifest and can be overridden in config, per adapter too.
+- <a id="hardening-4"></a>**hardening-4** Pids/memory/CPU/timeout limits come from the manifest. The limits, the size of `/tmp` included, can be overridden in config, per adapter too.
 - <a id="hardening-5"></a>**hardening-5** The hardening flags can't be overridden in config, and the global `container.extra_args` only accepts flags that can't weaken them.
 - <a id="hardening-6"></a>**hardening-6** Hardening exceptions must be declared in the manifest and are shown by `vante doctor` and `vante tools info`.
 
@@ -446,9 +446,8 @@ Graceful degradation:
 
 - <a id="doctor-1"></a>**doctor-1** `vante doctor` reports which adapters can run, and which specialists are enabled or disabled and why.
 - <a id="doctor-2"></a>**doctor-2** `vante doctor` reports the configured providers, role models and where each provider key comes from, never the key. A missing `lead` model or key is a warning pointing at `vante setup`, since adapters and the `dev` commands run without one.
-- <a id="doctor-3"></a>**doctor-3** `vante doctor` does all this without contacting a provider. Only `--test-llm` sends a GET to the `/models` of each trusted or approved provider in use, reports any other as needing approval, and never sends an inference request.
+- <a id="doctor-3"></a>**doctor-3** `vante doctor` reports all this without contacting a provider. Only `--test-llm` sends a GET to the `/models` of each trusted or approved provider in use, reports any other as needing approval, and never sends an inference request.
 - <a id="doctor-4"></a>**doctor-4** `vante doctor` names missing images and unsupported Docker setups (remote contexts, rootless Docker), and cleans up containers and networks left over from earlier runs.
-- <a id="doctor-5"></a>**doctor-5** Specialists whose adapters are unavailable are disabled and propose nothing, and the lead agent is told what its current capabilities are, including adapters whose images aren't pulled yet (ADR-0024).
 
 ### v1 adapter set
 
@@ -473,7 +472,7 @@ Graceful degradation:
 Profiles:
 
 - <a id="egress-1"></a>**egress-1** Named **egress profiles** are defined in the global config: the built-in `direct` (the default) or a proxy URL, for example Tor at `socks5h://127.0.0.1:9050`.
-- <a id="egress-2"></a>**egress-2** Any config layer selects a profile by name, and the project can pin a profile per adapter; the pin wins over every layer's selection (ADR-0021).
+- <a id="egress-2"></a>**egress-2** Any config layer selects a profile by name, and the project can pin a profile per adapter; the pin wins over every layer's `egress.profile` selection (ADR-0021).
 - <a id="egress-3"></a>**egress-3** Proxy URLs exist only in the global config.
 - <a id="egress-4"></a>**egress-4** A proxy profile fails closed: an unreachable proxy refuses the run, and there is no fallback to direct.
 - <a id="egress-5"></a>**egress-5** Profile URLs may use `http`, `https` or `socks5h`, and `socks5://` is refused in favour of `socks5h`.
@@ -485,7 +484,7 @@ Profiles:
 Native adapters:
 
 - <a id="egress-10"></a>**egress-10** Native adapters use the proxy directly.
-- <a id="egress-11"></a>**egress-11** A native adapter whose manifest says it sends no network traffic, such as `email-domain`, takes the built-in egress `none` instead. No profile, pin or proxy variable concerns it, its HTTP client refuses every request, and the evidence records `none`.
+- <a id="egress-11"></a>**egress-11** A native adapter whose manifest says it sends no network traffic, such as `email-domain`, takes the built-in egress `none` instead of an egress profile. No profile, pin or proxy variable concerns it, its HTTP client refuses every request, and the evidence records `none`.
 - <a id="egress-12"></a>**egress-12** A proxy named `none` still records its scheme, for example `none (http)`.
 
 Container adapters:
@@ -496,9 +495,8 @@ Container adapters:
 - <a id="forwarder-4"></a>**forwarder-4** With a native Linux daemon `host.docker.internal` is the bridge's address, so a proxy bound only to loopback must also listen there, for example `SocksPort 172.17.0.1:9050` for Tor, or the run is refused.
 - <a id="forwarder-5"></a>**forwarder-5** Before the tool starts, a probe from the forwarder checks that the proxy is reachable and refuses the run if it isn't.
 - <a id="forwarder-6"></a>**forwarder-6** The forwarder and the network are removed however the run ends.
-- <a id="forwarder-7"></a>**forwarder-7** Everything vante starts for a run carries a `vante.run` label and a `vante.expires` lease, and the next run removes what is left past its lease.
-- <a id="forwarder-8"></a>**forwarder-8** The egress network has no gateway to the host.
-- <a id="forwarder-9"></a>**forwarder-9** An `https://` profile is refused for container adapters for now.
+- <a id="forwarder-7"></a>**forwarder-7** The egress network has no gateway to the host.
+- <a id="forwarder-8"></a>**forwarder-8** An `https://` profile is refused for container adapters for now.
 
 ## 6. Configuration (ADR-0014)
 
@@ -510,7 +508,7 @@ Container adapters:
   ```
 
 - <a id="config-2"></a>**config-2** **Global:** providers (`[providers.<alias>] base_url`, `auth`, `streaming`, `allow_insecure`) and their keys (`api_key`, or the OS keychain; ADR-0028), adapter keys (`[keys] <name>`, or the OS keychain), models per role (`[models]`), the LLM egress (`llm.egress`, global only; ADR-0025), container CLI and extra arguments, egress profile definitions and the default egress selection, and the SearXNG instance for web search (`[search] url`, global only, since it can carry credentials).
-- <a id="config-3"></a>**config-3** **Project:** model overrides that name the analyst's own providers (never provider definitions; ADR-0028), enabled specialists (`specialists`), the egress profile and per-adapter egress pins (which win over every layer's `egress.profile` selection, ADR-0021), the auto-approve policy (`auto_approve`), the blackboard's depth cap (`[blackboard] max_depth`), concurrency caps (`[concurrency] specialists`, `containers`).
+- <a id="config-3"></a>**config-3** **Project:** model overrides that name the analyst's own providers (never provider definitions; ADR-0028), enabled specialists (`specialists`), the egress profile and per-adapter egress pins (`[egress.adapters]`, [egress-2](#egress-2)), the auto-approve policy (`auto_approve`), the blackboard's depth cap (`[blackboard] max_depth`), concurrency caps (`[concurrency] specialists`, `containers`).
 - <a id="config-4"></a>**config-4** **Investigation:** description, seeds, model overrides, the egress profile, its own auto-approve policy and explicit investigation scope (passive by default).
 - <a id="config-5"></a>**config-5** Investigation scope is set only in the investigation's `vante.toml` with `allow_active = true` (default false).
 - <a id="config-6"></a>**config-6** The global config lives at `$XDG_CONFIG_HOME/vante/config.toml`, which is `~/.config/vante/config.toml` when `XDG_CONFIG_HOME` is unset.
@@ -549,17 +547,16 @@ Neither the parameter nor the fields are part of every OpenAI-compatible API: wh
 ## 7. Outputs
 
 - <a id="output-1"></a>**output-1** **Markdown reports** are written by a report agent **only from the store**.
-- <a id="output-2"></a>**output-2** Every statement cites evidence or claim IDs, and confirmed facts are kept visibly separate from unconfirmed claims.
+- <a id="output-2"></a>**output-2** Every statement in a report cites evidence or claim IDs, and confirmed facts are kept visibly separate from unconfirmed claims.
 - <a id="output-3"></a>**output-3** **`vante export`** writes JSON (full graph plus evidence) and GraphML (for Gephi and similar).
-- <a id="output-4"></a>**output-4** Later: STIX, Maltego, PDF.
+- <a id="output-4"></a>**output-4** Later export formats: STIX, Maltego, PDF.
 
 ## 8. Distribution (ADR-0015)
 
 - <a id="distribution-1"></a>**distribution-1** **PyPI** (`uv tool install vante`) for Linux, Kali and developers.
 - <a id="distribution-2"></a>**distribution-2** **Homebrew** formula with a bundled Python virtualenv (`brew install vante`).
 - <a id="distribution-3"></a>**distribution-3** A frozen single binary isn't built in v1.
-- <a id="distribution-4"></a>**distribution-4** v1 loads no plugin code on the host side.
-- <a id="distribution-5"></a>**distribution-5** Python 3.12+, packaged with `uv`.
+- <a id="distribution-4"></a>**distribution-4** Python 3.12+, packaged with `uv`.
 
 ## 9. Testing
 
@@ -570,10 +567,10 @@ Neither the parameter nor the fields are part of every OpenAI-compatible API: wh
 
 ## 10. Planned beyond v1
 
-- <a id="later-1"></a>**later-1** Third-party and project-local adapters and specialists
-- <a id="later-2"></a>**later-2** Hierarchical delegation (depth > 1)
-- <a id="later-3"></a>**later-3** Semantic search over evidence with local embeddings
-- <a id="later-4"></a>**later-4** File import of starting data
-- <a id="later-5"></a>**later-5** STIX/Maltego/PDF export
+- <a id="later-1"></a>**later-1** Third-party and project-local adapters and specialists ([third-party-1](#third-party-1))
+- <a id="later-2"></a>**later-2** Hierarchical delegation (depth > 1; [delegation-3](#delegation-3))
+- <a id="later-3"></a>**later-3** Semantic search over evidence with local embeddings ([context-6](#context-6))
+- <a id="later-4"></a>**later-4** File import of starting data ([starting-data-4](#starting-data-4))
+- <a id="later-5"></a>**later-5** STIX/Maltego/PDF export ([output-4](#output-4))
 - <a id="later-6"></a>**later-6** GUI
-- <a id="later-7"></a>**later-7** Frozen single-binary distribution
+- <a id="later-7"></a>**later-7** Frozen single-binary distribution ([distribution-3](#distribution-3))
