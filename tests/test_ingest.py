@@ -451,7 +451,7 @@ async def test_a_newer_minor_contract_version_is_read(
 ) -> None:
     # Same major, so it is supported (ADR-0016); records using anything this vante
     # doesn't know fail validation instead.
-    monkeypatch.setattr("vante.ingest.CONTRACT_VERSION", "1.0")
+    monkeypatch.setattr("vante.ingest._records.CONTRACT_VERSION", "1.0")
 
     summary = await ingest(store, metadata(), [header("1.4"), ACME], artifact_dir=artifact_dir)
 
@@ -463,7 +463,7 @@ async def test_a_newer_minor_contract_version_is_read(
 async def test_an_older_major_contract_version_is_refused(
     store: Store, artifact_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("vante.ingest.CONTRACT_VERSION", "2.0")
+    monkeypatch.setattr("vante.ingest._records.CONTRACT_VERSION", "2.0")
 
     error = await refused(store, metadata(), [header("1.5"), ACME], artifact_dir)
 

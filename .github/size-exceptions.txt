@@ -44,10 +44,6 @@ src/vante/doctor.py::_mount_check arguments 6
 src/vante/doctor.py::_profile arguments 10
 src/vante/doctor.py::diagnose arguments 9
 
-src/vante/ingest.py lines 585
-src/vante/ingest.py::_Batch.add complexity 13
-src/vante/ingest.py::_Batch.check_relations complexity 11
-
 src/vante/inspect.py::render_entities arguments 6
 src/vante/inspect.py::render_graph arguments 6
 
