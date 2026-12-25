@@ -1,18 +1,12 @@
 """Modules import each other only as the package layout allows (ADR-0041).
 
-`LAYERS` is that layout as data. `import_exceptions.txt` lists the imports that break it today,
-one sorted `importer -> imported` line each. The list only shrinks: an entry that no longer
-matches an import fails here too.
+`LAYERS` is that layout as data. An import that breaks it fails here.
 """
 
 from collections.abc import Collection, Mapping
-from functools import cache
-from pathlib import Path
 
 import pytest
 from source_imports import Import, file_imports, imports_in, source_files
-
-EXCEPTIONS_FILE = Path(__file__).with_name("import_exceptions.txt")
 
 # From the bottom up. A module may import its own area and the areas of lower layers, not the other
 # areas of its own layer. The area `x` is `vante.x` and everything below it, plus the modules
@@ -93,41 +87,22 @@ def _violation(importer: str, imported: str) -> str | None:
     return None
 
 
-@cache
-def _violations() -> dict[str, str]:
-    """Today's violations as exception entries, each with its reason."""
-    files = source_files()
-    found: dict[str, str] = {}
-    for importer, path in files.items():
-        if importer == "vante":
-            continue
-        for statement in file_imports(importer, path):
-            for imported in _targets(statement, files):
-                reason = _violation(importer, imported)
-                if reason is not None:
-                    found[f"{importer} -> {imported}"] = reason
-    return found
-
-
-def _exceptions() -> list[str]:
-    return EXCEPTIONS_FILE.read_text(encoding="utf-8").splitlines()
-
-
 def test_modules_import_only_what_the_layout_allows() -> None:
-    violations = _violations()
-    new = [f"{entry}: {violations[entry]}" for entry in sorted(violations.keys() - _exceptions())]
+    files = source_files()
+    violations = sorted(
+        {
+            f"{importer} -> {imported}: {reason}"
+            for importer, path in files.items()
+            if importer != "vante"
+            for statement in file_imports(importer, path)
+            for imported in _targets(statement, files)
+            if (reason := _violation(importer, imported)) is not None
+        }
+    )
 
-    assert new == [], "Imports that break the package layout (ADR-0041):\n" + "\n".join(new)
-
-
-def test_every_exception_is_still_needed() -> None:
-    stale = sorted(set(_exceptions()) - _violations().keys())
-
-    assert stale == [], f"Remove these lines from {EXCEPTIONS_FILE.name}:\n" + "\n".join(stale)
-
-
-def test_exceptions_are_sorted_and_unique() -> None:
-    assert _exceptions() == sorted(set(_exceptions()))
+    assert violations == [], "Imports that break the package layout (ADR-0041):\n" + "\n".join(
+        violations
+    )
 
 
 def test_every_module_belongs_to_an_area() -> None:

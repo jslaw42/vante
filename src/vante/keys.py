@@ -13,15 +13,13 @@ and `vante init` can say where a key comes from without loading it (ADR-0005).
 """
 
 import contextlib
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Collection, Mapping
 from enum import Enum
 
 import keyring
 import keyring.errors
 from keyring.backends.chainer import ChainerBackend
 
-from vante.adapters import registry as adapter_registry
-from vante.adapters.registry import ContainerAdapter, Registry
 from vante.config import (
     KEYRING_SERVICE,
     Config,
@@ -183,12 +181,10 @@ def providers_without_key(config: Config) -> list[str]:
 
 
 def register_process_secrets(
-    env: Mapping[str, str] | None = None,
-    *,
-    registry: Callable[[], Registry] | None = None,
+    env: Mapping[str, str] | None = None, *, required_keys: Collection[str]
 ) -> None:
     """Build the process redactor at CLI start: the global config's secrets, provider keys and
-    the adapter keys of every adapter `registry` returns (the bundled adapters when `None`).
+    the adapter keys named in `required_keys`, which are those any registered adapter needs.
 
     Every key is resolved now, the keychain included, because any command may echo one: an
     investigation's purpose or a claim note can quote a key no adapter run has resolved yet.
@@ -199,7 +195,6 @@ def register_process_secrets(
     ``VANTE_*`` as written, and the keychain's keys. A global config that isn't valid TOML has
     no values to register.
     """
-    key_names = sorted(set(_required_keys(registry)))
     try:
         config = load_config(env=env)
     except ConfigError:
@@ -219,26 +214,12 @@ def register_process_secrets(
                     register_secret(provider_key_path(alias), key)
             else:
                 provider_key(alias, config)
-    for name in key_names:
+    for name in sorted(required_keys):
         with contextlib.suppress(Exception):  # reported where the command reads the key
             if config is None:
                 _registered(keyring_account(name), None)
             else:
                 adapter_key(name, config)
-
-
-def _required_keys(registry: Callable[[], Registry] | None) -> Iterator[str]:
-    """The adapter keys `registry`'s adapters list in `required_keys`; a registry that fails to
-    load lists none here and reports its error where it is used."""
-    try:
-        adapters = (registry or adapter_registry.bundled_registry)()
-    except Exception:  # noqa: BLE001 - the command that uses the registry reports it
-        return
-    for adapter in adapters:
-        if isinstance(adapter, ContainerAdapter):
-            yield from adapter.manifest_file.required_keys
-        else:
-            yield from adapter.manifest.required_keys
 
 
 def keychain_usable() -> bool:

@@ -1,6 +1,5 @@
 """Which egress an adapter run takes, and how evidence names it (ADR-0021)."""
 
-import dataclasses
 import logging
 import ssl
 from collections.abc import Callable
@@ -13,7 +12,6 @@ import pytest
 from fake_proxy import FakeProxy
 from pydantic import AnyUrl
 
-from vante.adapters.registry import NATIVE_ADAPTERS
 from vante.config import load_config
 from vante.egress import (
     NO_EGRESS,
@@ -277,13 +275,10 @@ def test_redacting_hides_the_password_everywhere_but_the_username_only_in_urls()
 
 
 def test_an_adapter_that_cant_use_a_proxy_is_refused_under_a_proxy_profile() -> None:
-    manifest = NATIVE_ADAPTERS["dns"].adapter.manifest
-    unproxyable = dataclasses.replace(manifest, proxy=False)
-
-    refuse_unproxyable(Egress(profile="direct"), unproxyable)
-    refuse_unproxyable(proxied(), manifest)
+    refuse_unproxyable(Egress(profile="direct"), "dns", proxy=False)
+    refuse_unproxyable(proxied(), "dns", proxy=True)
     with pytest.raises(EgressError) as caught:
-        refuse_unproxyable(proxied(), unproxyable)
+        refuse_unproxyable(proxied(), "dns", proxy=False)
 
     assert str(caught.value) == (
         "the dns adapter can't run behind a proxy, but the egress profile tor is selected for it; "

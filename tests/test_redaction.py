@@ -166,7 +166,7 @@ def test_process_secrets_cover_config_fields_url_passwords_and_keychain_keys(
     fake_keyring.set_password(KEYRING_SERVICE, "keys.hibp", "hibp-keychain-7777")
     env = {"XDG_CONFIG_HOME": str(xdg)}
 
-    register_process_secrets(env)
+    register_process_secrets(env, required_keys=())
     adapter_key("hibp", load_config(env=env))
 
     assert process_redactor().redact_text(
@@ -199,7 +199,7 @@ def test_process_secrets_ignore_an_unavailable_keychain(tmp_path: Path) -> None:
     original = keyring.get_keyring()
     keyring.set_keyring(_BrokenKeyring())
     try:
-        register_process_secrets(env)
+        register_process_secrets(env, required_keys=())
         assert adapter_key("hibp", load_config(env=env)) is None
     finally:
         keyring.set_keyring(original)
@@ -223,7 +223,7 @@ def test_process_secrets_read_each_providers_key_by_its_own_config_and_endpoint(
         "VANTE_PROVIDERS__SECOND__BASE_URL": "https://second.example/v1",
     }
 
-    register_process_secrets(env)
+    register_process_secrets(env, required_keys=())
 
     assert process_redactor().redact_text(
         "a=first-env-key-41 b=second-keychain-42 c=old-endpoint-key-43"
@@ -263,14 +263,12 @@ def _registry_needing_keys(*names: str) -> Registry:
     return Registry(adapters={"keyed": adapter})
 
 
-def test_process_secrets_cover_every_registered_adapters_keychain_only_keys(
+def test_process_secrets_cover_the_adapters_keychain_only_keys(
     tmp_path: Path, fake_keyring: MemoryKeyring
 ) -> None:
     fake_keyring.set_password(KEYRING_SERVICE, "keys.hibp", "hibp-keychain-only-31")
 
-    register_process_secrets(
-        {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}, registry=lambda: _registry_needing_keys("hibp")
-    )
+    register_process_secrets({"XDG_CONFIG_HOME": str(tmp_path / "xdg")}, required_keys={"hibp"})
 
     assert process_redactor().redact_text("purpose: hibp-keychain-only-31") == (
         "purpose: [REDACTED:keys.hibp]"
@@ -285,26 +283,26 @@ def test_an_invalid_global_config_still_registers_adapters_keychain_only_keys(
     (xdg / "vante" / "config.toml").write_text("[container]\ncli = 42\n", encoding="utf-8")
     fake_keyring.set_password(KEYRING_SERVICE, "keys.hibp", "hibp-keychain-only-32")
 
-    register_process_secrets(
-        {"XDG_CONFIG_HOME": str(xdg)}, registry=lambda: _registry_needing_keys("hibp")
-    )
+    register_process_secrets({"XDG_CONFIG_HOME": str(xdg)}, required_keys={"hibp"})
 
     assert process_redactor().redact_text("hibp-keychain-only-32") == "[REDACTED:keys.hibp]"
 
 
-def test_process_secrets_cover_the_bundled_adapters_by_default(
+def test_the_cli_registers_the_bundled_adapters_keychain_only_keys(
     tmp_path: Path, fake_keyring: MemoryKeyring, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from vante.adapters import registry as registry_module
+    from typer.testing import CliRunner
 
-    monkeypatch.setattr(
-        registry_module, "bundled_registry", lambda: _registry_needing_keys("shodan")
+    from vante.cli import app
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    fake_keyring.set_password(KEYRING_SERVICE, "keys.companies_house", "house-keychain-only-33")
+
+    CliRunner().invoke(app, ["tools", "list"])
+
+    assert process_redactor().redact_text("house-keychain-only-33") == (
+        "[REDACTED:keys.companies_house]"
     )
-    fake_keyring.set_password(KEYRING_SERVICE, "keys.shodan", "shodan-keychain-only-33")
-
-    register_process_secrets({"XDG_CONFIG_HOME": str(tmp_path / "xdg")})
-
-    assert process_redactor().redact_text("shodan-keychain-only-33") == "[REDACTED:keys.shodan]"
 
 
 def test_keychain_keys_resolved_later_are_registered_on_process_redactor(

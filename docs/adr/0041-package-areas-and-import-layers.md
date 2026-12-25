@@ -69,14 +69,7 @@ A split turns the module into a package with the same import path. Its `__init__
 
 ## How the rules are checked
 
-`tests/test_package_layout.py` holds the layers as data and parses every file in `src/vante`, including imports inside functions, `TYPE_CHECKING` blocks and `import_module` calls with a fixed name. It fails on an import the rules forbid and on a module without an area. It doesn't follow attributes, so use `from vante.x import y` instead of `import vante.x`, which it rejects. Review covers the rest: that modules skip their own package's `__init__`, that only `cli/__init__` imports `_dev.py`, and that no exception is added.
-
-Today's violations are listed in `tests/import_exceptions.txt`, one sorted `importer -> imported` line each, so that parallel PRs removing different lines rarely conflict. A line that no longer matches an import fails the test, so whoever removes the import removes the line. New lines aren't added. If a split moves an excepted import to another file, its line changes with it.
-
-| Exception | How it goes away |
-| --- | --- |
-| `egress` → `adapters.base` | `refuse_unproxyable` takes the adapter's name and proxy support instead of its manifest (#306) |
-| `keys` → `adapters.registry` | The caller passes the names of the required keys (#306) |
+`tests/test_package_layout.py` holds the layers as data and parses every file in `src/vante`, including imports inside functions, `TYPE_CHECKING` blocks and `import_module` calls with a fixed name. It fails on an import the rules forbid and on a module without an area, without exceptions. It doesn't follow attributes, so use `from vante.x import y` instead of `import vante.x`, which it rejects. Review covers the rest: that modules skip their own package's `__init__` and that only `cli/__init__` imports `_dev.py`.
 
 ## Considered Options
 

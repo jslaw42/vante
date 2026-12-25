@@ -18,6 +18,15 @@ from vante.redaction import redact_exception, redacting_errors
 from vante.telemetry import apply_process_tracing
 
 
+def _required_keys(dependencies: Dependencies) -> frozenset[str]:
+    """The API keys the known adapters need; none if the registry fails to load, which the
+    command that uses it reports."""
+    try:
+        return dependencies.registry().required_keys
+    except Exception:  # noqa: BLE001 - the command that uses the registry reports it
+        return frozenset()
+
+
 @contextmanager
 def _redacted_usage_errors(ctx: typer.Context) -> Generator[None]:
     """Redact the arguments a usage error quotes before Typer shows it (ADR-0014)."""
@@ -26,7 +35,7 @@ def _redacted_usage_errors(ctx: typer.Context) -> Generator[None]:
     except typer.TyperException as error:  # Click's usage errors, which Typer shows itself
         # Root parsing and command lookup can fail before the app callback runs.
         if ctx.invoked_subcommand is None:
-            register_process_secrets(registry=Dependencies.of(ctx).registry)
+            register_process_secrets(required_keys=_required_keys(Dependencies.of(ctx)))
         redact_exception(error)
         raise
 
@@ -93,5 +102,5 @@ def main(
     """Agent harness for OSINT investigations."""
     dependencies = Dependencies.of(ctx)
     apply_process_tracing()
-    register_process_secrets(registry=dependencies.registry)
+    register_process_secrets(required_keys=_required_keys(dependencies))
     install_error_log()  # after the secrets, so that nothing reaches it unredacted
