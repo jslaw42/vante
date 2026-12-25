@@ -1,24 +1,3 @@
 # Code over the size and complexity limits, with its recorded size. This list only shrinks:
 # split the code instead of adding or raising an entry.
 # After shrinking code: uv run python .github/scripts/size_limits.py --shrink
-
-tests/test_cli_doctor.py lines 574
-tests/test_cli_doctor.py::test_doctor_only_warns_without_a_key_and_that_a_provider_variable_is_ignored arguments 6
-tests/test_cli_doctor.py::test_test_llm_tells_a_refused_key_from_an_inconclusive_answer arguments 6
-
-tests/test_cli_inspect.py lines 534
-
-tests/test_cli_inv.py lines 596
-
-tests/test_cli_setup.py lines 1154
-tests/test_cli_setup.py::test_init_creates_the_project_when_setup_fails_with_an_error arguments 6
-
-tests/test_config.py lines 1725
-
-tests/test_container_cli.py lines 648
-
-tests/test_egress.py::egress_for arguments 8
-
-tests/test_project_lock.py lines 572
-
-tests/test_redaction.py lines 2012

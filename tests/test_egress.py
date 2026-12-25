@@ -3,6 +3,7 @@
 import logging
 import ssl
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, override
 
@@ -44,39 +45,46 @@ PROFILES = (
 )
 
 
+@dataclass(frozen=True, kw_only=True)
+class Selected:
+    """The profile each config layer selects, `None` for a layer that selects none."""
+
+    global_config: str | None = None
+    investigation: str | None = None
+    env: str | None = None
+    cli: str | None = None
+
+
 def egress_for(
     tmp_path: Path,
     adapter: str = "dns",
     *,
-    global_selects: str | None = None,
+    selected: Selected = Selected(),
     project: str = "",
-    investigation_selects: str | None = None,
-    env_selects: str | None = None,
-    cli_selects: str | None = None,
     network: bool = True,
 ) -> Egress:
-    """The egress of a run of `adapter` with each layer selecting the profile it's given."""
-    selects = "" if global_selects is None else f'[egress]\nprofile = "{global_selects}"\n'
+    """The egress of a run of `adapter` with the layers' `selected` profiles and the `project`
+    config."""
+
+    def selects(profile: str | None) -> str:
+        return "" if profile is None else f'[egress]\nprofile = "{profile}"\n'
+
     files = {
-        tmp_path / "xdg" / "vante" / "config.toml": selects + PROFILES,
+        tmp_path / "xdg" / "vante" / "config.toml": selects(selected.global_config) + PROFILES,
         tmp_path / "project" / "vante.toml": project,
-        tmp_path / "inv" / "vante.toml": (
-            ""
-            if investigation_selects is None
-            else f'[egress]\nprofile = "{investigation_selects}"\n'
-        ),
+        tmp_path / "inv" / "vante.toml": selects(selected.investigation),
     }
     for path, text in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     env = {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}
-    if env_selects is not None:
-        env["VANTE_EGRESS__PROFILE"] = env_selects
+    if selected.env is not None:
+        env["VANTE_EGRESS__PROFILE"] = selected.env
     config = load_config(
         project_dir=tmp_path / "project",
         investigation_dir=tmp_path / "inv",
         env=env,
-        overrides={"egress.profile": cli_selects},
+        overrides={"egress.profile": selected.cli},
     )
     return resolve_egress(config, adapter, network=network)
 
@@ -91,19 +99,21 @@ def test_with_no_selection_a_run_goes_direct(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("layers", "expected"),
     [
-        ({"global_selects": "glob"}, "glob"),
-        ({"global_selects": "glob", "project": '[egress]\nprofile = "proj"\n'}, "proj"),
+        ({"selected": Selected(global_config="glob")}, "glob"),
+        (
+            {"selected": Selected(global_config="glob"), "project": '[egress]\nprofile = "proj"\n'},
+            "proj",
+        ),
         (
             {
-                "global_selects": "glob",
+                "selected": Selected(global_config="glob", investigation="inv"),
                 "project": '[egress]\nprofile = "proj"\n',
-                "investigation_selects": "inv",
             },
             "inv",
         ),
-        ({"global_selects": "glob", "investigation_selects": "direct"}, "direct"),
-        ({"global_selects": "glob", "investigation_selects": "inv", "env_selects": "env"}, "env"),
-        ({"investigation_selects": "inv", "env_selects": "env", "cli_selects": "cli"}, "cli"),
+        ({"selected": Selected(global_config="glob", investigation="direct")}, "direct"),
+        ({"selected": Selected(global_config="glob", investigation="inv", env="env")}, "env"),
+        ({"selected": Selected(investigation="inv", env="env", cli="cli")}, "cli"),
     ],
 )
 def test_a_later_config_layers_selection_wins(
@@ -117,11 +127,8 @@ def test_the_projects_pin_for_an_adapter_wins_over_every_layers_selection(
 ) -> None:
     egress = egress_for(
         tmp_path,
-        global_selects="glob",
         project='[egress]\nprofile = "proj"\n[egress.adapters]\ndns = "pin"\n',
-        investigation_selects="inv",
-        env_selects="env",
-        cli_selects="cli",
+        selected=Selected(global_config="glob", investigation="inv", env="env", cli="cli"),
     )
 
     assert egress.profile == "pin"
@@ -130,7 +137,9 @@ def test_the_projects_pin_for_an_adapter_wins_over_every_layers_selection(
 
 def test_a_pin_to_direct_wins_over_a_selected_proxy(tmp_path: Path) -> None:
     egress = egress_for(
-        tmp_path, project='[egress.adapters]\ndns = "direct"\n', investigation_selects="inv"
+        tmp_path,
+        project='[egress.adapters]\ndns = "direct"\n',
+        selected=Selected(investigation="inv"),
     )
 
     assert egress == Egress(profile="direct")
@@ -143,8 +152,8 @@ def test_an_adapter_without_network_takes_no_egress_whatever_is_selected_or_pinn
         tmp_path,
         "email-domain",
         project='[egress.adapters]\nemail-domain = "pin"\n',
-        investigation_selects="inv",
         network=False,
+        selected=Selected(investigation="inv"),
     )
 
     assert egress == NO_EGRESS
@@ -183,7 +192,9 @@ async def test_the_transport_of_no_egress_refuses_every_request() -> None:
 
 def test_a_pin_for_another_adapter_does_not_apply(tmp_path: Path) -> None:
     egress = egress_for(
-        tmp_path, project='[egress.adapters]\nwhois = "pin"\n', investigation_selects="inv"
+        tmp_path,
+        project='[egress.adapters]\nwhois = "pin"\n',
+        selected=Selected(investigation="inv"),
     )
 
     assert egress.profile == "inv"

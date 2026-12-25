@@ -4,21 +4,31 @@ from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import override
 
+import httpx2
 import keyring
 import pytest
-from cli_support import ACCOUNT, replace_dependencies, runner
+from cli_support import ACCOUNT, GLOBAL, replace_dependencies, runner
 from cli_support import new_investigation as run_inv_new
+from container_cli_support import REAL_START, STAND_IN
 from fake_containers import FakeContainerCli
 from fake_dns import RESOLVER, dns_transport
 from fake_llm import FAKE_LEAD
 from fake_provider import FakeEndpoint
-from fake_registry import REGISTRY_FIXTURES, fixture_registry, pinned_registry
+from fake_proxy import FakeProxy
+from fake_registry import (
+    FORWARDER_IMAGE,
+    REGISTRY_FIXTURES,
+    SUBFINDER_IMAGE,
+    fixture_registry,
+    pinned_registry,
+)
 from keyring.backend import KeyringBackend
 from provider_support import GLOBAL_CONFIG
 
-from vante.adapters.registry import Registry
+from vante.adapters.registry import Registry, load_registry
 from vante.agent_tools import AgentTools
 from vante.cli import app
+from vante.container_runner import DockerCli
 from vante.project import init_project, new_investigation
 from vante.store import Store
 
@@ -185,6 +195,12 @@ def clean_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
+def env(tmp_path: Path) -> dict[str, str]:
+    """An environment whose XDG config home is an empty tmp dir, never the real one."""
+    return {"XDG_CONFIG_HOME": str(tmp_path / "xdg")}
+
+
+@pytest.fixture
 def global_config(tmp_path: Path, clean_environment: None) -> Path:
     """Where the test's global config goes. The file doesn't exist yet; its directory does."""
     path = tmp_path / "xdg" / "vante" / "config.toml"
@@ -284,6 +300,69 @@ def provider_environment(
 ) -> None:
     """A global config with the two loopback providers of `provider_support`."""
     global_config.write_text(GLOBAL_CONFIG)
+
+
+@pytest.fixture
+def doctor_environment(
+    global_config: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A configured provider, the fixture registry without holehe and a wide table."""
+    monkeypatch.setenv("COLUMNS", "400")
+    monkeypatch.chdir(tmp_path)
+    global_config.write_text(GLOBAL)
+    replace_dependencies(monkeypatch, registry=pinned_registry)
+
+
+@pytest.fixture
+def network(monkeypatch: pytest.MonkeyPatch) -> FakeProxy:
+    """The network commands reach proxies over: every proxy on it answers."""
+    fake = FakeProxy(handler=lambda request: httpx2.Response(200), protocol="http")
+    replace_dependencies(monkeypatch, network=fake)
+    return fake
+
+
+@pytest.fixture
+def setup_environment(
+    global_config: Path,
+    request: pytest.FixtureRequest,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A configured provider, a registry with sizes, no image pulled yet and a wide table."""
+    monkeypatch.setenv("COLUMNS", "400")
+    monkeypatch.chdir(tmp_path)
+    global_config.write_text(GLOBAL)
+    if "containers" in request.fixturenames:  # other tests must not reach a container CLI
+        request.getfixturevalue("containers").missing_images = {FORWARDER_IMAGE, SUBFINDER_IMAGE}
+    lock = tmp_path / "images.lock"
+    lock.write_text(
+        (REGISTRY_FIXTURES / "images.lock").read_text()
+        + "\n[sizes.egress-forwarder]\namd64 = 12_300_000\narm64 = 12_300_000\n"
+        + "\n[sizes.subfinder]\namd64 = 45_600_000\narm64 = 45_600_000\n"
+    )
+
+    def registry() -> Registry:
+        return load_registry(adapters_dir=REGISTRY_FIXTURES / "adapters", lock=lock)
+
+    replace_dependencies(monkeypatch, registry=registry)
+
+
+@pytest.fixture
+def provider(endpoint: FakeEndpoint) -> FakeEndpoint:
+    """The endpoint of the configured provider."""
+    return endpoint
+
+
+@pytest.fixture
+def stand_in_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The stand-in container CLI, which `DockerCli` really starts."""
+    monkeypatch.setattr(DockerCli, "_start", REAL_START)
+    script = tmp_path / "docker"
+    script.write_text(STAND_IN, encoding="utf-8")
+    script.chmod(0o755)
+    return script
 
 
 @pytest.fixture
