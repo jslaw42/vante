@@ -1,55 +1,20 @@
 """Golden tests for the native DNS adapter: recorded DoH responses in, contract records out."""
 
-import asyncio
 import hashlib
 import json
 import runpy
-from collections.abc import Callable, Coroutine
 from pathlib import Path
-from typing import Any
 
 import httpx2
 import pytest
+from dns_support import entities, relations, run_dns
 from fake_dns import FIXTURES, RESOLVER, replay_fixtures
 
 import vante
-from vante.adapters.base import Adapter, AdapterRunError, InputEntity, RunContext
-from vante.adapters.dns import MAX_CONCURRENT_QUERIES, DnsAdapter
+from vante.adapters.base import Adapter, InputEntity, RunContext
+from vante.adapters.dns import DnsAdapter
 from vante.config import DnsSettings
-from vante.schema import AdapterScope, EntityType, VanteId, parse_record, serialize_record
-
-type Handler = (
-    Callable[[httpx2.Request], httpx2.Response]
-    | Callable[[httpx2.Request], Coroutine[Any, Any, httpx2.Response]]
-)
-
-
-async def run_dns(
-    tmp_path: Path,
-    *domains: str,
-    handler: Handler = replay_fixtures,
-    resolver: str = RESOLVER,
-) -> list[dict[str, object]]:
-    """Run the adapter on input domains e1, e2, ... and return its records as parsed JSONL."""
-    inputs = [
-        InputEntity(id=VanteId.parse(f"e{n}"), type=EntityType.DOMAIN, value=domain)
-        for n, domain in enumerate(domains, start=1)
-    ]
-    settings = DnsSettings.model_validate({"resolver": resolver})
-    tmp_path.mkdir(exist_ok=True)
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http:
-        context = RunContext(inputs=inputs, artifact_dir=tmp_path, http=http, settings=settings)
-        lines = [serialize_record(record) async for record in DnsAdapter().run(context)]
-    assert [serialize_record(parse_record(line)) for line in lines] == lines
-    return [json.loads(line) for line in lines]
-
-
-def relations(records: list[dict[str, object]]) -> list[dict[str, object]]:
-    return [record for record in records if record["kind"] == "relation"]
-
-
-def entities(records: list[dict[str, object]]) -> list[dict[str, object]]:
-    return [record for record in records if record["kind"] == "entity"]
+from vante.schema import AdapterScope, EntityType, VanteId
 
 
 async def test_a_and_aaaa_records_become_ip_entities_the_input_domain_resolves_to(
@@ -313,92 +278,6 @@ async def test_hosts_shared_across_a_batch_are_one_entity_each(tmp_path: Path) -
     ]
 
 
-def http_503(request: httpx2.Request) -> httpx2.Response:
-    return httpx2.Response(503, request=request)
-
-
-def timeout(request: httpx2.Request) -> httpx2.Response:
-    raise httpx2.ConnectTimeout("timed out", request=request)
-
-
-def not_dns(request: httpx2.Request) -> httpx2.Response:
-    return httpx2.Response(200, headers={"content-type": "text/html"}, content=b"<html></html>")
-
-
-def wrong_question(request: httpx2.Request) -> httpx2.Response:
-    return httpx2.Response(200, content=(FIXTURES / "example.com-A.bin").read_bytes())
-
-
-@pytest.mark.parametrize("handler", [http_503, timeout, not_dns, wrong_question])
-async def test_a_transport_failure_fails_the_whole_run(
-    tmp_path: Path, handler: Callable[[httpx2.Request], httpx2.Response]
-) -> None:
-    with pytest.raises(AdapterRunError, match=r"a\.test"):
-        await run_dns(tmp_path, "a.test", handler=handler)
-
-
-async def test_a_rate_limited_query_is_retried_after_the_wait_the_resolver_asks_for(
-    tmp_path: Path, backoff_waits: list[float]
-) -> None:
-    limited: set[bytes] = set()
-
-    def limit_once(request: httpx2.Request) -> httpx2.Response:
-        if request.content not in limited:
-            limited.add(request.content)
-            return httpx2.Response(429, headers={"Retry-After": "2"}, request=request)
-        return replay_fixtures(request)
-
-    expected = await run_dns(tmp_path / "one", "example.com")
-    retried = await run_dns(tmp_path / "two", "example.com", handler=limit_once)
-
-    assert retried == expected
-    assert backoff_waits == [2.0] * len(limited)
-
-
-async def test_a_resolver_that_stays_rate_limited_reports_the_domains_rate_limited(
-    tmp_path: Path,
-) -> None:
-    sent: list[httpx2.Request] = []
-
-    def always_limited(request: httpx2.Request) -> httpx2.Response:
-        sent.append(request)
-        return httpx2.Response(429, request=request)
-
-    records = await run_dns(tmp_path, "example.com", "www.example.com", handler=always_limited)
-
-    assert [r for r in records if r["kind"] == "outcome"] == [
-        {"kind": "outcome", "subject": "e1", "status": "rate_limited"},
-        {"kind": "outcome", "subject": "e2", "status": "rate_limited"},
-    ]
-    assert not entities(records)
-    assert not relations(records)
-    queries = json.loads((tmp_path / "dns.json").read_text())["queries"]
-    assert len(queries) == 10
-    assert all(query["rate_limited"] for query in queries)
-    # Once a query gives up, the others stop asking: at most the queries in flight retry.
-    assert len(sent) <= MAX_CONCURRENT_QUERIES * 4
-
-
-async def test_queries_run_concurrently_up_to_the_cap(tmp_path: Path) -> None:
-    in_flight = peak = 0
-
-    async def slow_replay(request: httpx2.Request) -> httpx2.Response:
-        nonlocal in_flight, peak
-        in_flight += 1
-        peak = max(peak, in_flight)
-        await asyncio.sleep(0.01)
-        in_flight -= 1
-        return replay_fixtures(request)
-
-    sequential = await run_dns(tmp_path / "one", "example.com", "www.example.com", "a.test")
-    concurrent = await run_dns(
-        tmp_path / "two", "example.com", "www.example.com", "a.test", handler=slow_replay
-    )
-
-    assert peak == MAX_CONCURRENT_QUERIES
-    assert concurrent == sequential
-
-
 async def test_an_input_domain_found_in_another_answer_is_pointed_to_by_its_vante_id(
     tmp_path: Path,
 ) -> None:
@@ -465,41 +344,3 @@ def test_the_manifest_describes_a_passive_batched_domain_lookup() -> None:
     assert manifest.batch
     assert manifest.accepts == {EntityType.DOMAIN}
     assert manifest.produces == {EntityType.DOMAIN, EntityType.IP}
-
-
-RESOLVER_WITH_CREDENTIALS = "https://analyst:s3cret@doh.example/dns-query"
-
-
-async def test_resolver_credentials_never_reach_the_artifact(tmp_path: Path) -> None:
-    await run_dns(tmp_path, "example.com", resolver=RESOLVER_WITH_CREDENTIALS)
-
-    raw = (tmp_path / "dns.json").read_text()
-    assert "s3cret" not in raw
-    assert "analyst" not in raw
-    assert json.loads(raw)["resolver"] == "https://***@doh.example/dns-query"
-
-
-@pytest.mark.parametrize("handler", [http_503, timeout, not_dns, wrong_question])
-async def test_resolver_credentials_never_reach_a_run_error(
-    tmp_path: Path, handler: Callable[[httpx2.Request], httpx2.Response]
-) -> None:
-    with pytest.raises(AdapterRunError) as excinfo:
-        await run_dns(tmp_path, "a.test", handler=handler, resolver=RESOLVER_WITH_CREDENTIALS)
-
-    message = str(excinfo.value)
-    assert "s3cret" not in message
-    assert "analyst" not in message
-
-
-async def test_a_resolver_query_string_never_reaches_the_artifact(tmp_path: Path) -> None:
-    await run_dns(tmp_path, "example.com", resolver=f"{RESOLVER}?key=s3cret")
-
-    raw = (tmp_path / "dns.json").read_text()
-    assert "s3cret" not in raw
-    assert json.loads(raw)["resolver"] == f"{RESOLVER}?***"
-
-
-async def test_a_resolver_with_an_empty_query_is_recorded_unchanged(tmp_path: Path) -> None:
-    await run_dns(tmp_path, "example.com", resolver=f"{RESOLVER}?")
-
-    assert json.loads((tmp_path / "dns.json").read_text())["resolver"] == f"{RESOLVER}?"

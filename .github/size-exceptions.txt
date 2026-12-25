@@ -84,12 +84,6 @@ tests/test_adapter_subfinder.py lines 739
 
 tests/test_adapter_user_scanner.py lines 912
 
-tests/test_adapters_companies_house.py lines 596
-
-tests/test_adapters_dns.py lines 505
-
-tests/test_adapters_recherche_entreprises.py lines 750
-
 tests/test_agents_lead.py lines 1834
 tests/test_agents_lead.py::_think_against arguments 7
 tests/test_agents_lead.py::test_report_turn_delivers_finished_leads_once_updates_brief_and_audits statements 57
@@ -123,8 +117,6 @@ tests/test_doctor.py lines 1390
 
 tests/test_egress.py::egress_for arguments 8
 
-tests/test_ingest.py lines 1128
-
 tests/test_llm.py lines 902
 tests/test_llm.py::_config arguments 6
 
@@ -133,8 +125,6 @@ tests/test_panel.py lines 1245
 tests/test_project_lock.py lines 572
 
 tests/test_redaction.py lines 2014
-
-tests/test_runner.py lines 639
 
 tests/test_shipped_specialists_end_to_end.py lines 1079
 tests/test_shipped_specialists_end_to_end.py::sources branches 15

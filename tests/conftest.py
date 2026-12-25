@@ -299,6 +299,23 @@ def tools(store: Store) -> AgentTools:
 
 
 @pytest.fixture
+def artifact_dir(tmp_path: Path) -> Path:
+    """The empty directory an adapter run writes its artifacts to."""
+    directory = tmp_path / "run"
+    directory.mkdir()
+    return directory
+
+
+@pytest.fixture
+def fresh_recherche_entreprises_pace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start with no requests to recherche-entreprises in the last second."""
+    from vante.adapters import recherche_entreprises
+    from vante.adapters.http import RequestPace
+
+    monkeypatch.setattr(recherche_entreprises, "PACE", RequestPace(7, period=1))
+
+
+@pytest.fixture
 def provider_key(fake_keyring: MemoryKeyring) -> None:
     """The LLM provider's and Companies House's keys in the keychain, so only the tests about a
     missing key find none."""
