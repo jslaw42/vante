@@ -16,7 +16,7 @@ import pytest
 from fake_llm import ScriptedChatModel
 from fake_provider import FakeEndpoint, Reply, Status
 from langchain_core.messages import AIMessage
-from provider_support import HOME, OTHER, override_models, questions, reached, session
+from provider_support import HOME, OTHER, Then, override_models, questions, reached, session
 
 from vante import llm
 
@@ -120,9 +120,9 @@ async def test_config_changes_wait_until_the_next_session(
     )
     changing.install(monkeypatch)
 
-    out = await session(project, "First?\nSecond?\n", after_reply="Second answer.")
+    out = await session(project, "First?\nSecond?\n", then=Then(after_reply="Second answer."))
     monkeypatch.delenv("VANTE_LLM__EGRESS")
-    again = await session(project, "Third?\n", after_reply=DONE)
+    again = await session(project, "Third?\n", then=Then(after_reply=DONE))
 
     assert [body["model"] for body in changing.bodies()] == ["small", "small", "large"]
     assert "Models: home:small for lead" in out
@@ -141,11 +141,11 @@ async def test_resuming_with_another_model_says_so_and_keeps_the_conversation(
     tmp_path: Path, project: Path, endpoint: FakeEndpoint
 ) -> None:
     endpoint.replies = [Reply(text="First answer."), Reply(text="Second answer.")]
-    first = await session(project, "First?\n", after_reply=DONE)
+    first = await session(project, "First?\n", then=Then(after_reply=DONE))
     config = global_config(tmp_path)
     config.write_text(config.read_text().replace('"home:small"', '"home:large"'))
 
-    out = await session(project, "Second?\n", after_reply=DONE)
+    out = await session(project, "Second?\n", then=Then(after_reply=DONE))
 
     assert "this session continues it" not in first
     assert (
@@ -164,9 +164,9 @@ async def test_resuming_with_the_same_model_says_nothing_about_models(
     project: Path, endpoint: FakeEndpoint
 ) -> None:
     endpoint.replies = [Reply(text="First answer."), Reply(text="Second answer.")]
-    await session(project, "First?\n", after_reply=DONE)
+    await session(project, "First?\n", then=Then(after_reply=DONE))
 
-    out = await session(project, "Second?\n", after_reply=DONE)
+    out = await session(project, "Second?\n", then=Then(after_reply=DONE))
 
     assert "this session continues it" not in out
     assert len(messages_sent(endpoint.bodies()[-1])) == 3
@@ -176,11 +176,11 @@ async def test_resuming_on_an_unapproved_endpoint_asks_before_sending_the_conver
     project: Path, endpoint: FakeEndpoint
 ) -> None:
     endpoint.replies = [Reply(text="First answer."), Reply(text="Third answer.")]
-    await session(project, "First?\n", after_reply=DONE)
+    await session(project, "First?\n", then=Then(after_reply=DONE))
     override_models(project, lead="other:big")
 
     denied = await session(project, "Second?\n", "n")
-    approved = await session(project, "Third?\n", "y", after_reply=DONE)
+    approved = await session(project, "Third?\n", "y", then=Then(after_reply=DONE))
 
     disclosure = (
         "The conversation so far used home:small; this session continues it with other:big. "
@@ -205,12 +205,12 @@ async def test_a_model_that_rejects_the_conversation_is_reported_and_the_history
     tmp_path: Path, project: Path, endpoint: FakeEndpoint, code: int
 ) -> None:
     endpoint.replies = [Reply(text="First answer."), Status(code), Reply(text="Third answer.")]
-    await session(project, "First?\n", after_reply=DONE)
+    await session(project, "First?\n", then=Then(after_reply=DONE))
     config = global_config(tmp_path)
     config.write_text(config.read_text().replace('"home:small"', '"home:large"'))
 
-    out = await session(project, "Second?\n", after_reply="Lead agent:")
-    again = await session(project, "Third?\n", after_reply=DONE)
+    out = await session(project, "Second?\n", then=Then(after_reply="Lead agent:"))
+    again = await session(project, "Third?\n", then=Then(after_reply=DONE))
 
     assert (
         "vante kept the conversation held with home:small; if home:large can't continue it, "
@@ -227,7 +227,7 @@ async def test_a_model_that_rejects_the_conversation_is_reported_and_the_history
 async def test_resume_discloses_that_the_same_model_now_answers_at_another_endpoint(
     tmp_path: Path, project: Path, endpoint: FakeEndpoint
 ) -> None:
-    await session(project, "First?\n", after_reply=DONE)
+    await session(project, "First?\n", then=Then(after_reply=DONE))
     moved = "http://localhost:8003/v1"
     config = global_config(tmp_path)
     config.write_text(config.read_text().replace(HOME, moved))
@@ -274,11 +274,11 @@ async def test_an_anthropic_era_conversation_continues_on_an_openai_compatible_e
 
     monkeypatch.setattr(llm, "test_chat_model", anthropic_era)
     monkeypatch.setenv("VANTE_MODELS__LEAD", ANTHROPIC_ERA)
-    await session(project, "Which domains?\n", after_reply=DONE)
+    await session(project, "Which domains?\n", then=Then(after_reply=DONE))
     monkeypatch.delenv("VANTE_MODELS__LEAD")
     endpoint.replies = [Reply(text="Still one domain.")]
 
-    out = await session(project, "Anything new?\n", after_reply=DONE)
+    out = await session(project, "Anything new?\n", then=Then(after_reply=DONE))
 
     assert f"used {ANTHROPIC_ERA}; this session continues it with home:small." in out
     body = endpoint.bodies()[-1]

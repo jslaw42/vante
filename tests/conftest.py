@@ -198,10 +198,39 @@ def keyed_resolver(clean_environment: None, monkeypatch: pytest.MonkeyPatch) -> 
 
 
 @pytest.fixture
+async def lead_project(empty_project: Path) -> Path:
+    """A project with the investigation `acme`, whose purpose the lead agent is told."""
+    await new_investigation(
+        empty_project,
+        "acme",
+        ["domain:example.com"],
+        purpose="Map Acme's external perimeter",
+    )
+    return empty_project
+
+
+@pytest.fixture
 def dns_replay(clean_environment: None, monkeypatch: pytest.MonkeyPatch) -> None:
     """The resolver is fake, and commands get its recorded answers."""
     monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
     replace_dependencies(monkeypatch, transport=dns_transport())
+
+
+@pytest.fixture
+def source_environment(
+    clean_environment: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What vante's own adapters need for fake sources: a cache, a lead model and a key."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setenv("VANTE_MODELS__LEAD", FAKE_LEAD)
+    monkeypatch.setenv("VANTE_KEYS__COMPANIES_HOUSE", "ch-test-key")
+
+
+@pytest.fixture
+def shipped_environment(source_environment: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every setting the shipped adapters can use, for the sources of `shipped_sources`."""
+    monkeypatch.setenv("VANTE_DNS__RESOLVER", RESOLVER)
+    monkeypatch.setenv("VANTE_SEARCH__URL", "https://search.example/")
 
 
 @pytest.fixture
