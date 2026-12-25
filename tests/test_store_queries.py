@@ -13,6 +13,8 @@ from vante.store import (
     Direction,
     EvidenceKind,
     LeadState,
+    NewClaim,
+    NewLead,
     Relation,
     Store,
     UnknownIdError,
@@ -43,11 +45,13 @@ async def test_list_entities_returns_current_entities_oldest_first_and_excludes_
             Entity(type=EntityType.PERSON, value="J. Doe"), evidence=evidence
         )
         merge = await tx.propose_claim(
-            Relation(RelationType.SAME_AS, first_person.id, second_person.id),
+            NewClaim(
+                Relation(RelationType.SAME_AS, first_person.id, second_person.id),
+                confidence=0.9,
+                rationale="same person",
+                evidence=[evidence],
+            ),
             investigation=INVESTIGATION,
-            confidence=0.9,
-            rationale="same person",
-            evidence=[evidence],
         )
         await tx.confirm_claim(
             merge.id, investigation=INVESTIGATION, merge=await tx.merge_preview(merge.id)
@@ -247,11 +251,13 @@ async def test_neighbors_handles_cycles_and_follows_merged_entity_redirects(
         )
         owns = await tx.upsert_relation(Relation(RelationType.OWNS, p2.id, a.id), evidence=evidence)
         merge = await tx.propose_claim(
-            Relation(RelationType.SAME_AS, p1.id, p2.id),
+            NewClaim(
+                Relation(RelationType.SAME_AS, p1.id, p2.id),
+                confidence=0.95,
+                rationale="same",
+                evidence=[evidence],
+            ),
             investigation=INVESTIGATION,
-            confidence=0.95,
-            rationale="same",
-            evidence=[evidence],
         )
         await tx.confirm_claim(
             merge.id, investigation=INVESTIGATION, merge=await tx.merge_preview(merge.id)
@@ -314,22 +320,26 @@ async def test_graph_snapshot_returns_current_entities_and_filtered_relations(
             Relation(RelationType.OWNS, p1.id, d.id), evidence=evidence
         )
         merge = await tx.propose_claim(
-            Relation(RelationType.SAME_AS, p1.id, p2.id),
+            NewClaim(
+                Relation(RelationType.SAME_AS, p1.id, p2.id),
+                confidence=0.95,
+                rationale="same",
+                evidence=[evidence],
+            ),
             investigation=INVESTIGATION,
-            confidence=0.95,
-            rationale="same",
-            evidence=[evidence],
         )
         await tx.confirm_claim(
             merge.id, investigation=INVESTIGATION, merge=await tx.merge_preview(merge.id)
         )
         # Unconfirmed claim must not appear in graph_snapshot.
         await tx.propose_claim(
-            Relation(RelationType.ALIAS_OF, d.id, d.id),
+            NewClaim(
+                Relation(RelationType.ALIAS_OF, d.id, d.id),
+                confidence=0.5,
+                rationale="guess",
+                evidence=[evidence],
+            ),
             investigation=INVESTIGATION,
-            confidence=0.5,
-            rationale="guess",
-            evidence=[evidence],
         )
 
     full = await store.graph_snapshot()
@@ -394,20 +404,24 @@ async def test_subject_hosts_are_the_projects_domains_and_ips_held_as_facts(
             Entity(type=EntityType.URL, value="https://news.example.org/"), evidence=evidence
         )
         confirmed = await tx.propose_claim(
-            Entity(type=EntityType.DOMAIN, value="acme.io"),
+            NewClaim(
+                Entity(type=EntityType.DOMAIN, value="acme.io"),
+                confidence=0.8,
+                rationale="named on the team page",
+                evidence=[evidence],
+            ),
             investigation=INVESTIGATION,
-            confidence=0.8,
-            rationale="named on the team page",
-            evidence=[evidence],
         )
         await tx.confirm_claim(confirmed.id, investigation=INVESTIGATION)
         # A proposed claim isn't held until the analyst confirms it.
         await tx.propose_claim(
-            Entity(type=EntityType.DOMAIN, value="acme.net"),
+            NewClaim(
+                Entity(type=EntityType.DOMAIN, value="acme.net"),
+                confidence=0.5,
+                rationale="a guess",
+                evidence=[evidence],
+            ),
             investigation=INVESTIGATION,
-            confidence=0.5,
-            rationale="a guess",
-            evidence=[evidence],
         )
         in_transaction = await tx.subject_hosts()
 
@@ -430,21 +444,16 @@ async def test_completion_items_are_current_entities_one_investigations_leads_an
         ]
         lead, _ = [
             await tx.create_lead(
-                investigation,
-                specialist="person-profiler",
-                subjects=[jane.id],
-                rationale="Look Jane up",
-                proposed_by=Actor.ANALYST,
+                investigation, NewLead("person-profiler", [jane.id], "Look Jane up", Actor.ANALYST)
             )
             for investigation in (INVESTIGATION, "other")
         ]
         same, pending = [
             await tx.propose_claim(
-                asserts,
+                NewClaim(
+                    asserts, confidence=0.9, rationale="it looks that way", evidence=[evidence]
+                ),
                 investigation="other",
-                confidence=0.9,
-                rationale="it looks that way",
-                evidence=[evidence],
             )
             for asserts in (
                 Relation(RelationType.SAME_AS, jane.id, duplicate.id),

@@ -3,7 +3,7 @@
 from fake_registry import E1
 
 from vante.schema import Scope, VanteId
-from vante.store import Actor, Lead, LeadState, Store
+from vante.store import Actor, Lead, LeadState, LeadTransition, NewLead, Store
 
 
 async def create_approved_lead(
@@ -18,13 +18,15 @@ async def create_approved_lead(
     async with store.write() as tx:
         lead = await tx.create_lead(
             "acme",
-            specialist=specialist,
-            subjects=subjects if subjects is not None else [E1],
-            rationale=rationale,
-            scope=scope,
-            proposed_by=Actor.ANALYST,
+            NewLead(
+                specialist,
+                subjects if subjects is not None else [E1],
+                rationale,
+                scope=scope,
+                proposed_by=Actor.ANALYST,
+            ),
         )
-        return await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
+        return await tx.transition_lead(lead.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
 
 
 async def audited_actions(store: Store, lead: VanteId) -> list[tuple[str, Actor]]:

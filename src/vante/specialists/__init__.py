@@ -2,6 +2,7 @@
 
 from vante.specialists.capabilities import (
     AdapterCapability,
+    AdapterEnvironment,
     AdapterState,
     SessionPulls,
     SpecialistCapabilities,
@@ -22,6 +23,7 @@ from vante.specialists.definition import (
 __all__ = [
     "DEFAULT_MAX_STEPS",
     "AdapterCapability",
+    "AdapterEnvironment",
     "AdapterState",
     "SessionPulls",
     "Specialist",

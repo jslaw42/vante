@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 
 from pydantic import JsonValue
 
@@ -60,44 +61,38 @@ def audit_entry_from_row(row: sqlite3.Row) -> AuditEntry:
     )
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class AuditEvent:
+    """What an audit entry says happened: who did what, to which entity, claim or lead."""
+
+    actor: Actor
+    action: str
+    subject: VanteId | None = None
+    details: Mapping[str, JsonValue] | None = field(default=None, hash=False)
+
+
 def append_audit(
-    conn: sqlite3.Connection,
-    investigation: str | None = None,
-    *,
-    actor: Actor,
-    action: str,
-    subject: VanteId | None = None,
-    details: Mapping[str, JsonValue] | None = None,
+    conn: sqlite3.Connection, investigation: str | None, event: AuditEvent
 ) -> AuditEntry:
     """Append one immutable record to the project's audit log (ADR-0001)."""
     inv_id = None if investigation is None else _values.investigation_number(conn, investigation)
-    return insert_audit(
-        conn,
-        inv_id,
-        actor=actor,
-        action=action,
-        subject=subject,
-        details=details,
-    )
+    return insert_audit(conn, inv_id, event)
 
 
 def insert_audit(
     conn: sqlite3.Connection,
     investigation_id: int | None,
+    event: AuditEvent,
     *,
-    actor: Actor,
-    action: str,
-    subject: VanteId | None = None,
-    details: Mapping[str, JsonValue] | None = None,
     recorded_at: str | None = None,
 ) -> AuditEntry:
-    if not isinstance(actor, Actor):
-        raise TypeError(f"actor must be an Actor, got {actor!r}")
-    if not action.strip():
+    if not isinstance(event.actor, Actor):
+        raise TypeError(f"actor must be an Actor, got {event.actor!r}")
+    if not event.action.strip():
         raise ValueError("an audit action must not be blank")
-    if subject is not None and not isinstance(subject, VanteId):
-        raise TypeError(f"audit subject must be a VanteId or None, got {subject!r}")
-    payload = _values.to_json(dict(details) if details is not None else {})
+    if event.subject is not None and not isinstance(event.subject, VanteId):
+        raise TypeError(f"audit subject must be a VanteId or None, got {event.subject!r}")
+    payload = _values.to_json(dict(event.details) if event.details is not None else {})
     timestamp = _values.to_text(_values.now()) if recorded_at is None else recorded_at
     cursor = conn.execute(
         """
@@ -107,9 +102,9 @@ def insert_audit(
         (
             timestamp,
             investigation_id,
-            actor.value,
-            action,
-            None if subject is None else str(subject),
+            event.actor.value,
+            event.action,
+            None if event.subject is None else str(event.subject),
             payload,
         ),
     )

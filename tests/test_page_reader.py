@@ -30,8 +30,8 @@ from vante.schema import (
     Scope,
     VanteId,
 )
-from vante.specialists import specialist_capabilities
-from vante.store import Actor, ClaimStatus, LeadState, Relation, Store
+from vante.specialists import AdapterEnvironment, specialist_capabilities
+from vante.store import Actor, ClaimStatus, LeadState, LeadTransition, Relation, Store
 
 
 def turn(tool: str, **args: object) -> ScriptedTurn:
@@ -73,7 +73,7 @@ async def test_passive_search_result_yields_claims_citing_only_the_archive_captu
             ),
         ),
     )
-    board = await load_blackboard(config, registry, containers)
+    board = await load_blackboard(AdapterEnvironment(config, registry, containers))
     hit = {
         "url": "https://example.com/team",
         "title": "Our team",
@@ -120,13 +120,15 @@ async def test_passive_search_result_yields_claims_citing_only_the_archive_captu
         ]
     )
     monkeypatch.setattr(llm, "test_chat_model", lambda *_: fake)
-    caps = await specialist_capabilities(config, registry, containers)
+    caps = await specialist_capabilities(AdapterEnvironment(config, registry, containers))
     reader = next(c for c in caps if c.specialist.name == lead.specialist)
     assert {a.name for a in reader.starting_allowlist} == {"archive-page", "fetch-page"}
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:
         async with store.write() as tx:
-            await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
-            running = await tx.transition_lead(lead.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+            await tx.transition_lead(lead.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
+            running = await tx.transition_lead(
+                lead.id, LeadTransition(LeadState.RUNNING, Actor.SYSTEM)
+            )
         outcome = await run_specialist(
             SpecialistRequest(lead=running, capabilities=reader, config=config),
             runner=AdapterRunner(

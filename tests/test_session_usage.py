@@ -1,7 +1,9 @@
 """Reading recorded LLM token usage in the session: `/usage` and the usage line in `/status`."""
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 import pytest
 from fake_llm import ScriptedChatModel, install_model
@@ -10,7 +12,7 @@ from session_support import row, scripted_session, setup_project, table_rows
 
 from vante.project import new_investigation
 from vante.schema import SubjectOutcomeRecord, VanteId
-from vante.store import Actor, AdapterRun, Lead, Store
+from vante.store import Actor, AdapterRun, Lead, NewLead, Store, TokenUsage
 
 pytestmark = pytest.mark.usefixtures("session_environment")
 
@@ -18,39 +20,26 @@ pytestmark = pytest.mark.usefixtures("session_environment")
 ENDPOINT = "https://gateway.example/v1"
 
 
+CALL = TokenUsage(
+    role="lead", model="gw:route-a", endpoint=ENDPOINT, input_tokens=None, output_tokens=None
+)
+"""A call of the lead agent whose provider reported no counts."""
+
+
 async def record(
-    project: Path,
-    investigation: str,
-    *,
-    role: str = "lead",
-    model: str = "gw:route-a",
-    returned_model: str | None = None,
-    endpoint: str | None = ENDPOINT,
-    input_tokens: int | None,
-    output_tokens: int | None,
-    lead: VanteId | None = None,
+    project: Path, investigation: str, usage: TokenUsage, *, lead: VanteId | None = None
 ) -> None:
     async with await Store.open(project) as store, store.write() as tx:
-        await tx.record_usage(
-            investigation,
-            role=role,
-            model=model,
-            returned_model=returned_model,
-            endpoint=endpoint,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            lead=lead,
-        )
+        await tx.record_usage(investigation, usage, lead=lead)
 
 
 async def create_lead(project: Path, investigation: str) -> Lead:
     async with await Store.open(project) as store, store.write() as tx:
         return await tx.create_lead(
             investigation,
-            specialist="infra-mapper",
-            subjects=[(await store.seeds(investigation))[0].id],
-            rationale="map",
-            proposed_by=Actor.ANALYST,
+            NewLead(
+                "infra-mapper", [(await store.seeds(investigation))[0].id], "map", Actor.ANALYST
+            ),
         )
 
 
@@ -59,10 +48,12 @@ async def test_usage_totals_calls_and_tokens_by_role_for_this_investigation_only
 ) -> None:
     project = await setup_project(tmp_path)
     await new_investigation(project, "beta", ["domain:example.org"], purpose="Other case")
-    await record(project, "acme", input_tokens=1200, output_tokens=300)
-    await record(project, "acme", input_tokens=800, output_tokens=200)
-    await record(project, "acme", role="specialist", input_tokens=50, output_tokens=0)
-    await record(project, "beta", input_tokens=9999, output_tokens=9999)
+    await record(project, "acme", replace(CALL, input_tokens=1200, output_tokens=300))
+    await record(project, "acme", replace(CALL, input_tokens=800, output_tokens=200))
+    await record(
+        project, "acme", replace(CALL, role="specialist", input_tokens=50, output_tokens=0)
+    )
+    await record(project, "beta", replace(CALL, input_tokens=9999, output_tokens=9999))
 
     out = await scripted_session(project, "/usage\n")
 
@@ -74,10 +65,12 @@ async def test_usage_totals_calls_and_tokens_by_role_for_this_investigation_only
 
 async def test_usage_tells_reported_zeroes_from_partial_and_unknown_counts(tmp_path: Path) -> None:
     project = await setup_project(tmp_path)
-    await record(project, "acme", input_tokens=100, output_tokens=None)
-    await record(project, "acme", input_tokens=None, output_tokens=40)
-    await record(project, "acme", role="specialist", input_tokens=0, output_tokens=0)
-    await record(project, "acme", role="report", input_tokens=None, output_tokens=None)
+    await record(project, "acme", replace(CALL, input_tokens=100, output_tokens=None))
+    await record(project, "acme", replace(CALL, input_tokens=None, output_tokens=40))
+    await record(project, "acme", replace(CALL, role="specialist", input_tokens=0, output_tokens=0))
+    await record(
+        project, "acme", replace(CALL, role="report", input_tokens=None, output_tokens=None)
+    )
 
     out = await scripted_session(project, "/usage\n")
 
@@ -101,14 +94,22 @@ async def test_usage_models_separates_endpoint_configured_and_reported_model(
     tmp_path: Path,
 ) -> None:
     project = await setup_project(tmp_path)
-    await record(project, "acme", returned_model="claude-x", input_tokens=10, output_tokens=5)
-    await record(project, "acme", returned_model="claude-x", input_tokens=20, output_tokens=5)
-    await record(project, "acme", returned_model="gpt-y", input_tokens=1, output_tokens=1)
     await record(
-        project, "acme", endpoint="http://127.0.0.1:8080/v1", input_tokens=7, output_tokens=3
+        project, "acme", replace(CALL, returned_model="claude-x", input_tokens=10, output_tokens=5)
+    )
+    await record(
+        project, "acme", replace(CALL, returned_model="claude-x", input_tokens=20, output_tokens=5)
+    )
+    await record(
+        project, "acme", replace(CALL, returned_model="gpt-y", input_tokens=1, output_tokens=1)
+    )
+    await record(
+        project,
+        "acme",
+        replace(CALL, endpoint="http://127.0.0.1:8080/v1", input_tokens=7, output_tokens=3),
     )
     # A record from before vante stored endpoints.
-    await record(project, "acme", endpoint=None, input_tokens=2, output_tokens=2)
+    await record(project, "acme", replace(CALL, endpoint=None, input_tokens=2, output_tokens=2))
 
     out = await scripted_session(project, "/usage models\n")
 
@@ -129,12 +130,18 @@ async def test_usage_for_one_lead_and_refuses_leads_of_other_investigations(
     mapped = await create_lead(project, "acme")
     idle = await create_lead(project, "acme")
     foreign = await create_lead(project, "beta")
-    await record(project, "acme", input_tokens=1000, output_tokens=1000)
+    await record(project, "acme", replace(CALL, input_tokens=1000, output_tokens=1000))
     await record(
-        project, "acme", role="specialist", lead=mapped.id, input_tokens=300, output_tokens=None
+        project,
+        "acme",
+        replace(CALL, role="specialist", input_tokens=300, output_tokens=None),
+        lead=mapped.id,
     )
     await record(
-        project, "beta", role="specialist", lead=foreign.id, input_tokens=5, output_tokens=5
+        project,
+        "beta",
+        replace(CALL, role="specialist", input_tokens=5, output_tokens=5),
+        lead=foreign.id,
     )
 
     out = await scripted_session(
@@ -156,7 +163,7 @@ async def test_status_shows_cumulative_usage_while_footer_counts_this_session(
     install_model(monkeypatch, lambda *_: ScriptedChatModel(script=["First answer."]))
     await scripted_session(project, "Hello\n", ("First answer.", ""))
     # An earlier call whose provider reported no usage.
-    await record(project, "acme", input_tokens=None, output_tokens=None)
+    await record(project, "acme", replace(CALL, input_tokens=None, output_tokens=None))
 
     install_model(monkeypatch, lambda *_: ScriptedChatModel(script=["Second answer."]))
     output = PanelOutput()
@@ -178,7 +185,7 @@ async def test_usage_and_status_read_offline_without_a_lead_model(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     project = await setup_project(tmp_path)
-    await record(project, "acme", input_tokens=12, output_tokens=3)
+    await record(project, "acme", replace(CALL, input_tokens=12, output_tokens=3))
     monkeypatch.delenv("VANTE_MODELS__LEAD")
 
     out = await scripted_session(project, "/usage\n/usage models\n/status\n")
@@ -189,25 +196,24 @@ async def test_usage_and_status_read_offline_without_a_lead_model(
     assert "LLM usage: 1 call · input 12 · output 3 · total 15 tokens" in out
 
 
+def outcome(
+    subject: str, status: Literal["failed", "rate_limited", "incomplete"]
+) -> SubjectOutcomeRecord:
+    return SubjectOutcomeRecord(
+        subject=VanteId.parse(subject),
+        status=status,
+        total=137 if status == "incomplete" else None,
+    )
+
+
 async def record_run(
     project: Path,
     investigation: str,
     adapter: str,
     subjects: list[str],
-    *,
-    failed: tuple[str, ...] = (),
-    rate_limited: tuple[str, ...] = (),
-    incomplete: tuple[str, ...] = (),
+    *outcomes: SubjectOutcomeRecord,
 ) -> None:
     started = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
-    outcomes = tuple(
-        SubjectOutcomeRecord(subject=VanteId.parse(subject), status=status)
-        for status, ids in (("failed", failed), ("rate_limited", rate_limited))
-        for subject in ids
-    ) + tuple(
-        SubjectOutcomeRecord(subject=VanteId.parse(subject), status="incomplete", total=137)
-        for subject in incomplete
-    )
     async with await Store.open(project) as store, store.write() as tx:
         await tx.record_evidence(
             AdapterRun(
@@ -233,11 +239,11 @@ async def test_usage_adapters_counts_runs_subjects_failures_and_rate_limits_per_
 ) -> None:
     project = await setup_project(tmp_path)
     await new_investigation(project, "beta", ["domain:example.org"], purpose="Other case")
-    await record_run(project, "acme", "gleif", ["e1", "e3"], rate_limited=("e3",))
-    await record_run(project, "acme", "gleif", ["e3"], rate_limited=("e3",))
-    await record_run(project, "acme", "gleif", ["e4"], failed=("e4",))
-    await record_run(project, "acme", "dns", ["e1"], incomplete=("e1",))
-    await record_run(project, "beta", "dns", ["e2"], failed=("e2",))
+    await record_run(project, "acme", "gleif", ["e1", "e3"], outcome("e3", "rate_limited"))
+    await record_run(project, "acme", "gleif", ["e3"], outcome("e3", "rate_limited"))
+    await record_run(project, "acme", "gleif", ["e4"], outcome("e4", "failed"))
+    await record_run(project, "acme", "dns", ["e1"], outcome("e1", "incomplete"))
+    await record_run(project, "beta", "dns", ["e2"], outcome("e2", "failed"))
 
     out = await scripted_session(project, "/usage adapters\n")
 
@@ -253,7 +259,7 @@ async def test_usage_adapters_marks_subjects_of_runs_recorded_before_they_were_k
 ) -> None:
     project = await setup_project(tmp_path)
     await record_run(project, "acme", "dns", ["e1"])
-    await record_run(project, "acme", "dns", [], rate_limited=("e2",))
+    await record_run(project, "acme", "dns", [], outcome("e2", "rate_limited"))
 
     out = await scripted_session(project, "/usage adapters\n")
 
@@ -263,7 +269,7 @@ async def test_usage_adapters_marks_subjects_of_runs_recorded_before_they_were_k
 
 async def test_usage_adapters_without_runs_says_so_even_with_llm_usage(tmp_path: Path) -> None:
     project = await setup_project(tmp_path)
-    await record(project, "acme", input_tokens=1, output_tokens=1)
+    await record(project, "acme", replace(CALL, input_tokens=1, output_tokens=1))
 
     out = await scripted_session(project, "/usage adapters\n/usage adapters extra\n")
 

@@ -4,7 +4,13 @@ import sqlite3
 
 from vante.schema import IdKind, VanteId
 from vante.store import _values
-from vante.store.models import StoreError, UnknownIdError, UsageRecord, is_token_count
+from vante.store._inputs import TokenUsage
+from vante.store.models import (
+    StoreError,
+    UnknownIdError,
+    UsageRecord,
+    is_token_count,
+)
 
 
 def list_usage(
@@ -67,47 +73,24 @@ def _usage_record_from_row(row: sqlite3.Row) -> UsageRecord:
 
 
 def record_usage(
-    conn: sqlite3.Connection,
-    investigation: str,
-    *,
-    role: str,
-    model: str,
-    input_tokens: int | None,
-    output_tokens: int | None,
-    returned_model: str | None = None,
-    endpoint: str | None = None,
-    lead: VanteId | None = None,
+    conn: sqlite3.Connection, investigation: str, usage: TokenUsage, lead: VanteId | None
 ) -> UsageRecord:
-    """Record one LLM call's token counts against an investigation and optional lead.
-
-    `model` is the configured model; `returned_model` is the one the provider reported, if
-    any, and `endpoint` the provider's normalized ``base_url``. A count of `None` means the
-    provider didn't report it (unknown, not zero).
-    """
+    """Record one LLM call's token counts against an investigation and optional lead."""
     inv_id = _values.investigation_number(conn, investigation)
-    if not role.strip():
+    if not usage.role.strip():
         raise ValueError("a usage record's role must not be blank")
-    if not model.strip():
+    if not usage.model.strip():
         raise ValueError("a usage record's model must not be blank")
+    returned_model = usage.returned_model
     if returned_model is not None and not returned_model.strip():
         returned_model = None
-    for name, count in (("input_tokens", input_tokens), ("output_tokens", output_tokens)):
-        if count is None:
-            continue
-        if not is_token_count(count):
+    for name, count in (
+        ("input_tokens", usage.input_tokens),
+        ("output_tokens", usage.output_tokens),
+    ):
+        if count is not None and not is_token_count(count):
             raise ValueError(f"{name} must be a non-negative integer or None, got {count!r}")
-    lead_number: int | None = None
-    if lead is not None:
-        lead_number = _values.number(lead, IdKind.LEAD)
-        lead_row = conn.execute(
-            "SELECT investigation_id FROM leads WHERE id = ?", (lead_number,)
-        ).fetchone()
-        if lead_row is None:
-            raise UnknownIdError(f"no lead {lead}")
-        if lead_row["investigation_id"] != inv_id:
-            raise StoreError(
-                f"lead {lead} belongs to a different investigation than {investigation!r}"
-            )
+    lead_number = None if lead is None else _lead_in(conn, investigation, lead)
     cursor = conn.execute(
         """
         INSERT INTO usage (
@@ -120,12 +103,23 @@ def record_usage(
             _values.to_text(_values.now()),
             inv_id,
             lead_number,
-            role,
-            model,
+            usage.role,
+            usage.model,
             returned_model,
-            endpoint,
-            input_tokens,
-            output_tokens,
+            usage.endpoint,
+            usage.input_tokens,
+            usage.output_tokens,
         ),
     )
     return _usage_record(conn, _values.inserted_id(cursor))
+
+
+def _lead_in(conn: sqlite3.Connection, investigation: str, lead: VanteId) -> int:
+    """The row of `lead`, which must belong to `investigation`."""
+    lead_number = _values.number(lead, IdKind.LEAD)
+    row = conn.execute("SELECT investigation_id FROM leads WHERE id = ?", (lead_number,)).fetchone()
+    if row is None:
+        raise UnknownIdError(f"no lead {lead}")
+    if row["investigation_id"] != _values.investigation_number(conn, investigation):
+        raise StoreError(f"lead {lead} belongs to a different investigation than {investigation!r}")
+    return lead_number

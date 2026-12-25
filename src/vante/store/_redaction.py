@@ -13,7 +13,14 @@ from pydantic import JsonValue, ValidationError
 
 from vante.redaction import Redactor
 from vante.schema import Entity
-from vante.store.models import AdapterRun, AnalystInput, EvidenceRecord, Relation, StoreError
+from vante.store._inputs import LeadTransition, NewClaim, NewLead, TokenUsage
+from vante.store.models import (
+    AdapterRun,
+    AnalystInput,
+    EvidenceRecord,
+    Relation,
+    StoreError,
+)
 
 
 class WriteRedaction:
@@ -67,6 +74,34 @@ class WriteRedaction:
 
     def assertion(self, asserts: Entity | Relation) -> Entity | Relation:
         return self.entity(asserts) if isinstance(asserts, Entity) else self.relation(asserts)
+
+    def claim(self, claim: NewClaim) -> NewClaim:
+        return replace(
+            claim, asserts=self.assertion(claim.asserts), rationale=self.text(claim.rationale)
+        )
+
+    def lead(self, lead: NewLead) -> NewLead:
+        # An LLM proposal can name the specialist, not just the rationale.
+        return replace(
+            lead, specialist=self.text(lead.specialist), rationale=self.text(lead.rationale)
+        )
+
+    def transition(self, transition: LeadTransition) -> LeadTransition:
+        return replace(
+            transition,
+            result_summary=self.text(transition.result_summary),
+            error=self.text(transition.error),
+            details=self.attributes(transition.details),
+        )
+
+    def usage(self, usage: TokenUsage) -> TokenUsage:
+        return replace(
+            usage,
+            role=self.text(usage.role),
+            model=self.text(usage.model),
+            returned_model=self.text(usage.returned_model),
+            endpoint=self.text(usage.endpoint),
+        )
 
     def evidence(self, record: EvidenceRecord) -> EvidenceRecord:
         """The record with its text redacted, except what must name something already stored:

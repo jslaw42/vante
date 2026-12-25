@@ -1,6 +1,8 @@
 """The analyst's decisions on claims: confirming, rejecting and previewing a merge."""
 
 import sqlite3
+from collections.abc import Sequence
+from dataclasses import dataclass
 
 from pydantic import JsonValue
 
@@ -65,30 +67,39 @@ def new_claim_decisions(
     return (after if newest is None else _values.row_id(newest)), decisions
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class Confirmation:
+    """The analyst's decision that a claim is true, made in `investigation`."""
+
+    claim: VanteId
+    investigation: str
+    note: str | None
+    merge: MergePreview | None
+    """The merge the analyst approved, which only a same_as claim has."""
+
+
 def confirm_claim(
     conn: sqlite3.Connection,
     artifacts: ArtifactDirectory,
-    claim_id: VanteId,
-    investigation: str,
-    note: str | None,
-    merge: MergePreview | None = None,
+    confirmation: Confirmation,
     *,
     as_written_now: _claims.AsWrittenNow,
 ) -> Claim:
     """Make a proposed claim a fact, resting on its evidence plus the analyst's confirmation.
 
-    A same_as claim merges only against `merge`, the preview the analyst approved, and
-    only while it still matches the store.
+    A same_as claim merges only against the preview the analyst approved, and only while it
+    still matches the store.
     """
-    claim = _proposed_claim(conn, claim_id)
+    merge = confirmation.merge
+    claim = _proposed_claim(conn, confirmation.claim)
     _check_merge(conn, claim, merge)
     description = f"confirmed {claim.id}"
-    if note is not None and note.strip():
-        description += f": {note}"
-    confirmation = _evidence.record_evidence(
-        conn, artifacts, AnalystInput(investigation, description)
+    if confirmation.note is not None and confirmation.note.strip():
+        description += f": {confirmation.note}"
+    confirming = _evidence.record_evidence(
+        conn, artifacts, AnalystInput(confirmation.investigation, description)
     )
-    evidence = [*claim.evidence, confirmation]
+    evidence = [*claim.evidence, confirming]
     # Evidence links are unique. Preserve which citations already supported the
     # fact before this confirmation so they are not attributed to the claim.
     prior: set[VanteId] = set()
@@ -101,19 +112,8 @@ def confirm_claim(
                 if entity.identifiers:
                     identifiers[str(entity.id)] = list(entity.identifiers)
         provenance["identifiers"] = identifiers
-    fact: dict[str, int] = {}
-    asserts = as_written_now(claim.asserts)
-    if isinstance(asserts, Entity):
-        fact["entity_id"] = _entities.upsert_entity(conn, asserts, evidence, prior=prior).id.number
-    else:
-        source = _confirmed_endpoint(conn, asserts.source)
-        target = _confirmed_endpoint(conn, asserts.target)
-        if asserts.type is RelationType.SAME_AS:
-            fact["entity_id"] = _merging.merge(conn, source, target, evidence)
-        else:
-            relation = Relation(asserts.type, source, target, asserts.attributes)
-            stored = _relations.upsert_relation(conn, relation, evidence, prior=prior)
-            fact["relation_id"] = _relations.relation_number(conn, stored)
+    fact = _make_fact(conn, as_written_now(claim.asserts), evidence)
+    prior.update(fact.prior)
     conn.execute(
         """
         UPDATE claims SET status = 'confirmed', decided_at = :decided_at,
@@ -122,8 +122,8 @@ def confirm_claim(
         """,
         {
             "decided_at": _values.to_text(_values.now()),
-            "entity_id": fact.get("entity_id"),
-            "relation_id": fact.get("relation_id"),
+            "entity_id": fact.entity,
+            "relation_id": fact.relation,
             "id": claim.id.number,
         },
     )
@@ -134,18 +134,49 @@ def confirm_claim(
         provenance["prior_evidence"] = overlap
     _audit.insert_audit(
         conn,
-        _values.investigation_number(conn, investigation),
-        actor=Actor.ANALYST,
-        action=CLAIM_CONFIRMED,
-        subject=claim.id,
-        details={
-            "origin": claim.originating_investigation,
-            "evidence": str(confirmation),
-            **provenance,
-            "fact": str(fact_id) if isinstance(fact_id, VanteId) else _relation_text(fact_id),
-        },
+        _values.investigation_number(conn, confirmation.investigation),
+        _audit.AuditEvent(
+            actor=Actor.ANALYST,
+            action=CLAIM_CONFIRMED,
+            subject=claim.id,
+            details={
+                "origin": claim.originating_investigation,
+                "evidence": str(confirming),
+                **provenance,
+                "fact": str(fact_id) if isinstance(fact_id, VanteId) else _relation_text(fact_id),
+            },
+        ),
     )
     return decided
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _Fact:
+    """The row a confirmed claim's assertion is stored in, and what it rested on before."""
+
+    entity: int | None = None
+    relation: int | None = None
+    prior: tuple[VanteId, ...] = ()
+
+
+def _make_fact(
+    conn: sqlite3.Connection, asserts: Entity | Relation, evidence: Sequence[VanteId]
+) -> _Fact:
+    """Store what a claim asserts as a fact resting on `evidence`."""
+    if isinstance(asserts, Entity):
+        known = _entities.known_entity(conn, asserts)
+        prior = () if known is None else _entities.read_entity(conn, known).evidence
+        stored = _entities.upsert_entity(conn, asserts, evidence)
+        return _Fact(entity=stored.id.number, prior=prior)
+    source = _confirmed_endpoint(conn, asserts.source)
+    target = _confirmed_endpoint(conn, asserts.target)
+    if asserts.type is RelationType.SAME_AS:
+        return _Fact(entity=_merging.merge(conn, source, target, evidence))
+    relation = Relation(asserts.type, source, target, asserts.attributes)
+    known = _relations.known_relation(conn, relation)
+    prior = () if known is None else _relations.read_relation(conn, known).evidence
+    number = _relations.relation_number(conn, _relations.upsert_relation(conn, relation, evidence))
+    return _Fact(relation=number, prior=prior)
 
 
 def merge_preview(conn: sqlite3.Connection, claim_id: VanteId) -> MergePreview:
@@ -233,7 +264,11 @@ def reject_claim(
     if reason is not None and reason.strip():
         details["reason"] = reason.strip()
     _audit.insert_audit(
-        conn, acting, actor=Actor.ANALYST, action=CLAIM_REJECTED, subject=claim.id, details=details
+        conn,
+        acting,
+        _audit.AuditEvent(
+            actor=Actor.ANALYST, action=CLAIM_REJECTED, subject=claim.id, details=details
+        ),
     )
     return _claims.read_claim(conn, claim.id.number)
 

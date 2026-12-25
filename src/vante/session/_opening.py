@@ -35,7 +35,7 @@ from vante.session._session import (
     SessionView,
 )
 from vante.session._turns import Activity
-from vante.specialists import SpecialistCapabilities, specialist_capabilities
+from vante.specialists import AdapterEnvironment, SpecialistCapabilities, specialist_capabilities
 from vante.store import Store
 from vante.transcript import SavedTranscript, Transcripts
 
@@ -117,7 +117,9 @@ async def _build_session(
         return setting_source(key, project_dir=project, investigation_dir=inv_dir)
 
     capabilities = await specialist_capabilities(
-        config, registry, containers, specialists=surroundings.specialists, source=source
+        AdapterEnvironment(config, registry, containers),
+        specialists=surroundings.specialists,
+        source=source,
     )
     inv_dir.mkdir(parents=True, exist_ok=True)
     state = SessionState(policy=config.auto_approve, capabilities=capabilities)

@@ -11,7 +11,7 @@ from vante.agent_tools import AgentTools
 from vante.agents import langchain_tools
 from vante.redaction import Redactor, using_redactor
 from vante.schema import Entity, EntityType, RelationType
-from vante.store import AnalystInput, Relation, Store
+from vante.store import AnalystInput, NewClaim, Relation, Store
 
 INVESTIGATION = "acme"
 
@@ -120,11 +120,13 @@ async def test_a_tool_answers_for_the_surviving_entity_after_a_merge(store: Stor
             Relation(RelationType.EMPLOYED_BY, j_doe.id, acme.id), evidence=evidence
         )
         claim = await tx.propose_claim(
-            Relation(RelationType.SAME_AS, jane.id, j_doe.id),
+            NewClaim(
+                Relation(RelationType.SAME_AS, jane.id, j_doe.id),
+                confidence=0.9,
+                rationale="same person",
+                evidence=[evidence],
+            ),
             investigation=INVESTIGATION,
-            confidence=0.9,
-            rationale="same person",
-            evidence=[evidence],
         )
         await tx.confirm_claim(
             claim.id, investigation=INVESTIGATION, merge=await tx.merge_preview(claim.id)

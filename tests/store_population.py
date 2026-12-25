@@ -11,6 +11,8 @@ from vante.store import (
     AnalystInput,
     ArtifactRef,
     Claim,
+    NewClaim,
+    NewLead,
     Relation,
     Store,
     StoredEntity,
@@ -38,11 +40,7 @@ async def populate(store: Store, rounds: int) -> tuple[VanteId, VanteId]:
         first = await tx.record_evidence(AnalystInput(INVESTIGATION, "the hub"))
         hub = (await tx.upsert_registry_entity(HUB, evidence=first))[0].id
         lead = await tx.create_lead(
-            INVESTIGATION,
-            specialist="infra",
-            subjects=[hub],
-            rationale="look around",
-            proposed_by=Actor.ANALYST,
+            INVESTIGATION, NewLead("infra", [hub], "look around", Actor.ANALYST)
         )
         for n in range(rounds):
             investigation = (INVESTIGATION, OTHER_INVESTIGATION)[n % 2]
@@ -144,11 +142,13 @@ async def _propose(
     lead: VanteId | None,
 ) -> Claim:
     proposal = await tx.propose_claim_with_outcome(
-        asserts,
+        NewClaim(
+            asserts,
+            confidence=0.7,
+            rationale="it looks that way",
+            evidence=[evidence],
+            originating_lead=lead,
+        ),
         investigation=investigation,
-        confidence=0.7,
-        rationale="it looks that way",
-        evidence=[evidence],
-        originating_lead=lead,
     )
     return proposal.claim

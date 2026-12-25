@@ -8,7 +8,16 @@ import pytest
 
 from vante.redaction import Redactor
 from vante.schema import Entity, EntityType, RelationType, VanteId
-from vante.store import Actor, AnalystInput, Claim, ClaimStatus, Relation, Store, StoreError
+from vante.store import (
+    Actor,
+    AnalystInput,
+    Claim,
+    ClaimStatus,
+    NewClaim,
+    Relation,
+    Store,
+    StoreError,
+)
 from vante.store.store import DATABASE_NAME
 
 ACME = "acme"
@@ -39,11 +48,8 @@ async def propose(
 ) -> Claim:
     async with store.write() as tx:
         return await tx.propose_claim(
-            asserts,
+            NewClaim(asserts, confidence=0.8, rationale="the analyst said so", evidence=[evidence]),
             investigation=investigation,
-            confidence=0.8,
-            rationale="the analyst said so",
-            evidence=[evidence],
         )
 
 

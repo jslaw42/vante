@@ -22,7 +22,7 @@ from vante.agents import (
 from vante.agents.claims import ClaimProposals
 from vante.config import Config, load_config
 from vante.schema import Entity, EntityType, RelationType, VanteId
-from vante.specialists import SpecialistCapabilities, specialist_capabilities
+from vante.specialists import AdapterEnvironment, SpecialistCapabilities, specialist_capabilities
 from vante.store import AnalystInput, ClaimStatus, EvidenceKind, Relation, Store
 
 MESSAGE = "Jane Doe works at Acme"
@@ -38,7 +38,9 @@ def project(acme_project: Path) -> Path:
 
 async def setup(project: Path) -> tuple[Config, tuple[SpecialistCapabilities, ...]]:
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
-    return config, await specialist_capabilities(config, fixture_registry(), FakeContainerCli())
+    return config, await specialist_capabilities(
+        AdapterEnvironment(config, fixture_registry(), FakeContainerCli())
+    )
 
 
 def script(monkeypatch: pytest.MonkeyPatch, *turns: ScriptedTurn | str) -> ScriptedChatModel:

@@ -28,8 +28,17 @@ from vante.schema import (
     RelationType,
     VanteId,
 )
-from vante.specialists import specialist_capabilities
-from vante.store import Actor, ClaimStatus, Lead, LeadState, Relation, Store
+from vante.specialists import AdapterEnvironment, specialist_capabilities
+from vante.store import (
+    Actor,
+    ClaimStatus,
+    Lead,
+    LeadState,
+    LeadTransition,
+    NewLead,
+    Relation,
+    Store,
+)
 
 E1 = VanteId.parse("e1")
 SCANNER_VERSION = "1.5.2.7"
@@ -103,14 +112,10 @@ def pinned_registry(tmp_path: Path) -> Registry:
 async def running_lead(store: Store, *subjects: VanteId) -> Lead:
     async with store.write() as tx:
         lead = await tx.create_lead(
-            "acme",
-            specialist="email-recon",
-            subjects=subjects,
-            rationale="Email from new seeds",
-            proposed_by=Actor.BLACKBOARD,
+            "acme", NewLead("email-recon", subjects, "Email from new seeds", Actor.BLACKBOARD)
         )
-        await tx.transition_lead(lead.id, LeadState.APPROVED, actor=Actor.ANALYST)
-        return await tx.transition_lead(lead.id, LeadState.RUNNING, actor=Actor.SYSTEM)
+        await tx.transition_lead(lead.id, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
+        return await tx.transition_lead(lead.id, LeadTransition(LeadState.RUNNING, Actor.SYSTEM))
 
 
 def username(value: str, *, evidence: str, rationale: str, confidence: float) -> ScriptedCall:
@@ -182,7 +187,7 @@ async def test_email_recon_runs_its_adapters_and_proposes_usernames_from_the_ema
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
     [recon] = [
         caps
-        for caps in await specialist_capabilities(config, registry, containers)
+        for caps in await specialist_capabilities(AdapterEnvironment(config, registry, containers))
         if caps.specialist.name == "email-recon"
     ]
     assert [a.name for a in recon.starting_allowlist] == [
@@ -293,7 +298,7 @@ async def test_email_recon_stops_asking_xposedornot_once_it_is_rate_limited(
     config = load_config(project_dir=project, investigation_dir=project / "investigations" / "acme")
     [recon] = [
         caps
-        for caps in await specialist_capabilities(config, registry, containers)
+        for caps in await specialist_capabilities(AdapterEnvironment(config, registry, containers))
         if caps.specialist.name == "email-recon"
     ]
     async with await Store.open(project) as store, open_checkpointer(project) as checkpointer:

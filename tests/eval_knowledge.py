@@ -23,9 +23,13 @@ from vante.store import (
     Claim,
     Lead,
     LeadState,
+    LeadTransition,
+    NewClaim,
+    NewLead,
     Relation,
     Store,
     StoredEntity,
+    TokenUsage,
 )
 
 INVESTIGATION = "north-star"
@@ -160,11 +164,8 @@ class Knowledge:
         cited = await self.run("archive-page") if evidence is None else evidence
         async with self.store.write() as tx:
             return await tx.propose_claim(
-                asserts,
+                NewClaim(asserts, confidence=0.8, rationale="the page says so", evidence=[cited]),
                 investigation=INVESTIGATION,
-                confidence=0.8,
-                rationale="the page says so",
-                evidence=[cited],
             )
 
     async def confirm(self, claim: Claim) -> Claim:
@@ -189,25 +190,22 @@ class Knowledge:
         async with self.store.write() as tx:
             lead = await tx.create_lead(
                 INVESTIGATION,
-                specialist=specialist,
-                subjects=subjects,
-                rationale="test",
-                scope=scope,
-                proposed_by=Actor.LEAD_AGENT,
+                NewLead(specialist, subjects, "test", scope=scope, proposed_by=Actor.LEAD_AGENT),
             )
             for state in to:
                 summary = "done" if state is LeadState.DONE else None
-                lead = await tx.transition_lead(lead.id, state, actor=actor, result_summary=summary)
+                lead = await tx.transition_lead(
+                    lead.id, LeadTransition(state, actor, result_summary=summary)
+                )
         return lead
 
     async def usage(self, role: str, tokens: tuple[int | None, int | None]) -> None:
         async with self.store.write() as tx:
             await tx.record_usage(
                 INVESTIGATION,
-                role=role,
-                model="fake:model",
-                input_tokens=tokens[0],
-                output_tokens=tokens[1],
+                TokenUsage(
+                    role=role, model="fake:model", input_tokens=tokens[0], output_tokens=tokens[1]
+                ),
             )
 
     async def seen(self) -> Observation:

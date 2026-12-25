@@ -1,7 +1,7 @@
 import pytest
 
 from vante.schema import Entity, EntityType, IdKind, RelationType, VanteId
-from vante.store import AnalystInput, Relation, Store, StoredEntity, UnknownIdError
+from vante.store import AnalystInput, NewClaim, Relation, Store, StoredEntity, UnknownIdError
 
 INVESTIGATION = "acme"
 
@@ -80,11 +80,13 @@ async def test_a_seed_merged_into_another_entity_is_listed_as_the_surviving_enti
     async with store.write() as tx:
         evidence = await tx.record_evidence(AnalystInput(INVESTIGATION, "same face"))
         claim = await tx.propose_claim(
-            Relation(type=RelationType.SAME_AS, source=older.id, target=newer.id),
+            NewClaim(
+                Relation(type=RelationType.SAME_AS, source=older.id, target=newer.id),
+                confidence=0.9,
+                rationale="same photo",
+                evidence=[evidence],
+            ),
             investigation=INVESTIGATION,
-            confidence=0.9,
-            rationale="same photo",
-            evidence=[evidence],
         )
         await tx.confirm_claim(
             claim.id, investigation=INVESTIGATION, merge=await tx.merge_preview(claim.id)
@@ -182,11 +184,13 @@ async def test_seeding_through_a_redirect_adds_nothing_to_the_survivor(store: St
     async with store.write() as tx:
         evidence = await tx.record_evidence(AnalystInput(INVESTIGATION, "same face"))
         claim = await tx.propose_claim(
-            Relation(type=RelationType.SAME_AS, source=older.id, target=newer.id),
+            NewClaim(
+                Relation(type=RelationType.SAME_AS, source=older.id, target=newer.id),
+                confidence=0.9,
+                rationale="same photo",
+                evidence=[evidence],
+            ),
             investigation=INVESTIGATION,
-            confidence=0.9,
-            rationale="same photo",
-            evidence=[evidence],
         )
         await tx.confirm_claim(
             claim.id, investigation=INVESTIGATION, merge=await tx.merge_preview(claim.id)
@@ -210,11 +214,13 @@ async def test_seeding_an_old_id_when_only_the_survivor_is_a_seed_adds_nothing(
     async with store.write() as tx:
         evidence = await tx.record_evidence(AnalystInput(INVESTIGATION, "same face"))
         claim = await tx.propose_claim(
-            Relation(type=RelationType.SAME_AS, source=older.id, target=newer.id),
+            NewClaim(
+                Relation(type=RelationType.SAME_AS, source=older.id, target=newer.id),
+                confidence=0.9,
+                rationale="same photo",
+                evidence=[evidence],
+            ),
             investigation=INVESTIGATION,
-            confidence=0.9,
-            rationale="same photo",
-            evidence=[evidence],
         )
         await tx.confirm_claim(
             claim.id, investigation=INVESTIGATION, merge=await tx.merge_preview(claim.id)

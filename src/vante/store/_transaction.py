@@ -1,7 +1,7 @@
 """The `Transaction`: one unit of work on the store's writer connection."""
 
 import sqlite3
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping
 from datetime import datetime
 from typing import Concatenate, override
 
@@ -16,12 +16,14 @@ from vante.store import (
     _entities,
     _evidence,
     _investigations,
+    _lead_lifecycle,
     _leads,
     _relations,
     _usage,
     _values,
 )
 from vante.store._db import Worker
+from vante.store._inputs import LeadTransition, NewClaim, NewLead, TokenUsage
 from vante.store._reads import SharedReads
 from vante.store._redaction import WriteRedaction
 from vante.store.artifacts import ArtifactDirectory
@@ -33,7 +35,6 @@ from vante.store.models import (
     EvidenceRecord,
     Investigation,
     Lead,
-    LeadState,
     MergePreview,
     Relation,
     SeedAddition,
@@ -177,44 +178,19 @@ class Transaction(SharedReads):
         )
 
     async def propose_claim(
-        self,
-        asserts: Entity | Relation,
-        *,
-        investigation: str,
-        confidence: float,
-        rationale: str,
-        evidence: Sequence[VanteId],
-        proposal_key: str | None = None,
+        self, claim: NewClaim, *, investigation: str, proposal_key: str | None = None
     ) -> Claim:
-        """Store a claim that `asserts` is true, resting on at least one piece of evidence.
+        """Store a proposed claim, or return the one it repeats.
 
-        `investigation` is the originating investigation; the evidence may come
-        from any investigation in the project.
-
-        A claimed relation's endpoints are entity IDs or IDs of entity claims,
-        and its types must be allowed in a claim: `same_as` is, between two
-        soft entities of the same type.
+        `investigation` is the originating investigation.
         """
         proposal = await self.propose_claim_with_outcome(
-            asserts,
-            investigation=investigation,
-            confidence=confidence,
-            rationale=rationale,
-            evidence=evidence,
-            proposal_key=proposal_key,
+            claim, investigation=investigation, proposal_key=proposal_key
         )
         return proposal.claim
 
     async def propose_claim_with_outcome(
-        self,
-        asserts: Entity | Relation,
-        *,
-        investigation: str,
-        confidence: float,
-        rationale: str,
-        evidence: Sequence[VanteId],
-        proposal_key: str | None = None,
-        originating_lead: VanteId | None = None,
+        self, claim: NewClaim, *, investigation: str, proposal_key: str | None = None
     ) -> ClaimProposal:
         """`propose_claim`, also saying whether it stored a new claim.
 
@@ -225,13 +201,9 @@ class Transaction(SharedReads):
         self._redaction.refuse_secret("proposal key", proposal_key)
         return await self._run(
             _claims.propose_claim,
-            self._redaction.assertion(asserts),
+            self._redaction.claim(claim),
             investigation,
-            confidence,
-            self._redaction.text(rationale),
-            evidence,
             proposal_key,
-            originating_lead,
             as_written_now=self._redaction.assertion,
         )
 
@@ -264,10 +236,12 @@ class Transaction(SharedReads):
         return await self._run(
             _claim_decisions.confirm_claim,
             self._artifacts,
-            claim,
-            investigation,
-            self._redaction.text(note),
-            merge,
+            _claim_decisions.Confirmation(
+                claim=claim,
+                investigation=investigation,
+                note=self._redaction.text(note),
+                merge=merge,
+            ),
             as_written_now=self._redaction.assertion,
         )
 
@@ -284,53 +258,18 @@ class Transaction(SharedReads):
             _claim_decisions.reject_claim, claim, investigation, self._redaction.text(reason)
         )
 
-    async def create_lead(
-        self,
-        investigation: str,
-        *,
-        specialist: str,
-        subjects: Sequence[VanteId],
-        rationale: str,
-        scope: Scope = Scope.PASSIVE,
-        proposed_by: Actor,
-        depth: int = 0,
-    ) -> Lead:
+    async def create_lead(self, investigation: str, lead: NewLead) -> Lead:
         """Create a proposed lead with its subject entities and audit its proposal."""
-        return await self._run(
-            _leads.create_lead,
-            investigation,
-            # An LLM proposal can name the specialist, not just the rationale.
-            specialist=self._redaction.text(specialist),
-            subjects=subjects,
-            rationale=self._redaction.text(rationale),
-            scope=scope,
-            proposed_by=proposed_by,
-            depth=depth,
-        )
+        return await self._run(_leads.create_lead, investigation, self._redaction.lead(lead))
 
     async def add_lead_run(self, lead: VanteId, evidence: VanteId) -> Lead:
         """Link an adapter run's evidence record to the lead that produced it."""
         return await self._run(_leads.add_lead_run, lead, evidence)
 
-    async def transition_lead(
-        self,
-        lead: VanteId,
-        to_state: LeadState,
-        *,
-        actor: Actor,
-        result_summary: str | None = None,
-        error: str | None = None,
-        details: Mapping[str, JsonValue] | None = None,
-    ) -> Lead:
+    async def transition_lead(self, lead: VanteId, transition: LeadTransition) -> Lead:
         """Apply a valid lifecycle transition to `lead` and audit it in the same transaction."""
         return await self._run(
-            _leads.transition_lead,
-            lead,
-            to_state,
-            actor=actor,
-            result_summary=self._redaction.text(result_summary),
-            error=self._redaction.text(error),
-            details=self._redaction.attributes(details),
+            _lead_lifecycle.transition_lead, lead, self._redaction.transition(transition)
         )
 
     async def hold_lead(self, lead: VanteId, *, scope: Scope, reason: str) -> Lead:
@@ -338,14 +277,14 @@ class Transaction(SharedReads):
         approved lead goes back to `proposed`), auditing `reason` in the same transaction
         (ADR-0031)."""
         return await self._run(
-            _leads.hold_lead, lead, scope=scope, reason=self._redaction.text(reason)
+            _lead_lifecycle.hold_lead, lead, scope=scope, reason=self._redaction.text(reason)
         )
 
     async def mark_lead_reported(
         self, lead: VanteId, *, finished_at: datetime | None = None
     ) -> Lead:
         """Mark the delivered attempt only if its finish time still matches."""
-        return await self._run(_leads.mark_lead_reported, lead, finished_at=finished_at)
+        return await self._run(_lead_lifecycle.mark_lead_reported, lead, finished_at=finished_at)
 
     async def append_audit(
         self,
@@ -360,40 +299,20 @@ class Transaction(SharedReads):
         return await self._run(
             _audit.append_audit,
             investigation,
-            actor=actor,
-            action=self._redaction.text(action),
-            subject=subject,
-            details=self._redaction.attributes(details),
+            _audit.AuditEvent(
+                actor=actor,
+                action=self._redaction.text(action),
+                subject=subject,
+                details=self._redaction.attributes(details),
+            ),
         )
 
     async def record_usage(
-        self,
-        investigation: str,
-        *,
-        role: str,
-        model: str,
-        input_tokens: int | None,
-        output_tokens: int | None,
-        returned_model: str | None = None,
-        endpoint: str | None = None,
-        lead: VanteId | None = None,
+        self, investigation: str, usage: TokenUsage, *, lead: VanteId | None = None
     ) -> UsageRecord:
-        """Record one LLM call's token counts for `investigation` and an optional `lead`.
-
-        `model` is the configured model and `returned_model` the one the provider reported,
-        if it reported one; `endpoint` is the provider's normalized ``base_url``. A `None` count
-        is unknown: the provider didn't report it.
-        """
+        """Record one LLM call's token usage for `investigation` and an optional `lead`."""
         return await self._run(
-            _usage.record_usage,
-            investigation,
-            role=self._redaction.text(role),
-            model=self._redaction.text(model),
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            returned_model=self._redaction.text(returned_model),
-            endpoint=self._redaction.text(endpoint),
-            lead=lead,
+            _usage.record_usage, investigation, self._redaction.usage(usage), lead
         )
 
     async def lead_subjects_of_specialist(

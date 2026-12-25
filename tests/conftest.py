@@ -16,6 +16,7 @@ from fake_registry import REGISTRY_FIXTURES, fixture_registry
 from keyring.backend import KeyringBackend
 from provider_support import GLOBAL_CONFIG
 
+from vante.agent_tools import AgentTools
 from vante.cli import app
 from vante.project import init_project, new_investigation
 from vante.store import Store
@@ -289,6 +290,12 @@ async def store(tmp_path: Path) -> AsyncIterator[Store]:
         async with store.write() as tx:
             await tx.add_investigation("acme")
         yield store
+
+
+@pytest.fixture
+def tools(store: Store) -> AgentTools:
+    """The graph queries of `acme` in `store`, with the default page size."""
+    return AgentTools(store, "acme")
 
 
 @pytest.fixture

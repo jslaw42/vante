@@ -11,6 +11,7 @@ from vante.config import Config
 from vante.container_runner import ContainerCli, PullError
 from vante.redaction import process_redactor
 from vante.specialists import (
+    AdapterEnvironment,
     SessionPulls,
     Specialist,
     SpecialistCapabilities,
@@ -59,9 +60,7 @@ class ImagePulls:
         while True:
             session_pulls = self.session_pulls
             current = await specialist_capabilities(
-                settings.config,
-                self.registry,
-                settings.containers,
+                AdapterEnvironment(settings.config, self.registry, settings.containers),
                 specialists=self.specialists,
                 source=settings.source,
                 session=session_pulls,

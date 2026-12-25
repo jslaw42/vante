@@ -12,6 +12,7 @@ from vante.store import (
     Claim,
     ClaimProposal,
     ClaimStatus,
+    NewClaim,
     ProposalOutcome,
     Relation,
     Store,
@@ -49,11 +50,8 @@ async def propose(
 ) -> Claim:
     async with store.write() as tx:
         return await tx.propose_claim(
-            asserts,
+            NewClaim(asserts, confidence=0.8, rationale="the analyst said so", evidence=evidence),
             investigation=investigation,
-            confidence=0.8,
-            rationale="the analyst said so",
-            evidence=evidence,
             proposal_key=key,
         )
 
@@ -301,11 +299,8 @@ async def propose_with_outcome(
 ) -> ClaimProposal:
     async with store.write() as tx:
         return await tx.propose_claim_with_outcome(
-            asserts,
+            NewClaim(asserts, confidence=0.8, rationale="the analyst said so", evidence=evidence),
             investigation=investigation,
-            confidence=0.8,
-            rationale="the analyst said so",
-            evidence=evidence,
             proposal_key=key,
         )
 

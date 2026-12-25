@@ -7,7 +7,12 @@ from vante.blackboard import Blackboard
 from vante.cli._dependencies import Dependencies
 from vante.config import Config, load_config, setting_source
 from vante.project import INVESTIGATIONS_DIR, ProjectError, find_project, investigation_containing
-from vante.specialists import SpecialistCapabilities, load_specialists, specialist_capabilities
+from vante.specialists import (
+    AdapterEnvironment,
+    SpecialistCapabilities,
+    load_specialists,
+    specialist_capabilities,
+)
 
 
 def config_dirs() -> tuple[Path | None, Path | None]:
@@ -40,9 +45,7 @@ async def load_capabilities(
     capabilities under it, asking the configured container CLI."""
     config = load_config(project_dir=project, investigation_dir=investigation_dir)
     found = await specialist_capabilities(
-        config,
-        registry,
-        dependencies.containers_for(config),
+        AdapterEnvironment(config, registry, dependencies.containers_for(config)),
         specialists=load_specialists(dependencies.specialists_dir, registry),
         source=lambda key: setting_source(
             key, project_dir=project, investigation_dir=investigation_dir

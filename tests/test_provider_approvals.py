@@ -23,7 +23,7 @@ from provider_support import (
 
 from vante.cli import app
 from vante.schema import VanteId
-from vante.store import Actor, LeadState, Store
+from vante.store import Actor, LeadState, LeadTransition, Store
 
 
 @pytest.fixture(autouse=True)
@@ -276,9 +276,11 @@ def fail_lead(project: Path, lead_id: str) -> None:
     async def write() -> None:
         async with await Store.open(project) as store, store.write() as tx:
             lid = VanteId.parse(lead_id)
-            await tx.transition_lead(lid, LeadState.APPROVED, actor=Actor.ANALYST)
-            await tx.transition_lead(lid, LeadState.RUNNING, actor=Actor.SYSTEM)
-            await tx.transition_lead(lid, LeadState.FAILED, actor=Actor.SYSTEM, error="timeout")
+            await tx.transition_lead(lid, LeadTransition(LeadState.APPROVED, Actor.ANALYST))
+            await tx.transition_lead(lid, LeadTransition(LeadState.RUNNING, Actor.SYSTEM))
+            await tx.transition_lead(
+                lid, LeadTransition(LeadState.FAILED, Actor.SYSTEM, error="timeout")
+            )
 
     asyncio.run(write())
 

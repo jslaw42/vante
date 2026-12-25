@@ -49,19 +49,11 @@ src/vante/adapters/rdap.py::_Batch._registrant complexity 11
 
 src/vante/adapters/recherche_entreprises.py::_Register.people complexity 11
 
-src/vante/agent_tools.py lines 511
-src/vante/agent_tools.py::_page arguments 9
-
 src/vante/approvals.py::provider_use arguments 6
-
-src/vante/blackboard.py::Blackboard._propose arguments 6
-src/vante/blackboard.py::Blackboard.propose_for_run arguments 6
-src/vante/blackboard.py::load_blackboard arguments 7
-src/vante/blackboard.py::propose_lead arguments 10
 
 src/vante/cli/_ls.py::ls_main arguments 6
 
-src/vante/doctor.py lines 883
+src/vante/doctor.py lines 881
 src/vante/doctor.py::_mount_check arguments 6
 src/vante/doctor.py::_profile arguments 10
 src/vante/doctor.py::diagnose arguments 9
@@ -86,35 +78,6 @@ src/vante/setup.py lines 512
 src/vante/setup.py::_LlmStep.run complexity 11
 src/vante/setup.py::_images arguments 6
 src/vante/setup.py::run_setup arguments 8
-
-src/vante/specialists/capabilities.py::_AdapterChecker.__init__ arguments 6
-src/vante/specialists/capabilities.py::specialist_capabilities arguments 8
-
-src/vante/store/_audit.py::append_audit arguments 6
-src/vante/store/_audit.py::insert_audit arguments 7
-
-src/vante/store/_claim_decisions.py::confirm_claim arguments 7
-
-src/vante/store/_claims.py::propose_claim arguments 9
-src/vante/store/_claims.py::propose_claim complexity 11
-
-src/vante/store/_entities.py::upsert_entity arguments 6
-
-src/vante/store/_leads.py::create_lead arguments 8
-src/vante/store/_leads.py::transition_lead arguments 7
-src/vante/store/_leads.py::transition_lead branches 15
-src/vante/store/_leads.py::transition_lead complexity 16
-src/vante/store/_leads.py::transition_lead statements 54
-
-src/vante/store/_merging.py::_move_links arguments 6
-
-src/vante/store/_transaction.py::Transaction.create_lead arguments 7
-src/vante/store/_transaction.py::Transaction.propose_claim arguments 6
-src/vante/store/_transaction.py::Transaction.propose_claim_with_outcome arguments 7
-src/vante/store/_transaction.py::Transaction.record_usage arguments 8
-src/vante/store/_transaction.py::Transaction.transition_lead arguments 6
-
-src/vante/store/_usage.py::record_usage arguments 9
 
 src/vante/transcript.py lines 772
 src/vante/transcript.py::session_header arguments 7
@@ -147,22 +110,16 @@ tests/test_adapters_dns.py lines 505
 
 tests/test_adapters_recherche_entreprises.py lines 750
 
-tests/test_agent_tools.py lines 845
-tests/test_agent_tools.py::add_lead arguments 6
-
-tests/test_agents_lead.py lines 1859
+tests/test_agents_lead.py lines 1834
 tests/test_agents_lead.py::_think_against arguments 7
 tests/test_agents_lead.py::test_report_turn_delivers_finished_leads_once_updates_brief_and_audits statements 57
 
-tests/test_agents_specialist.py lines 1681
+tests/test_agents_specialist.py lines 1680
 tests/test_agents_specialist.py::test_usage_records_what_the_provider_reported_and_nothing_else arguments 7
-
-tests/test_blackboard.py lines 740
-tests/test_blackboard.py::blackboard arguments 7
 
 tests/test_check_adapter_output.py::_CheckerModule.problems arguments 6
 
-tests/test_claims_and_leads_across_investigations.py lines 729
+tests/test_claims_and_leads_across_investigations.py lines 728
 tests/test_claims_and_leads_across_investigations.py::session arguments 6
 tests/test_claims_and_leads_across_investigations.py::test_auto_approval_follows_policy_and_scope_and_blocked_work_calls_nothing statements 54
 tests/test_claims_and_leads_across_investigations.py::test_claims_from_one_message_are_reviewed_elsewhere_and_survive_checkpoint_loss statements 56
@@ -171,9 +128,9 @@ tests/test_cli_doctor.py lines 574
 tests/test_cli_doctor.py::test_doctor_only_warns_without_a_key_and_that_a_provider_variable_is_ignored arguments 6
 tests/test_cli_doctor.py::test_test_llm_tells_a_refused_key_from_an_inconclusive_answer arguments 6
 
-tests/test_cli_inspect.py lines 540
+tests/test_cli_inspect.py lines 534
 
-tests/test_cli_inv.py lines 598
+tests/test_cli_inv.py lines 596
 
 tests/test_cli_setup.py lines 1154
 tests/test_cli_setup.py::test_init_creates_the_project_when_setup_fails_with_an_error arguments 6
@@ -193,16 +150,11 @@ tests/test_llm.py::_config arguments 6
 
 tests/test_panel.py lines 1245
 
-tests/test_project_lock.py lines 587
+tests/test_project_lock.py lines 572
 
 tests/test_redaction.py lines 2014
 
-tests/test_runner.py lines 643
-
-tests/test_session_merges.py::answered arguments 6
-
-tests/test_session_usage.py::record arguments 9
-tests/test_session_usage.py::record_run arguments 7
+tests/test_runner.py lines 639
 
 tests/test_shipped_specialists_end_to_end.py lines 1079
 tests/test_shipped_specialists_end_to_end.py::sources branches 15
@@ -210,10 +162,6 @@ tests/test_shipped_specialists_end_to_end.py::sources complexity 15
 tests/test_shipped_specialists_end_to_end.py::test_an_email_seed_leads_to_a_confirmed_employer_infrastructure_officers_and_a_merge statements 108
 
 tests/test_source_results_to_graph.py lines 534
-
-tests/test_specialists_capabilities.py lines 880
-
-tests/test_store_redaction.py::text_fields complexity 12
 
 tests/test_supervised_lead_and_resume.py::supervised_loop arguments 7
 

@@ -9,6 +9,9 @@ from vante.store import (
     AnalystInput,
     Lead,
     LeadState,
+    LeadTransition,
+    NewClaim,
+    NewLead,
     Relation,
     Store,
     StoreError,
@@ -26,12 +29,14 @@ async def test_lead_round_trips_with_subjects_and_run_evidence_ids(store: Store)
     async with store.write() as tx:
         created = await tx.create_lead(
             INVESTIGATION,
-            specialist="infra-mapper",
-            subjects=[e2, e1, e3, e2],
-            rationale="Map infrastructure for newly found hosts",
-            scope=Scope.PASSIVE,
-            proposed_by=Actor.BLACKBOARD,
-            depth=1,
+            NewLead(
+                "infra-mapper",
+                [e2, e1, e3, e2],
+                "Map infrastructure for newly found hosts",
+                scope=Scope.PASSIVE,
+                proposed_by=Actor.BLACKBOARD,
+                depth=1,
+            ),
         )
         with_run1 = await tx.add_lead_run(created.id, run1)
         with_runs = await tx.add_lead_run(created.id, run2)
@@ -78,18 +83,17 @@ async def test_lead_subjects_follow_entity_merge_redirects(store: Store) -> None
     async with store.write() as tx:
         lead = await tx.create_lead(
             INVESTIGATION,
-            specialist="corp-registry",
-            subjects=[newer, org],
-            rationale="Check corporate filings",
-            proposed_by=Actor.LEAD_AGENT,
+            NewLead("corp-registry", [newer, org], "Check corporate filings", Actor.LEAD_AGENT),
         )
         ev = await tx.record_evidence(AnalystInput(INVESTIGATION, "confirmed same person"))
         claim = await tx.propose_claim(
-            Relation(RelationType.SAME_AS, older, newer),
+            NewClaim(
+                Relation(RelationType.SAME_AS, older, newer),
+                confidence=0.95,
+                rationale="same person",
+                evidence=[ev],
+            ),
             investigation=INVESTIGATION,
-            confidence=0.95,
-            rationale="same person",
-            evidence=[ev],
         )
         await tx.confirm_claim(
             claim.id, investigation=INVESTIGATION, merge=await tx.merge_preview(claim.id)
@@ -104,25 +108,13 @@ async def test_list_leads_filters_by_investigation_and_state(store: Store) -> No
     async with store.write() as tx:
         await tx.add_investigation("other")
         first = await tx.create_lead(
-            INVESTIGATION,
-            specialist="infra-mapper",
-            subjects=[domain],
-            rationale="First",
-            proposed_by=Actor.BLACKBOARD,
+            INVESTIGATION, NewLead("infra-mapper", [domain], "First", Actor.BLACKBOARD)
         )
         second = await tx.create_lead(
-            INVESTIGATION,
-            specialist="web-researcher",
-            subjects=[domain],
-            rationale="Second",
-            proposed_by=Actor.LEAD_AGENT,
+            INVESTIGATION, NewLead("web-researcher", [domain], "Second", Actor.LEAD_AGENT)
         )
         other_lead = await tx.create_lead(
-            "other",
-            specialist="infra-mapper",
-            subjects=[domain],
-            rationale="Other inv",
-            proposed_by=Actor.ANALYST,
+            "other", NewLead("infra-mapper", [domain], "Other inv", Actor.ANALYST)
         )
 
     assert await store.list_leads(INVESTIGATION) == [first, second]
@@ -157,21 +149,16 @@ async def test_create_lead_and_add_lead_run_validate_inputs(store: Store) -> Non
     with pytest.raises(ValueError, match="at least one subject"):
         async with store.write() as tx:
             await tx.create_lead(
-                INVESTIGATION,
-                specialist="infra-mapper",
-                subjects=[],
-                rationale="No subjects",
-                proposed_by=Actor.ANALYST,
+                INVESTIGATION, NewLead("infra-mapper", [], "No subjects", Actor.ANALYST)
             )
 
     with pytest.raises(UnknownIdError, match="no entity e99"):
         async with store.write() as tx:
             await tx.create_lead(
                 INVESTIGATION,
-                specialist="infra-mapper",
-                subjects=[VanteId(IdKind.ENTITY, 99)],
-                rationale="Missing subject",
-                proposed_by=Actor.ANALYST,
+                NewLead(
+                    "infra-mapper", [VanteId(IdKind.ENTITY, 99)], "Missing subject", Actor.ANALYST
+                ),
             )
 
     for bad_proposer in (Actor.AUTO_APPROVE, Actor.SYSTEM):
@@ -179,50 +166,31 @@ async def test_create_lead_and_add_lead_run_validate_inputs(store: Store) -> Non
             async with store.write() as tx:
                 await tx.create_lead(
                     INVESTIGATION,
-                    specialist="infra-mapper",
-                    subjects=[domain],
-                    rationale="Invalid proposer",
-                    proposed_by=bad_proposer,
+                    NewLead("infra-mapper", [domain], "Invalid proposer", bad_proposer),
                 )
 
     with pytest.raises(ValueError, match="specialist"):
         async with store.write() as tx:
             await tx.create_lead(
-                INVESTIGATION,
-                specialist="  ",
-                subjects=[domain],
-                rationale="Blank specialist",
-                proposed_by=Actor.ANALYST,
+                INVESTIGATION, NewLead("  ", [domain], "Blank specialist", Actor.ANALYST)
             )
 
     with pytest.raises(ValueError, match="rationale"):
         async with store.write() as tx:
             await tx.create_lead(
-                INVESTIGATION,
-                specialist="infra-mapper",
-                subjects=[domain],
-                rationale="   ",
-                proposed_by=Actor.ANALYST,
+                INVESTIGATION, NewLead("infra-mapper", [domain], "   ", Actor.ANALYST)
             )
 
     with pytest.raises(ValueError, match="depth"):
         async with store.write() as tx:
             await tx.create_lead(
                 INVESTIGATION,
-                specialist="infra-mapper",
-                subjects=[domain],
-                rationale="Negative depth",
-                proposed_by=Actor.ANALYST,
-                depth=-1,
+                NewLead("infra-mapper", [domain], "Negative depth", Actor.ANALYST, depth=-1),
             )
 
     async with store.write() as tx:
         lead = await tx.create_lead(
-            INVESTIGATION,
-            specialist="infra-mapper",
-            subjects=[domain],
-            rationale="Valid lead",
-            proposed_by=Actor.ANALYST,
+            INVESTIGATION, NewLead("infra-mapper", [domain], "Valid lead", Actor.ANALYST)
         )
 
     with pytest.raises(StoreError, match="adapter_run"):
@@ -244,15 +212,11 @@ async def test_counting_leads_by_state_covers_one_investigation(store: Store) ->
         await tx.add_investigation("other")
         leads = [
             await tx.create_lead(
-                investigation,
-                specialist="infra-mapper",
-                subjects=[domain],
-                rationale="Map infra",
-                proposed_by=Actor.ANALYST,
+                investigation, NewLead("infra-mapper", [domain], "Map infra", Actor.ANALYST)
             )
             for investigation in (INVESTIGATION, INVESTIGATION, INVESTIGATION, "other")
         ]
-        await tx.transition_lead(leads[0].id, LeadState.DISMISSED, actor=Actor.ANALYST)
+        await tx.transition_lead(leads[0].id, LeadTransition(LeadState.DISMISSED, Actor.ANALYST))
 
     counts = await store.count_leads(INVESTIGATION)
     assert counts == {LeadState.PROPOSED: 2, LeadState.DISMISSED: 1}

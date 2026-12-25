@@ -282,7 +282,6 @@ def upsert_entity(
     evidence: Sequence[VanteId],
     *,
     existing: sqlite3.Row | None = None,
-    prior: set[VanteId] | None = None,
     snapshot_attributes: Collection[str] | None = None,
 ) -> StoredEntity:
     """Insert the entity, or for a known hard identifier attach the evidence to the existing one.
@@ -322,8 +321,6 @@ def upsert_entity(
         entity_number = _values.inserted_id(cursor)
     else:
         entity_number = _values.row_id(row)
-        if prior is not None:
-            prior.update(read_entity(conn, entity_number).evidence)
         _values.add_attributes(conn, "entities", entity_number, row["attributes"], attributes)
     conn.executemany(
         "INSERT OR IGNORE INTO entity_evidence (entity_id, evidence_id) VALUES (?, ?)",

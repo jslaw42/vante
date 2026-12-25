@@ -15,7 +15,17 @@ from vante.leads import (
 )
 from vante.schema import AdapterScope, Entity, EntityType, Scope, VanteId
 from vante.specialists import AdapterCapability, AdapterState, Specialist, SpecialistCapabilities
-from vante.store import Actor, AnalystInput, AuditEntry, Lead, LeadState, Store, Transaction
+from vante.store import (
+    Actor,
+    AnalystInput,
+    AuditEntry,
+    Lead,
+    LeadState,
+    LeadTransition,
+    NewLead,
+    Store,
+    Transaction,
+)
 
 ACME = "acme"
 E1, E2 = VanteId.parse("e1"), VanteId.parse("e2")
@@ -70,19 +80,17 @@ async def lead_in(
     async with store.write() as tx:
         lead = await tx.create_lead(
             investigation,
-            specialist=specialist,
-            subjects=[E1],
-            rationale="map it",
-            scope=scope,
-            proposed_by=Actor.BLACKBOARD,
+            NewLead(specialist, [E1], "map it", scope=scope, proposed_by=Actor.BLACKBOARD),
         )
         for state in states:
             lead = await tx.transition_lead(
                 lead.id,
-                state,
-                actor=Actor.SYSTEM,
-                error="broke" if state is LeadState.FAILED else None,
-                result_summary="Done." if state is LeadState.DONE else None,
+                LeadTransition(
+                    state,
+                    Actor.SYSTEM,
+                    error="broke" if state is LeadState.FAILED else None,
+                    result_summary="Done." if state is LeadState.DONE else None,
+                ),
             )
     return lead
 
@@ -254,8 +262,8 @@ async def test_a_failing_decision_leaves_no_change_and_no_audit_entry(
     leads, audit = await store.list_leads(ACME), await store.audit_log()
     real = Transaction.transition_lead
 
-    async def fail_late(self: Transaction, lead: VanteId, to: LeadState, *, actor: Actor) -> Lead:
-        changed = await real(self, lead, to, actor=actor)
+    async def fail_late(self: Transaction, lead: VanteId, transition: LeadTransition) -> Lead:
+        changed = await real(self, lead, transition)
         if decision == "run" or lead == L2:
             raise RuntimeError("disk full")
         return changed

@@ -15,7 +15,7 @@ import vante
 from vante.export import export_json
 from vante.project import new_investigation
 from vante.schema import Entity, EntityType, RelationType, VanteId
-from vante.store import AdapterRun, AnalystInput, Relation, Store
+from vante.store import AdapterRun, AnalystInput, NewClaim, Relation, Store
 
 pytestmark = pytest.mark.usefixtures("keyed_resolver")
 
@@ -190,27 +190,33 @@ async def test_a_confirmed_same_as_leaves_a_redirect_and_claims_carry_their_stat
     e1, e2, e3, v1 = (VanteId.parse(text) for text in ("e1", "e2", "e3", "v1"))
     async with await Store.open(project) as store, store.write() as tx:
         same = await tx.propose_claim(
-            Relation(RelationType.SAME_AS, e1, e2),
+            NewClaim(
+                Relation(RelationType.SAME_AS, e1, e2),
+                confidence=0.9,
+                rationale="same photo",
+                evidence=[v1],
+            ),
             investigation="acme",
-            confidence=0.9,
-            rationale="same photo",
-            evidence=[v1],
         )
         await tx.confirm_claim(same.id, investigation="acme", merge=await tx.merge_preview(same.id))
         employed = await tx.propose_claim(
-            Relation(RelationType.EMPLOYED_BY, e2, e3, {"role": "CFO"}),
+            NewClaim(
+                Relation(RelationType.EMPLOYED_BY, e2, e3, {"role": "CFO"}),
+                confidence=0.7,
+                rationale="press release",
+                evidence=[v1],
+            ),
             investigation="acme",
-            confidence=0.7,
-            rationale="press release",
-            evidence=[v1],
         )
         await tx.confirm_claim(employed.id, investigation="acme")
         await tx.propose_claim(
-            Entity(type=EntityType.EMAIL, value="jane@acme.com"),
+            NewClaim(
+                Entity(type=EntityType.EMAIL, value="jane@acme.com"),
+                confidence=0.4,
+                rationale="the usual pattern",
+                evidence=[v1],
+            ),
             investigation="acme",
-            confidence=0.4,
-            rationale="the usual pattern",
-            evidence=[v1],
         )
 
     document = await exported(project)
