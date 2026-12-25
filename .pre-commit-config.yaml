@@ -56,13 +56,27 @@ repos:
         language: pygrep
         types_or: [python, pyi]
 
-      # After ruff, which may change line counts.
-      - id: size-limits
-        name: size limits
-        entry: uv run python .github/scripts/size_limits.py
+      # The size limits come after ruff's fixes, which may change sizes. The rules for functions
+      # aren't in `select`, because the ruff check above honours `noqa`, per-file ignores and
+      # excludes. This hook doesn't, and reads no configuration but pyproject.toml.
+      - id: function-size
+        name: size limits (functions)
+        entry: >-
+          uv run ruff check
+          --select=C901,PLR0912,PLR0913,PLR0915
+          --ignore-noqa
+          --config=pyproject.toml
+          --config=lint.per-file-ignores={}
         language: system
-        files: (\.pyi?|^pyproject\.toml|^\.github/size-exceptions\.txt)$
-        pass_filenames: false
+        types_or: [python, pyi]
+        require_serial: true
+
+      - id: file-length
+        name: size limits (files)
+        entry: uv run python .github/scripts/file_length.py
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
 
       - id: ty
         name: ty check
