@@ -18,7 +18,7 @@ from vante.agents import (
 )
 from vante.approvals import LEAD_AGENT, ProviderGate, provider_use, trusted_providers
 from vante.config import Config, ModelRole, load_config, setting_source
-from vante.panel import SessionApp, SessionDriver, run_app
+from vante.panel import OpenInvestigation, SessionApp, SessionDriver, run_app
 from vante.progress import JobProgress
 from vante.project import INVESTIGATIONS_DIR, ProjectLock, choose_investigation, project_lock
 from vante.providers import ModelInUse, models_in_use
@@ -157,12 +157,12 @@ def _build_view(
         progress=progress,
         history=RedactingFileHistory(str(inv_dir / HISTORY_NAME)),
         completer=completer,
-        model=redact(config.models.lead or "no lead model"),
-        investigation=redact(inv_dir.name),
-        policy=lambda: state.policy,
-        interrupt=activity.interrupt,
-        status=activity.status,
-        queued=activity.queued,
+        investigation=OpenInvestigation(
+            name=redact(inv_dir.name),
+            model=redact(config.models.lead or "no lead model"),
+            policy=lambda: state.policy,
+        ),
+        activity=activity,
     )
     activity.subscribe(panel.redraw)
     path = inv_dir / SAVED_TRANSCRIPT_NAME

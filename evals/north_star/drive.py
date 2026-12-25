@@ -58,6 +58,15 @@ class EvalError(Exception):
     """The eval can't run: its project, config or ground truth isn't usable."""
 
 
+@dataclass(frozen=True, slots=True)
+class RunLimits:
+    """When the oracle analyst stops, even with something left to decide."""
+
+    rounds: int = 50
+    seconds: float | None = None
+    """No time limit when `None`."""
+
+
 @dataclass
 class EvalRun:
     """What happened while the oracle drove the session."""
@@ -112,14 +121,13 @@ async def drive(
     project: Path,
     truth: GroundTruth,
     *,
+    limits: RunLimits,
     world: Surroundings | None = None,
-    max_rounds: int = 50,
-    time_limit: float | None = None,
     log: Callable[[str], None] = lambda line: print(line, file=sys.stderr),
 ) -> EvalRun:
     """Open the eval investigation and let the oracle analyst drive it to the end."""
     world = Surroundings() if world is None else world
-    analyst = _Analyst(Oracle(truth), max_rounds=max_rounds, time_limit=time_limit, log=log)
+    analyst = _Analyst(Oracle(truth), limits=limits, log=log)
     await run_session(
         project,
         INVESTIGATION,
@@ -136,13 +144,11 @@ class _Analyst:
         self,
         oracle: Oracle,
         *,
-        max_rounds: int,
-        time_limit: float | None,
+        limits: RunLimits,
         log: Callable[[str], None],
     ) -> None:
         self.oracle = oracle
-        self.max_rounds = max_rounds
-        self.time_limit = time_limit
+        self.limits = limits
         self.log = log
         self.run = EvalRun()
         self._session: Session | None = None
@@ -185,10 +191,10 @@ class _Analyst:
         if session is None:
             raise EvalError("the session never opened")
         try:
-            async with asyncio.timeout(self.time_limit):
+            async with asyncio.timeout(self.limits.seconds):
                 self.run.stopped = await self._rounds(session)
         except TimeoutError:
-            self.run.stopped = f"time limit of {self.time_limit:g}s reached"
+            self.run.stopped = f"time limit of {self.limits.seconds:g}s reached"
         self.log(f"Stopped: {self.run.stopped}.")
         _type(panel, "/quit")
 
@@ -203,8 +209,8 @@ class _Analyst:
                 self.run.rounds += 1
                 confirmed = confirmed or any(d.action is Action.CONFIRM for d in decisions)
                 self.log(f"Round {self.run.rounds}: {_tally(decisions)}.")
-                if self.run.rounds >= self.max_rounds:
-                    return f"round limit of {self.max_rounds} reached"
+                if self.run.rounds >= self.limits.rounds:
+                    return f"round limit of {self.limits.rounds} reached"
                 continue
             if not confirmed:
                 return "nothing left to decide"

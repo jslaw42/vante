@@ -2,7 +2,7 @@
 session header."""
 
 import io
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import pytest
 from panel_support import panel
@@ -11,7 +11,7 @@ from rich.markdown import Markdown
 from rich.text import Text
 from textual.widgets import Static
 
-from vante.transcript import Reply, session_header
+from vante.transcript import Reply, SessionHeader
 
 
 async def render(*chunks: str) -> str:
@@ -28,29 +28,17 @@ async def render(*chunks: str) -> str:
     return output.getvalue()
 
 
-def render_header(
-    *,
-    width: int = 100,
-    version: str = "0.1.0",
-    project: str = "acme-corp",
-    investigation: str = "perimeter",
-    model: str = "openai/gpt-4o",
-    purpose: str = "",
-    models: tuple[str, ...] = (),
-    disabled_specialists: int = 0,
-) -> str:
+HEADER = SessionHeader(
+    version="0.1.0",
+    project="acme-corp",
+    investigation="perimeter",
+    model="openai/gpt-4o",
+)
+
+
+def render_header(header: SessionHeader = HEADER, *, width: int = 100) -> str:
     output = io.StringIO()
-    console = Console(file=output, width=width, height=40, no_color=True)
-    banner = session_header(
-        version=version,
-        project=project,
-        investigation=investigation,
-        model=model,
-        purpose=purpose,
-        models=models,
-        disabled_specialists=disabled_specialists,
-    )
-    console.print(banner)
+    Console(file=output, width=width, height=40, no_color=True).print(header)
     return output.getvalue()
 
 
@@ -140,7 +128,8 @@ def test_session_header_places_logo_left_of_version_and_project_model() -> None:
 
 
 def test_session_header_stacks_purpose_models_and_disabled_specialists_beside_logo() -> None:
-    out = render_header(
+    header = replace(
+        HEADER,
         purpose="Check external attack surface",
         models=(
             "home:small for lead, report · on this machine, direct",
@@ -148,6 +137,7 @@ def test_session_header_stacks_purpose_models_and_disabled_specialists_beside_lo
         ),
         disabled_specialists=2,
     )
+    out = render_header(header)
     lines = out.splitlines()
 
     assert len(lines) == 10
@@ -165,16 +155,17 @@ def test_session_header_stacks_purpose_models_and_disabled_specialists_beside_lo
 
 
 def test_session_header_uses_singular_noun_for_one_disabled_specialist() -> None:
-    out = render_header(disabled_specialists=1)
+    out = render_header(replace(HEADER, disabled_specialists=1))
     assert "1 specialist disabled · /status for details" in out
 
 
 def test_session_header_wraps_long_text_without_breaking_logo_on_narrow_terminals() -> None:
-    out = render_header(
-        width=52,
+    header = replace(
+        HEADER,
         purpose="Check the full external attack surface across every subsidiary",
         models=("openai/gpt-4o for lead, specialist · remote, through direct",),
     )
+    out = render_header(header, width=52)
     lines = out.splitlines()
 
     assert lines[0].startswith("    ___     ")

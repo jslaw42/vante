@@ -39,7 +39,7 @@ from vante.session._turns import Activity, TurnLoop, complete_turn
 from vante.specialists import SpecialistCapabilities
 from vante.store import ClaimStatus, LeadState
 from vante.tools import SettingSource
-from vante.transcript import SavedTranscript, session_header
+from vante.transcript import SavedTranscript, SessionHeader
 
 _logger = logging.getLogger(__name__)
 
@@ -172,7 +172,7 @@ class Session:
         """Open the transcript with the investigation and any recovery notices."""
         inv = await self.store.get_investigation(self.investigation)
         disabled = sum(not cap.enabled for cap in self.state.capabilities)
-        banner = session_header(
+        banner = SessionHeader(
             version=__version__,
             project=redact(self.opened.project.name),
             investigation=redact(inv.name),
