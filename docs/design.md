@@ -81,7 +81,7 @@ Opening, running and leaving a session:
 
 Stack: Typer (subcommands), Textual (session screen and scrolling), prompt_toolkit (input buffer, history, completion of commands and vante IDs), Rich (tables and Markdown in the transcript).
 
-[M4 — Analyst control and knowledge management](m4.md) adds evidence-backed claims from chat, review, explicit seeding, scope checks and offline usage inspection. [M5 — North-star collection](m5.md) adds the people, web, certificate, registration and corporate adapters the [north-star scenario](#north-star-scenario) needs. [M6 — More sources](m6.md) adds breach, open-port and profile lookups, more company registers and person searches. M7 adds interactive graph exploration and reporting. The CLI already supports `vante graph` and GraphML export.
+[M4 — Analyst control and knowledge management](m4.md) adds evidence-backed claims from chat, review, explicit seeding, scope checks and offline usage inspection. [M5 — North-star collection](m5.md) adds the people, web, certificate, registration and corporate adapters the [north-star scenario](#north-star-scenario) needs. [M6 — More sources](m6.md) adds breach, open-port and profile lookups, more company registers and person searches. [M7 — Reports and graph view](m7.md) adds reports for readers without vante and a view to walk the graph in the session. The CLI already supports `vante graph` and GraphML export.
 
 #### Slash commands
 

@@ -250,6 +250,10 @@ _Avoid_: Job list, tab bar
 One **job** in full, drawn over the **transcript**: its lead's subjects and rationale, its **job steps**, the specialist's live reasoning and the outcome.
 _Avoid_: Job detail, focus view
 
+**Graph view**:
+The view over the **transcript** that shows one entity with its neighbours and lets the analyst move from entity to entity.
+_Avoid_: Graph explorer, browser, map
+
 **Session summary**:
 The redacted lines printed on the normal screen when a session ends: the investigation, the session's tokens across all roles and the counts of the investigation's proposed leads and the project's proposed claims still awaiting the analyst, followed by the path of the **saved transcript**.
 _Avoid_: Exit report, brief
@@ -283,6 +287,26 @@ _Avoid_: Memory, context, summary
 **Report turn**:
 A turn the lead agent takes on its own when specialists have reported back: it reads their reports, updates the brief, may propose leads and tells the analyst what changed.
 _Avoid_: Callback, notification, update
+
+**Specialist report**:
+The text a **specialist** ends its **lead** with, stored on the lead and read by the lead agent in a **report turn**. It is written by an LLM, so it is neither a **fact** nor a **claim**.
+_Avoid_: Report (on its own), result, summary
+
+**Report**:
+The document written about one **investigation** for a reader without vante, made of **statements** and the sources they rest on.
+_Avoid_: Brief, export, specialist report
+
+**Report agent**:
+The agent that writes a **report**'s **statements** from the **facts** and proposed **claims** in the **report scope**. It collects nothing and proposes nothing.
+_Avoid_: Writer, summarizer
+
+**Statement**:
+A sentence or short passage in a **report** together with the **facts** and **claims** it rests on. It is only as certain as the weakest of them.
+_Avoid_: Finding, assertion, claim
+
+**Report scope**:
+What a **report** may draw on: the knowledge connected to its **investigation**'s **seeds**, whichever investigation found it, and the proposed **claims** about it. A namesake or an unrelated investigation's subject is outside it.
+_Avoid_: Investigation scope (which governs passive and active work), coverage
 
 **Corrective turn**:
 The one extra model call an agent gets after a reply with a malformed tool call or an unknown tool, with a short validation error instead of running the call. A second invalid reply in a row fails the turn; a valid reply in between earns the next mistake its own corrective turn.
