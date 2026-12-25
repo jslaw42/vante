@@ -5,33 +5,33 @@
 # <adapter> = "ghcr.io/jslaw42/vante-adapter-<adapter>:<tool-version>-<tree>@sha256:<digest>"
 
 [images]
-archive-page = "ghcr.io/jslaw42/vante-adapter-archive-page:2.4.0-436558050072@sha256:4676612fe01678897c8b5c07ee8860571d80877f743d1191c392b0873ac5ffe1"
+archive-page = "ghcr.io/jslaw42/vante-adapter-archive-page:2.4.0-f1dd82a2a545@sha256:ec6da38e688a3bd9ed578983fd80848507b85d751baca2ab328f7189b2760f07"
 egress-forwarder = "ghcr.io/jslaw42/vante-adapter-egress-forwarder:1.0.0-2b682b6081e1@sha256:0d71a9d0e08e7b87580cbd38bfef8bfeb68312774f0521aa72243757f75488d2"
-fetch-page = "ghcr.io/jslaw42/vante-adapter-fetch-page:2.4.0-52c7cdcc5b67@sha256:0d52a8c95d80b46a81580a886cc517f45ce7919255459fb7750dae95f1dcd342"
-maigret = "ghcr.io/jslaw42/vante-adapter-maigret:0.6.7-8f83744216ed@sha256:77c9687829b67b1eb6fa4d3c51edab7e4548c967ff1d094c8858624da450b16a"
-subfinder = "ghcr.io/jslaw42/vante-adapter-subfinder:v2.17.0-553fe88fe911@sha256:8ab20c0a014d9ac1cd6afce1c8324a365ac2e995b8c522f8e3d6297cd65a1000"
-user-scanner = "ghcr.io/jslaw42/vante-adapter-user-scanner:1.5.2.7-cdf285b7083f@sha256:b14513515bc080d3b5a14390ebfe0ad9074dd5ccf15c9ee8be7b89ac96781d60"
+fetch-page = "ghcr.io/jslaw42/vante-adapter-fetch-page:2.4.0-b63de3ac5086@sha256:ad673d167a9ebc130ead9342945a022174c4f3d17e23806f93d027417544c091"
+maigret = "ghcr.io/jslaw42/vante-adapter-maigret:0.6.7-6f77a4db6037@sha256:1f5837d4ed8282789a58c96d0fae1ea5c42e4f1a29deab305ca5ee3139e44e0a"
+subfinder = "ghcr.io/jslaw42/vante-adapter-subfinder:v2.17.0-c8cdefe5dfb2@sha256:54be35772b4637d5d3c3b0f0a76605e4c524a43a3f37cbbd2d38fb66303710be"
+user-scanner = "ghcr.io/jslaw42/vante-adapter-user-scanner:1.5.2.7-bbfb2a711419@sha256:7c5b11eaedc6c20017a87b2d7701615c83a64be99db2dfcd7246679cc762c806"
 
 [sizes.archive-page]
-amd64 = 58297088
-arm64 = 58353008
+amd64 = 58299021
+arm64 = 58354681
 
 [sizes.egress-forwarder]
 amd64 = 44552302
 arm64 = 44788580
 
 [sizes.fetch-page]
-amd64 = 58301811
-arm64 = 58357814
+amd64 = 58304487
+arm64 = 58360046
 
 [sizes.maigret]
-amd64 = 114841448
-arm64 = 113814525
+amd64 = 114841888
+arm64 = 113814908
 
 [sizes.subfinder]
-amd64 = 55072707
-arm64 = 54370086
+amd64 = 55074537
+arm64 = 54371899
 
 [sizes.user-scanner]
-amd64 = 78796465
-arm64 = 77948956
+amd64 = 78798658
+arm64 = 77951096
