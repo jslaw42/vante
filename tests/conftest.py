@@ -12,10 +12,11 @@ from fake_containers import FakeContainerCli
 from fake_dns import RESOLVER, dns_transport
 from fake_llm import FAKE_LEAD
 from fake_provider import FakeEndpoint
-from fake_registry import REGISTRY_FIXTURES, fixture_registry
+from fake_registry import REGISTRY_FIXTURES, fixture_registry, pinned_registry
 from keyring.backend import KeyringBackend
 from provider_support import GLOBAL_CONFIG
 
+from vante.adapters.registry import Registry
 from vante.agent_tools import AgentTools
 from vante.cli import app
 from vante.project import init_project, new_investigation
@@ -234,6 +235,16 @@ def shipped_environment(source_environment: None, monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.fixture
+def registry() -> Registry:
+    return fixture_registry()
+
+
+@pytest.fixture
+def pinned() -> Registry:
+    return pinned_registry()
+
+
+@pytest.fixture
 def cli_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     """Commands use the fixture registry instead of the shipped adapters."""
     replace_dependencies(monkeypatch, registry=fixture_registry)
@@ -289,6 +300,14 @@ def project(cwd: Path) -> Path:
     """A project in the current directory, made with `vante init`."""
     assert runner.invoke(app, ["init"]).exit_code == 0
     return cwd
+
+
+@pytest.fixture
+def bare_project(tmp_path: Path) -> Path:
+    """An empty project directory, which `vante init` never touched."""
+    path = tmp_path / "project"
+    path.mkdir()
+    return path
 
 
 @pytest.fixture

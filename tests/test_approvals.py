@@ -6,16 +6,20 @@ from pathlib import Path
 
 import pytest
 
+from vante.agents._holds import clear_provider
 from vante.approvals import (
     Approvals,
     ProviderGate,
     ProviderNotApproved,
     ProviderUse,
+    SelectedModel,
     approvals_path,
     provider_use,
     trusted_providers,
 )
 from vante.config import ModelRole, load_config
+from vante.schema import EntityType
+from vante.specialists import Specialist
 
 HOME = "http://localhost:8001/v1"
 OTHER = "http://localhost:8002/v1"
@@ -134,8 +138,7 @@ def test_a_specialist_definition_names_itself_as_the_source(tmp_path: Path) -> N
         ModelRole.SPECIALIST,
         purpose="the web specialist",
         source=lambda key: None,
-        model="other:tiny",
-        model_source="the web specialist definition (model)",
+        model=SelectedModel(reference="other:tiny", source="the web specialist definition (model)"),
     )
 
     assert use == ProviderUse(
@@ -147,13 +150,44 @@ def test_a_specialist_definition_names_itself_as_the_source(tmp_path: Path) -> N
     )
 
 
+async def test_a_specialist_with_its_own_model_is_cleared_for_that_models_provider(
+    tmp_path: Path,
+) -> None:
+    specialist = Specialist(
+        name="web",
+        description="Reads the web",
+        accepts=frozenset({EntityType.DOMAIN}),
+        adapters=("dns",),
+        model="other:tiny",
+        prompt="Look it up.",
+    )
+    asked: list[ProviderUse] = []
+
+    async def ask(use: ProviderUse) -> bool:
+        asked.append(use)
+        return True
+
+    gate = ProviderGate(tmp_path, trusted=TRUSTED, ask=ask)
+    await clear_provider(gate, specialist, load_config(), _none)
+
+    assert asked == [
+        ProviderUse(
+            alias="other",
+            endpoint=OTHER,
+            model="other:tiny",
+            purpose="the web specialist",
+            source="the web specialist definition (model)",
+        )
+    ]
+
+
 def test_a_model_naming_no_defined_provider_needs_no_approval(tmp_path: Path) -> None:
     use = provider_use(
         load_config(),
         ModelRole.LEAD,
         purpose="the lead agent",
         source=lambda key: None,
-        model="nowhere:big",
+        model=SelectedModel(reference="nowhere:big", source="a specialist definition"),
     )
 
     assert use is None

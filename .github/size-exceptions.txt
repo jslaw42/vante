@@ -2,23 +2,6 @@
 # split the code instead of adding or raising an entry.
 # After shrinking code: uv run python .github/scripts/size_limits.py --shrink
 
-src/vante/approvals.py::provider_use arguments 6
-
-src/vante/cli/_ls.py::ls_main arguments 6
-
-src/vante/doctor.py lines 881
-src/vante/doctor.py::_mount_check arguments 6
-src/vante/doctor.py::_profile arguments 10
-src/vante/doctor.py::diagnose arguments 9
-
-src/vante/inspect.py::render_entities arguments 6
-src/vante/inspect.py::render_graph arguments 6
-
-src/vante/setup.py lines 512
-src/vante/setup.py::_LlmStep.run complexity 11
-src/vante/setup.py::_images arguments 6
-src/vante/setup.py::run_setup arguments 8
-
 tests/test_cli_doctor.py lines 574
 tests/test_cli_doctor.py::test_doctor_only_warns_without_a_key_and_that_a_provider_variable_is_ignored arguments 6
 tests/test_cli_doctor.py::test_test_llm_tells_a_refused_key_from_an_inconclusive_answer arguments 6
@@ -33,8 +16,6 @@ tests/test_cli_setup.py::test_init_creates_the_project_when_setup_fails_with_an_
 tests/test_config.py lines 1725
 
 tests/test_container_cli.py lines 648
-
-tests/test_doctor.py lines 1390
 
 tests/test_egress.py::egress_for arguments 8
 
