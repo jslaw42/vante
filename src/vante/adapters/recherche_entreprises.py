@@ -7,7 +7,7 @@ address.
 import hashlib
 import json
 import re
-from collections.abc import AsyncIterator, Collection, Iterator
+from collections.abc import AsyncIterator, Collection, Iterable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import timedelta
@@ -305,19 +305,10 @@ class _Register:
         if asked != splits:
             status = status or "failed"
         recorded = found = 0
-        seen: set[str] = set()
-        turns = zip_longest(*(answer.results for answer in answers))
-        for raw in chain.from_iterable(turns):
-            if raw is None:  # An answer with fewer matches than another.
-                continue
-            try:
-                match = self._read(raw, asked)
-            except ValueError:
+        for match in self._matches(answers, asked):
+            if match is None:
                 status = status or "failed"
                 continue
-            if match is None or match.siren in seen:
-                continue
-            seen.add(match.siren)
             if not match.complete:
                 status = status or "failed"
             found += len(match.officers)
@@ -333,6 +324,26 @@ class _Register:
             status = status or "incomplete"
         if status is not None:
             yield SubjectOutcomeRecord(subject=subject.id, status=status, total=total)
+
+    def _matches(
+        self, answers: Iterable[_Answer], splits: Collection[NameSplit]
+    ) -> "Iterator[_Match | None]":
+        """Each company in `answers` once, taking turns between them, with the officers named as
+        one of `splits`; `None` for a company vante can't read."""
+        seen: set[str] = set()
+        turns = zip_longest(*(answer.results for answer in answers))
+        for raw in chain.from_iterable(turns):
+            if raw is None:  # An answer with fewer matches than another.
+                continue
+            try:
+                match = self._read(raw, splits)
+            except ValueError:
+                yield None
+                continue
+            if match is None or match.siren in seen:
+                continue
+            seen.add(match.siren)
+            yield match
 
     def _read(self, raw: object, splits: Collection[NameSplit] | None = None) -> "_Match | None":
         """One match with its officers, or `None` if its name is withheld.

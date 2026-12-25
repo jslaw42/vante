@@ -21,7 +21,7 @@ manifest (ADR-0021).
 import platform
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -106,10 +106,24 @@ def read_images_lock(path: Path) -> Mapping[str, PinnedImage]:
         raise ImagesLockError(f"{path}:\n  - not valid TOML: {error}") from None
     problems = [f"{key}: unknown key" for key in data if key not in _TOP_LEVEL_KEYS]
     table = data.get("images")
-    pins: dict[str, dict[str, str]] = {}
     if not isinstance(table, dict):
         problems.append("images: missing table")
         table = {}
+    pins = _read_pins(table, problems)
+    sizes = _read_sizes(data["sizes"], table, problems) if "sizes" in data else {}
+    if problems:
+        lines = "\n".join(f"  - {problem}" for problem in sorted(problems))
+        raise ImagesLockError(f"{path}:\n{lines}")
+    return {
+        name: PinnedImage(**fields, sizes=sizes.get(name, _EMPTY_SIZES))
+        for name, fields in pins.items()
+    }
+
+
+def _read_pins(table: Mapping[str, object], problems: list[str]) -> dict[str, dict[str, str]]:
+    """The parts of each valid pin in `[images]`, by image name. Adds what is wrong with the
+    others to `problems`."""
+    pins: dict[str, dict[str, str]] = {}
     for name, value in table.items():
         key = f"images.{name}"
         if not ADAPTER_NAME.fullmatch(name):
@@ -120,41 +134,44 @@ def read_images_lock(path: Path) -> Mapping[str, PinnedImage]:
             problems.append(f"{key}: expected {_PIN_FORMAT!r}, got {value!r}")
         else:
             pins[name] = pin.groupdict()
-    sizes_by_name: dict[str, dict[str, int]] = {}
-    if "sizes" in data:
-        sizes_table = data["sizes"]
-        if not isinstance(sizes_table, dict):
-            problems.append("sizes: expected a table")
+    return pins
+
+
+def _read_sizes(
+    table: object, pinned: Collection[str], problems: list[str]
+) -> dict[str, dict[str, int]]:
+    """The download sizes in `[sizes]`, by image name and platform. Adds an entry that isn't for
+    a `pinned` image, or isn't valid, to `problems`."""
+    if not isinstance(table, dict):
+        problems.append("sizes: expected a table")
+        return {}
+    sizes: dict[str, dict[str, int]] = {}
+    for name, entry in table.items():
+        key = f"sizes.{name}"
+        if name not in pinned:
+            problems.append(f"{key}: not pinned in [images]")
+        elif not isinstance(entry, dict):
+            problems.append(f"{key}: expected a table")
         else:
-            for name, entry in sizes_table.items():
-                key = f"sizes.{name}"
-                if name not in table:
-                    problems.append(f"{key}: not pinned in [images]")
-                elif not isinstance(entry, dict):
-                    problems.append(f"{key}: expected a table")
-                else:
-                    parsed: dict[str, int] = {}
-                    for arch, size in entry.items():
-                        arch_key = f"{key}.{arch}"
-                        if arch not in PLATFORMS:
-                            expected = ", ".join(PLATFORMS)
-                            problems.append(
-                                f"{arch_key}: unknown platform; expected one of {expected}"
-                            )
-                        elif isinstance(size, bool) or not isinstance(size, int) or size <= 0:
-                            problems.append(
-                                f"{arch_key}: expected a positive integer, got {size!r}"
-                            )
-                        else:
-                            parsed[arch] = size
-                    sizes_by_name[name] = parsed
-    if problems:
-        lines = "\n".join(f"  - {problem}" for problem in sorted(problems))
-        raise ImagesLockError(f"{path}:\n{lines}")
-    return {
-        name: PinnedImage(**fields, sizes=sizes_by_name.get(name, _EMPTY_SIZES))
-        for name, fields in pins.items()
-    }
+            sizes[name] = _read_platform_sizes(key, entry, problems)
+    return sizes
+
+
+def _read_platform_sizes(
+    key: str, entry: Mapping[str, object], problems: list[str]
+) -> dict[str, int]:
+    """One image's download size for each platform, from its table `key`."""
+    sizes: dict[str, int] = {}
+    for arch, size in entry.items():
+        arch_key = f"{key}.{arch}"
+        if arch not in PLATFORMS:
+            expected = ", ".join(PLATFORMS)
+            problems.append(f"{arch_key}: unknown platform; expected one of {expected}")
+        elif isinstance(size, bool) or not isinstance(size, int) or size <= 0:
+            problems.append(f"{arch_key}: expected a positive integer, got {size!r}")
+        else:
+            sizes[arch] = size
+    return sizes
 
 
 def host_platform(machine: str | None = None) -> str | None:

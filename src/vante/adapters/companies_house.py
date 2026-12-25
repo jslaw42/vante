@@ -3,7 +3,7 @@
 import hashlib
 import json
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import timedelta
 from itertools import count
@@ -361,8 +361,7 @@ class _CompaniesHouseApi:
     async def person(self, officer_id: str) -> AsyncIterator[ContractRecord]:
         """One officer as a Person, their companies and roles; nothing for a corporate one."""
         ref: str | None = None
-        companies: dict[str, str] = {}
-        roles: dict[str, list[dict[str, JsonValue]]] = {}
+        appointments = _OfficerAppointments(self.refs)
         incomplete: SourceError | None = None
         try:
             async for page in self.pages(_Appointments, f"/officers/{officer_id}/appointments", 50):
@@ -371,25 +370,48 @@ class _CompaniesHouseApi:
                 if ref is None:
                     ref = f"person-{next(self.refs)}"
                     yield page.person(ref, officer_id)
-                for row in page.items:
-                    try:
-                        appointment = _Appointment.model_validate(row)
-                        number = appointment.appointed_to.company_number
-                        if number not in companies:
-                            company = f"company-{next(self.refs)}"
-                            organization = appointment.appointed_to.organization(company)
-                            companies[number] = company
-                            yield organization
-                    except ValidationError:
-                        incomplete = SourceError("incomplete appointments")
-                        continue
-                    roles.setdefault(number, []).append(appointment.attributes())
+                for company in appointments.add(page.items):
+                    yield company
         except SourceError as error:
             incomplete = error  # the pages that did arrive still count
         if ref is None:
             raise incomplete or SourceError(f"no appointments for the match {officer_id}")
-        for number, held in roles.items():
-            attributes = held[0] if len(held) == 1 else {"appointments": list[JsonValue](held)}
-            yield _officer_of(ref, companies[number], attributes)
+        for relation in appointments.relations(ref):
+            yield relation
         if incomplete is not None:
             raise incomplete
+        if appointments.unreadable:
+            raise SourceError("incomplete appointments")
+
+
+class _OfficerAppointments:
+    """One officer's appointments: the companies, each with every role held there."""
+
+    def __init__(self, refs: Iterator[int]) -> None:
+        self._refs = refs
+        self._companies: dict[str, str] = {}
+        self._roles: dict[str, list[dict[str, JsonValue]]] = {}
+        self.unreadable = False
+        """Whether an appointment was skipped because it can't be read."""
+
+    def add(self, rows: Iterable[JsonValue]) -> Iterator[EntityRecord]:
+        """Add a page's appointments; the companies that weren't named before."""
+        for row in rows:
+            try:
+                appointment = _Appointment.model_validate(row)
+                number = appointment.appointed_to.company_number
+                if number not in self._companies:
+                    company = f"company-{next(self._refs)}"
+                    organization = appointment.appointed_to.organization(company)
+                    self._companies[number] = company
+                    yield organization
+            except ValidationError:
+                self.unreadable = True
+                continue
+            self._roles.setdefault(number, []).append(appointment.attributes())
+
+    def relations(self, officer: str) -> Iterator[RelationRecord]:
+        """The `officer_of` relation from the entity `officer` to each company."""
+        for number, held in self._roles.items():
+            attributes = held[0] if len(held) == 1 else {"appointments": list[JsonValue](held)}
+            yield _officer_of(officer, self._companies[number], attributes)

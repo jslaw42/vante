@@ -60,6 +60,9 @@ A split turns the module into a package with the same import path. Its `__init__
 | Redaction (#301) | `redaction/`: `_matching.py` (one algorithm for text and bytes), `_spelling.py` (how a secret can be escaped or encoded), `_redactor.py` (`Redactor`, the secrets and what they are redacted from), `_urls.py` (`redact_url`), `_hooks.py` (logging, warnings and uncaught errors), `_exceptions.py`, `_process.py` (the owner of the process-wide redactor). `_process` installs the hooks and passes them a function that returns the current redactor; the hooks never import `_process`. |
 | Bottom panel (#306) | `panel/`: `_app.py` (the Textual app and the loops that read input, answers and searches), `_input_line.py` (drawing the input), `_editing.py` (line-editing keys), `_footer.py`, `_tab_selection.py` (which agent tab is open), `_run.py` (running a session in the app). |
 | Transcript (#306) | `transcript/`: `_transcripts.py` (the `Transcript` interface and `Transcripts`), `_view.py` (on screen), `_saved.py` (in the file), `_search.py`, `_entries.py` (entries that lay themselves out at each width), `_reply.py` (streamed replies), `_header.py`. |
+| rdap adapter (#306) | `adapters/rdap/`: `_adapter.py` (the run and one lookup), `_requests.py` (one request and its redirects), `_bootstrap.py` (IANA's bootstrap files and their cache), `_answers.py` (what a server answers), `_records.py` (the contract records built from it). |
+| Entities (#306) | `schema/entities/`: `_types.py` (the entity types), `_hard_identifiers.py` (one normalizer per hard type), `_registry_identifiers.py` (one rule per scheme, ADR-0035), `_entity.py` (`Entity`). |
+| Ingest (#306) | `ingest/`: `_ingest.py` (one ingest from the first record to the commit), `_records.py` (each record checked as it arrives), `_relations.py` and `_artifacts.py` (what is checked once all are there), `_writing.py` (the transaction), `_run.py` (what ingest takes and returns). |
 
 ## How import paths change
 
