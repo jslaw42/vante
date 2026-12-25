@@ -39,7 +39,7 @@ def _wrap(text: str, width: int) -> list[str]:
 
 
 @dataclass(frozen=True)
-class InputLayout:
+class InputRenderer:
     """Draws what the analyst types for a terminal of `width` by `height`."""
 
     width: int
@@ -61,14 +61,14 @@ class InputLayout:
         # Reverse video marks the cursor where colours can't.
         return "reverse" if self.no_color else _CURSOR
 
-    def question(self, question: str, answer: Buffer) -> Text:
+    def draw_question(self, question: str, answer: Buffer) -> Text:
         line = Text(question)
         cursor = len(line) + answer.cursor_position
         line.append(answer.text + " ")
         line.stylize(self._cursor_style, cursor, cursor + 1)
         return line
 
-    def draft(self, buf: Buffer) -> Text:
+    def draw_draft(self, buf: Buffer) -> Text:
         """The analyst's input, or the placeholder while it is empty."""
         if buf.text:
             return self._rows(buf, _PROMPT)
@@ -77,7 +77,7 @@ class InputLayout:
         hint.stylize(self._cursor_style, 0, 1)
         return Text.assemble((_PROMPT, _MARK), hint)
 
-    def search_query(self, buf: Buffer) -> Text:
+    def draw_search_query(self, buf: Buffer) -> Text:
         return self._rows(buf, _SEARCH_PROMPT)
 
     def _text_width(self, prompt: str) -> int:

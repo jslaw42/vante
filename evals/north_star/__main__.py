@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--max-rounds",
         type=int,
-        default=50,
+        default=RunLimits().rounds,
         help="stop after the oracle analyst has decided this many times (default: 50)",
     )
     parser.add_argument(

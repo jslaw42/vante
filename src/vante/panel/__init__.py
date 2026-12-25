@@ -4,12 +4,11 @@
 questions. `run_app` runs a session in it, as a `SessionDriver`.
 """
 
-from vante.panel._app import LeadAgentActivity, SessionApp
+from vante.panel._app import SessionApp
 from vante.panel._footer import OpenInvestigation, format_tokens
 from vante.panel._run import SessionDriver, run_app
 
 __all__ = [
-    "LeadAgentActivity",
     "OpenInvestigation",
     "SessionApp",
     "SessionDriver",

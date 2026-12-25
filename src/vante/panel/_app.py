@@ -22,7 +22,7 @@ from vante.agent_tabs import SPINNER_INTERVAL, AgentView, tab_strip
 from vante.completions import CompletionMenu
 from vante.panel._editing import edit, paste
 from vante.panel._footer import FOOTER_ROWS, Footer, OpenInvestigation
-from vante.panel._input_line import InputLayout
+from vante.panel._input_line import InputRenderer
 from vante.panel._tab_selection import TabSelection
 from vante.progress import JobProgress
 from vante.transcript import TranscriptSearch, TranscriptView
@@ -219,7 +219,7 @@ class SessionApp(App[None], inherit_bindings=False):
         editor = self._slots["editor"]
         editor.set_class(bool(self._question), "question")
         editor.set_class(self.no_color, "no-color")
-        editor.set_class(self._input_layout.compact, "compact")
+        editor.set_class(self._input_renderer.compact, "compact")
         line = self._input_line()
         self._show("editor", line if visible else Text())
         self._show("completions", self._completions(line) if visible else Text())
@@ -233,23 +233,23 @@ class SessionApp(App[None], inherit_bindings=False):
             slot.update(text)
 
     @property
-    def _input_layout(self) -> InputLayout:
-        return InputLayout(self.size.width, self.size.height, self.no_color)
+    def _input_renderer(self) -> InputRenderer:
+        return InputRenderer(self.size.width, self.size.height, self.no_color)
 
     def _input_line(self) -> Text:
-        layout = self._input_layout
+        renderer = self._input_renderer
         if self._search is not None:
-            return layout.search_query(self._query)
+            return renderer.draw_search_query(self._query)
         if self._question:
-            return layout.question(self._question, self._answer)
-        return layout.draft(self._editor)
+            return renderer.draw_question(self._question, self._answer)
+        return renderer.draw_draft(self._editor)
 
     def _completions(self, input_line: Text) -> Text:
         """The completions, never more than fit between the top and a wrapped input."""
         if self._question or self._search is not None:
             return Text()
         input_rows = input_line.plain.count("\n") + 1
-        padding = self._input_layout.padding
+        padding = self._input_renderer.padding
         return self._menu.render(
             max(1, self.size.width), self.size.height - input_rows - padding - FOOTER_ROWS
         )
@@ -377,7 +377,7 @@ class SessionApp(App[None], inherit_bindings=False):
             paste(buf, event)
 
     async def _read_answer(self, *, since: float) -> str | None:
-        """Read the answer to a question. Returns `None` when Ctrl-C discards it."""
+        """Read the answer to a question. Returns `None` when paused or discarded with Ctrl-C."""
         while True:
             event = await self._next_key(self._answer, since=since)
             if event is None:
