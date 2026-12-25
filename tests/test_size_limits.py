@@ -30,7 +30,7 @@ class Project:
         self.write("pyproject.toml", PYPROJECT)
         self.write(SCRIPT, (ROOT / SCRIPT).read_text())
         config = yaml.safe_load((ROOT / ".pre-commit-config.yaml").read_text())
-        self._entries = {
+        self._commands = {
             hook["id"]: hook["entry"]
             for repo in config["repos"]
             for hook in repo["hooks"]
@@ -44,7 +44,7 @@ class Project:
 
     def run(self, hook: str, *files: str) -> tuple[int, str]:
         """Run `hook` on `files` as pre-commit does, in this environment."""
-        uv, run, *command = shlex.split(self._entries[hook])
+        uv, run, *command = shlex.split(self._commands[hook])
         assert (uv, run) == ("uv", "run")
         result = subprocess.run(  # noqa: S603 - this repository's own hook
             [*command, *files], cwd=self.root, check=False, capture_output=True, text=True

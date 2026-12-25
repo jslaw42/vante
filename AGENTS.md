@@ -19,7 +19,7 @@ pre-commit fails on a function over 10 cyclomatic complexity, 12 branches, 50 st
 
 - Split by responsibility: give each part one job and a name that says it. Don't cut a function or file at an arbitrary line to get under a number.
 - Look for an existing helper, in `src/` or in the tests' `fake_*.py` and `conftest.py`, before writing a new one.
-- There are no exceptions, and `noqa` and per-file ignores don't lift a limit. Split the code instead of raising a limit.
+- There are no exceptions, and neither `noqa` nor `per-file-ignores` lifts a limit. Split the code instead of raising a limit; [CONTRIBUTING.md](CONTRIBUTING.md#size-limits) says what to do about a limit that proves wrong.
 
 ## Workflow
 
