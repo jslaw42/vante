@@ -20,15 +20,6 @@ src/vante/adapters/rdap.py::_Batch._registrant complexity 11
 
 src/vante/adapters/recherche_entreprises.py::_Register.people complexity 11
 
-src/vante/approvals.py::provider_use arguments 6
-
-src/vante/cli/_ls.py::ls_main arguments 6
-
-src/vante/doctor.py lines 881
-src/vante/doctor.py::_mount_check arguments 6
-src/vante/doctor.py::_profile arguments 10
-src/vante/doctor.py::diagnose arguments 9
-
 src/vante/ingest.py lines 585
 src/vante/ingest.py::_Batch.add complexity 13
 src/vante/ingest.py::_Batch.check_relations complexity 11
@@ -41,11 +32,6 @@ src/vante/panel.py::SessionApp._read_line branches 21
 src/vante/panel.py::SessionApp._read_line complexity 20
 
 src/vante/schema/entities.py lines 549
-
-src/vante/setup.py lines 512
-src/vante/setup.py::_LlmStep.run complexity 11
-src/vante/setup.py::_images arguments 6
-src/vante/setup.py::run_setup arguments 8
 
 src/vante/transcript.py lines 772
 src/vante/transcript.py::session_header arguments 7
