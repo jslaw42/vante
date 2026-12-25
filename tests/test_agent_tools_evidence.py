@@ -30,7 +30,7 @@ async def test_evidence_for_an_entity_follows_a_redirect_and_describes_each_reco
 
     assert result["item"] == jane
     assert result["redirected"] == f"{j_doe} was merged into {jane}; this answers for {jane}."
-    assert without_times(result["evidence"])[:2] == [
+    assert without_times(result["evidence"]) == [
         {
             "id": str(seed),
             "kind": "analyst_input",
@@ -48,6 +48,18 @@ async def test_evidence_for_an_entity_follows_a_redirect_and_describes_each_reco
             "endpoint": "https://dns.quad9.net/dns-query",
             "exit_status": 0,
             "artifacts": [],
+        },
+        {
+            "id": str(confirmation),
+            "kind": "analyst_input",
+            "investigation": INVESTIGATION,
+            "description": "analyst confirmed the merge",
+        },
+        {
+            "id": "v4",
+            "kind": "analyst_input",
+            "investigation": INVESTIGATION,
+            "description": "confirmed c1",
         },
     ]
     assert all("recorded_at" in r for r in result["evidence"])
@@ -119,21 +131,30 @@ async def test_evidence_for_never_shows_the_agent_credentials_in_an_endpoint(
     assert result["evidence"][0]["endpoint"] == "https://***@api.example/host?***"
 
 
+@pytest.mark.parametrize("ends", [("source",), ("target",), ("source", "target")], ids="+".join)
 async def test_evidence_for_a_relation_follows_a_redirect_on_either_end(
-    store: Store, tools: AgentTools
+    store: Store, tools: AgentTools, ends: tuple[str, ...]
 ) -> None:
     seed = await analyst_input(store)
     run = await adapter_run(store, "rdap")
     jane = await add_entity(store, EntityType.PERSON, "Jane Doe", seed)
     j_doe = await add_entity(store, EntityType.PERSON, "J. Doe", seed)
-    email = await add_entity(store, EntityType.EMAIL, "jane@acme.example", seed)
-    await relate(store, RelationType.OWNS, j_doe, email, run)
+    acme = await add_entity(store, EntityType.ORGANIZATION, "Acme Limited", seed)
+    acme_ltd = await add_entity(store, EntityType.ORGANIZATION, "Acme Ltd", seed)
+    await relate(store, RelationType.EMPLOYED_BY, j_doe, acme_ltd, run)
     await merge(store, jane, j_doe, seed)
+    await merge(store, acme, acme_ltd, seed)
+    source = j_doe if "source" in ends else jane
+    target = acme_ltd if "target" in ends else acme
 
-    result = await tools.evidence_for(f"{j_doe} -[owns]-> {email}")
+    result = await tools.evidence_for(f"{source} -[employed_by]-> {target}")
 
-    assert result["item"] == f"{jane} -[owns]-> {email}"
-    assert result["redirected"] == f"{j_doe} was merged into {jane}; this answers for {jane}."
+    assert result["item"] == f"{jane} -[employed_by]-> {acme}"
+    notes = {
+        "source": f"{j_doe} was merged into {jane}; this answers for {jane}.",
+        "target": f"{acme_ltd} was merged into {acme}; this answers for {acme}.",
+    }
+    assert result["redirected"] == " ".join(notes[end] for end in ends)
     assert [r["id"] for r in result["evidence"]] == [str(run)]
 
 

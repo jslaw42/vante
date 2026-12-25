@@ -207,7 +207,11 @@ async def test_the_cursor_stays_visible_everywhere_in_a_wrapped_draft() -> None:
         app.post_message(events.Paste(draft))
         await pilot.pause()
         under_cursor = ""
-        for _ in range(len(draft) + 1):
+        for position in range(len(draft), -1, -1):
+            # The input is redrawn in the same step that moves the cursor. What it shows can't tell
+            # when: on spaces past the edge, the cursor stays in the last column.
+            while app._editor.cursor_position != position:
+                await asyncio.sleep(0.001)
             editor = app.query_one("#editor")
             under_cursor += "".join(
                 segment.text
@@ -216,7 +220,6 @@ async def test_the_cursor_stays_visible_everywhere_in_a_wrapped_draft() -> None:
                 if background(segment) == CURSOR
             )
             app.post_message(events.Key("left", None))
-            await asyncio.sleep(0.02)
         assert under_cursor == (draft + " ")[::-1]
         await pilot.press("enter")
         assert await reading == draft

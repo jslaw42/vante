@@ -136,7 +136,7 @@ class FakeEndpoint:
         if request.method == "GET" and request.url.path.endswith("/models"):
             return self._list_models()
         if request.method == "POST" and request.url.path.endswith("/chat/completions"):
-            return self._answer_chat(json.loads(request.content))
+            return self._answer_chat(request)
         return _error(404)
 
     def _list_models(self) -> httpx2.Response:
@@ -146,10 +146,11 @@ class FakeEndpoint:
             200, json={"object": "list", "data": [{"id": "fake-model", "object": "model"}]}
         )
 
-    def _answer_chat(self, body: dict[str, Any]) -> httpx2.Response:
-        """Answer the chat completion request recorded last with the next reply."""
+    def _answer_chat(self, request: httpx2.Request) -> httpx2.Response:
+        """Answer `request`, the one recorded last, with the next reply."""
         if self.chat_status != 200:
             return _error(self.chat_status)
+        body = json.loads(request.content)
         count = len(self.chat_requests())
         reply = self.replies[min(count - 1, len(self.replies) - 1)]
         if isinstance(reply, Status):
