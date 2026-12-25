@@ -11,7 +11,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
-from typing import NoReturn
+from typing import NamedTuple, NoReturn
 
 from jsonschema import Draft202012Validator
 
@@ -27,27 +27,49 @@ def _loads_strict(text: str) -> object:
     return json.loads(text, parse_constant=_reject_constant)
 
 
+class Adapter(NamedTuple):
+    """The adapter an image must name in its header."""
+
+    name: str
+    version: str
+
+
 def problems(
-    schema: dict[str, object],
-    stdin: object,
-    lines: list[str],
-    artifacts: Path,
-    name: str,
-    version: str,
+    schema: dict[str, object], stdin: object, lines: list[str], artifacts: Path, adapter: Adapter
 ) -> list[str]:
-    found: list[str] = []
+    records, found = _read_records(schema, lines)
+    return [
+        *_input_problems(schema, stdin),
+        *found,
+        *_header_problems(records, adapter),
+        *([] if any(r.get("kind") == "entity" for r in records) else ["no entity records"]),
+        *_artifact_problems(records, artifacts),
+    ]
+
+
+def _input_problems(schema: dict[str, object], stdin: object) -> list[str]:
     adapter_input = Draft202012Validator({"$defs": schema["$defs"], "$ref": "#/$defs/AdapterInput"})
-    input_errors = [f"input: {error.message}" for error in adapter_input.iter_errors(stdin)]
-    found += input_errors
-    if not input_errors and isinstance(stdin, dict):
-        input_version = str(stdin.get("contract_version", ""))
-        if input_version.partition(".")[0] != SUPPORTED_CONTRACT_MAJOR:
-            found.append(
-                f"input: contract version {input_version!r} isn't supported; "
-                f"expected {SUPPORTED_CONTRACT_MAJOR}.x"
-            )
+    errors = [f"input: {error.message}" for error in adapter_input.iter_errors(stdin)]
+    if errors or not isinstance(stdin, dict):
+        return errors
+    return [f"input: {problem}" for problem in _version_problems(stdin)]
+
+
+def _version_problems(message: dict[str, object]) -> list[str]:
+    """What is wrong with the contract version an input or a header states."""
+    version = str(message.get("contract_version", ""))
+    if version.partition(".")[0] == SUPPORTED_CONTRACT_MAJOR:
+        return []
+    return [f"contract version {version!r} isn't supported; expected {SUPPORTED_CONTRACT_MAJOR}.x"]
+
+
+def _read_records(
+    schema: dict[str, object], lines: list[str]
+) -> tuple[list[dict[str, object]], list[str]]:
+    """The valid records, and what is wrong with the other lines."""
     record = Draft202012Validator(schema)
     records: list[dict[str, object]] = []
+    found: list[str] = []
     for number, line in enumerate(lines, start=1):
         try:
             value = _loads_strict(line)
@@ -58,21 +80,23 @@ def problems(
         found += [f"line {number}: {error}" for error in errors]
         if not errors and isinstance(value, dict):
             records.append(value)
-    header = {"name": name, "version": version}
+    return records, found
+
+
+def _header_problems(records: list[dict[str, object]], adapter: Adapter) -> list[str]:
+    header = adapter._asdict()
     if not records or records[0].get("kind") != "header" or records[0].get("adapter") != header:
-        found.append(f"the first record must be a header for {header}")
+        found = [f"the first record must be a header for {header}"]
     else:
-        contract_version = str(records[0].get("contract_version", ""))
-        if contract_version.partition(".")[0] != SUPPORTED_CONTRACT_MAJOR:
-            found.append(
-                f"contract version {contract_version!r} isn't supported; "
-                f"expected {SUPPORTED_CONTRACT_MAJOR}.x"
-            )
+        found = _version_problems(records[0])
     if any(r.get("kind") == "header" for r in records[1:]):
         found.append("a second header record; a run has exactly one")
-    if not any(r.get("kind") == "entity" for r in records):
-        found.append("no entity records")
+    return found
+
+
+def _artifact_problems(records: list[dict[str, object]], artifacts: Path) -> list[str]:
     root = artifacts.resolve()
+    found: list[str] = []
     for r in records:
         if r.get("kind") == "artifact":
             file = (root / str(r["path"])).resolve()
@@ -97,8 +121,7 @@ def main(argv: list[str]) -> int:
         stdin,
         Path(records_path).read_text().splitlines(),
         Path(artifacts),
-        name,
-        version,
+        Adapter(name, version),
     )
     for problem in found:
         print(f"::error::{problem}")

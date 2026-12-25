@@ -93,6 +93,8 @@ exclude = ["/adapters/**", "!/adapters/*/", "!/adapters/*/manifest.toml"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# Where first-party modules are, the wrappers' own included.
+src = [".", "src", "adapters/*"]
 
 [tool.ruff.lint]
 select = [
@@ -113,9 +115,6 @@ allowed-confusables = ["❯", "›"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]  # asserts are how pytest works
-# `_within` hands the error to the waiting thread, which raises it. A noqa in the file saying so
-# would change the image's tag and rebuild it.
-"adapters/fetch-page/wrapper.py" = ["BLE001"]
 
 # Size and complexity limits. .github/scripts/size_limits.py checks them, not `ruff check`,
 # because it holds existing violations to their recorded size (.github/size-exceptions.txt).
@@ -130,6 +129,17 @@ max-statements = 50
 [tool.size-limits]
 max-file-lines = 500
 
+[tool.ty.environment]
+# The container adapters whose wrappers have modules of their own, as in pytest's `pythonpath`.
+root = [
+    "src",
+    ".",
+    "adapters/archive-page",
+    "adapters/fetch-page",
+    "adapters/subfinder",
+    "adapters/user-scanner",
+]
+
 [tool.ty.rules]
 # Treat every diagnostic as an error so warnings can't pile up unnoticed.
 all = "error"
@@ -138,8 +148,15 @@ all = "error"
 # Tests never touch the network (pytest-socket). Unix sockets stay allowed for asyncio.
 addopts = ["--strict-markers", "--strict-config", "-ra", "--disable-socket", "--allow-unix-socket"]
 testpaths = ["tests"]
-# The repository root, so tests can import adapter wrappers as `adapters.<name>.wrapper`.
-pythonpath = ["."]
+# The repository root, so tests can import adapter wrappers as `adapters.<name>.wrapper`, and the
+# adapters whose wrappers have modules of their own, which import as in the image (ADR-0040).
+pythonpath = [
+    ".",
+    "adapters/archive-page",
+    "adapters/fetch-page",
+    "adapters/subfinder",
+    "adapters/user-scanner",
+]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 xfail_strict = true

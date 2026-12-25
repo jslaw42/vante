@@ -27,8 +27,10 @@ ENV ADAPTER_VERSION=$TOOL_VERSION HOME=/tmp
 COPY --from=tool /opt/venv /opt/venv
 COPY --from=tool /out/LICENSE /usr/share/doc/trafilatura/LICENSE
 # Python runs the directory as a program, which puts it on the import path even with -I, so the
-# wrapper finds the shared wrapper code as adapters.shared, the name as in the repository (ADR-0040).
+# wrapper finds its own modules in archive_page, and the shared wrapper code as adapters.shared, the
+# names as in the repository (ADR-0040).
 COPY wrapper.py /opt/vante/__main__.py
+COPY archive_page/*.py /opt/vante/archive_page/
 COPY --from=shared *.py /opt/vante/adapters/shared/
 USER 65534:65534
 ENTRYPOINT ["python3", "-I", "-B", "/opt/vante"]

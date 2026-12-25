@@ -33,8 +33,10 @@ COPY --from=tool /opt/user-scanner /opt/user-scanner
 COPY --from=tool /out/LICENSE /usr/share/doc/user-scanner/LICENSE
 COPY allowlist.toml /opt/vante/allowlist.toml
 # Python runs the directory as a program, which puts it on the import path even with -I, so the
-# wrapper finds the shared wrapper code as adapters.shared, the name as in the repository (ADR-0040).
+# wrapper finds its own modules in user_scanner, and the shared wrapper code as adapters.shared, the
+# names as in the repository (ADR-0040).
 COPY wrapper.py /opt/vante/__main__.py
+COPY user_scanner/*.py /opt/vante/user_scanner/
 COPY --from=shared *.py /opt/vante/adapters/shared/
 USER 65534:65534
 ENTRYPOINT ["python3", "-I", "-B", "/opt/vante"]

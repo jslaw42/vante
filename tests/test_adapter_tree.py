@@ -105,10 +105,10 @@ def test_every_way_to_use_the_shared_context_is_recognised(line: str, takes: boo
 
 def test_every_wrapper_that_imports_the_shared_code_takes_it_from_the_build_context() -> None:
     importing = {
-        path.parent.name
-        for path in ROOT.glob("adapters/*/*.py")
-        if path.parent.name != "shared" and "adapters.shared" in path.read_text()
-    }
+        path.relative_to(ROOT / "adapters").parts[0]
+        for path in ROOT.glob("adapters/*/**/*.py")
+        if "adapters.shared" in path.read_text()
+    } - {"shared"}
     taking = {
         path.parent.name
         for path in ROOT.glob("adapters/*/Dockerfile")

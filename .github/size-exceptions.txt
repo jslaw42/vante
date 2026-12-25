@@ -2,35 +2,6 @@
 # split the code instead of adding or raising an entry.
 # After shrinking code: uv run python .github/scripts/size_limits.py --shrink
 
-.github/scripts/check_adapter_output.py::problems arguments 6
-.github/scripts/check_adapter_output.py::problems branches 13
-.github/scripts/check_adapter_output.py::problems complexity 13
-
-adapters/archive-page/wrapper.py lines 506
-adapters/archive-page/wrapper.py::run arguments 8
-
-adapters/fetch-page/wrapper.py lines 942
-adapters/fetch-page/wrapper.py::_Guard.check complexity 12
-adapters/fetch-page/wrapper.py::_Reader.__init__ arguments 7
-adapters/fetch-page/wrapper.py::_connection arguments 6
-adapters/fetch-page/wrapper.py::run arguments 9
-
-adapters/maigret/wrapper.py::_search arguments 7
-adapters/maigret/wrapper.py::run arguments 6
-
-adapters/shared/proxy.py::socks5_connect branches 13
-adapters/shared/proxy.py::socks5_connect complexity 13
-
-adapters/subfinder/wrapper.py lines 522
-adapters/subfinder/wrapper.py::_run_subfinder complexity 11
-adapters/subfinder/wrapper.py::run arguments 6
-
-adapters/user-scanner/wrapper.py lines 609
-adapters/user-scanner/wrapper.py::_call arguments 7
-adapters/user-scanner/wrapper.py::_scan arguments 7
-adapters/user-scanner/wrapper.py::_scan_all arguments 8
-adapters/user-scanner/wrapper.py::run arguments 8
-
 evals/north_star/drive.py::drive arguments 6
 
 evals/north_star/run.py::run_eval arguments 8
@@ -91,19 +62,6 @@ tests/fake_terminal.py::Script.drive.run complexity 12
 
 tests/provider_support.py::session arguments 7
 
-tests/test_adapter_archive_page.py lines 769
-
-tests/test_adapter_fetch_page.py lines 1369
-tests/test_adapter_fetch_page.py::records_of arguments 6
-tests/test_adapter_fetch_page.py::run_wrapper arguments 6
-
-tests/test_adapter_maigret.py lines 736
-tests/test_adapter_maigret.py::report_line arguments 9
-
-tests/test_adapter_subfinder.py lines 739
-
-tests/test_adapter_user_scanner.py lines 912
-
 tests/test_adapters_companies_house.py lines 596
 
 tests/test_adapters_dns.py lines 505
@@ -116,8 +74,6 @@ tests/test_agents_lead.py::test_report_turn_delivers_finished_leads_once_updates
 
 tests/test_agents_specialist.py lines 1680
 tests/test_agents_specialist.py::test_usage_records_what_the_provider_reported_and_nothing_else arguments 7
-
-tests/test_check_adapter_output.py::_CheckerModule.problems arguments 6
 
 tests/test_claims_and_leads_across_investigations.py lines 728
 tests/test_claims_and_leads_across_investigations.py::session arguments 6
@@ -156,7 +112,7 @@ tests/test_redaction.py lines 2014
 
 tests/test_runner.py lines 639
 
-tests/test_shipped_specialists_end_to_end.py lines 1079
+tests/test_shipped_specialists_end_to_end.py lines 1072
 tests/test_shipped_specialists_end_to_end.py::sources branches 15
 tests/test_shipped_specialists_end_to_end.py::sources complexity 15
 tests/test_shipped_specialists_end_to_end.py::test_an_email_seed_leads_to_a_confirmed_employer_infrastructure_officers_and_a_merge statements 108
