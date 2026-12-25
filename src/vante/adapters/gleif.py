@@ -191,8 +191,15 @@ class _Search:
         except ValueError:
             return "failed"
         outcome = _Outcome()
+        for match in self._matches(found[: self._max_matches], outcome):
+            for kind in match.parent_kinds():
+                await self._read_parent(match, kind, outcome)
+        return outcome.status
+
+    def _matches(self, found: list[object], outcome: "_Outcome") -> list[_Record]:
+        """The matches that can be read, each added as an Organization."""
         matches: list[_Record] = []
-        for raw in found[: self._max_matches]:
+        for raw in found:
             try:
                 match = _Record.model_validate(raw)
                 self._organizations.setdefault(match.lei, match.organization())
@@ -200,23 +207,24 @@ class _Search:
                 outcome.failed()
                 continue
             matches.append(match)
-        for match in matches:
-            for kind in match.parent_kinds():
-                try:
-                    # The record's own parent URL, never a host the response names.
-                    data = await self._read(f"{LEI_RECORDS}/{match.lei}/{kind}-parent")
-                    parent = _Record.model_validate(data)
-                    self._organizations.setdefault(parent.lei, parent.organization())
-                except SourceError as error:
-                    outcome.gave_up(error)
-                    continue
-                except ValueError:
-                    outcome.failed()
-                    continue
-                kinds = self._parents.setdefault((parent.lei, match.lei), [])
-                if kind not in kinds:
-                    kinds.append(kind)
-        return outcome.status
+        return matches
+
+    async def _read_parent(self, match: _Record, kind: str, outcome: "_Outcome") -> None:
+        """Add the match's parent of this `kind` as an Organization that owns it."""
+        try:
+            # The record's own parent URL, never a host the response names.
+            data = await self._read(f"{LEI_RECORDS}/{match.lei}/{kind}-parent")
+            parent = _Record.model_validate(data)
+            self._organizations.setdefault(parent.lei, parent.organization())
+        except SourceError as error:
+            outcome.gave_up(error)
+            return
+        except ValueError:
+            outcome.failed()
+            return
+        kinds = self._parents.setdefault((parent.lei, match.lei), [])
+        if kind not in kinds:
+            kinds.append(kind)
 
     def records(self) -> list[ContractRecord]:
         relations = [

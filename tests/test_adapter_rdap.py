@@ -9,8 +9,8 @@ from pathlib import Path
 import httpx2
 import pytest
 
-from vante.adapters import rdap
 from vante.adapters.base import InputEntity, RunContext
+from vante.adapters.rdap import _bootstrap
 from vante.adapters.registry import NATIVE_ADAPTERS
 from vante.config import Config
 from vante.ingest import AdapterRunMetadata, ingest
@@ -150,7 +150,7 @@ async def test_revalidate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
         return recorded(request)
 
     now = datetime.now(UTC)
-    monkeypatch.setattr(rdap, "_now", lambda: now)
+    monkeypatch.setattr(_bootstrap, "_now", lambda: now)
     for days in (0, 0, 2, 2):
         now = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=days)
         records = await replay(tmp_path, "example.org", handler=handler)

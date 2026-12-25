@@ -58,6 +58,8 @@ A split turns the module into a package with the same import path. Its `__init__
 | Lead dispatcher (#300) | `agents/dispatcher.py` stays and coordinates `agents/_pulls.py`, `agents/_holds.py` (scope and provider checks) and `agents/_lead_run.py` (the lifecycle of one lead). It stays in `agents` because it runs specialists and their checkpoint threads. Lead state stays in the store (ADR-0005, ADR-0022). |
 | Agent tools (#306) | `agent_tools/`: `_tools.py` (`AgentTools`, one method per query), `_requests.py` (reading and refusing what the agent asks for), `_answers.py` (how stored records are described), `_paging.py` (pages of a list and the notes about the rest). It stays outside `agents/`, because it must not import LangChain. |
 | Redaction (#301) | `redaction/`: `_matching.py` (one algorithm for text and bytes), `_spelling.py` (how a secret can be escaped or encoded), `_redactor.py` (`Redactor`, the secrets and what they are redacted from), `_urls.py` (`redact_url`), `_hooks.py` (logging, warnings and uncaught errors), `_exceptions.py`, `_process.py` (the owner of the process-wide redactor). `_process` installs the hooks and passes them a function that returns the current redactor; the hooks never import `_process`. |
+| rdap adapter (#306) | `adapters/rdap/`: `_adapter.py` (the run and one lookup), `_requests.py` (one request and its redirects), `_bootstrap.py` (IANA's bootstrap files and their cache), `_answers.py` (what a server answers), `_records.py` (the contract records built from it). |
+| Entities (#306) | `schema/entities/`: `_types.py` (the entity types), `_hard_identifiers.py` (one normalizer per hard type), `_registry_identifiers.py` (one rule per scheme, ADR-0035), `_entity.py` (`Entity`). |
 
 ## How import paths change
 

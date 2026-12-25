@@ -35,20 +35,6 @@ evals/north_star/drive.py::drive arguments 6
 
 evals/north_star/run.py::run_eval arguments 8
 
-src/vante/adapters/companies_house.py::_CompaniesHouseApi.person complexity 11
-
-src/vante/adapters/crtsh.py::CrtshAdapter.run complexity 11
-
-src/vante/adapters/gleif.py::_Search.run complexity 11
-
-src/vante/adapters/images.py::read_images_lock branches 19
-src/vante/adapters/images.py::read_images_lock complexity 16
-
-src/vante/adapters/rdap.py lines 829
-src/vante/adapters/rdap.py::_Batch._registrant complexity 11
-
-src/vante/adapters/recherche_entreprises.py::_Register.people complexity 11
-
 src/vante/approvals.py::provider_use arguments 6
 
 src/vante/cli/_ls.py::ls_main arguments 6
@@ -71,8 +57,6 @@ src/vante/panel.py::SessionApp._edit branches 13
 src/vante/panel.py::SessionApp._edit complexity 14
 src/vante/panel.py::SessionApp._read_line branches 21
 src/vante/panel.py::SessionApp._read_line complexity 20
-
-src/vante/schema/entities.py lines 549
 
 src/vante/setup.py lines 512
 src/vante/setup.py::_LlmStep.run complexity 11

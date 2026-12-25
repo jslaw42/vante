@@ -116,42 +116,14 @@ class CrtshAdapter:
         crtsh = _Crtsh(SourceClient(context.http, policy=_POLICY), _clock() + _budget())
         input_ids = _input_ids(context.inputs)
         batch = _Batch(input_ids)
-        downloads: dict[int, bytes] = {}
         for domain, subject in input_ids.items():
-            failure: SubjectOutcomeRecord | None = None
-            matches: dict[int, _Match] = {}
-            for suffix, query in (("exact", domain), ("subdomains", f"%.{domain}")):
-                got = await crtsh.get(
-                    subject, {"q": query, "output": "json", "deduplicate": "Y"}, SEARCH_TIMEOUT
-                )
-                if isinstance(got, SubjectOutcomeRecord):
-                    failure = got
-                    continue
-                yield _capture(context.artifact_dir, f"{subject}-{suffix}.json", got)
-                try:
-                    rows = _SEARCH.validate_json(got)
-                except ValidationError:
-                    failure = SubjectOutcomeRecord(subject=subject, status="failed")
-                    continue
-                values = (name for row in rows for name in row.name_value.splitlines())
-                batch.add_names(domain, _Names.under(domain, values))
-                matches.update((row.id, row) for row in rows)
-            newest = sorted(matches.values(), key=lambda m: (m.not_before, m.id), reverse=True)
-            for match in newest[: context.settings.max_certificates]:
-                data = downloads.get(match.id)
-                if data is None:
-                    got = await crtsh.get(subject, {"d": str(match.id)}, DOWNLOAD_TIMEOUT)
-                    if isinstance(got, SubjectOutcomeRecord):
-                        failure = got
-                        continue
-                    data = downloads[match.id] = got
-                    yield _capture(context.artifact_dir, f"{match.id}.crt", data)
-                try:
-                    batch.add_certificate(domain, _load(data))
-                except _CERTIFICATE_ERRORS:
-                    failure = SubjectOutcomeRecord(subject=subject, status="failed")
-            if failure is not None:
-                yield failure
+            lookup = _DomainLookup(domain, subject, crtsh, batch, context.artifact_dir)
+            async for artifact in lookup.search():
+                yield artifact
+            async for artifact in lookup.download(context.settings.max_certificates):
+                yield artifact
+            if lookup.failure is not None:
+                yield lookup.failure
         for record in batch.records():
             yield record
 
@@ -166,6 +138,8 @@ class _Crtsh:
 
     source: SourceClient
     deadline: float
+    downloads: dict[int, bytes] = field(default_factory=dict)
+    """The certificates downloaded so far, by their crt.sh ID."""
 
     async def get(
         self, subject: VanteId, params: dict[str, str], timeout: float
@@ -184,6 +158,56 @@ class _Crtsh:
         if not response.is_success:
             return SubjectOutcomeRecord(subject=subject, status="failed")
         return response.content
+
+
+@dataclass
+class _DomainLookup:
+    """One input domain's searches and downloads, which add what they find to the batch."""
+
+    domain: str
+    subject: VanteId
+    crtsh: _Crtsh
+    batch: "_Batch"
+    artifact_dir: Path
+    failure: SubjectOutcomeRecord | None = None
+    """The domain's outcome if a request or an answer failed, the last one that did."""
+    _matches: dict[int, _Match] = field(default_factory=dict)
+
+    async def search(self) -> AsyncIterator[ArtifactRecord]:
+        """Search for the domain and the names under it; each answer as an artifact."""
+        for suffix, query in (("exact", self.domain), ("subdomains", f"%.{self.domain}")):
+            got = await self.crtsh.get(
+                self.subject, {"q": query, "output": "json", "deduplicate": "Y"}, SEARCH_TIMEOUT
+            )
+            if isinstance(got, SubjectOutcomeRecord):
+                self.failure = got
+                continue
+            yield _capture(self.artifact_dir, f"{self.subject}-{suffix}.json", got)
+            try:
+                rows = _SEARCH.validate_json(got)
+            except ValidationError:
+                self.failure = SubjectOutcomeRecord(subject=self.subject, status="failed")
+                continue
+            values = (name for row in rows for name in row.name_value.splitlines())
+            self.batch.add_names(self.domain, _Names.under(self.domain, values))
+            self._matches.update((row.id, row) for row in rows)
+
+    async def download(self, limit: int) -> AsyncIterator[ArtifactRecord]:
+        """Read the newest `limit` certificates found; each new download as an artifact."""
+        newest = sorted(self._matches.values(), key=lambda m: (m.not_before, m.id), reverse=True)
+        for match in newest[:limit]:
+            data = self.crtsh.downloads.get(match.id)
+            if data is None:
+                got = await self.crtsh.get(self.subject, {"d": str(match.id)}, DOWNLOAD_TIMEOUT)
+                if isinstance(got, SubjectOutcomeRecord):
+                    self.failure = got
+                    continue
+                data = self.crtsh.downloads[match.id] = got
+                yield _capture(self.artifact_dir, f"{match.id}.crt", data)
+            try:
+                self.batch.add_certificate(self.domain, _load(data))
+            except _CERTIFICATE_ERRORS:
+                self.failure = SubjectOutcomeRecord(subject=self.subject, status="failed")
 
 
 def _input_ids(inputs: Sequence[InputEntity]) -> dict[str, VanteId]:
