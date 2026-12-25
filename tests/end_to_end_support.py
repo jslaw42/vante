@@ -15,7 +15,7 @@ from typing import Any, override
 
 import httpx2
 from fake_containers import FakeContainerCli, FakeRun
-from fake_llm import ScriptedCall, ScriptedChatModel, ScriptedTurn, graph_result
+from fake_llm import RecordedCall, ScriptedCall, ScriptedChatModel, ScriptedTurn, graph_result
 from fake_terminal import PanelOutput, Script
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatResult
@@ -30,7 +30,7 @@ from vante.schema import EntityType, VanteId
 from vante.session import SessionHost, run_session
 from vante.specialists import AdapterEnvironment, Specialist, definition, specialist_capabilities
 from vante.specialists.definition import load_specialists
-from vante.store import Lead, LeadState, Store
+from vante.store import Claim, Lead, LeadState, Relation, Store
 
 DIGEST = "ab" * 32
 VERSION = "1.0.0"
@@ -87,6 +87,14 @@ class World:
             specialists=shipped_specialists(registry),
             containers=FakeContainerCli(stdout=stdout),
             transport=httpx2.MockTransport(sources),
+        )
+
+    def surroundings(self) -> Surroundings:
+        return Surroundings(
+            registry=self.registry,
+            specialists=self.specialists,
+            containers=self.containers,
+            transport=self.transport,
         )
 
     async def blackboard(self, project: Path) -> Blackboard:
@@ -222,20 +230,31 @@ def bound_tools(model: ScriptedChatModel) -> set[str]:
 # Sessions
 
 
+@dataclass(frozen=True)
+class Until:
+    """What a session waits for before it quits, besides its steps."""
+
+    finished: int = 0
+    """How many leads must finish."""
+    started: asyncio.Event | None = None
+    """Set once a specialist starts that never finishes, so /quit has to cancel it."""
+
+
+STEPS_DONE = Until()
+
+
 async def session(
     project: Path,
     investigation: str,
-    world: World,
+    world: World | Surroundings,
     lines: str,
     *steps: tuple[str, str],
-    finished: int = 0,
-    started: asyncio.Event | None = None,
+    until: Until = STEPS_DONE,
 ) -> str:
     """Open `investigation`, type `lines`, then answer each `(marker, reply)` step in turn.
 
     A marker counts once it appears in the transcript or on the panel as often as the steps
-    so far have waited for it. `finished` waits for
-    that many leads to finish before quitting, and `started` for a specialist to start.
+    so far have waited for it.
     """
     buf = io.StringIO()
     console = Console(file=buf, width=240, no_color=True, highlight=False)
@@ -246,7 +265,7 @@ async def session(
         nonlocal done
         done += 1
 
-    async def until(condition: Callable[[], bool]) -> None:
+    async def wait_for(condition: Callable[[], bool]) -> None:
         while not condition():
             await asyncio.sleep(0.01)
 
@@ -259,12 +278,7 @@ async def session(
         run_session(
             project,
             investigation,
-            surroundings=Surroundings(
-                registry=world.registry,
-                specialists=world.specialists,
-                containers=world.containers,
-                transport=world.transport,
-            ),
+            surroundings=world.surroundings() if isinstance(world, World) else world,
             host=SessionHost(driver=pipe.drive(panel, console), on_lead_finished=on_finish),
         )
     )
@@ -273,14 +287,14 @@ async def session(
             pipe.send_text(lines)
             for marker, reply in steps:
                 waited[marker] = waited.get(marker, 0) + 1
-                await until(shown(marker, waited[marker]))
+                await wait_for(shown(marker, waited[marker]))
                 pipe.send_text(reply)
-            await until(lambda: done >= finished)
-            if started is not None:
+            await wait_for(lambda: done >= until.finished)
+            if until.started is not None:
                 # This specialist stays in Thinking until /quit cancels it.
-                await started.wait()
+                await until.started.wait()
             else:
-                await until(
+                await wait_for(
                     lambda: "Thinking" not in panel.current and "Reporting" not in panel.current
                 )
     finally:
@@ -312,3 +326,31 @@ async def entity_id(project: Path, type_: EntityType, value: str) -> VanteId:
     async with await Store.open(project) as store:
         [entity] = await store.find_entities(type_, value)
     return entity.id
+
+
+LEAD_AGENT_TOOLS = {
+    "evidence_for",
+    "find_entities",
+    "get_lead",
+    "neighbors",
+    "open_leads",
+    "propose_entity",
+    "propose_lead",
+    "propose_relation",
+    "read_artifact",
+}
+"""Every tool the lead agent has: none approves a lead, runs an adapter or changes scope."""
+
+
+def asked_with(model: ScriptedChatModel, text: str) -> RecordedCall:
+    """The one call `model` got whose last message contains `text`."""
+    [asked] = [c for c in model.calls if text in str(c.messages[-1].content)]
+    return asked
+
+
+def asserting(claim: Claim, wanted: str) -> bool:
+    """Whether `claim` asserts an entity of value `wanted` or a relation of type `wanted`."""
+    asserted = claim.asserts
+    if isinstance(asserted, Relation):
+        return asserted.type.value == wanted
+    return asserted.value == wanted
