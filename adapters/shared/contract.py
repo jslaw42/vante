@@ -6,6 +6,7 @@ Nothing here is about one tool, so any wrapper can use it (ADR-0002, ADR-0016, A
 import hashlib
 import json
 import math
+import os
 import sys
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -26,6 +27,25 @@ class WrapperError(Exception):
 
 class SubjectFailed(Exception):
     """One subject can't be done. The message says why; it never carries proxy credentials."""
+
+
+@dataclass(frozen=True)
+class Container:
+    """What vante gives the container a wrapper runs in (ADR-0020). Tests pass their own."""
+
+    stdin: TextIO
+    """The `AdapterInput`."""
+    stdout: TextIO
+    """Where the contract records go, as JSONL."""
+    env: Mapping[str, str]
+    artifacts: Path
+    """The run directory."""
+    tmp: Path
+
+    @classmethod
+    def current(cls) -> "Container":
+        """The one this process runs in."""
+        return cls(sys.stdin, sys.stdout, os.environ, ARTIFACTS, TMP)
 
 
 @dataclass(frozen=True)

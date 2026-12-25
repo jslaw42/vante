@@ -9,7 +9,6 @@ leaving the machine.
 
 import asyncio
 import hashlib
-import io
 import json
 import re
 import sys
@@ -49,8 +48,7 @@ from end_to_end_support import (
 from fake_certificates import certificate
 from fake_containers import FakeRun, jsonl
 from fake_dns import RESOLVER
-from fake_fetch_page import FakeNetwork, FakeResolver, FakeTrafilatura, redirect
-from fake_fetch_page import wrapper as fetch_page
+from fake_fetch_page import FakeNetwork, FakeResolver, fetch_page_output, redirect
 from fake_llm import (
     FAKE_LEAD,
     GatedModel,
@@ -62,6 +60,7 @@ from fake_llm import (
 )
 from fake_proxy import FakeProxy
 
+from fetch_page.network import Network
 from vante.adapters.base import RunnerError
 from vante.agent_tools import OPEN_LEAD_STATES
 from vante.config import load_config
@@ -869,20 +868,14 @@ class FetchPage:
     exchanges: list[dict[str, Any]] = field(default_factory=list)
 
     def __call__(self, run: FakeRun) -> bytes:
-        network = FakeNetwork({NEWS: [redirect("https://acme.com/about")]})
-        stdout = io.StringIO()
-        fetch_page.run(
-            io.StringIO(run.stdin.decode()),
-            stdout,
-            env={"ADAPTER_VERSION": VERSION},
-            artifacts=run.run_dir,
-            fetch=network,
-            resolve=FakeResolver({"news.example": ["93.184.215.14"], "acme.com": [ACME_IP]}),
-            trafilatura=FakeTrafilatura(),
+        network = Network(
+            FakeNetwork({NEWS: [redirect("https://acme.com/about")]}),
+            FakeResolver({"news.example": ["93.184.215.14"], "acme.com": [ACME_IP]}),
         )
-        self.printed.append(stdout.getvalue())
+        stdout = fetch_page_output(run, network, version=VERSION)
+        self.printed.append(stdout)
         self.exchanges += [json.loads(p.read_text()) for p in run.run_dir.glob("*-exchange.json")]
-        return stdout.getvalue().encode()
+        return stdout.encode()
 
 
 async def test_a_passive_investigation_reads_subject_hosts_from_the_archive_only(

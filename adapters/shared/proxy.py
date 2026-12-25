@@ -119,6 +119,18 @@ def socks5_connect(
     sock: socket.socket, host: str, port: int, username: str | None, password: str | None
 ) -> None:
     """Ask the SOCKS5 proxy on `sock` to connect to `host`:`port` by name (RFC 1928, 1929)."""
+    _authenticate(sock, username, password)
+    sock.sendall(b"\x05\x01\x00" + _socks_address(host) + port.to_bytes(2, "big"))
+    version, reply, _, kind = _receive(sock, 4)
+    if version != 5:
+        raise ProxyError("the SOCKS proxy doesn't speak SOCKS5")
+    if reply != 0:
+        raise ProxyError(f"the SOCKS proxy couldn't connect: {_SOCKS_REPLIES.get(reply, reply)}")
+    _skip_bound_address(sock, kind)
+
+
+def _authenticate(sock: socket.socket, username: str | None, password: str | None) -> None:
+    """Agree on an authentication method, and log in when the proxy asks for the credentials."""
     auth = username is not None or password is not None
     sock.sendall(b"\x05\x02\x00\x02" if auth else b"\x05\x01\x00")
     version, method = _receive(sock, 2)
@@ -134,20 +146,21 @@ def socks5_connect(
             raise ProxyError("the SOCKS proxy refused the credentials")
     elif method != 0:
         raise ProxyError("the SOCKS proxy accepts none of the offered authentication methods")
+
+
+def _socks_address(host: str) -> bytes:
+    """`host` as a SOCKS5 address: an IP as its bytes, a name for the proxy to resolve."""
     name = host.encode("idna")
     try:
         ipaddress.ip_address(host)
     except ValueError:
-        address = b"\x03" + bytes([len(name)]) + name
-    else:
-        packed = ipaddress.ip_address(host).packed
-        address = (b"\x01" if len(packed) == 4 else b"\x04") + packed
-    sock.sendall(b"\x05\x01\x00" + address + port.to_bytes(2, "big"))
-    version, reply, _, kind = _receive(sock, 4)
-    if version != 5:
-        raise ProxyError("the SOCKS proxy doesn't speak SOCKS5")
-    if reply != 0:
-        raise ProxyError(f"the SOCKS proxy couldn't connect: {_SOCKS_REPLIES.get(reply, reply)}")
+        return b"\x03" + bytes([len(name)]) + name
+    packed = ipaddress.ip_address(host).packed
+    return (b"\x01" if len(packed) == 4 else b"\x04") + packed
+
+
+def _skip_bound_address(sock: socket.socket, kind: int) -> None:
+    """Read past the address the proxy connected from, which ends its reply."""
     if kind == 1:
         _receive(sock, 4 + 2)
     elif kind == 4:

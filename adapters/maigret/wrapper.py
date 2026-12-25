@@ -22,22 +22,20 @@ shared Python base as is. Importing it has no side effects: host pytest imports 
 """
 
 import json
-import os
 import re
 import subprocess
 import sys
 import tempfile
-import time
 import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
+from adapters.shared.budget import Budget, Clock
 from adapters.shared.contract import (
-    ARTIFACTS,
-    TMP,
     Artifact,
+    Container,
     Record,
     WrapperError,
     adapter_version,
@@ -132,36 +130,32 @@ class _Profile:
 
 
 def run(
-    stdin: TextIO,
-    stdout: TextIO,
+    container: Container,
     *,
-    env: Mapping[str, str],
-    artifacts: Path,
-    tmp: Path,
     maigret: Maigret | None = None,
 ) -> None:
-    """One adapter run: read an `AdapterInput` from `stdin` and write JSONL to `stdout`.
+    """One adapter run: read an `AdapterInput` from `container` and write JSONL to it.
 
-    The raw output goes to `artifacts` (the container's `/artifacts` run directory), and
-    maigret's settings file and reports live in a temporary directory under `tmp`. From `env`
-    it takes `ADAPTER_VERSION` for the header, and, when set, `ADAPTER_PROXY`, the proxy
-    maigret must use, and `ADAPTER_REPLAY`, a file of recorded ndjson reports to use instead
-    of running maigret (for the image's smoke test). `maigret` replaces the real tool in tests.
+    The raw output goes to its run directory, and maigret's settings file and reports live in a
+    temporary directory under its `tmp`. From its environment it takes `ADAPTER_VERSION` for the
+    header, and, when set, `ADAPTER_PROXY`, the proxy maigret must use, and `ADAPTER_REPLAY`, a
+    file of recorded ndjson reports to use instead of running maigret (for the image's smoke
+    test). `maigret` replaces the real tool in tests.
 
     Raises `WrapperError`, having written no records, when the run can't be done.
     """
-    version = adapter_version(env)
-    inputs, settings = _read_input(stdin)
-    raw = read_replay(env)
+    version = adapter_version(container.env)
+    inputs, settings = _read_input(container.stdin)
+    raw = read_replay(container.env)
     failed: list[str] = []
     if raw is None:
-        proxy = proxy_for_tool(env, _PROXY_SCHEMES)
-        raw, failed = _run_maigret(inputs, proxy, settings, tmp, maigret or _exec_maigret)
+        proxy = proxy_for_tool(container.env, _PROXY_SCHEMES)
+        raw, failed = _run_maigret(inputs, proxy, settings, container.tmp, maigret or _exec_maigret)
     records = list(_records(raw, inputs))
     output = Artifact(RAW_OUTPUT, "application/x-ndjson", raw)
-    write_artifacts(artifacts, [output])
+    write_artifacts(container.artifacts, [output])
     write_records(
-        stdout,
+        container.stdout,
         [output.record(), *records, *(outcome(subject, "failed") for subject in failed)],
         name=NAME,
         version=version,
@@ -208,7 +202,7 @@ def _run_maigret(
 
     The run's budget is shared out as it goes: each handle gets an equal part of what is left.
     """
-    deadline = time.monotonic() + settings.timeout_seconds
+    budget = Budget(settings.timeout_seconds, Clock())
     raw = b""
     failed: list[str] = []
     try:
@@ -219,22 +213,15 @@ def _run_maigret(
                 # reads from its working directory, not in argv, which the host's process list
                 # shows (ADR-0020). maigret's `--proxy` defaults to `proxy_url`.
                 (work_dir / "settings.json").write_text(json.dumps({"proxy_url": proxy}))
+            search = _Search(work_dir, settings.top_sites, maigret, proxied=bool(proxy))
             handles = list(inputs)
             for index, handle in enumerate(handles):
-                budget = (deadline - time.monotonic()) / (len(handles) - index)
-                if budget <= 0:
+                share = budget.remaining() / (len(handles) - index)
+                if share <= 0:
                     _note(f"no time left to search {handle!r}")
                     failed.append(inputs[handle])
                     continue
-                report = _search(
-                    handle,
-                    index,
-                    settings.top_sites,
-                    budget,
-                    work_dir,
-                    maigret,
-                    proxied=bool(proxy),
-                )
+                report = search.report(handle, work_dir / f"reports-{index}", share)
                 if report is None:
                     failed.append(inputs[handle])
                 else:
@@ -244,51 +231,50 @@ def _run_maigret(
     return raw, failed
 
 
-def _search(
-    handle: str,
-    index: int,
-    top_sites: int,
-    budget: float,
-    work_dir: Path,
-    maigret: Maigret,
-    *,
-    proxied: bool,
-) -> bytes | None:
-    """maigret's ndjson report for `handle`, or `None` when it left none."""
-    reports = work_dir / f"reports-{index}"
-    argv = [
-        MAIGRET,
-        # The site database baked into the image, never one fetched at run time.
-        "--no-autoupdate",
-        # Only the input username: the usernames and IDs maigret extracts from the profiles
-        # it finds are pivots for the analyst to decide, not for this run to follow.
-        "--no-recursion",
-        "--no-progressbar",
-        "--no-color",
-        "--top-sites",
-        str(top_sites),
-        "--json",
-        "ndjson",
-        "--folderoutput",
-        str(reports),
-        # A handle starting with `-` is a username, not an option.
-        "--",
-        handle,
-    ]
-    result = maigret(argv, work_dir, budget)
-    # vante persists stderr. Proxy errors can include the URL or decoded credentials.
-    if result.stderr and not proxied:
-        sys.stderr.write(result.stderr.decode(errors="replace"))
-    if result.timed_out:
-        _note(f"maigret timed out on {handle!r} after {budget:.0f}s")
-        return None
-    files = sorted(reports.glob("*.json")) if reports.is_dir() else []
-    if not files:
-        _note(f"maigret left no report for {handle!r} (exit status {result.returncode})")
-        return None
-    if result.returncode != 0:
-        _note(f"maigret exited with status {result.returncode} after its report on {handle!r}")
-    return b"".join(_ending_in_newline(path.read_bytes()) for path in files)
+@dataclass(frozen=True)
+class _Search:
+    """How this run searches a handle with maigret."""
+
+    work_dir: Path
+    top_sites: int
+    maigret: Maigret
+    proxied: bool
+
+    def report(self, handle: str, reports: Path, budget: float) -> bytes | None:
+        """maigret's ndjson report for `handle`, written to `reports`, or `None` without one."""
+        argv = [
+            MAIGRET,
+            # The site database baked into the image, never one fetched at run time.
+            "--no-autoupdate",
+            # Only the input username: the usernames and IDs maigret extracts from the profiles
+            # it finds are pivots for the analyst to decide, not for this run to follow.
+            "--no-recursion",
+            "--no-progressbar",
+            "--no-color",
+            "--top-sites",
+            str(self.top_sites),
+            "--json",
+            "ndjson",
+            "--folderoutput",
+            str(reports),
+            # A handle starting with `-` is a username, not an option.
+            "--",
+            handle,
+        ]
+        result = self.maigret(argv, self.work_dir, budget)
+        # vante persists stderr. Proxy errors can include the URL or decoded credentials.
+        if result.stderr and not self.proxied:
+            sys.stderr.write(result.stderr.decode(errors="replace"))
+        if result.timed_out:
+            _note(f"maigret timed out on {handle!r} after {budget:.0f}s")
+            return None
+        files = sorted(reports.glob("*.json")) if reports.is_dir() else []
+        if not files:
+            _note(f"maigret left no report for {handle!r} (exit status {result.returncode})")
+            return None
+        if result.returncode != 0:
+            _note(f"maigret exited with status {result.returncode} after its report on {handle!r}")
+        return b"".join(_ending_in_newline(path.read_bytes()) for path in files)
 
 
 def _exec_maigret(argv: Sequence[str], cwd: Path, timeout: float) -> MaigretExit:
@@ -473,9 +459,7 @@ def _note(message: str) -> None:
 
 def main() -> int:
     """The image's entrypoint: one run on the container's stdio, `/artifacts` and `/tmp`."""
-    return run_main(
-        NAME, lambda: run(sys.stdin, sys.stdout, env=os.environ, artifacts=ARTIFACTS, tmp=TMP)
-    )
+    return run_main(NAME, lambda: run(Container.current()))
 
 
 if __name__ == "__main__":

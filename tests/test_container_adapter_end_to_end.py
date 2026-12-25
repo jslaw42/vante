@@ -15,7 +15,6 @@ keeps the proxy config the wrapper gave it, so `ADAPTER_PROXY` is followed into 
 
 import asyncio
 import hashlib
-import io
 import json
 import subprocess
 from collections.abc import Callable, Sequence
@@ -27,6 +26,7 @@ from fake_containers import FakeContainerCli, FakeRun
 from fake_registry import FORWARDER_IMAGE as FORWARDER
 from fake_registry import SUBFINDER_IMAGE as SUBFINDER
 from fake_subfinder import FOUND_UNDER_EXAMPLE_COM, UNDER_EXAMPLE_COM, registry, subfinder_image
+from wrapper_support import printed
 
 from adapters.subfinder import wrapper
 from vante.cli import app
@@ -52,16 +52,13 @@ def subfinder_image_running(tmp: Path, subfinder: Subfinder) -> Callable[[FakeRu
 
     def run(run: FakeRun) -> bytes:
         env = {"ADAPTER_VERSION": registry().images["subfinder"].version, **run.env}
-        stdout = io.StringIO()
-        wrapper.run(
-            io.StringIO(run.stdin.decode()),
-            stdout,
-            env=env,
-            artifacts=run.run_dir,
-            tmp=tmp,
-            subfinder=subfinder,
-        )
-        return stdout.getvalue().encode()
+        return printed(
+            lambda container: wrapper.run(container, subfinder=subfinder),
+            run.stdin.decode(),
+            env,
+            tmp,
+            run.run_dir,
+        ).encode()
 
     return run
 
