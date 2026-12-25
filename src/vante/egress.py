@@ -30,7 +30,6 @@ import httpcore2
 import httpx2
 from pydantic import AnyUrl
 
-from vante.adapters.base import AdapterManifest
 from vante.config import DIRECT, Config
 from vante.errors import VanteError
 from vante.redaction import RedactingFilter, redact_url
@@ -168,13 +167,13 @@ def resolve_llm_egress(config: Config) -> Egress:
     return _profile_egress(config, name)
 
 
-def refuse_unproxyable(egress: Egress, manifest: AdapterManifest) -> None:
-    """Refuse a proxy profile for an adapter whose manifest says it can't use a proxy."""
-    if egress.proxy is not None and not manifest.proxy:
+def refuse_unproxyable(egress: Egress, adapter: str, *, proxy: bool) -> None:
+    """Refuse a proxy profile for `adapter` if its manifest says it can't use a `proxy`."""
+    if egress.proxy is not None and not proxy:
         raise EgressError(
-            f"the {manifest.name} adapter can't run behind a proxy, but the egress profile "
+            f"the {adapter} adapter can't run behind a proxy, but the egress profile "
             f"{egress.profile} is selected for it; pin it to {DIRECT} in the project config "
-            f'([egress.adapters] {manifest.name} = "{DIRECT}") to run it'
+            f'([egress.adapters] {adapter} = "{DIRECT}") to run it'
         )
 
 

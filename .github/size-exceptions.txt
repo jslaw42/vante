@@ -108,7 +108,7 @@ tests/test_panel.py lines 1245
 
 tests/test_project_lock.py lines 572
 
-tests/test_redaction.py lines 2014
+tests/test_redaction.py lines 2012
 
 tests/test_runner.py lines 639
 

@@ -364,7 +364,7 @@ def _usable_egress(manifest: AdapterManifest, config: Config) -> Egress:
     """The run's egress, refused if the adapter or the environment rules it out."""
     egress = resolve_egress(config, manifest.name, network=manifest.network)
     try:
-        refuse_unproxyable(egress, manifest)
+        refuse_unproxyable(egress, manifest.name, proxy=manifest.proxy)
         refuse_environment_proxy(egress)
     except EgressError as error:
         raise RunnerError(str(error)) from None

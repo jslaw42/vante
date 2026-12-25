@@ -409,7 +409,7 @@ class _Found:
         profile = self.profiles[egress.profile]
         if adapter.manifest is not None:
             try:
-                refuse_unproxyable(egress, adapter.manifest)
+                refuse_unproxyable(egress, adapter.name, proxy=adapter.manifest.proxy)
             except EgressError as error:
                 reasons.append(str(error))
         if profile.host_error is not None:
