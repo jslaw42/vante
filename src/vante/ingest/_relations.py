@@ -21,7 +21,7 @@ from vante.store import (
 )
 
 
-class _Endpoint(NamedTuple):
+class _LinkedEntity(NamedTuple):
     """The entity a relation endpoint names, as far as the checks need it."""
 
     type: EntityType
@@ -48,7 +48,7 @@ async def check_relations(store: Store, records: RunRecords) -> None:
 
 async def _input(
     store: Store, inputs: Collection[VanteId], line: int, endpoint: IdEndpoint
-) -> _Endpoint:
+) -> _LinkedEntity:
     """The one of the run's `inputs` that `endpoint` names by its vante ID."""
     if endpoint.id not in inputs:
         raise IngestError(line, f"{endpoint.id} is not an input entity of this adapter run")
@@ -56,10 +56,12 @@ async def _input(
         stored = await store.get_entity(endpoint.id)
     except UnknownIdError:
         raise IngestError(line, f"input entity {endpoint.id} is not in the store") from None
-    return _Endpoint(stored.type, stored.normalized_key)
+    return _LinkedEntity(stored.type, stored.normalized_key)
 
 
-def _defined(records: RunRecords, line: int, endpoint: RefEndpoint, *, in_claim: bool) -> _Endpoint:
+def _defined(
+    records: RunRecords, line: int, endpoint: RefEndpoint, *, in_claim: bool
+) -> _LinkedEntity:
     """The entity that `endpoint` names by the ref of its record in this run."""
     defined = records.refs.get(endpoint.ref)
     if defined is None:
@@ -70,14 +72,14 @@ def _defined(records: RunRecords, line: int, endpoint: RefEndpoint, *, in_claim:
             f"{endpoint.ref!r} is a claimed entity (line {defined.line}); "
             "a fact can't rest on a claim",
         )
-    return _Endpoint(defined.type, defined.key)
+    return _LinkedEntity(defined.type, defined.key)
 
 
 def _check_types(
     line: int,
     relation: RelationRecord | ClaimedRelationRecord,
-    source: _Endpoint,
-    target: _Endpoint,
+    source: _LinkedEntity,
+    target: _LinkedEntity,
     *,
     in_claim: bool,
 ) -> None:

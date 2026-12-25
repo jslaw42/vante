@@ -191,13 +191,16 @@ class _Search:
         except ValueError:
             return "failed"
         outcome = _Outcome()
-        for match in self._matches(found[: self._max_matches], outcome):
+        for match in self._add_matches(found[: self._max_matches], outcome):
             for kind in match.parent_kinds():
                 await self._read_parent(match, kind, outcome)
         return outcome.status
 
-    def _matches(self, found: list[object], outcome: "_Outcome") -> list[_Record]:
-        """The matches that can be read, each added as an Organization."""
+    def _add_matches(self, found: list[object], outcome: "_Outcome") -> list[_Record]:
+        """Add every match that can be read as an Organization, and return those matches.
+
+        One that can't be read marks `outcome` failed.
+        """
         matches: list[_Record] = []
         for raw in found:
             try:
