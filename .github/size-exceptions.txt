@@ -15,18 +15,17 @@ adapters/fetch-page/wrapper.py::_Reader.__init__ arguments 7
 adapters/fetch-page/wrapper.py::_connection arguments 6
 adapters/fetch-page/wrapper.py::run arguments 9
 
-adapters/maigret/wrapper.py lines 553
 adapters/maigret/wrapper.py::_search arguments 7
 adapters/maigret/wrapper.py::run arguments 6
 
 adapters/shared/proxy.py::socks5_connect branches 13
 adapters/shared/proxy.py::socks5_connect complexity 13
 
-adapters/subfinder/wrapper.py lines 593
+adapters/subfinder/wrapper.py lines 522
 adapters/subfinder/wrapper.py::_run_subfinder complexity 11
 adapters/subfinder/wrapper.py::run arguments 6
 
-adapters/user-scanner/wrapper.py lines 680
+adapters/user-scanner/wrapper.py lines 609
 adapters/user-scanner/wrapper.py::_call arguments 7
 adapters/user-scanner/wrapper.py::_scan arguments 7
 adapters/user-scanner/wrapper.py::_scan_all arguments 8
@@ -45,111 +44,43 @@ src/vante/adapters/gleif.py::_Search.run complexity 11
 src/vante/adapters/images.py::read_images_lock branches 19
 src/vante/adapters/images.py::read_images_lock complexity 16
 
-src/vante/adapters/rdap.py lines 828
+src/vante/adapters/rdap.py lines 829
 src/vante/adapters/rdap.py::_Batch._registrant complexity 11
 
-src/vante/agent_tools.py lines 524
+src/vante/adapters/recherche_entreprises.py::_Register.people complexity 11
+
+src/vante/agent_tools.py lines 511
 src/vante/agent_tools.py::_page arguments 9
-
-src/vante/agents/_runtime.py::record_llm_usage arguments 7
-
-src/vante/agents/claims.py::ClaimProposals._propose arguments 6
-src/vante/agents/claims.py::ClaimProposals._propose complexity 11
-src/vante/agents/claims.py::ClaimProposals._propose_entity arguments 7
-src/vante/agents/claims.py::ClaimProposals._propose_relation arguments 8
-
-src/vante/agents/dispatcher.py lines 522
-src/vante/agents/dispatcher.py::LeadDispatcher.__init__ arguments 18
-src/vante/agents/dispatcher.py::LeadDispatcher._run_in_turn complexity 11
-
-src/vante/agents/lead.py lines 963
-src/vante/agents/lead.py::_compile_graph arguments 15
-src/vante/agents/lead.py::_compile_graph complexity 15
-src/vante/agents/lead.py::chat_turn arguments 14
-src/vante/agents/lead.py::report_turn arguments 10
-
-src/vante/agents/specialist.py lines 776
-src/vante/agents/specialist.py::_build_run_adapter_tool arguments 12
-src/vante/agents/specialist.py::_build_run_adapter_tool complexity 17
-src/vante/agents/specialist.py::_build_run_adapter_tool statements 53
-src/vante/agents/specialist.py::_build_run_adapter_tool.run_adapter_tool branches 16
-src/vante/agents/specialist.py::_build_run_adapter_tool.run_adapter_tool complexity 16
-src/vante/agents/specialist.py::_run_graph arguments 6
-src/vante/agents/specialist.py::run_specialist arguments 11
-src/vante/agents/specialist.py::run_specialist complexity 14
-src/vante/agents/specialist.py::run_specialist statements 63
 
 src/vante/approvals.py::provider_use arguments 6
 
 src/vante/blackboard.py::Blackboard._propose arguments 6
+src/vante/blackboard.py::Blackboard.propose_for_run arguments 6
 src/vante/blackboard.py::load_blackboard arguments 7
 src/vante/blackboard.py::propose_lead arguments 10
 
-src/vante/cli.py lines 1530
-src/vante/cli.py::_offer_setup complexity 11
-src/vante/cli.py::dev_chat complexity 12
-src/vante/cli.py::ls_main arguments 6
+src/vante/cli/_ls.py::ls_main arguments 6
 
-src/vante/config.py lines 1292
-
-src/vante/container_runner.py lines 1479
-src/vante/container_runner.py::_kill branches 13
-src/vante/container_runner.py::_kill complexity 12
-src/vante/container_runner.py::_start_forwarder arguments 6
-src/vante/container_runner.py::container_run arguments 8
-
-src/vante/doctor.py lines 882
+src/vante/doctor.py lines 883
 src/vante/doctor.py::_mount_check arguments 6
 src/vante/doctor.py::_profile arguments 10
 src/vante/doctor.py::diagnose arguments 9
 
-src/vante/ingest.py lines 586
+src/vante/ingest.py lines 585
 src/vante/ingest.py::_Batch.add complexity 13
 src/vante/ingest.py::_Batch.check_relations complexity 11
 
 src/vante/inspect.py::render_entities arguments 6
 src/vante/inspect.py::render_graph arguments 6
 
-src/vante/panel.py lines 582
+src/vante/panel.py lines 590
 src/vante/panel.py::SessionApp.__init__ arguments 9
 src/vante/panel.py::SessionApp._edit branches 13
 src/vante/panel.py::SessionApp._edit complexity 14
 src/vante/panel.py::SessionApp._read_line branches 21
 src/vante/panel.py::SessionApp._read_line complexity 20
 
-src/vante/project.py lines 623
-
-src/vante/redaction.py lines 717
-src/vante/redaction.py::_redact_in_place complexity 13
-
-src/vante/runner.py lines 506
-src/vante/runner.py::_run arguments 10
-src/vante/runner.py::_run_adapter arguments 12
-src/vante/runner.py::_run_adapter branches 16
-src/vante/runner.py::_run_adapter complexity 19
-src/vante/runner.py::_run_adapter statements 62
-src/vante/runner.py::_run_container arguments 11
-src/vante/runner.py::run_adapter arguments 12
-
 src/vante/schema/entities.py lines 549
-
-src/vante/session.py lines 2380
-src/vante/session.py::Session.__init__ arguments 16
-src/vante/session.py::Session._cmd_approve complexity 12
-src/vante/session.py::Session._cmd_claims complexity 11
-src/vante/session.py::Session._cmd_dismiss complexity 11
-src/vante/session.py::Session._cmd_entity branches 16
-src/vante/session.py::Session._cmd_entity complexity 15
-src/vante/session.py::Session._cmd_jobs complexity 11
-src/vante/session.py::Session._cmd_reject complexity 12
-src/vante/session.py::Session._cmd_run complexity 12
-src/vante/session.py::Session._show_claim complexity 11
-src/vante/session.py::VanteCompleter._complete_command_args branches 26
-src/vante/session.py::VanteCompleter._complete_command_args complexity 26
-src/vante/session.py::_parse_ids complexity 12
-src/vante/session.py::run_session arguments 14
-src/vante/session.py::run_session complexity 17
-src/vante/session.py::run_session statements 60
 
 src/vante/setup.py lines 512
 src/vante/setup.py::_LlmStep.run complexity 11
@@ -159,139 +90,131 @@ src/vante/setup.py::run_setup arguments 8
 src/vante/specialists/capabilities.py::_AdapterChecker.__init__ arguments 6
 src/vante/specialists/capabilities.py::specialist_capabilities arguments 8
 
-src/vante/store/_rows.py lines 897
+src/vante/store/_audit.py::append_audit arguments 6
+src/vante/store/_audit.py::insert_audit arguments 7
 
-src/vante/store/_writes.py lines 1443
-src/vante/store/_writes.py::_insert_adapter_run arguments 6
-src/vante/store/_writes.py::_insert_audit arguments 7
-src/vante/store/_writes.py::_move_links arguments 6
-src/vante/store/_writes.py::append_audit arguments 6
-src/vante/store/_writes.py::confirm_claim arguments 7
-src/vante/store/_writes.py::create_lead arguments 8
-src/vante/store/_writes.py::propose_claim arguments 9
-src/vante/store/_writes.py::propose_claim complexity 11
-src/vante/store/_writes.py::record_analyst_message arguments 6
-src/vante/store/_writes.py::record_usage arguments 9
-src/vante/store/_writes.py::seed arguments 6
-src/vante/store/_writes.py::transition_lead arguments 7
-src/vante/store/_writes.py::transition_lead branches 15
-src/vante/store/_writes.py::transition_lead complexity 16
-src/vante/store/_writes.py::transition_lead statements 54
-src/vante/store/_writes.py::upsert_entity arguments 7
+src/vante/store/_claim_decisions.py::confirm_claim arguments 7
 
-src/vante/store/store.py lines 830
-src/vante/store/store.py::Transaction.create_lead arguments 7
-src/vante/store/store.py::Transaction.propose_claim arguments 6
-src/vante/store/store.py::Transaction.propose_claim_with_outcome arguments 7
-src/vante/store/store.py::Transaction.record_usage arguments 8
-src/vante/store/store.py::Transaction.transition_lead arguments 6
+src/vante/store/_claims.py::propose_claim arguments 9
+src/vante/store/_claims.py::propose_claim complexity 11
+
+src/vante/store/_entities.py::upsert_entity arguments 6
+
+src/vante/store/_leads.py::create_lead arguments 8
+src/vante/store/_leads.py::transition_lead arguments 7
+src/vante/store/_leads.py::transition_lead branches 15
+src/vante/store/_leads.py::transition_lead complexity 16
+src/vante/store/_leads.py::transition_lead statements 54
+
+src/vante/store/_merging.py::_move_links arguments 6
+
+src/vante/store/_transaction.py::Transaction.create_lead arguments 7
+src/vante/store/_transaction.py::Transaction.propose_claim arguments 6
+src/vante/store/_transaction.py::Transaction.propose_claim_with_outcome arguments 7
+src/vante/store/_transaction.py::Transaction.record_usage arguments 8
+src/vante/store/_transaction.py::Transaction.transition_lead arguments 6
+
+src/vante/store/_usage.py::record_usage arguments 9
 
 src/vante/transcript.py lines 772
 src/vante/transcript.py::session_header arguments 7
+
+tests/end_to_end_support.py::session arguments 6
 
 tests/fake_provider.py::FakeEndpoint.handle complexity 11
 
 tests/fake_terminal.py::Script.drive complexity 13
 tests/fake_terminal.py::Script.drive.run complexity 12
 
-tests/test_adapter_archive_page.py lines 779
+tests/provider_support.py::session arguments 7
 
-tests/test_adapter_fetch_page.py lines 1463
+tests/test_adapter_archive_page.py lines 769
+
+tests/test_adapter_fetch_page.py lines 1369
 tests/test_adapter_fetch_page.py::records_of arguments 6
 tests/test_adapter_fetch_page.py::run_wrapper arguments 6
 
-tests/test_adapter_maigret.py lines 747
+tests/test_adapter_maigret.py lines 736
 tests/test_adapter_maigret.py::report_line arguments 9
 
-tests/test_adapter_subfinder.py lines 750
+tests/test_adapter_subfinder.py lines 739
 
-tests/test_adapter_user_scanner.py lines 922
+tests/test_adapter_user_scanner.py lines 912
 
-tests/test_adapters_companies_house.py lines 649
+tests/test_adapters_companies_house.py lines 596
 
-tests/test_adapters_dns.py lines 529
+tests/test_adapters_dns.py lines 505
 
-tests/test_agent_tools.py lines 854
+tests/test_adapters_recherche_entreprises.py lines 750
+
+tests/test_agent_tools.py lines 845
 tests/test_agent_tools.py::add_lead arguments 6
 
-tests/test_agents_dispatcher.py lines 1418
-tests/test_agents_dispatcher.py::test_a_lead_outside_its_scope_is_held_for_review_before_any_call arguments 6
-
-tests/test_agents_lead.py lines 2106
+tests/test_agents_lead.py lines 1859
 tests/test_agents_lead.py::_think_against arguments 7
 tests/test_agents_lead.py::test_report_turn_delivers_finished_leads_once_updates_brief_and_audits statements 57
 
-tests/test_agents_specialist.py lines 1696
+tests/test_agents_specialist.py lines 1681
 tests/test_agents_specialist.py::test_usage_records_what_the_provider_reported_and_nothing_else arguments 7
 
-tests/test_blackboard.py lines 756
+tests/test_blackboard.py lines 740
 tests/test_blackboard.py::blackboard arguments 7
 
 tests/test_check_adapter_output.py::_CheckerModule.problems arguments 6
 
-tests/test_cli_doctor.py lines 612
+tests/test_claims_and_leads_across_investigations.py lines 729
+tests/test_claims_and_leads_across_investigations.py::session arguments 6
+tests/test_claims_and_leads_across_investigations.py::test_auto_approval_follows_policy_and_scope_and_blocked_work_calls_nothing statements 54
+tests/test_claims_and_leads_across_investigations.py::test_claims_from_one_message_are_reviewed_elsewhere_and_survive_checkpoint_loss statements 56
+
+tests/test_cli_doctor.py lines 574
 tests/test_cli_doctor.py::test_doctor_only_warns_without_a_key_and_that_a_provider_variable_is_ignored arguments 6
 tests/test_cli_doctor.py::test_test_llm_tells_a_refused_key_from_an_inconclusive_answer arguments 6
 
-tests/test_cli_inspect.py lines 556
+tests/test_cli_inspect.py lines 540
 
-tests/test_cli_inv.py lines 618
+tests/test_cli_inv.py lines 598
 
-tests/test_cli_setup.py lines 1179
+tests/test_cli_setup.py lines 1154
 tests/test_cli_setup.py::test_init_creates_the_project_when_setup_fails_with_an_error arguments 6
-
-tests/test_cli_tools.py lines 509
 
 tests/test_config.py lines 1725
 
-tests/test_container_cli.py lines 650
+tests/test_container_cli.py lines 648
 
-tests/test_container_runner.py lines 1884
-
-tests/test_doctor.py lines 1388
+tests/test_doctor.py lines 1390
 
 tests/test_egress.py::egress_for arguments 8
 
-tests/test_ingest.py lines 1138
+tests/test_ingest.py lines 1128
 
-tests/test_llm.py lines 903
+tests/test_llm.py lines 902
 tests/test_llm.py::_config arguments 6
 
-tests/test_m3_walking_skeleton.py::supervised_loop statements 51
+tests/test_panel.py lines 1245
 
-tests/test_m4_walking_skeleton.py lines 756
-tests/test_m4_walking_skeleton.py::session arguments 6
-tests/test_m4_walking_skeleton.py::test_auto_approval_follows_policy_and_scope_and_blocked_work_calls_nothing statements 55
-tests/test_m4_walking_skeleton.py::test_claims_from_one_message_are_reviewed_elsewhere_and_survive_checkpoint_loss statements 57
+tests/test_project_lock.py lines 587
 
-tests/test_m5_walking_skeleton.py lines 1333
-tests/test_m5_walking_skeleton.py::session arguments 6
-tests/test_m5_walking_skeleton.py::sources branches 13
-tests/test_m5_walking_skeleton.py::sources complexity 13
-tests/test_m5_walking_skeleton.py::test_an_email_seed_leads_to_a_confirmed_employer_infrastructure_officers_and_a_merge statements 109
+tests/test_redaction.py lines 2014
 
-tests/test_panel.py lines 1247
-
-tests/test_project_lock.py lines 592
-
-tests/test_provider_approvals.py::session arguments 7
-
-tests/test_redaction.py lines 2021
-
-tests/test_runner.py lines 641
-
-tests/test_session.py lines 2752
-tests/test_session.py::test_auto_keeps_previous_policy_when_audit_write_fails.failing_audit arguments 6
+tests/test_runner.py lines 643
 
 tests/test_session_merges.py::answered arguments 6
 
 tests/test_session_usage.py::record arguments 9
 tests/test_session_usage.py::record_run arguments 7
 
-tests/test_specialists_capabilities.py lines 884
+tests/test_shipped_specialists_end_to_end.py lines 1079
+tests/test_shipped_specialists_end_to_end.py::sources branches 15
+tests/test_shipped_specialists_end_to_end.py::sources complexity 15
+tests/test_shipped_specialists_end_to_end.py::test_an_email_seed_leads_to_a_confirmed_employer_infrastructure_officers_and_a_merge statements 108
 
-tests/test_store.py lines 775
+tests/test_source_results_to_graph.py lines 534
 
-tests/test_store_leads.py lines 819
+tests/test_specialists_capabilities.py lines 880
+
+tests/test_store_redaction.py::text_fields complexity 12
+
+tests/test_supervised_lead_and_resume.py::supervised_loop arguments 7
 
 tests/test_transcript.py::render_header arguments 8
