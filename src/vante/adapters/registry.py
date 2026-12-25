@@ -43,6 +43,7 @@ from vante.config import (
     user_cache_dir,
 )
 from vante.errors import VanteError
+from vante.keys import adapter_key
 from vante.schema import AdapterScope, EntityType
 
 
@@ -106,6 +107,10 @@ class NativeAdapter[S]:
     def snapshot_attributes(self) -> Collection[str]:
         return self.manifest.snapshot_attributes
 
+    @property
+    def required_keys(self) -> Collection[str]:
+        return self.manifest.required_keys
+
 
 @dataclass(frozen=True, kw_only=True)
 class ContainerAdapter:
@@ -150,14 +155,16 @@ class ContainerAdapter:
         """The attributes a later run replaces, from its manifest file."""
         return self.manifest_file.snapshot_attributes
 
+    @property
+    def required_keys(self) -> Collection[str]:
+        """The adapter keys it needs, from its manifest file, even before its image is pinned."""
+        return self.manifest_file.required_keys
+
 
 type RegisteredAdapter = NativeAdapter[Any] | ContainerAdapter
 
 
 def _companies_house_settings(config: Config) -> CompaniesHouseRunSettings:
-    # Imported here: vante.keys imports the registry to find every adapter's required keys.
-    from vante.keys import adapter_key
-
     return CompaniesHouseRunSettings(
         max_matches=config.companies_house.max_matches,
         max_people=config.companies_house.max_people,
@@ -335,6 +342,11 @@ class Registry:
             for entity_type in adapter.produces
             for attribute in adapter.snapshot_attributes
         }
+
+    @property
+    def required_keys(self) -> frozenset[str]:
+        """The adapter keys its adapters need, by their name in the global config."""
+        return frozenset(key for adapter in self for key in adapter.required_keys)
 
     def __iter__(self) -> Iterator[RegisteredAdapter]:
         """The adapters in name order."""

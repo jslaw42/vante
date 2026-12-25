@@ -75,6 +75,10 @@ def test_the_bundled_registry_lists_email_domain_as_a_native_adapter_without_net
     assert bundled_registry().get("dns").network
 
 
+def test_the_registry_names_the_keys_its_native_and_container_adapters_need() -> None:
+    assert fixture_registry().required_keys == {"companies_house", "hibp"}
+
+
 def test_container_adapters_use_the_network() -> None:
     assert fixture_registry().get("holehe").network
 

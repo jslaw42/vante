@@ -40,7 +40,7 @@ pre-commit fails on a function over 10 cyclomatic complexity, 12 branches, 50 st
 - **Secrets** come only from the global config, `VANTE_*` environment variables or the OS keychain. Project and investigation configs refuse them (ADR-0014).
 - **External tools** run only in vante's hardened containers (ADR-0009).
 - **Telemetry:** vante sends none, and LangSmith tracing stays off unless vante's own config enables it (ADR-0010).
-- **Package layout:** every module belongs to an area and imports only from lower layers. Read [ADR-0041](docs/adr/0041-package-areas-and-import-layers.md) before adding, splitting or moving a module. Never add an exception to `tests/import_exceptions.txt`; a line only changes when a split moves its import.
+- **Package layout:** every module belongs to an area and imports only from lower layers. Read [ADR-0041](docs/adr/0041-package-areas-and-import-layers.md) before adding, splitting or moving a module. `tests/test_package_layout.py` fails on any other import, and there are no exceptions.
 
 ## Area guides
 
