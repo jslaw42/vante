@@ -8,7 +8,7 @@ from vante.schema import (
     InvalidIdentifierError,
     normalized_key,
 )
-from vante.schema import entities as entities_module
+from vante.schema.entities import _hard_identifiers
 
 
 def test_there_are_fifteen_core_entity_types_with_snake_case_values() -> None:
@@ -118,7 +118,7 @@ def test_a_breach_alias_maps_another_sources_name_to_the_shipped_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # No second breach source exists yet, so the shipped table has no rows to use here.
-    monkeypatch.setitem(entities_module._BREACH_ALIASES, "adobe systems", "adobe")
+    monkeypatch.setitem(_hard_identifiers._BREACH_ALIASES, "adobe systems", "adobe")
 
     assert normalized_key(EntityType.BREACH, "Adobe Systems") == "adobe"
 
