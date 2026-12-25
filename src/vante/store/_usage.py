@@ -5,12 +5,7 @@ import sqlite3
 from vante.schema import IdKind, VanteId
 from vante.store import _values
 from vante.store._inputs import TokenUsage
-from vante.store.models import (
-    StoreError,
-    UnknownIdError,
-    UsageRecord,
-    is_token_count,
-)
+from vante.store.models import StoreError, UnknownIdError, UsageRecord, is_token_count
 
 
 def list_usage(
@@ -90,7 +85,9 @@ def record_usage(
     ):
         if count is not None and not is_token_count(count):
             raise ValueError(f"{name} must be a non-negative integer or None, got {count!r}")
-    lead_number = None if lead is None else _lead_in(conn, investigation, lead)
+    lead_number = None if lead is None else _lead_in(conn, inv_id, lead)
+    if lead is not None and lead_number is None:
+        raise StoreError(f"lead {lead} belongs to a different investigation than {investigation!r}")
     cursor = conn.execute(
         """
         INSERT INTO usage (
@@ -114,12 +111,10 @@ def record_usage(
     return _usage_record(conn, _values.inserted_id(cursor))
 
 
-def _lead_in(conn: sqlite3.Connection, investigation: str, lead: VanteId) -> int:
-    """The row of `lead`, which must belong to `investigation`."""
+def _lead_in(conn: sqlite3.Connection, investigation: int, lead: VanteId) -> int | None:
+    """The row of `lead`, or `None` if it belongs to another investigation."""
     lead_number = _values.number(lead, IdKind.LEAD)
     row = conn.execute("SELECT investigation_id FROM leads WHERE id = ?", (lead_number,)).fetchone()
     if row is None:
         raise UnknownIdError(f"no lead {lead}")
-    if row["investigation_id"] != _values.investigation_number(conn, investigation):
-        raise StoreError(f"lead {lead} belongs to a different investigation than {investigation!r}")
-    return lead_number
+    return lead_number if row["investigation_id"] == investigation else None

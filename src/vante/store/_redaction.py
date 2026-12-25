@@ -14,13 +14,7 @@ from pydantic import JsonValue, ValidationError
 from vante.redaction import Redactor
 from vante.schema import Entity
 from vante.store._inputs import LeadTransition, NewClaim, NewLead, TokenUsage
-from vante.store.models import (
-    AdapterRun,
-    AnalystInput,
-    EvidenceRecord,
-    Relation,
-    StoreError,
-)
+from vante.store.models import AdapterRun, AnalystInput, EvidenceRecord, Relation, StoreError
 
 
 class WriteRedaction:

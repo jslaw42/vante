@@ -1,7 +1,8 @@
 """`AgentTools`: finding entities and following their relations."""
 
 import pytest
-from agent_tools_support import INVESTIGATION, adapter_run, add_entity, analyst_input, merge, relate
+from agent_tools_support import adapter_run, add_entity, merge, relate
+from store_support import INVESTIGATION, analyst_input
 
 from vante.agent_tools import AgentTools
 from vante.schema import Entity, EntityType, RelationType

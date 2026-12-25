@@ -4,7 +4,8 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from agent_tools_support import INVESTIGATION, adapter_run, add_entity, analyst_input
+from agent_tools_support import adapter_run, add_entity
+from store_support import INVESTIGATION, analyst_input
 
 from vante.agent_tools import AgentToolError, AgentTools
 from vante.schema import EntityType, VanteId

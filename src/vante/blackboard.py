@@ -133,7 +133,7 @@ async def propose_lead(
 
 
 @dataclass(frozen=True, kw_only=True)
-class FinishedRun:
+class RunOutsideLead:
     """A stored adapter run outside any lead: what ran on what, and what it created."""
 
     adapter: str
@@ -187,9 +187,9 @@ class Blackboard:
         return await self._propose(tx, investigation, occasion)
 
     async def propose_for_run(
-        self, tx: Transaction, investigation: str, run: FinishedRun
+        self, tx: Transaction, investigation: str, run: RunOutsideLead
     ) -> list[Lead]:
-        """Propose leads at depth 0 for what `run`, outside any lead, created."""
+        """Propose leads at depth 0 for what `run` created."""
         types = {s.type for s in run.subjects}
         if any(run.adapter in s.adapters and types & s.accepts for s in self._without_follow_ups()):
             return []

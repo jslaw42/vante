@@ -19,6 +19,7 @@ class NewClaim:
     A claimed relation's endpoints are entity IDs or IDs of entity claims, and its types must
     be allowed in a claim: `same_as` is, between two soft entities of the same type. The
     evidence, at least one piece, may come from any investigation in the project.
+    `originating_lead` is the lead whose specialist proposes it, in the originating investigation.
     """
 
     asserts: Entity | Relation

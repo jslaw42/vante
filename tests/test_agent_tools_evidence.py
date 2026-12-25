@@ -1,7 +1,8 @@
 """`AgentTools`: the evidence of an entity or relation, and the text of its artifacts."""
 
 import pytest
-from agent_tools_support import INVESTIGATION, adapter_run, add_entity, analyst_input, merge, relate
+from agent_tools_support import adapter_run, add_entity, merge, relate
+from store_support import INVESTIGATION, analyst_input
 
 from vante.agent_tools import AgentToolError, AgentTools
 from vante.schema import EntityType, RelationType

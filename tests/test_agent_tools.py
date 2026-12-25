@@ -3,7 +3,8 @@
 from typing import Any
 
 import pytest
-from agent_tools_support import INVESTIGATION, add_entity, analyst_input
+from agent_tools_support import add_entity
+from store_support import INVESTIGATION, analyst_input
 
 from vante.agent_tools import AgentToolError, AgentTools
 from vante.schema import EntityType

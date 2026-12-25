@@ -2,22 +2,16 @@
 
 from datetime import UTC, datetime
 
+from store_support import INVESTIGATION
+
 from vante.schema import Entity, EntityType, RelationType, VanteId
 from vante.store import (
     AdapterRun,
-    AnalystInput,
     ArtifactRef,
     NewClaim,
     Relation,
     Store,
 )
-
-INVESTIGATION = "acme"
-
-
-async def analyst_input(store: Store, description: str = "seed") -> VanteId:
-    async with store.write() as tx:
-        return await tx.record_evidence(AnalystInput(INVESTIGATION, description))
 
 
 async def adapter_run(
