@@ -12,14 +12,7 @@ import pytest
 from cli_support import runner
 from fake_provider import FakeEndpoint, Reply
 from fake_terminal import Script, type_while_drawing
-from provider_support import (
-    HOME,
-    OTHER,
-    override_models,
-    questions,
-    reached,
-    session,
-)
+from provider_support import HOME, OTHER, Then, override_models, questions, reached, session
 
 from vante.cli import app
 from vante.schema import VanteId
@@ -224,7 +217,7 @@ async def test_denying_a_provider_in_a_session_sends_nothing_and_the_session_goe
 ) -> None:
     override_lead(project, "other:big")
 
-    out = await session(project, "What do we have?\n", "n", after="/leads\n/quit\n")
+    out = await session(project, "What do we have?\n", "n", then=Then("/leads\n/quit\n"))
 
     assert questions(out) == 1
     assert f"project config {project / 'vante.toml'} (models.lead)" in out
@@ -245,8 +238,10 @@ async def test_approving_a_provider_in_a_session_is_remembered_for_the_project(
     override_lead(project, "other:big")
     endpoint.replies = [Reply(text="Nothing new yet."), Reply(text="Still nothing.")]
 
-    out = await session(project, "What do we have?\n", "y", after_reply="Nothing new yet.")
-    again = await session(project, "Anything else?\n", "n", after_reply="Still nothing.")
+    out = await session(
+        project, "What do we have?\n", "y", then=Then(after_reply="Nothing new yet.")
+    )
+    again = await session(project, "Anything else?\n", "n", then=Then(after_reply="Still nothing."))
 
     assert questions(out) == 1
     assert "Nothing new yet." in out
@@ -299,7 +294,7 @@ async def test_denying_at_startup_leaves_reports_for_later_and_sends_nothing(
     override_lead(project, "other:big")
     await asyncio.to_thread(fail_lead, project, "l1")
 
-    out = await session(project, "", "n", after="/quit\n")
+    out = await session(project, "", "n", then=Then("/quit\n"))
 
     assert questions(out) == 1
     assert endpoint.requests == []
@@ -321,7 +316,7 @@ async def test_a_specialist_lead_in_a_session_asks_and_fails_when_denied(
     project: Path, endpoint: FakeEndpoint
 ) -> None:
     override_models(project, specialist="other:big")
-    out = await session(project, "/approve l1\n", "n", after="", quit_after_lead=True)
+    out = await session(project, "/approve l1\n", "n", then=Then("", quit_after_lead=True))
 
     assert questions(out) == 1
     assert "the infra-mapper specialist would use" in out.lower()
@@ -339,7 +334,7 @@ async def test_an_auto_approved_lead_in_a_session_still_asks_before_using_a_prov
 ) -> None:
     directory = auto_project
 
-    out = await session(directory, "", "n", after="", quit_after_lead=True)
+    out = await session(directory, "", "n", then=Then("", quit_after_lead=True))
 
     assert questions(out) == 1
     assert OTHER not in reached(endpoint)
