@@ -2,10 +2,6 @@
 # split the code instead of adding or raising an entry.
 # After shrinking code: uv run python .github/scripts/size_limits.py --shrink
 
-evals/north_star/drive.py::drive arguments 6
-
-evals/north_star/run.py::run_eval arguments 8
-
 src/vante/adapters/companies_house.py::_CompaniesHouseApi.person complexity 11
 
 src/vante/adapters/crtsh.py::CrtshAdapter.run complexity 11
@@ -36,22 +32,12 @@ src/vante/ingest.py::_Batch.check_relations complexity 11
 src/vante/inspect.py::render_entities arguments 6
 src/vante/inspect.py::render_graph arguments 6
 
-src/vante/panel.py lines 590
-src/vante/panel.py::SessionApp.__init__ arguments 9
-src/vante/panel.py::SessionApp._edit branches 13
-src/vante/panel.py::SessionApp._edit complexity 14
-src/vante/panel.py::SessionApp._read_line branches 21
-src/vante/panel.py::SessionApp._read_line complexity 20
-
 src/vante/schema/entities.py lines 549
 
 src/vante/setup.py lines 512
 src/vante/setup.py::_LlmStep.run complexity 11
 src/vante/setup.py::_images arguments 6
 src/vante/setup.py::run_setup arguments 8
-
-src/vante/transcript.py lines 772
-src/vante/transcript.py::session_header arguments 7
 
 tests/end_to_end_support.py::session arguments 6
 
@@ -104,8 +90,6 @@ tests/test_ingest.py lines 1128
 tests/test_llm.py lines 902
 tests/test_llm.py::_config arguments 6
 
-tests/test_panel.py lines 1245
-
 tests/test_project_lock.py lines 572
 
 tests/test_redaction.py lines 2012
@@ -120,5 +104,3 @@ tests/test_shipped_specialists_end_to_end.py::test_an_email_seed_leads_to_a_conf
 tests/test_source_results_to_graph.py lines 534
 
 tests/test_supervised_lead_and_resume.py::supervised_loop arguments 7
-
-tests/test_transcript.py::render_header arguments 8

@@ -190,14 +190,13 @@ async def test_arrows_on_an_empty_input_walk_the_tabs() -> None:
 
 async def test_escape_leaves_the_agent_before_it_interrupts_the_chat() -> None:
     progress = JobProgress()
-    app = panel(progress)
     interrupted: list[bool] = []
 
     def interrupt() -> bool:
         interrupted.append(True)
         return True
 
-    app._interrupt = interrupt
+    app = panel(progress, interrupt=interrupt)
     async with reading(app) as pilot:
         with running(progress, MAPPER):
             await pilot.press("right", "escape")
