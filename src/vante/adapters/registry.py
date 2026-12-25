@@ -157,7 +157,7 @@ class ContainerAdapter:
 
     @property
     def required_keys(self) -> Collection[str]:
-        """The API keys it needs, from its manifest file, even before its image is pinned."""
+        """The adapter keys it needs, from its manifest file, even before its image is pinned."""
         return self.manifest_file.required_keys
 
 
@@ -345,7 +345,7 @@ class Registry:
 
     @property
     def required_keys(self) -> frozenset[str]:
-        """The API keys its adapters need, by their name in the global config."""
+        """The adapter keys its adapters need, by their name in the global config."""
         return frozenset(key for adapter in self for key in adapter.required_keys)
 
     def __iter__(self) -> Iterator[RegisteredAdapter]:

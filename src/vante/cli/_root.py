@@ -19,7 +19,7 @@ from vante.telemetry import apply_process_tracing
 
 
 def _required_keys(dependencies: Dependencies) -> frozenset[str]:
-    """The API keys the known adapters need; none if the registry fails to load, which the
+    """The adapter keys the known adapters need; none if the registry fails to load, which the
     command that uses it reports."""
     try:
         return dependencies.registry().required_keys

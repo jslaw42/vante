@@ -298,7 +298,7 @@ def test_the_cli_registers_the_bundled_adapters_keychain_only_keys(
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     fake_keyring.set_password(KEYRING_SERVICE, "keys.companies_house", "house-keychain-only-33")
 
-    CliRunner().invoke(app, ["tools", "list"])
+    CliRunner().invoke(app, ["ls"])
 
     assert process_redactor().redact_text("house-keychain-only-33") == (
         "[REDACTED:keys.companies_house]"
