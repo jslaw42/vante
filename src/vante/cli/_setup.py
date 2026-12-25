@@ -11,7 +11,7 @@ from vante.cli._dependencies import Dependencies
 from vante.cli._output import echo, print_checks
 from vante.config import global_config_path, load_config
 from vante.doctor import Check
-from vante.setup import run_setup
+from vante.setup import GlobalConfig, SetupOptions, run_setup
 
 
 class _TerminalPrompter:
@@ -87,10 +87,8 @@ def set_up_machine(
         _TerminalPrompter(yes=yes),
         registry=dependencies.registry(),
         containers=dependencies.containers_for(config),
-        config=config,
-        global_config=global_config_path(),
-        minimal=minimal,
-        test_llm=test_llm,
+        global_config=GlobalConfig(config=config, path=global_config_path()),
+        options=SetupOptions(minimal=minimal, test_llm=test_llm),
     )
     if ready:
         Console().print(Text("vante is ready.", style="green"))
