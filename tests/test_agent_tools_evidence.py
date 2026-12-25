@@ -56,7 +56,7 @@ async def test_evidence_for_an_entity_follows_a_redirect_and_describes_each_reco
             "description": "analyst confirmed the merge",
         },
         {
-            "id": "v4",
+            "id": "v4",  # recorded by confirming the claim
             "kind": "analyst_input",
             "investigation": INVESTIGATION,
             "description": "confirmed c1",
