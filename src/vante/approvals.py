@@ -46,6 +46,7 @@ __all__ = [
     "ProviderGate",
     "ProviderNotApproved",
     "ProviderUse",
+    "SelectedModel",
     "approvals_path",
     "describe_use",
     "provider_use",
@@ -184,27 +185,36 @@ class ProviderUse:
     (models.lead)``; `None` when unknown."""
 
 
+@dataclass(frozen=True, kw_only=True)
+class SelectedModel:
+    """A model picked by something other than a role's setting, such as a specialist
+    definition."""
+
+    reference: str
+    """The model reference."""
+    source: str
+    """What selects it, as `ProviderUse.source` shows it."""
+
+
 def provider_use(
     config: Config,
     role: ModelRole,
     *,
     purpose: str,
     source: SettingSource,
-    model: str | None = None,
-    model_source: str | None = None,
+    model: SelectedModel | None = None,
 ) -> ProviderUse | None:
-    """The `ProviderUse` for `role` under `config`, or for `model` (a specialist definition's
-    model reference, selected by `model_source`) when given.
+    """The `ProviderUse` for `role` under `config`, or for `model` when given.
 
     `source` answers which layer sets a dotted config key (`vante.config.setting_source`).
     Returns `None` when no request could be sent at all, because no model is configured or the
     model names no defined provider; building the chat model reports that.
     """
     try:
-        choice = resolve_model(config, role, model)
+        choice = resolve_model(config, role, None if model is None else model.reference)
     except ConfigError:
         return None
-    where = model_source if model is not None else _role_source(role, config, source)
+    where = _role_source(role, config, source) if model is None else model.source
     return ProviderUse(
         alias=choice.alias,
         endpoint=choice.provider.base_url,

@@ -43,22 +43,40 @@ class JsonOutput:
 type InspectOutput = JsonOutput | RenderableType
 
 
+@dataclass(frozen=True, kw_only=True, slots=True)
+class EntityFilter:
+    """Which entities to list: those that match everything that is set."""
+
+    entity_type: EntityType | None = None
+    investigation: str | None = None
+    """Only entities backed by evidence in this investigation."""
+    query: str | None = None
+    """A case-insensitive substring of the value."""
+    limit: int | None = None
+    """At most this many."""
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Neighborhood:
+    """The part of the graph around one entity."""
+
+    entity: VanteId
+    depth: int = 1
+    """The maximum hops from the entity."""
+    direction: Direction = Direction.BOTH
+    """Which relation directions to follow from it."""
+
+
 async def render_entities(
-    project: Path,
-    *,
-    entity_type: EntityType | None = None,
-    investigation: str | None = None,
-    query: str | None = None,
-    limit: int | None = None,
-    as_json: bool = False,
+    project: Path, *, matching: EntityFilter, as_json: bool = False
 ) -> InspectOutput:
     """List current entities as JSON text or a Rich table."""
     async with await Store.open(project) as store:
         entities = await store.list_entities(
-            entity_type=entity_type,
-            query=query,
-            investigation=investigation,
-            limit=limit,
+            entity_type=matching.entity_type,
+            query=matching.query,
+            investigation=matching.investigation,
+            limit=matching.limit,
         )
     if as_json:
         return JsonOutput(dump_json([serialize_entity(e) for e in entities]))
@@ -176,18 +194,17 @@ async def render_evidence(
 async def render_graph(
     project: Path,
     *,
-    entity: VanteId | None = None,
-    depth: int = 1,
-    direction: Direction = Direction.BOTH,
+    around: Neighborhood | None = None,
     relation_types: Collection[RelationType] | None = None,
     as_json: bool = False,
 ) -> InspectOutput:
-    """Render the whole project graph or an entity's neighborhood as JSON or a Rich tree.
+    """Render the whole project graph, or the neighborhood `around` an entity, as JSON or a
+    Rich tree.
 
     Shows confirmed facts only (entities and relations), never unconfirmed claims (ADR-0003).
     """
     async with await Store.open(project) as store:
-        if entity is None:
+        if around is None:
             graph = await store.graph_snapshot(relation_types=relation_types)
             if as_json:
                 return JsonOutput(
@@ -201,9 +218,9 @@ async def render_graph(
             return _project_graph_tree(project.name, graph.entities, graph.relations)
 
         subgraph = await store.neighbors(
-            entity,
-            depth=depth,
-            direction=direction,
+            around.entity,
+            depth=around.depth,
+            direction=around.direction,
             relation_types=relation_types,
         )
     if as_json:
@@ -211,17 +228,17 @@ async def render_graph(
             dump_json(
                 {
                     "root": str(subgraph.root.id),
-                    "depth": depth,
-                    "direction": direction.value,
+                    "depth": around.depth,
+                    "direction": around.direction.value,
                     "entities": [serialize_entity(e) for e in subgraph.entities],
                     "distances": {str(k): v for k, v in subgraph.distances.items()},
                     "relations": [serialize_relation(r) for r in subgraph.relations],
                 }
             )
         )
-    tree = _neighborhood_tree(subgraph, depth=depth, direction=direction)
-    if entity != subgraph.root.id:
-        return Group(Text(f"{entity} → merged into {subgraph.root.id}"), tree)
+    tree = _neighborhood_tree(subgraph, depth=around.depth, direction=around.direction)
+    if around.entity != subgraph.root.id:
+        return Group(Text(f"{around.entity} → merged into {subgraph.root.id}"), tree)
     return tree
 
 

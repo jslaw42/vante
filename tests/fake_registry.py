@@ -48,6 +48,13 @@ def fixture_registry() -> Registry:
     )
 
 
+def pinned_registry() -> Registry:
+    """The fixture registry without holehe, which images.lock doesn't pin, so it can't run."""
+    registry = fixture_registry()
+    adapters = {name: a for name, a in registry.adapters.items() if name != "holehe"}
+    return Registry(adapters, registry.images)
+
+
 def active_subfinder_registry(tmp_path: Path) -> Registry:
     """The fixture registry, but with subfinder active instead of passive."""
     adapters = shutil.copytree(REGISTRY_FIXTURES / "adapters", tmp_path / "active-adapters")

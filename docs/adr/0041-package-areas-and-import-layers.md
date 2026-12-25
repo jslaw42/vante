@@ -63,6 +63,8 @@ A split turns the module into a package with the same import path. Its `__init__
 | rdap adapter (#306) | `adapters/rdap/`: `_adapter.py` (the run and one lookup), `_requests.py` (one request and its redirects), `_bootstrap.py` (IANA's bootstrap files and their cache), `_answers.py` (what a server answers), `_records.py` (the contract records built from it). |
 | Entities (#306) | `schema/entities/`: `_types.py` (the entity types), `_hard_identifiers.py` (one normalizer per hard type), `_registry_identifiers.py` (one rule per scheme, ADR-0035), `_entity.py` (`Entity`). |
 | Ingest (#306) | `ingest/`: `_ingest.py` (one ingest from the first record to the commit), `_records.py` (each record checked as it arrives), `_relations.py` and `_artifacts.py` (what is checked once all are there), `_writing.py` (the transaction), `_run.py` (what ingest takes and returns). |
+| Doctor (#306) | `doctor/`: `_diagnosis.py` runs the groups of checks in order, one module each: `_runtime.py`, `_images.py`, `_leftovers.py`, `_mount.py`, `_egress.py`, `_adapters.py`, `_specialists.py`, `_llm.py`. `_checks.py` and `_report.py` hold what they return, `_surroundings.py` the machine and config they run against. It stays at `vante.doctor`, in the `setup` area. |
+| Setup (#306) | `setup/`: `_run.py` (one run of setup), `_images.py` and `_llm.py` (the two steps), `_questions.py`, `_global_config.py` (writing the provider and lead model), `_prompter.py`. |
 
 ## How import paths change
 
