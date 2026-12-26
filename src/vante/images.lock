@@ -10,7 +10,7 @@ egress-forwarder = "ghcr.io/jslaw42/vante-adapter-egress-forwarder:1.0.0-2b682b6
 fetch-page = "ghcr.io/jslaw42/vante-adapter-fetch-page:2.4.0-b63de3ac5086@sha256:ad673d167a9ebc130ead9342945a022174c4f3d17e23806f93d027417544c091"
 maigret = "ghcr.io/jslaw42/vante-adapter-maigret:0.6.7-6f77a4db6037@sha256:1f5837d4ed8282789a58c96d0fae1ea5c42e4f1a29deab305ca5ee3139e44e0a"
 subfinder = "ghcr.io/jslaw42/vante-adapter-subfinder:v2.17.0-c8cdefe5dfb2@sha256:54be35772b4637d5d3c3b0f0a76605e4c524a43a3f37cbbd2d38fb66303710be"
-user-scanner = "ghcr.io/jslaw42/vante-adapter-user-scanner:1.5.2.7-bbfb2a711419@sha256:7c5b11eaedc6c20017a87b2d7701615c83a64be99db2dfcd7246679cc762c806"
+user-scanner = "ghcr.io/jslaw42/vante-adapter-user-scanner:1.5.2.7-6b6791d752d2@sha256:8e02d4011a094f817d9fdc4abe74234c14d55989efa9c6600e219cbdc718f29c"
 
 [sizes.archive-page]
 amd64 = 58299021
@@ -33,5 +33,5 @@ amd64 = 55074537
 arm64 = 54371899
 
 [sizes.user-scanner]
-amd64 = 78798658
-arm64 = 77951096
+amd64 = 78806180
+arm64 = 77961602
