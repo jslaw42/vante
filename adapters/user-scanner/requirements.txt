@@ -19,7 +19,7 @@ idna==3.22
 markdown-it-py==4.4.0
 mdurl==0.1.2
 pycparser==3.12
-Pygments==2.21.0
+Pygments==2.21.1
 rich==15.0.0
 socksio==1.0.0
 zstandard==0.26.0
