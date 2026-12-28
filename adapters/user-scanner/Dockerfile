@@ -6,7 +6,7 @@
 # A new version must pass the allowlist's checks before it merges (allowlist.toml), so
 # renovate.json never automerges this one.
 # renovate: datasource=pypi depName=user-scanner
-ARG TOOL_VERSION=1.5.2.7
+ARG TOOL_VERSION=1.5.2.8
 
 # user-scanner and its dependencies, pinned in requirements.txt, are installed from wheels into a
 # virtual environment on the same base as the final stage, so the environment copies over as is.
