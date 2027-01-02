@@ -3,7 +3,7 @@
 # brotli and zstandard let httpx decode the compressed responses some modules ask for (X's, for
 # one); the rest are user-scanner's dependencies. A user-scanner bump that needs other versions
 # fails the build until they are updated here.
-anyio==4.16.0
+anyio==4.17.0
 brotli==1.2.1
 certifi==2026.11.20
 cffi==2.1.1
